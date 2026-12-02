@@ -1,5 +1,6 @@
 use crate::tui::app::{MessageRole, UIMessage};
 use crate::tui::components::diff;
+use crate::tui::util::tool_description;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
@@ -195,17 +196,17 @@ pub fn message_to_lines(
             } else if msg.tool_collapsed || msg.content.is_empty() {
                 // ToolResult: codex-style tree display
                 let name = msg.tool_name.as_deref().unwrap_or("Tool").to_string();
-                let verb = tool_verb(&name).to_string();
-                let detail = msg
-                    .tool_args
-                    .as_ref()
-                    .map(|a| tool_label(&name, a))
-                    .filter(|s| !s.is_empty())
-                    .map(|s| format!(": {}", s))
-                    .unwrap_or_default();
+                // Natural-language sentence replaces the old `verb: detail`
+                // pair; tool args may be absent for hand-built messages, so
+                // fall back to an empty object in that case.
+                let sentence = tool_description(
+                    &name,
+                    msg.tool_args.as_ref().unwrap_or(&serde_json::Value::Null),
+                    msg.tool_running,
+                );
                 let mut lines: Vec<Line<'static>> = Vec::new();
 
-                // Header: • {verb} [mode] {detail} — or spinner {verb} [mode] {detail} while running
+                // Header: • {sentence} [mode] — or spinner {sentence} [mode] while running
                 let is_running = msg.tool_running;
                 let execution_mode = msg
                     .tool_metadata
@@ -234,12 +235,7 @@ pub fn message_to_lines(
                         Style::default().fg(TEXT_COLOR).add_modifier(Modifier::BOLD),
                     )
                 };
-                let verb_with_mode = format!("{}{}", verb, mode_tag);
-                let detail_text = if detail.is_empty() {
-                    String::new()
-                } else {
-                    format!(" {}", detail)
-                };
+                let sentence_with_mode = format!("{}{}", sentence, mode_tag);
                 let suffix = if is_running {
                     format!(" {}", running_suffix(spinner_frame))
                 } else {
@@ -247,7 +243,7 @@ pub fn message_to_lines(
                 };
                 push_wrapped(
                     &mut lines,
-                    &format!("{}{}{}", verb_with_mode, detail_text, suffix),
+                    &format!("{}{}", sentence_with_mode, suffix),
                     &prefix,
                     DIM_COLOR,
                     verb_style.fg.unwrap_or(TEXT_COLOR),
@@ -356,216 +352,6 @@ pub fn message_to_lines(
 
 /// Max lines to show in expanded tool result before truncating.
 const MAX_TOOL_EXPANDED_LINES: usize = 100;
-
-/// Map tool name to a human-readable action verb.
-fn tool_verb(name: &str) -> &str {
-    match name {
-        "exec_command" | "execute_command" => "Ran",
-        "file_read" | "read_file" => "Read",
-        "file_write" => "Wrote",
-        "file_edit" => "Edited",
-        "apply_patch" => "Patched",
-        "background" => "Started",
-        "grep" | "search" => "Searched",
-        "glob_search" | "glob" | "list_files" => "Listed",
-        "git_operations" => "Git",
-        "kill_session" => "Killed",
-        "run_test" => "Tested",
-        "write_stdin" => "Wrote stdin",
-        "web_search" => "Searched web",
-        "web_fetch" => "Fetched",
-        "view" => "Viewed",
-        "task" => "Subagent",
-        "delegate" => "Delegated",
-        "ask_user_question" => "Asked",
-        "TodoWrite" => "Planned",
-        "task_management" => "Managed task",
-        "compact" => "Compacted",
-        "checkpoint" => "Checkpointed",
-        "load_skill" => "Loaded skill",
-        "run_script" => "Ran script",
-        "team_message" => "Messaged",
-        "think" => "Thought",
-        "undo" => "Undid",
-        "update_plan" => "Planned",
-        "codegraph_node" | "codegraph_explore" | "codegraph_search" | "codegraph_callers"
-        | "lsp" => "Inspected",
-        _ => "Used",
-    }
-}
-
-fn arg_str(args: &serde_json::Value, key: &str) -> String {
-    args.get(key)
-        .and_then(|value| value.as_str())
-        .unwrap_or("")
-        .to_string()
-}
-
-fn arg_u64(args: &serde_json::Value, key: &str) -> String {
-    args.get(key)
-        .and_then(|value| value.as_u64())
-        .map(|value| value.to_string())
-        .unwrap_or_default()
-}
-
-fn truncate_label(label: String) -> String {
-    const MAX_LABEL_CHARS: usize = 80;
-    if label.chars().count() <= MAX_LABEL_CHARS {
-        label
-    } else {
-        let mut truncated = label.chars().take(MAX_LABEL_CHARS).collect::<String>();
-        truncated.push('…');
-        truncated
-    }
-}
-
-/// Extract a human-readable label from tool args (e.g., command string, file path).
-fn tool_label(name: &str, args: &serde_json::Value) -> String {
-    match name {
-        "exec_command" | "execute_command" | "background" => arg_str(args, "command"),
-        "file_read" | "read_file" | "file_write" | "file_edit" | "view" => args
-            .get("path")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string(),
-        "apply_patch" => {
-            let workdir = arg_str(args, "workdir");
-            if workdir.is_empty() {
-                truncate_label(arg_str(args, "patch"))
-            } else {
-                workdir
-            }
-        }
-        "grep" | "search" => args
-            .get("pattern")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string(),
-        "glob_search" | "glob" | "list_files" => args
-            .get("path")
-            .or_else(|| args.get("pattern"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string(),
-        "web_search" => args
-            .get("query")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string(),
-        "web_fetch" => args
-            .get("url")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string(),
-        "ask_user_question" => truncate_label(arg_str(args, "question")),
-        "checkpoint" => arg_str(args, "description"),
-        "codegraph_node" => {
-            let sym = arg_str(args, "symbol");
-            if sym.is_empty() {
-                arg_str(args, "file")
-            } else {
-                sym
-            }
-        }
-        "lsp" => arg_str(args, "symbol"),
-        "codegraph_explore" | "codegraph_search" => arg_str(args, "query"),
-        "codegraph_callers" => arg_str(args, "symbol"),
-        "git_operations" => {
-            let operation = arg_str(args, "operation");
-            let branch = arg_str(args, "branch");
-            let path = arg_str(args, "path");
-            if !branch.is_empty() {
-                format!("{} {}", operation, branch)
-            } else if !path.is_empty() && path != "." {
-                format!("{} {}", operation, path)
-            } else {
-                operation
-            }
-        }
-        "kill_session" | "write_stdin" => {
-            let session_id = arg_u64(args, "session_id");
-            if session_id.is_empty() {
-                String::new()
-            } else {
-                format!("session {}", session_id)
-            }
-        }
-        "load_skill" => {
-            let skill_name = arg_str(args, "name");
-            if skill_name.is_empty() {
-                "available skills".to_string()
-            } else {
-                skill_name
-            }
-        }
-        "run_script" => truncate_label(arg_str(args, "script")),
-        "run_test" => {
-            let file = arg_str(args, "file");
-            let filter = arg_str(args, "filter");
-            let framework = arg_str(args, "framework");
-            [file, filter, framework]
-                .into_iter()
-                .find(|value| !value.is_empty())
-                .unwrap_or_else(|| "auto".to_string())
-        }
-        "TodoWrite" | "update_plan" => {
-            let item_key = if name == "TodoWrite" { "items" } else { "plan" };
-            let item_count = args
-                .get(item_key)
-                .and_then(|value| value.as_array())
-                .map(|items| items.len())
-                .unwrap_or(0);
-            format!(
-                "{} item{}",
-                item_count,
-                if item_count == 1 { "" } else { "s" }
-            )
-        }
-        "task" => {
-            let desc = args
-                .get("description")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let sub_type = args
-                .get("subagent_type")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            if sub_type.is_empty() {
-                desc.to_string()
-            } else {
-                format!("[{}] {}", sub_type, desc)
-            }
-        }
-        "delegate" => truncate_label(arg_str(args, "task")),
-        "task_management" => {
-            let operation = arg_str(args, "operation");
-            let subject = arg_str(args, "subject");
-            let task_id = arg_str(args, "task_id");
-            if !subject.is_empty() {
-                format!("{} {}", operation, subject)
-            } else if !task_id.is_empty() {
-                format!("{} {}", operation, task_id)
-            } else {
-                operation
-            }
-        }
-        "team_message" => {
-            let action = arg_str(args, "action");
-            let to = arg_str(args, "to");
-            let from = arg_str(args, "from");
-            if !to.is_empty() {
-                format!("{} → {}", action, to)
-            } else if !from.is_empty() {
-                format!("{} {}", action, from)
-            } else {
-                action
-            }
-        }
-        "think" => "scratchpad".to_string(),
-        "undo" => "latest checkpoint".to_string(),
-        _ => name.to_string(),
-    }
-}
 
 // Diff rendering is handled by `crate::tui::components::diff`.
 // Use `diff::diff_to_lines()` for inline chat diff, or
