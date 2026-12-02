@@ -1,12 +1,12 @@
 workflow: full
-phase: build
+phase: verify
 context_compression: off
 build_mode: subagent-driven-development
 build_pause: null
 subagent_dispatch: confirmed
 tdd_mode: tdd
 isolation: worktree
-verify_mode: null
+verify_mode: full
 auto_transition: true
 base_ref: 7262ef1bee4d1365e49e5b3c728eb12757e3b5e1
 design_doc: docs/superpowers/specs/2026-12-02-tool-call-natural-language-design.md
