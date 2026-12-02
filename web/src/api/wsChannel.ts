@@ -153,9 +153,21 @@ export function createWsChannel(options: WsChannelOptions = {}): WsChannel {
         for (const h of entry.handlers) h(env.event);
         return;
       }
-      case "subscribed":
+      case "subscribed": {
         // Ack is an anchor only; replay events (if any) advance the cursor.
+        // Epoch regression guard: a daemon restart clears the in-memory
+        // buffer and restarts per-session seq at 1, so the fresh epoch's
+        // latest_seq lands BELOW the client's stale pre-restart cursor.
+        // The server classifies that resubscribe as UpToDate (after >=
+        // latest) — no replay, no sync_lost — and the duplicate guard
+        // below would then drop every new-epoch event as "seq <= cursor".
+        // Realign to the server's present, same convention as sync_lost.
+        const entry = sessionSubs.get(env.session_id);
+        if (entry && entry.cursor !== undefined && env.latest_seq < entry.cursor) {
+          entry.cursor = env.latest_seq;
+        }
         return;
+      }
       case "error":
         log("ws: control error:", env.message);
         return;

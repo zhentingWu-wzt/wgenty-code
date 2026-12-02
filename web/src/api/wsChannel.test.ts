@@ -258,6 +258,44 @@ describe("wsChannel ref-counted session subscriptions", () => {
       { op: "subscribe", session_id: "s1", after: 42 },
     ]);
   });
+
+  it("realigns the cursor when a daemon restart resets the seq epoch", async () => {
+    // Regression: daemon restart clears the in-memory event buffer and
+    // restarts per-session seq at 1, while the page kept its pre-restart
+    // cursor (here 50). The server then classifies after=50 as UpToDate
+    // (latest 20 <= 50) — no replay, no sync_lost — and every new-epoch
+    // live event (seq 21, 22, ...) was dropped by the duplicate guard as
+    // "seq <= cursor". The subscribed ack's latest_seq < cursor is the
+    // epoch-regression signal: realign so live events flow again.
+    const ch = await startChannel();
+    const seen: number[] = [];
+    ch.subscribeSession("s1", (ev: SessionEvent) => seen.push(ev.seq), { after: 3 });
+
+    // Pre-restart epoch: cursor advances to 50.
+    FakeWebSocket.last.serverSend(sessionEvent("s1", 50));
+    expect(seen).toEqual([50]);
+
+    // Daemon restarts: drop, reconnect, resubscribe with the stale cursor.
+    await closeAndSettle(4001);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flush();
+    await openAndSettle();
+    expect(FakeWebSocket.last.sentJson()).toEqual([
+      { op: "subscribe", session_id: "s1", after: 50 },
+    ]);
+
+    // New-epoch ack: latest_seq far below the stale cursor.
+    FakeWebSocket.last.serverSend({ type: "subscribed", session_id: "s1", latest_seq: 20 });
+
+    // New-epoch live events (seq below the stale cursor) must now flow.
+    FakeWebSocket.last.serverSend(sessionEvent("s1", 21));
+    FakeWebSocket.last.serverSend(sessionEvent("s1", 22));
+    expect(seen).toEqual([50, 21, 22]);
+
+    // And the guard still dedups within the new epoch.
+    FakeWebSocket.last.serverSend(sessionEvent("s1", 21)); // duplicate
+    expect(seen).toEqual([50, 21, 22]);
+  });
 });
 
 describe("wsChannel envelope dispatch", () => {
