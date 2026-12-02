@@ -3,6 +3,7 @@ import type { ToolExecution } from "../../agent/types";
 import { cn } from "../../lib/utils";
 import { DiffView } from "./DiffView";
 import { hasDiff } from "./diffUtils";
+import { describeTool } from "./toolDescribe";
 
 /** Status → accent classes (left color bar + status text/icon color). */
 const STATUS_STYLES = {
@@ -22,7 +23,8 @@ export function ToolCallCard({ exec }: { exec: ToolExecution }) {
   const denied = permissionDecision === "deny";
   const toolName = call.function.name;
   const showDiff = hasDiff(toolName, response);
-  const summary = argSummary(call.function.arguments);
+  const argsRecord = parseArgs(call.function.arguments);
+  const summary = describeTool(toolName, argsRecord, false);
 
   let argsPreview = call.function.arguments;
   try {
@@ -94,7 +96,7 @@ export function ToolCallCard({ exec }: { exec: ToolExecution }) {
  * Replaced in place by <ToolCallCard> when the tool_result arrives.
  */
 export function RunningToolCard({ name, args }: { name: string; args?: Record<string, unknown> }) {
-  const summary = argSummary(JSON.stringify(args ?? {}));
+  const summary = describeTool(name, args, true);
   return (
     <div className="flex items-center gap-2 overflow-hidden rounded-md border border-border border-l-[3px] border-l-primary px-2.5 py-1.5 text-[12px] text-muted-foreground">
       <Loader2 size={12} className="shrink-0 animate-spin text-primary" />
@@ -111,22 +113,13 @@ export function RunningToolCard({ name, args }: { name: string; args?: Record<st
   );
 }
 
-/** Extract a one-line arg preview (path / command / q / pattern) for the summary. */
-function argSummary(argsJson: string): string {
+/** Parse a tool-call arguments JSON string into a record. */
+function parseArgs(argsJson: string): Record<string, unknown> | undefined {
   try {
-    const args = JSON.parse(argsJson) as Record<string, unknown>;
-    for (const key of ["path", "command", "q", "pattern", "query", "url"]) {
-      const v = args[key];
-      if (typeof v === "string") return shorten(v, 60);
-    }
-    return "";
+    return JSON.parse(argsJson) as Record<string, unknown>;
   } catch {
-    return "";
+    return undefined;
   }
-}
-
-function shorten(s: string, max: number): string {
-  return s.length <= max ? s : `${s.slice(0, max)}…`;
 }
 
 function truncate(s: string, max: number): string {
