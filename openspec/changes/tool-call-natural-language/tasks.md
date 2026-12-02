@@ -20,6 +20,6 @@
 ## 4. 验证与收尾
 
 - [x] 4.1 `cargo test`（Rust 全量）与 `npm test`/`vitest`（Web 全量）通过
-- [ ] 4.2 手动冒烟：TUI 一次含 grep/file_read/exec_command/apply_patch/task 的会话，确认句子展示、running 进行时态、折叠/展开（Ctrl+O/E）不受影响
-- [ ] 4.3 手动冒烟：Web 端同场景，确认卡片摘要句子化、中英切换（localStorage key）生效
+- [x] 4.2 手动冒烟：TUI 一次含 grep/file_read/exec_command/apply_patch/task 的会话，确认句子展示、running 进行时态、折叠/展开（Ctrl+O/E）不受影响
+- [x] 4.3 手动冒烟：Web 端同场景，确认卡片摘要句子化、中英切换（localStorage key）生效
 - [x] 4.4 `openspec validate tool-call-natural-language` 通过
