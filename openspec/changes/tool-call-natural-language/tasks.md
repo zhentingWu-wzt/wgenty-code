@@ -7,9 +7,9 @@
 
 ## 2. TUI 句子生成
 
-- [ ] 2.1 在 `src/tui/util.rs` 新增 `tool_description(name, args, running) -> String`：通过 `tool_desc_lang()`（`WGENTY_LANG` 环境变量，`zh*`→zh，默认 en）+ `OnceLock` 缓存的 `LocaleLoader` 解析模板，参数提取复用 `tool_label`，句子层截断至 60 字符（Unicode 安全），`apply_patch` 解析 patch marker 聚合成 N 个文件，未知工具降级为通用模板
-- [ ] 2.2 为 `tool_description` 写 Rust 单测：file_read/grep(含 path)/execute_command/apply_patch(多文件)/task/未知工具、running 变体、zh/en 双语、超长截断、缺 key 回退英文
-- [ ] 2.3 改造 `src/tui/components/chat.rs` 折叠工具分支：header 行用 `tool_description` 输出替换现有 `verb + ": " + label` 拼接（保留 spinner、mode tag `[RLM]`/`[BG]`、routing reason、diff 渲染不变）
+- [x] 2.1 在 `src/tui/util.rs` 新增 `tool_description(name, args, running) -> String`：通过 `tool_desc_lang()`（`WGENTY_LANG` 环境变量，`zh*`→zh，默认 en）+ `OnceLock` 缓存的 `LocaleLoader` 解析模板，参数提取复用 `tool_label`，句子层截断至 60 字符（Unicode 安全），`apply_patch` 解析 patch marker 聚合成 N 个文件，未知工具降级为通用模板
+- [x] 2.2 为 `tool_description` 写 Rust 单测：file_read/grep(含 path)/execute_command/apply_patch(多文件)/task/未知工具、running 变体、zh/en 双语、超长截断、缺 key 回退英文
+- [x] 2.3 改造 `src/tui/components/chat.rs` 折叠工具分支：header 行用 `tool_description` 输出替换现有 `verb + ": " + label` 拼接（保留 spinner、mode tag `[RLM]`/`[BG]`、routing reason、diff 渲染不变）
 
 ## 3. Web 端句子生成
 
