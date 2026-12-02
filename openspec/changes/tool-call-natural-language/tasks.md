@@ -2,8 +2,8 @@
 
 ## 1. TUI 模板与文案
 
-- [ ] 1.1 在 `locales/en.ftl` 与 `locales/zh.ftl` 追加 `tool-desc-*` 模板（完成态 + `-running` 进行时变体），覆盖 `tool_verb` 现有全部工具映射及 `apply_patch` 聚合（`{n}`）、`task`（`{type}`/`{desc}`）特殊形态，key 两端一致
-- [ ] 1.2 新增 Rust 单测：断言每个 `tool-desc-*` key 在 `en.ftl` 与 `zh.ftl` 中同时存在（防漂移）
+- [x] 1.1 在 `locales/en.ftl` 与 `locales/zh.ftl` 追加 `tool-desc-*` 模板（完成态 + `-running` 进行时变体），覆盖 `tool_verb` 现有全部工具映射及 `apply_patch` 聚合（`{n}`）、`task`（`{type}`/`{desc}`）特殊形态，key 两端一致
+- [x] 1.2 新增 Rust 单测：断言每个 `tool-desc-*` key 在 `en.ftl` 与 `zh.ftl` 中同时存在（防漂移）
 
 ## 2. TUI 句子生成
 
