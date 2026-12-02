@@ -2,6 +2,7 @@
 change: tool-call-natural-language
 design-doc: docs/superpowers/specs/2026-12-02-tool-call-natural-language-design.md
 base-ref: 7262ef1bee4d1365e49e5b3c728eb12757e3b5e1
+archived-with: 2026-12-02-tool-call-natural-language
 ---
 
 # 实施计划：工具调用自然语言描述

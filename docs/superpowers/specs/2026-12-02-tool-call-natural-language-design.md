@@ -2,6 +2,8 @@
 comet_change: tool-call-natural-language
 role: technical-design
 canonical_spec: openspec
+archived-with: 2026-12-02-tool-call-natural-language
+status: final
 ---
 
 # Design: 工具调用自然语言描述
