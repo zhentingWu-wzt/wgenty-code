@@ -7,6 +7,9 @@ pub mod loader;
 pub mod locales;
 pub mod translator;
 
+#[cfg(test)]
+mod tool_desc_tests;
+
 pub use loader::LocaleLoader;
 pub use translator::Translator;
 
