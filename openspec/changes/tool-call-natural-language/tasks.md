@@ -13,9 +13,9 @@
 
 ## 3. Web 端句子生成
 
-- [ ] 3.1 新增 `web/src/features/chat/toolDescribe.ts`：`describeTool(name, args, running, lang)` + `{en, zh}` 字典（key 与 ftl 一致 1:1）、`detectLang()`（`localStorage["wgenty-lang"]` → `navigator.language`）、60 字符截断、`apply_patch` 文件数聚合、`task` 类型+描述
-- [ ] 3.2 为 `toolDescribe` 写 vitest：镜像 2.2 的核心场景（双语、running、聚合、降级、截断、en/zh 字典 key 集合一致）
-- [ ] 3.3 改造 `web/src/features/chat/ToolCallCard.tsx`：`ToolCallCard` 与 `RunningToolCard` 的 summary 行用 `describeTool` 输出替换 `argSummary`（删除 `argSummary`），展开区完整参数/结果展示保持不变
+- [x] 3.1 新增 `web/src/features/chat/toolDescribe.ts`：`describeTool(name, args, running, lang)` + `{en, zh}` 字典（key 与 ftl 一致 1:1）、`detectLang()`（`localStorage["wgenty-lang"]` → `navigator.language`）、60 字符截断、`apply_patch` 文件数聚合、`task` 类型+描述
+- [x] 3.2 为 `toolDescribe` 写 vitest：镜像 2.2 的核心场景（双语、running、聚合、降级、截断、en/zh 字典 key 集合一致）
+- [x] 3.3 改造 `web/src/features/chat/ToolCallCard.tsx`：`ToolCallCard` 与 `RunningToolCard` 的 summary 行用 `describeTool` 输出替换 `argSummary`（删除 `argSummary`），展开区完整参数/结果展示保持不变
 
 ## 4. 验证与收尾
 
