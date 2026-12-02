@@ -1,8 +1,10 @@
 //! Utility functions extracted from app.rs — pure functions with no App state dependency.
 
 use super::app::{AppEvent, DiffData, MessageRole};
+use crate::i18n::{Language, Locale, LocaleLoader};
 use crate::state::agent_phase::{AgentPhase, TurnAbortReason};
 use ratatui::layout::Rect;
+use std::sync::OnceLock;
 
 /// Truncate a user message to a short session name (max ~50 chars, no newlines).
 pub fn truncate_session_name(text: &str) -> String {
@@ -19,6 +21,202 @@ pub fn truncate_session_name(text: &str) -> String {
             .unwrap_or(0);
         format!("{}...", &trimmed[..end])
     }
+}
+
+/// Build a natural-language description sentence for a tool invocation.
+///
+/// Reads `WGENTY_LANG` (`zh*` → Chinese, anything else → English) and is a
+/// thin wrapper over [`tool_description_with_lang`] — see its docs for the
+/// full pipeline.
+pub fn tool_description(name: &str, args: &serde_json::Value, running: bool) -> String {
+    tool_description_with_lang(name, args, running, tool_desc_lang())
+}
+
+/// Resolve the TUI tool-description language from `WGENTY_LANG`.
+///
+/// Any value starting with `zh` (case-insensitive) selects Chinese; every
+/// other value (including unset) selects English. This env var is a temporary
+/// seam until a user-level `Settings.ui_language` exists (design D3).
+fn tool_desc_lang() -> Language {
+    let env = std::env::var("WGENTY_LANG").unwrap_or_default();
+    if env.to_lowercase().starts_with("zh") {
+        Language::Chinese
+    } else {
+        Language::English
+    }
+}
+
+/// Cached locales (en + zh) loaded via `LocaleLoader`, so template parsing
+/// happens once per process instead of per tool event.
+fn tool_desc_locales() -> (&'static Locale, &'static Locale) {
+    static EN: OnceLock<Locale> = OnceLock::new();
+    static ZH: OnceLock<Locale> = OnceLock::new();
+    let en = EN.get_or_init(|| {
+        LocaleLoader::load(Language::English).unwrap_or_else(|_| Locale::new(Language::English))
+    });
+    let zh = ZH.get_or_init(|| {
+        LocaleLoader::load(Language::Chinese).unwrap_or_else(|_| Locale::new(Language::Chinese))
+    });
+    (en, zh)
+}
+
+/// Maximum number of characters kept for dynamic argument values embedded
+/// in a description sentence (design D5: sentence-level truncation, while
+/// `tool_label`'s 80-char limit stays for other consumers).
+const MAX_DESC_ARG_CHARS: usize = 60;
+
+/// Truncate a dynamic value to 60 chars (Unicode-safe), appending `…` when
+/// the value was longer.
+fn truncate_desc_arg(value: &str) -> String {
+    let mut chars = value.chars();
+    let truncated: String = chars.by_ref().take(MAX_DESC_ARG_CHARS).collect();
+    if chars.next().is_some() {
+        let mut out = truncated;
+        out.push('…');
+        out
+    } else {
+        truncated
+    }
+}
+
+/// Map a tool name to its `tool-desc-*` template key segment (the mapping
+/// table from the plan). Returns `None` for unknown tools, which degrade to
+/// `tool-desc-fallback`.
+fn tool_desc_key_segment(name: &str) -> Option<&'static str> {
+    match name {
+        "file_read" | "read_file" => Some("read"),
+        "file_write" => Some("write"),
+        "file_edit" => Some("edit"),
+        "view" => Some("view"),
+        "apply_patch" => Some("patch"),
+        "exec_command" | "execute_command" => Some("run"),
+        "background" => Some("run-bg"),
+        "grep" | "search" => Some("grep"),
+        "glob" | "glob_search" | "list_files" => Some("list"),
+        "web_search" => Some("web-search"),
+        "web_fetch" => Some("web-fetch"),
+        "git_operations" => Some("git"),
+        "run_test" => Some("test"),
+        "task" => Some("task"),
+        "delegate" => Some("delegate"),
+        "ask_user_question" => Some("ask"),
+        "update_plan" | "TodoWrite" => Some("plan"),
+        "task_management" => Some("task-mgmt"),
+        "load_skill" => Some("load-skill"),
+        "run_script" => Some("run-script"),
+        "team_message" => Some("team-msg"),
+        "kill_session" | "write_stdin" => Some("session"),
+        "checkpoint" => Some("checkpoint"),
+        "compact" => Some("compact"),
+        "think" => Some("think"),
+        "undo" => Some("undo"),
+        "codegraph_node" | "codegraph_explore" | "codegraph_search" | "codegraph_callers"
+        | "lsp" => Some("inspect"),
+        _ => None,
+    }
+}
+
+/// Count files touched by an `apply_patch` patch: one per
+/// `*** Add/Update/Delete File:` marker line. Returns 0 when the patch has
+/// no recognizable markers.
+fn patch_file_count(patch: &str) -> usize {
+    patch
+        .lines()
+        .map(str::trim_start)
+        .filter(|line| {
+            line.starts_with("*** Add File:")
+                || line.starts_with("*** Update File:")
+                || line.starts_with("*** Delete File:")
+        })
+        .count()
+}
+
+/// Build a natural-language description sentence for a tool invocation in
+/// the given language.
+///
+/// Pipeline (design D1–D6):
+/// 1. Map the tool name to a `tool-desc-*` template key (`-running` appended
+///    while the tool is executing; unknown tools → `tool-desc-fallback`).
+/// 2. Extract the dynamic argument(s): `{arg}` via [`tool_label`] (grep folds
+///    the path scope into `{arg}`), `apply_patch` aggregates file markers into
+///    `{n}` (degrading to a workdir/truncated-patch `{arg}` when no markers),
+///    `task` contributes `{type}` + `{desc}`.
+/// 3. Truncate each dynamic value to 60 chars (Unicode-safe, `…` appended).
+/// 4. Substitute `{arg}`/`{n}`/`{type}`/`{desc}` placeholders (already
+///    normalized from `{ $x }` by `LocaleLoader`).
+/// 5. Missing template key in the active language → English template; missing
+///    there too → the raw tool name.
+fn tool_description_with_lang(
+    name: &str,
+    args: &serde_json::Value,
+    running: bool,
+    lang: Language,
+) -> String {
+    // Placeholder values: (key, value, truncate?) in substitution order.
+    let (segment, values): (&str, Vec<(&str, String, bool)>) = match tool_desc_key_segment(name) {
+        Some("patch") => {
+            let count = patch_file_count(&arg_str(args, "patch"));
+            if count > 0 {
+                ("patch", vec![("n", count.to_string(), false)])
+            } else {
+                // No recognizable file markers and the patch template only
+                // carries {n} — degrade to the generic fallback template,
+                // keeping the tool name plus a workdir / truncated-patch hint.
+                let label = tool_label(name, args);
+                let arg = if label.is_empty() {
+                    name.to_string()
+                } else {
+                    format!("{} {}", name, label)
+                };
+                ("fallback", vec![("arg", arg, true)])
+            }
+        }
+        Some("grep") => {
+            // The grep template only has `{arg}`, so fold the path scope in:
+            // `tool_call in src/tui`.
+            let pattern = arg_str(args, "pattern");
+            let path = arg_str(args, "path");
+            let arg = if !pattern.is_empty() && !path.is_empty() {
+                format!("{} in {}", pattern, path)
+            } else {
+                tool_label(name, args)
+            };
+            ("grep", vec![("arg", arg, true)])
+        }
+        Some("task") => (
+            "task",
+            vec![
+                ("type", arg_str(args, "subagent_type"), true),
+                ("desc", arg_str(args, "description"), true),
+            ],
+        ),
+        Some(segment) => (segment, vec![("arg", tool_label(name, args), true)]),
+        None => ("fallback", vec![("arg", name.to_string(), false)]),
+    };
+
+    let key = if running {
+        format!("tool-desc-{}-running", segment)
+    } else {
+        format!("tool-desc-{}", segment)
+    };
+
+    let (en, zh) = tool_desc_locales();
+    let active = if lang == Language::Chinese { zh } else { en };
+    let Some(template) = active.get(&key).or_else(|| en.get(&key)) else {
+        // Ultimate fallback: template missing in both languages.
+        return name.to_string();
+    };
+
+    let mut sentence = template.clone();
+    for (placeholder, value, truncate) in values {
+        let value = if truncate {
+            truncate_desc_arg(&value)
+        } else {
+            value
+        };
+        sentence = sentence.replace(&format!("{{{}}}", placeholder), &value);
+    }
+    sentence
 }
 
 /// Outcome of [`start_daemon`]: either an already-running daemon was reused
@@ -651,6 +849,176 @@ pub fn wrap_prev(current: usize, count: usize) -> usize {
         0
     } else {
         (current + count - 1) % count
+    }
+}
+
+#[cfg(test)]
+mod tool_description_tests {
+    use super::{tool_description_with_lang, truncate_desc_arg};
+    use crate::i18n::Language;
+
+    fn desc(name: &str, args: serde_json::Value, running: bool, lang: Language) -> String {
+        tool_description_with_lang(name, &args, running, lang)
+    }
+
+    #[test]
+    fn read_file_english() {
+        let args = serde_json::json!({"path": "src/tui/util.rs"});
+        assert_eq!(
+            desc("file_read", args.clone(), false, Language::English),
+            "Read file src/tui/util.rs"
+        );
+        // Alias name resolves to the same template.
+        assert_eq!(
+            desc("read_file", args, false, Language::English),
+            "Read file src/tui/util.rs"
+        );
+    }
+
+    #[test]
+    fn read_file_chinese() {
+        let args = serde_json::json!({"path": "src/tui/util.rs"});
+        assert_eq!(
+            desc("file_read", args, false, Language::Chinese),
+            "读取文件 src/tui/util.rs"
+        );
+    }
+
+    #[test]
+    fn read_file_running_progressive() {
+        let args = serde_json::json!({"path": "src/tui/util.rs"});
+        let zh = desc("file_read", args.clone(), true, Language::Chinese);
+        let en = desc("file_read", args, true, Language::English);
+        assert!(zh.contains("正在读取"), "zh running form: {zh}");
+        assert!(zh.contains("src/tui/util.rs"), "keeps the argument: {zh}");
+        assert!(en.contains("Reading"), "en running form: {en}");
+        assert!(en.contains('…'), "running form ends with ellipsis: {en}");
+    }
+
+    #[test]
+    fn grep_with_scope_includes_pattern_and_path() {
+        let args = serde_json::json!({"pattern": "tool_call", "path": "src/tui"});
+        let zh = desc("grep", args.clone(), false, Language::Chinese);
+        let en = desc("grep", args, false, Language::English);
+        // The grep template has only `{arg}`, so the scope is folded into the
+        // argument value; the sentence must still carry both pieces of info.
+        assert!(zh.contains("tool_call"), "zh: {zh}");
+        assert!(zh.contains("src/tui"), "zh scope: {zh}");
+        assert!(en.contains("tool_call"), "en: {en}");
+        assert!(en.contains("src/tui"), "en scope: {en}");
+    }
+
+    #[test]
+    fn run_command() {
+        let args = serde_json::json!({"command": "cargo test"});
+        assert_eq!(
+            desc("execute_command", args.clone(), false, Language::English),
+            "Ran `cargo test`"
+        );
+        assert_eq!(
+            desc("exec_command", args, false, Language::Chinese),
+            "运行 `cargo test`"
+        );
+    }
+
+    #[test]
+    fn patch_aggregates_file_count() {
+        let patch = "*** Begin Patch\n*** Update File: src/a.rs\n@@\n*** Add File: src/b.rs\n@@\n*** Delete File: src/c.rs\n@@\n*** End Patch";
+        let args = serde_json::json!({"patch": patch});
+        assert_eq!(
+            desc("apply_patch", args.clone(), false, Language::English),
+            "Edited 3 files"
+        );
+        assert_eq!(
+            desc("apply_patch", args.clone(), false, Language::Chinese),
+            "编辑了 3 个文件"
+        );
+        assert_eq!(
+            desc("apply_patch", args, true, Language::Chinese),
+            "正在编辑 3 个文件…"
+        );
+    }
+
+    #[test]
+    fn patch_without_markers_falls_back_to_arg() {
+        let args = serde_json::json!({"workdir": "src/tui", "patch": "no markers here"});
+        let text = desc("apply_patch", args, false, Language::English);
+        assert!(
+            text.contains("src/tui"),
+            "no-marker patch degrades to a workdir arg: {text}"
+        );
+    }
+
+    #[test]
+    fn task_includes_type_and_description() {
+        let args = serde_json::json!({
+            "subagent_type": "explore",
+            "description": "analyze tool display"
+        });
+        assert_eq!(
+            desc("task", args.clone(), false, Language::English),
+            "Spawned explore subagent: analyze tool display"
+        );
+        let zh = desc("task", args, false, Language::Chinese);
+        assert!(zh.contains("explore"), "zh: {zh}");
+        assert!(zh.contains("analyze tool display"), "zh: {zh}");
+        assert!(zh.contains("子代理"), "zh: {zh}");
+    }
+
+    #[test]
+    fn unknown_tool_degrades_to_fallback() {
+        let args = serde_json::json!({"whatever": 1});
+        assert_eq!(
+            desc("acme_custom_tool", args.clone(), false, Language::English),
+            "Used acme_custom_tool"
+        );
+        assert_eq!(
+            desc("acme_custom_tool", args.clone(), false, Language::Chinese),
+            "使用工具 acme_custom_tool"
+        );
+        assert_eq!(
+            desc("acme_custom_tool", args, true, Language::Chinese),
+            "正在使用工具 acme_custom_tool…"
+        );
+    }
+
+    #[test]
+    fn long_argument_is_truncated() {
+        let long_cmd = "x".repeat(200);
+        let args = serde_json::json!({"command": long_cmd});
+        let text = desc("execute_command", args, false, Language::English);
+        assert!(text.contains('…'), "truncated arg ends with ellipsis: {text}");
+        assert!(
+            text.len() < 100,
+            "sentence stays short despite a 200-char argument: {text}"
+        );
+    }
+
+    #[test]
+    fn truncate_desc_arg_unicode_safe() {
+        let long: String = std::iter::repeat('界').take(100).collect();
+        let truncated = truncate_desc_arg(&long);
+        assert_eq!(truncated.chars().count(), 61);
+        assert!(truncated.ends_with('…'));
+        let short = "short";
+        assert_eq!(truncate_desc_arg(short), "short");
+    }
+
+    #[test]
+    fn fixed_templates_without_placeholders() {
+        let args = serde_json::json!({});
+        assert_eq!(
+            desc("think", args.clone(), false, Language::English),
+            "Thought through the problem"
+        );
+        assert_eq!(
+            desc("compact", args.clone(), false, Language::Chinese),
+            "压缩了对话历史"
+        );
+        assert_eq!(
+            desc("undo", args, true, Language::English),
+            "Reverting the last change…"
+        );
     }
 }
 
