@@ -194,7 +194,18 @@ pub struct FocusViewState {
     pub scroll_offset: usize,
     pub auto_scroll: bool,
     pub selector_index: usize,
+    /// Per-node live text buffer: streamed `SubagentProgress.text_delta`
+    /// chunks accumulated while the node is nonterminal. Cleared when a
+    /// terminal progress event arrives — the terminal `text_snapshot` is the
+    /// single authoritative final text and is never concatenated with the
+    /// live stream.
+    pub live_deltas: Vec<String>,
 }
+
+/// Cap on the total characters retained in the live-delta buffer. Once
+/// exceeded, oldest chunks are dropped so long-running subagents don't grow
+/// the buffer unboundedly; the focus view renders only the tail anyway.
+const LIVE_DELTA_BUFFER_MAX_CHARS: usize = 64 * 1024;
 
 impl FocusViewState {
     /// Build a `FocusViewState` from a node in the tree.
@@ -206,6 +217,19 @@ impl FocusViewState {
         let p = &node.progress;
         let pos = tree.real_node_list().iter().position(|id| id == node_id);
         let selector_index = pos.map(|i| i + 1).unwrap_or(0);
+        // Deltas are live-only and cannot be replayed from history; seed with
+        // the latest chunk when the node is still streaming so an opened view
+        // immediately shows live text. Terminal nodes start with an empty
+        // buffer (their `text_snapshot` is authoritative).
+        let live_deltas = if !p.status.is_terminal() {
+            p.text_delta
+                .as_deref()
+                .filter(|d| !d.is_empty())
+                .map(|d| vec![d.to_string()])
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         Some(Self {
             node_id: node_id.to_string(),
             label: p.label.clone(),
@@ -223,7 +247,41 @@ impl FocusViewState {
             scroll_offset: 0,
             auto_scroll: true,
             selector_index,
+            live_deltas,
         })
+    }
+
+    /// Feed a `SubagentProgress` update into the live-delta buffer.
+    ///
+    /// Terminal detection is status-driven (`status.is_terminal()`), not
+    /// delta-presence-driven: terminal progress events carry
+    /// `text_delta: None`, so "no delta" must NOT clear the buffer — only an
+    /// actually-terminal status does. On terminal arrival the buffer is
+    /// cleared entirely: the terminal `text_snapshot` shown from
+    /// `messages`/snapshot is the single authoritative final text.
+    pub fn observe_progress(&mut self, progress: &crate::progress::SubagentProgress) {
+        if progress.node_id != self.node_id {
+            return;
+        }
+        if progress.status.is_terminal() {
+            self.live_deltas.clear();
+            return;
+        }
+        if let Some(delta) = progress.text_delta.as_deref() {
+            if !delta.is_empty() {
+                self.live_deltas.push(delta.to_string());
+                self.clamp_live_deltas();
+            }
+        }
+    }
+
+    /// Drop oldest chunks while the buffer exceeds the character cap.
+    fn clamp_live_deltas(&mut self) {
+        let mut total: usize = self.live_deltas.iter().map(|d| d.chars().count()).sum();
+        while total > LIVE_DELTA_BUFFER_MAX_CHARS && !self.live_deltas.is_empty() {
+            let dropped = self.live_deltas.remove(0).chars().count();
+            total -= dropped;
+        }
     }
 
     /// Rebuild cached data from the tree, preserving UI state.
@@ -244,6 +302,13 @@ impl FocusViewState {
             self.error_message = p.error_details.as_ref().map(|e| e.message.clone());
             self.round = p.round;
             self.max_rounds = p.max_rounds;
+            // Defensive terminal close-out: once the node is terminal the
+            // text_snapshot is authoritative — the live buffer must not
+            // survive into the final view (status-driven, not
+            // delta-presence-driven).
+            if p.status.is_terminal() && !self.live_deltas.is_empty() {
+                self.live_deltas.clear();
+            }
             if self.auto_scroll {
                 self.scroll_offset = 0;
             }
@@ -464,6 +529,50 @@ fn timeline_start_index(len: usize, available: usize, scroll_offset: usize) -> u
     max_start.saturating_sub(scroll_offset.min(max_start))
 }
 
+/// Max rendered lines for the live text block above the conversation area.
+/// The live stream is capped to its tail so it never crowds out the
+/// committed timeline.
+const LIVE_TEXT_MAX_LINES: usize = 6;
+
+/// Build the live streamed-text lines rendered above the conversation
+/// (snapshot) area. Empty unless the node is nonterminal and at least one
+/// delta chunk has been buffered. Chunks are concatenated as-is (they are
+/// incremental text deltas), wrapped to `width`, and trimmed to the trailing
+/// [`LIVE_TEXT_MAX_LINES`] lines.
+fn build_live_text_lines(
+    live_deltas: &[String],
+    status: &SubagentStatus,
+    width: u16,
+    max_lines: usize,
+) -> Vec<Line<'static>> {
+    if status.is_terminal() || live_deltas.is_empty() {
+        return Vec::new();
+    }
+    let text: String = live_deltas.concat();
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let wrap_width = width.saturating_sub(2).max(1) as usize;
+    let mut wrapped: Vec<String> = textwrap_wrap(&text, wrap_width)
+        .into_iter()
+        .map(|cow| cow.into_owned())
+        .collect();
+    // Keep only the tail so the block stays bounded.
+    if wrapped.len() > max_lines {
+        let start = wrapped.len() - max_lines;
+        wrapped = wrapped.split_off(start);
+    }
+    wrapped
+        .into_iter()
+        .map(|l| {
+            Line::from(vec![Span::styled(
+                format!(" {}", l),
+                Style::default().fg(Color::Rgb(137, 180, 250)),
+            )])
+        })
+        .collect()
+}
+
 fn build_conversation_lines(
     state: &FocusViewState,
     inner: Rect,
@@ -471,7 +580,32 @@ fn build_conversation_lines(
 ) -> Vec<Line<'static>> {
     let mut lines: Vec<Line> = Vec::new();
 
+    // Live streamed text above the conversation area: only while the node is
+    // nonterminal and deltas are buffered. Terminal status clears the buffer
+    // (see `observe_progress`) so only the authoritative `text_snapshot`
+    // timeline remains.
+    let live_lines = build_live_text_lines(
+        &state.live_deltas,
+        &state.status,
+        inner.width,
+        LIVE_TEXT_MAX_LINES,
+    );
+    if !live_lines.is_empty() {
+        lines.push(Line::from(vec![Span::styled(
+            " ── live output ──",
+            Style::default().fg(Color::Rgb(108, 112, 134)),
+        )]));
+        lines.extend(live_lines);
+        lines.push(Line::from(vec![Span::styled(
+            "",
+            Style::default(),
+        )]));
+    }
+
     if state.messages.is_empty() {
+        if !lines.is_empty() {
+            return lines;
+        }
         lines.push(Line::from(vec![Span::styled(
             "Waiting for subagent…",
             Style::default().fg(Color::Rgb(108, 112, 134)),
@@ -1186,6 +1320,210 @@ mod tests {
         assert!(
             cursor_visible,
             "cursor (▶) must be visible when selector_index is at the end"
+        );
+    }
+
+    // ── live text delta buffer (observe_progress / build_live_text_lines) ──
+
+    fn make_progress(
+        node_id: &str,
+        status: SubagentStatus,
+        delta: Option<&str>,
+    ) -> SubagentProgress {
+        SubagentProgress {
+            node_id: node_id.to_string(),
+            parent_id: None,
+            label: format!("Node {}", node_id),
+            status,
+            round: None,
+            max_rounds: None,
+            current_tool: None,
+            current_params: None,
+            action_log: vec![],
+            text_snapshot: None,
+            started_at: 0,
+            elapsed_ms: 0,
+            metadata: None,
+            progress_delta: None,
+            token_budget_k: None,
+            cumulative_tokens: 0,
+            error_details: None,
+            events: vec![],
+            messages: vec![],
+            text_delta: delta.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn test_observe_progress_appends_nonterminal_delta() {
+        let tree = make_real_tree();
+        let mut state = FocusViewState::build("b", &tree).unwrap();
+        assert!(state.live_deltas.is_empty());
+
+        state.observe_progress(&make_progress("b", SubagentStatus::Running, Some("hello ")));
+        state.observe_progress(&make_progress("b", SubagentStatus::Running, Some("world")));
+        assert_eq!(state.live_deltas, vec!["hello ".to_string(), "world".to_string()]);
+    }
+
+    #[test]
+    fn test_observe_progress_ignores_other_nodes_and_empty_deltas() {
+        let tree = make_real_tree();
+        let mut state = FocusViewState::build("b", &tree).unwrap();
+
+        // Different node: ignored.
+        state.observe_progress(&make_progress("c", SubagentStatus::Running, Some("other")));
+        assert!(state.live_deltas.is_empty());
+        // Empty delta: not pushed.
+        state.observe_progress(&make_progress("b", SubagentStatus::Running, Some("")));
+        assert!(state.live_deltas.is_empty());
+        // Delta-less nonterminal update: buffer untouched (delta absence is
+        // NOT a clear signal).
+        state.observe_progress(&make_progress("b", SubagentStatus::Running, None));
+        assert!(state.live_deltas.is_empty());
+    }
+
+    #[test]
+    fn test_observe_progress_terminal_clears_buffer() {
+        let tree = make_real_tree();
+        let mut state = FocusViewState::build("b", &tree).unwrap();
+        state.observe_progress(&make_progress("b", SubagentStatus::Running, Some("chunk1")));
+        state.observe_progress(&make_progress("b", SubagentStatus::Running, Some("chunk2")));
+        assert_eq!(state.live_deltas.len(), 2);
+
+        // Terminal status clears the buffer — even though the terminal event
+        // itself carries text_delta: None.
+        for status in [
+            SubagentStatus::Completed,
+            SubagentStatus::Failed,
+            SubagentStatus::Cancelled,
+        ] {
+            state.observe_progress(&make_progress("b", status.clone(), None));
+            assert!(
+                state.live_deltas.is_empty(),
+                "{status:?} must clear the live buffer"
+            );
+        }
+    }
+
+    #[test]
+    fn test_rebuild_clears_live_deltas_on_terminal_tree_status() {
+        let mut tree = make_real_tree();
+        let mut state = FocusViewState::build("b", &tree).unwrap();
+        state.observe_progress(&make_progress("b", SubagentStatus::Running, Some("chunk")));
+        assert!(!state.live_deltas.is_empty());
+
+        // Tree node reaches terminal status; rebuild must close out the buffer.
+        tree.nodes.get_mut("b").unwrap().progress.status = SubagentStatus::Completed;
+        state.rebuild(&tree);
+        assert!(state.live_deltas.is_empty());
+    }
+
+    #[test]
+    fn test_build_seeds_live_delta_only_when_nonterminal() {
+        let mut tree = make_real_tree();
+        tree.nodes.get_mut("b").unwrap().progress.text_delta = Some("latest chunk".to_string());
+
+        // Nonterminal: seeded with the latest chunk.
+        let state = FocusViewState::build("b", &tree).unwrap();
+        assert_eq!(state.live_deltas, vec!["latest chunk".to_string()]);
+
+        // Terminal: empty buffer.
+        tree.nodes.get_mut("b").unwrap().progress.status = SubagentStatus::Completed;
+        let state = FocusViewState::build("b", &tree).unwrap();
+        assert!(state.live_deltas.is_empty());
+    }
+
+    #[test]
+    fn test_build_live_text_lines_conditions() {
+        let deltas = vec!["abc".to_string()];
+        // Terminal or empty buffer → no live lines.
+        assert!(build_live_text_lines(&deltas, &SubagentStatus::Completed, 80, 6).is_empty());
+        assert!(build_live_text_lines(&[], &SubagentStatus::Running, 80, 6).is_empty());
+        // Nonterminal + buffered → wrapped live lines.
+        let lines = build_live_text_lines(&deltas, &SubagentStatus::Running, 80, 6);
+        assert_eq!(lines.len(), 1);
+        let text: String = lines[0]
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect::<Vec<_>>()
+            .concat();
+        assert!(text.contains("abc"), "live line must contain the delta: {text}");
+    }
+
+    #[test]
+    fn test_build_live_text_lines_wraps_and_tails() {
+        // 30 chars at width 10: usable wrap width is width-2 = 8 → 4 wrapped
+        // lines of 8/8/8/6; only the trailing max_lines survive.
+        let deltas = vec!["x".repeat(30)];
+        let lines = build_live_text_lines(&deltas, &SubagentStatus::Running, 10, 3);
+        assert_eq!(lines.len(), 3, "must cap to the trailing 3 lines");
+        for line in &lines {
+            // Rendered text is " " prefix + wrapped chunk (≤ wrap width 8).
+            let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+            assert!(
+                text.chars().count() <= 9,
+                "line must fit width: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_conversation_lines_show_live_above_empty_timeline() {
+        let tree = make_real_tree();
+        let mut state = FocusViewState::build("b", &tree).unwrap();
+        state.observe_progress(&make_progress("b", SubagentStatus::Running, Some("streaming now")));
+
+        let inner = Rect::new(0, 0, 80, 20);
+        let lines = build_conversation_lines(&state, inner, 0);
+        let rendered: String = lines
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            rendered.contains("── live output ──"),
+            "live header must render: {rendered}"
+        );
+        assert!(
+            rendered.contains("streaming now"),
+            "live delta text must render: {rendered}"
+        );
+    }
+
+    #[test]
+    fn test_conversation_lines_hide_live_after_terminal() {
+        let mut tree = make_real_tree();
+        // Terminal node with a snapshot: no live block even if a stale delta
+        // were present.
+        let mut node = make_node("b", vec![]);
+        node.progress.status = SubagentStatus::Completed;
+        node.progress.text_snapshot = Some("final result".to_string());
+        tree.nodes.insert("b".to_string(), node);
+
+        let state = FocusViewState::build("b", &tree).unwrap();
+        assert!(state.live_deltas.is_empty());
+
+        let inner = Rect::new(0, 0, 80, 20);
+        let lines = build_conversation_lines(&state, inner, 0);
+        let rendered: String = lines
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !rendered.contains("live output"),
+            "no live block on terminal status: {rendered}"
         );
     }
 }

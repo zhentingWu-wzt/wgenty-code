@@ -106,6 +106,18 @@ pub fn render(
             }
         };
 
+        // Live text summary: trailing ~80 chars of the latest streamed delta,
+        // ellipsis-prefixed; updated in place as deltas arrive (nonterminal only —
+        // terminal progress events carry `text_delta: None`). Appended after the
+        // tool/round summary; the existing width truncation below keeps the row
+        // within the bar.
+        let detail = match node.progress.text_delta.as_deref() {
+            Some(delta) if !delta.is_empty() => {
+                format!("{} {}", detail, live_delta_summary(delta))
+            }
+            _ => detail,
+        };
+
         let is_selected = sel == abs_index;
         let selector = if is_selected { "▶ " } else { "  " };
         let selector_style = if is_selected {
@@ -170,6 +182,25 @@ fn truncate_str(s: &str, max: usize) -> String {
         let truncated: String = s.chars().take(max.saturating_sub(3)).collect();
         format!("{}...", truncated)
     }
+}
+
+/// Number of trailing characters (by `char`, not bytes) kept from the latest
+/// streamed delta in the status bar summary.
+const LIVE_SUMMARY_TAIL_CHARS: usize = 80;
+
+/// Build the live-text summary shown in the status bar: `…` followed by the
+/// trailing [`LIVE_SUMMARY_TAIL_CHARS`] characters of the delta, counted by
+/// `char` so multi-byte text (CJK, emoji) is not split mid-codepoint.
+fn live_delta_summary(delta: &str) -> String {
+    let tail: String = delta
+        .chars()
+        .rev()
+        .take(LIVE_SUMMARY_TAIL_CHARS)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    format!("…{}", tail)
 }
 
 /// Collect nonterminal REAL node IDs in the order they appear
@@ -339,5 +370,95 @@ mod tests {
     #[test]
     fn test_truncate_str_long() {
         assert_eq!(truncate_str("hello world", 8), "hello...");
+    }
+
+    // ── live_delta_summary (trailing ~80 chars, ellipsis-prefixed) ──
+
+    #[test]
+    fn test_live_delta_summary_short_delta() {
+        // Fewer than 80 chars: whole delta kept, ellipsis-prefixed.
+        assert_eq!(live_delta_summary("hello world"), "…hello world");
+    }
+
+    #[test]
+    fn test_live_delta_summary_truncates_to_tail() {
+        let delta = "a".repeat(100);
+        let summary = live_delta_summary(&delta);
+        assert_eq!(summary.chars().count(), 81); // "…" + 80 chars
+        assert!(summary.starts_with('…'));
+        assert!(summary.chars().skip(1).all(|c| c == 'a'));
+        // Tail, not head: with 84 chars total the trailing 80 drop the first
+        // 4, leaving 76 'x's + "TAIL".
+        let delta = format!("{}TAIL", "x".repeat(80));
+        assert_eq!(live_delta_summary(&delta), format!("…{}TAIL", "x".repeat(76)));
+    }
+
+    #[test]
+    fn test_live_delta_summary_counts_chars_not_bytes() {
+        // CJK chars are 3 bytes each; 80 chars = 240 bytes. Truncation must
+        // count chars so the result is exactly "…" + 80 CJK chars.
+        let delta = "中".repeat(100);
+        let summary = live_delta_summary(&delta);
+        assert_eq!(summary.chars().count(), 81);
+        assert_eq!(summary, format!("…{}", "中".repeat(80)));
+    }
+
+    #[test]
+    fn test_live_delta_summary_empty_delta() {
+        assert_eq!(live_delta_summary(""), "…");
+    }
+
+    #[test]
+    fn test_status_bar_renders_live_delta_after_tool_summary() {
+        let mut tree = SubagentTree::default();
+        let mut node = make_node("live", SubagentStatus::Running);
+        node.progress.current_tool = Some("file_read".to_string());
+        node.progress.current_params = Some("src/main.rs".to_string());
+        node.progress.text_delta = Some("streamed tail".to_string());
+        tree.nodes.insert("live".to_string(), node);
+        tree.root_id = Some("live".to_string());
+
+        let backend = TestBackend::new(120, 4);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| render(frame, frame.area(), &tree, 1, true))
+            .unwrap();
+        let rendered = terminal.backend().to_string();
+
+        assert!(
+            rendered.contains("file_read(\"src/main.rs\")"),
+            "tool summary must still render: {rendered}"
+        );
+        assert!(
+            rendered.contains("…streamed tail"),
+            "live delta summary must be appended after the tool summary: {rendered}"
+        );
+    }
+
+    #[test]
+    fn test_status_bar_hides_live_delta_when_absent() {
+        let mut tree = SubagentTree::default();
+        let mut node = make_node("quiet", SubagentStatus::Running);
+        node.progress.current_tool = Some("file_read".to_string());
+        node.progress.current_params = None;
+        node.progress.text_delta = None;
+        tree.nodes.insert("quiet".to_string(), node);
+        tree.root_id = Some("quiet".to_string());
+
+        let backend = TestBackend::new(120, 4);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| render(frame, frame.area(), &tree, 1, true))
+            .unwrap();
+        let rendered = terminal.backend().to_string();
+
+        assert!(
+            rendered.contains("file_read"),
+            "tool summary must render: {rendered}"
+        );
+        assert!(
+            !rendered.contains('…'),
+            "no ellipsis summary when text_delta is absent: {rendered}"
+        );
     }
 }

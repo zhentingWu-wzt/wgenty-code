@@ -634,7 +634,16 @@ impl App {
                 // apply trace progress directly here. Client-side mode
                 // populates the tree via `AgentLocalView` polling; upsert
                 // there would fight `replace_local`'s periodic clear.
-                self.subagent_tree.upsert(*progress);
+                let progress = *progress;
+                // Live delta goes into the focus view's per-node buffer before
+                // the tree upsert; terminal status clears the buffer there.
+                if let Some(ref mut focus) = self.subagent_focus {
+                    focus.observe_progress(&progress);
+                }
+                self.subagent_tree.upsert(progress);
+                if let Some(ref mut focus) = self.subagent_focus {
+                    focus.rebuild(&self.subagent_tree);
+                }
             }
             AppEvent::ServerPermissionResolved { request_id }
                 if self.permission_state.visible
