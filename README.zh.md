@@ -8,7 +8,7 @@
 
 Wgenty Code 是用 Rust 编写的 LLM 驱动编程助手。你不必再把代码片段复制到聊天框里，而是直接把它指向一个真实项目：它会读文件、跑搜索、执行命令、应用修改，并不断迭代直到任务完成——全部来自一个自包含二进制，无需 Node.js 或 Python 运行时。
 
-它内置 **29 种工具**（文件系统、代码搜索、命令执行、网页访问……），配备**规则式命令 Guardian 审查**和**全平台 OS 级沙箱**，让 Agent 在自主行动的同时默认安全。支持多 AI 提供商自动路由——**Anthropic (Claude)**、**OpenAI**、**DeepSeek**，以及任何 OpenAI 兼容端点（DashScope、Ollama、vLLM……）——模型别名 `sonnet`、`haiku`、`opus` 会被透明映射。
+它内置 **36 种工具**（文件系统、代码搜索、命令执行、网页访问……），配备**规则式命令 Guardian 审查**和**全平台 OS 级沙箱**，让 Agent 在自主行动的同时默认安全。支持多 AI 提供商自动路由——**Anthropic (Claude)**、**OpenAI**、**DeepSeek**，以及任何 OpenAI 兼容端点（DashScope、Ollama、vLLM……）——模型别名 `sonnet`、`haiku`、`opus` 会被透明映射。
 
 [English](README.md)
 
@@ -18,7 +18,7 @@ Wgenty Code 是用 Rust 编写的 LLM 驱动编程助手。你不必再把代码
 
 - **交互式 TUI** - 基于 Turn 的聊天、结构化计划面板、可折叠的工具输出、Agent 模式切换（`Normal / Plan / Accept Edits / Yolo`）
 - **Plan 模式** - Agent 先探索代码库并提出计划，*再*执行任何修改（`Ctrl+P` 切换）；在你批准前不会改动任何东西
-- **29 种内置工具** - 文件读/写/编辑、代码搜索（grep/glob/LSP）、命令执行、网页搜索/获取等
+- **36 种内置工具** - 文件读/写/编辑、代码搜索（grep/glob/LSP）、命令执行、网页搜索/获取等
 - **多提供商路由 & `/model` 切换** - 根据 base_url 自动检测提供商；在 REPL 中用 `/model` 实时切换 Claude、OpenAI、DeepSeek 或自托管端点，重启后保持选择，子代理自动跟随
 - **默认安全** - 每条命令都经过规则式 Guardian 审查（模式匹配 + 风险分级 `低/中/高/严重`）；严重风险操作自动拒绝；全平台 OS 级沙箱：macOS Seatbelt、Linux bubblewrap/unshare、Windows Job Objects
 - **子代理委派** - 复杂任务自动分解为并行子任务，带递归控制（RLM 管道：Planner -> Executor -> Aggregator）；子代理模型按任务复杂度自动路由（light/medium/heavy 三档）
@@ -36,7 +36,7 @@ Wgenty Code 是用 Rust 编写的 LLM 驱动编程助手。你不必再把代码
 | 指标 | Rust | TypeScript | 提升 |
 |:-----|:----:|:---------:|:----:|
 | 冷启动 | **58 ms** | 152 ms | **快 2.6 倍** |
-| 二进制大小 | **5 MB** | 164 MB | **缩小 97%** |
+| 二进制大小 | **~30 MB** | 164 MB | **缩小 80%+** |
 | 空闲内存 | **10 MB** | 100 MB | **减少 90%** |
 | 配置读取 | **6 ms** | 150 ms | **快 25 倍** |
 | REPL 按键响应 | **<1 ms** | 100 ms | **即时** |
@@ -58,7 +58,7 @@ Agent 要执行的每条命令都经过**规则式 Guardian 审查**：
 
 命令替换内容（`$(...)`、反引号）与换行分隔的语句同样会被分析，危险载荷无法藏在无害的首个命令之后。执行面还通过 **OS 级沙箱**进一步隔离（macOS Seatbelt、Linux bubblewrap/unshare、Windows Job Objects），无内核支持时优雅降级为 no-op。
 
-### 🧩 29 种工具，一个抽象
+### 🧩 36 种工具，一个抽象
 
 所有 Agent 能力——文件操作、代码搜索、命令执行、网页访问——都实现单一 `Tool` trait。关键设计选择：**`is_read_only()` 默认为 `false`**。每个只读工具必须显式声明自己是安全的，这样 Guardian 始终偏向谨慎。
 
@@ -105,18 +105,7 @@ base_instructions -> permissions -> developer -> collaboration
 
 ## 快速开始
 
-### 通过 npm 安装（推荐）
-
-需要 [Node.js](https://nodejs.org/) 14+。npm 包会自动为你下载对应平台的预编译二进制——无需 Rust 工具链。
-
-```bash
-npm install -g wgenty-code
-wgenty-code --version     # 验证安装
-```
-
-支持平台：`linux-x64`、`linux-arm64`、`darwin-x64`（Intel macOS）、`darwin-arm64`（Apple Silicon）、`win32-x64`。
-
-### 从源码构建
+### 从源码构建（推荐）
 
 需要 **Rust** 1.75+（[rustup.rs](https://rustup.rs/)）和 **Git**。
 
@@ -127,6 +116,17 @@ cargo build --release
 ```
 
 二进制位于 `./target/release/wgenty-code`（Windows 下为 `.exe`）。
+
+### 通过 npm 安装
+
+需要 [Node.js](https://nodejs.org/) 14+。
+
+```bash
+npm install -g wgenty-code
+wgenty-code --version
+```
+
+> ⚠️ npm 包由 release CI 在打 tag 时发布，**可能落后于 `main` 分支数月**。需要最新功能请从源码构建。
 
 ### 设置 API key 并运行
 
@@ -164,6 +164,7 @@ docker run -it --rm -v ~/.wgenty-code:/root/.wgenty-code wgenty-code:latest repl
 | `agent.plan_mode` | `false` | 启用先计划后执行模式 |
 | `agent.subagent.max_depth` | `1` | 嵌套子 agent 最大深度（1 = 子代理不能再派生子代理；调大以允许递归） |
 | `agent.subagent.max_concurrent` | `5` | 并行子 agent 最大数量 |
+| `agent.subagent.timeout_secs` | `10800` | 单个子 agent 的执行超时（秒；默认 3 小时，覆盖审查/实施类长任务） |
 | `agent.token_budget.main_k` | `0` | 累计 token 限制（0 = 无限制） |
 | `models.profiles` | `{}` | `/model` 切换用的命名模型 profile（每个可带 `tier`） |
 | `models.routing.enabled` | `true` | 子代理按任务复杂度自动路由模型 |

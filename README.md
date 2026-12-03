@@ -8,7 +8,7 @@
 
 Wgenty Code is an LLM-driven coding assistant built in Rust. Instead of copy-pasting snippets into a chat box, you point it at a real project: it reads files, runs searches, executes commands, applies edits, and iterates until the task is done — all from a single self-contained binary with no Node.js or Python runtime required.
 
-It ships with **29 built-in tools** (filesystem, code search, command execution, web access, …), a **rule-based command guardian**, and **OS-level sandboxing** on every platform, so the agent can act autonomously while staying safe by default. It supports multiple AI providers with automatic routing — **Anthropic (Claude)**, **OpenAI**, **DeepSeek**, and any OpenAI-compatible endpoint (DashScope, Ollama, vLLM, …) — and model aliases like `sonnet`, `haiku`, `opus` are mapped transparently.
+It ships with **36 built-in tools** (filesystem, code search, command execution, web access, …), a **rule-based command guardian**, and **OS-level sandboxing** on every platform, so the agent can act autonomously while staying safe by default. It supports multiple AI providers with automatic routing — **Anthropic (Claude)**, **OpenAI**, **DeepSeek**, and any OpenAI-compatible endpoint (DashScope, Ollama, vLLM, …) — and model aliases like `sonnet`, `haiku`, `opus` are mapped transparently.
 
 [中文文档](README.zh.md)
 
@@ -18,7 +18,7 @@ It ships with **29 built-in tools** (filesystem, code search, command execution,
 
 - **Interactive TUI** — turn-based chat, a structured plan panel, collapsible tool output, and agent mode switching (`Normal / Plan / Accept Edits / Yolo`)
 - **Plan Mode** — the agent explores the codebase and proposes a plan *before* executing any mutations (`Ctrl+P` to toggle); nothing changes until you approve
-- **29 built-in tools** — file read/write/edit, code search (grep/glob/LSP), command execution, web search/fetch, and more
+- **36 built-in tools** — file read/write/edit, code search (grep/glob/LSP), command execution, web search/fetch, and more
 - **Multi-provider routing & `/model` switching** — auto-detects the provider from the base URL; switch between Claude, OpenAI, DeepSeek, or self-hosted endpoints live in the REPL with `/model` — persisted across restarts, sub-agents follow automatically
 - **Security by default** — every command passes a rule-based guardian review (pattern matching + risk classification into `Low / Medium / High / Critical`); critical-risk operations are auto-denied; OS-level sandboxing on macOS (Seatbelt), Linux (bubblewrap or unshare namespaces), and Windows (Job Objects)
 - **Sub-agent delegation** — complex tasks automatically decompose into parallel sub-tasks with recursion control (RLM pipeline: Planner -> Executor -> Aggregator); sub-agent models auto-routed by task complexity (light/medium/heavy tiers)
@@ -36,7 +36,7 @@ The original TypeScript implementation carried an entire Node.js runtime — 164
 | Metric | Rust | TypeScript | Improvement |
 |:-------|:----:|:----------:|:-----------:|
 | Cold start | **58 ms** | 152 ms | **2.6× faster** |
-| Binary size | **5 MB** | 164 MB | **97% smaller** |
+| Binary size | **~30 MB** | 164 MB | **80%+ smaller** |
 | Idle memory | **10 MB** | 100 MB | **90% less** |
 | Config read | **6 ms** | 150 ms | **25× faster** |
 | REPL key latency | **<1 ms** | 100 ms | **instant** |
@@ -58,7 +58,7 @@ Every command the agent wants to run goes through a **rule-based Guardian review
 
 Command-substitution bodies (`$(...)`, backticks) and newline-separated statements are analysed too, so dangerous payloads cannot hide behind a benign first token. The execution surface is further isolated by an **OS-level sandbox** (macOS Seatbelt, Linux bubblewrap/unshare, Windows Job Objects), degrading gracefully to a no-op when kernel support is unavailable.
 
-### 🧩 29 tools, one abstraction
+### 🧩 36 tools, one abstraction
 
 All agent capabilities — file ops, code search, command execution, web access — implement a single `Tool` trait. A key design choice: **`is_read_only()` defaults to `false`**. Every read-only tool must explicitly declare itself safe, so the guardian always errs on the side of caution.
 
@@ -105,18 +105,7 @@ A terminal interface built on [ratatui](https://ratatui.rs/):
 
 ## Quick Start
 
-### Install via npm (recommended)
-
-Requires [Node.js](https://nodejs.org/) 14+. The npm package downloads the correct prebuilt binary for your platform automatically — no Rust toolchain needed.
-
-```bash
-npm install -g wgenty-code
-wgenty-code --version     # verify installation
-```
-
-Supported platforms: `linux-x64`, `linux-arm64`, `darwin-x64` (Intel macOS), `darwin-arm64` (Apple Silicon), `win32-x64`.
-
-### Build from source
+### Build from source (recommended)
 
 Requires **Rust** 1.75+ ([rustup.rs](https://rustup.rs/)) and **Git**.
 
@@ -127,6 +116,17 @@ cargo build --release
 ```
 
 The binary is at `./target/release/wgenty-code` (`.exe` on Windows).
+
+### Install via npm
+
+Requires [Node.js](https://nodejs.org/) 14+.
+
+```bash
+npm install -g wgenty-code
+wgenty-code --version
+```
+
+> ⚠️ The npm package is published by the release CI on tag, and **may lag behind `main` by months**. Build from source for the latest features.
 
 ### Set your API key & run
 
@@ -164,6 +164,7 @@ Settings live in `~/.wgenty-code/settings.json` (auto-generated on first run). K
 | `agent.plan_mode` | `false` | Enable plan-before-execute mode |
 | `agent.subagent.max_depth` | `1` | Max recursion depth for nested sub-agents (1 = subagents cannot spawn further subagents; raise to allow recursion) |
 | `agent.subagent.max_concurrent` | `5` | Max parallel sub-agents |
+| `agent.subagent.timeout_secs` | `10800` | Per-subagent execution timeout (seconds; default 3h, covers long review/implementation subagents) |
 | `agent.token_budget.main_k` | `0` | Cumulative token limit (0 = unlimited) |
 | `models.profiles` | `{}` | Named model profiles for `/model` switching (each with an optional `tier`) |
 | `models.routing.enabled` | `true` | Sub-agent auto model routing by task complexity |
