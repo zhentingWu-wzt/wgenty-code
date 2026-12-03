@@ -164,6 +164,7 @@ docker run -it --rm -v ~/.wgenty-code:/root/.wgenty-code wgenty-code:latest repl
 | `agent.plan_mode` | `false` | 启用先计划后执行模式 |
 | `agent.subagent.max_depth` | `1` | 嵌套子 agent 最大深度（1 = 子代理不能再派生子代理；调大以允许递归） |
 | `agent.subagent.max_concurrent` | `5` | 并行子 agent 最大数量 |
+| `agent.subagent.streaming` | `true` | 子代理流式请求（实时文字增量）；false 回退非流式整轮 |
 | `agent.subagent.timeout_secs` | `10800` | 单个子 agent 的执行超时（秒；默认 3 小时，覆盖审查/实施类长任务） |
 | `agent.token_budget.main_k` | `0` | 累计 token 限制（0 = 无限制） |
 | `models.profiles` | `{}` | `/model` 切换用的命名模型 profile（每个可带 `tier`） |

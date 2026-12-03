@@ -164,6 +164,7 @@ Settings live in `~/.wgenty-code/settings.json` (auto-generated on first run). K
 | `agent.plan_mode` | `false` | Enable plan-before-execute mode |
 | `agent.subagent.max_depth` | `1` | Max recursion depth for nested sub-agents (1 = subagents cannot spawn further subagents; raise to allow recursion) |
 | `agent.subagent.max_concurrent` | `5` | Max parallel sub-agents |
+| `agent.subagent.streaming` | `true` | Stream subagent LLM requests (live text deltas); false restores non-streaming whole-round requests |
 | `agent.subagent.timeout_secs` | `10800` | Per-subagent execution timeout (seconds; default 3h, covers long review/implementation subagents) |
 | `agent.token_budget.main_k` | `0` | Cumulative token limit (0 = unlimited) |
 | `models.profiles` | `{}` | Named model profiles for `/model` switching (each with an optional `tier`) |

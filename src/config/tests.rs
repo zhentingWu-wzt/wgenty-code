@@ -1209,6 +1209,27 @@ fn reconcile_routing_off_independent_of_models_routing() {
     assert!(!s.models.routing.enabled);
 }
 
+#[test]
+fn subagent_streaming_defaults_true_and_parses_false() {
+    let s = Settings::default();
+    assert!(s.agent.subagent.streaming);
+
+    // `SubagentLimits.max_depth/max_concurrent/timeout_secs` are mandatory
+    // (no field-level serde defaults), so the parse fixture must supply them.
+    let raw = r#"{
+      "agent": { "subagent": { "max_depth": 1, "max_concurrent": 5, "timeout_secs": 60, "streaming": false } }
+    }"#;
+    let s: Settings = serde_json::from_str(raw).expect("parse streaming=false");
+    assert!(!s.agent.subagent.streaming);
+
+    // Omitted `streaming` falls back to the serde default (true).
+    let raw = r#"{
+      "agent": { "subagent": { "max_depth": 1, "max_concurrent": 5, "timeout_secs": 60 } }
+    }"#;
+    let s: Settings = serde_json::from_str(raw).expect("parse streaming omitted");
+    assert!(s.agent.subagent.streaming);
+}
+
 #[cfg(test)]
 mod fallback_config_tests {
     use super::*;

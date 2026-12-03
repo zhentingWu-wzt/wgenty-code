@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use super::defaults::default_true;
 use super::guardian::RlmSettings;
 use super::models::TokenBudget;
 
@@ -211,6 +212,10 @@ pub struct SubagentLimits {
     pub max_depth: usize,
     pub max_concurrent: usize,
     pub timeout_secs: u64,
+    /// Stream subagent LLM requests (live text deltas). `false` restores the
+    /// non-streaming whole-round request and round-boundary snapshots.
+    #[serde(default = "default_true")]
+    pub streaming: bool,
 
     #[serde(default)]
     pub token_budget_k: Option<usize>,
@@ -259,6 +264,7 @@ impl Default for SubagentLimits {
             max_depth: 1,
             max_concurrent: 5,
             timeout_secs: DEFAULT_SUBAGENT_TIMEOUT_SECS,
+            streaming: true,
             token_budget_k: None,
             max_rounds: None,
             plan_mode: None,
