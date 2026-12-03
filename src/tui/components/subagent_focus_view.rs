@@ -748,6 +748,7 @@ mod tests {
                 error_details: None,
                 events,
                 messages: vec![],
+                text_delta: None,
             },
             children: vec![],
         }

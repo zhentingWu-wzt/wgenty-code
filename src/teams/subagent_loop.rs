@@ -789,6 +789,7 @@ impl SubagentObserver {
         current_tool: Option<String>,
         error_msg: Option<String>,
         messages: Vec<ChatMessage>,
+        text_delta: Option<String>,
     ) {
         // Fold any permission lifecycle events into the action log first.
         self.drain_permission_events_into_log();
@@ -881,6 +882,7 @@ impl SubagentObserver {
             error_details,
             events: action_log_snapshot,
             messages,
+            text_delta,
         });
     }
 }
@@ -914,6 +916,7 @@ impl RoundObserver for SubagentObserver {
             None,
             None,
             messages.to_vec(),
+            None,
         );
     }
 
@@ -959,6 +962,7 @@ impl RoundObserver for SubagentObserver {
             Some(tool_name.to_string()),
             None,
             messages.to_vec(),
+            None,
         );
     }
 
@@ -994,6 +998,7 @@ impl RoundObserver for SubagentObserver {
             None,
             None,
             messages.to_vec(),
+            None,
         );
     }
 
@@ -1014,6 +1019,18 @@ impl RoundObserver for SubagentObserver {
             None,
             Some(error.to_string()),
             messages.to_vec(),
+            None,
+        );
+    }
+
+    fn on_text_delta(&self, text: &str) {
+        self.emit(
+            SubagentStatus::Running,
+            Some(self.current_round.load(Ordering::Relaxed)),
+            None,
+            None,
+            Vec::new(),
+            Some(text.to_string()),
         );
     }
 }
@@ -1320,6 +1337,7 @@ pub async fn run_subagent_loop_with_permissions(
         None,
         None,
         history.get().await,
+        None,
     );
 
     let config = subagent_runtime_config(
@@ -1389,6 +1407,7 @@ pub async fn run_subagent_loop_with_permissions(
                 None,
                 Some("Subagent cancelled by parent scope".to_string()),
                 msgs,
+                None,
             );
             tracing::info!(
                 trace_id = trace_id,
@@ -1456,6 +1475,7 @@ pub async fn run_subagent_loop_with_permissions(
                     None,
                     Some(message.clone()),
                     msgs,
+                    None,
                 );
                 Err(SubagentError {
                     message,
@@ -1482,6 +1502,7 @@ pub async fn run_subagent_loop_with_permissions(
                         timeout_duration.as_secs()
                     )),
                     msgs,
+                    None,
                 );
                 tracing::error!(
                     trace_id = trace_id,

@@ -449,6 +449,7 @@ fn trace_event_to_progress(ev: &TraceEvent) -> SubagentProgress {
         error_details,
         events: Vec::new(),
         messages: Vec::new(),
+        text_delta: None,
     }
 }
 

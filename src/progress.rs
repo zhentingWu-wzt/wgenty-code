@@ -122,6 +122,11 @@ pub struct SubagentProgress {
     pub action_log: Vec<SubagentEvent>,
     /// Last assistant text response (full text, TUI truncates for display).
     pub text_snapshot: Option<String>,
+    /// Live text delta chunk (throttled aggregation). `Some` only on
+    /// non-terminal streaming progress events; terminal events carry the
+    /// full `text_snapshot` instead.
+    #[serde(default)]
+    pub text_delta: Option<String>,
     /// Unix epoch timestamp in milliseconds when this subagent started.
     pub started_at: i64,
     pub elapsed_ms: u64,
@@ -500,6 +505,7 @@ mod tests {
             error_details: None,
             events: vec![],
             messages: vec![],
+            text_delta: None,
         };
         let json = serde_json::to_string(&progress).unwrap();
         assert!(json.contains("progress_delta"));
@@ -541,6 +547,7 @@ mod tests {
             error_details: None,
             events: vec![],
             messages: vec![],
+            text_delta: None,
         };
         let json = serde_json::to_string(&progress).unwrap();
         let deserialized: SubagentProgress = serde_json::from_str(&json).unwrap();

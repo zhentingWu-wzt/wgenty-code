@@ -1052,6 +1052,7 @@ fn directory_progress(
         error_details: None,
         events: Vec::new(),
         messages: Vec::new(),
+        text_delta: None,
     }
 }
 

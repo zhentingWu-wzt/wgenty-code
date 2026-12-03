@@ -4645,6 +4645,7 @@ mod tests {
                         crate::api::types::ChatMessage::user("find refresh token uses"),
                         crate::api::types::ChatMessage::assistant("Found src/auth/mod.rs."),
                     ],
+                    text_delta: None,
                 },
             );
         }

@@ -124,6 +124,9 @@ pub trait RoundObserver: Send + Sync {
     fn on_failed(&self, round: usize, error: &str, messages: &[ChatMessage]);
     /// Optional: API-reported token usage for this round.
     fn on_usage(&self, _total_tokens: usize) {}
+    /// Live assistant text delta, forwarded only by streaming subagent
+    /// observers. Default no-op: existing implementers are unaffected.
+    fn on_text_delta(&self, _text: &str) {}
 }
 
 /// Optional task-board progress for the agent loop to surface reminders.

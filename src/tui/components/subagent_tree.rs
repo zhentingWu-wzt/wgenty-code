@@ -107,6 +107,7 @@ impl SubagentTree {
                     error_details: None,
                     events: Vec::new(),
                     messages: self_view.messages,
+                    text_delta: None,
                 },
                 children: child_ids,
             },
@@ -135,6 +136,7 @@ impl SubagentTree {
                         token_budget_k: None,
                         error_details: None,
                         events: Vec::new(),
+                        text_delta: None,
                     },
                     children: Vec::new(),
                 },
@@ -364,6 +366,7 @@ mod tests {
             token_budget_k: None,
             cumulative_tokens: 0,
             error_details: None,
+            text_delta: None,
             events: Vec::new(),
             messages: Vec::new(),
         }

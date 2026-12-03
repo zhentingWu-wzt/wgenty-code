@@ -235,6 +235,7 @@ mod tests {
                 error_details: None,
                 events: vec![],
                 messages: vec![],
+                text_delta: None,
             },
             children: vec![],
         }
