@@ -20,11 +20,11 @@
 
 ### Requirement: Subagent text deltas are forwarded live
 
-子代理运行时产生的助手文字增量（text delta）与推理增量（reasoning delta）SHALL 作为非终态进度事件实时转发给进度消费者（TUI/Web），而不是仅在轮次边界或终态投递快照。既有终态 `text_snapshot` 投递语义 SHALL 保持不变。
+子代理运行时产生的**助手正文**文字增量（text delta）SHALL 作为非终态进度事件实时转发给进度消费者（TUI/Web），而不是仅在轮次边界或终态投递快照。既有终态 `text_snapshot` 投递语义 SHALL 保持不变。转发 SHALL 仅覆盖助手正文；推理增量（reasoning delta）SHALL NOT 被转发（见独立 Requirement）。运行中的文字增量 SHALL 经节流聚合后转发（默认 250ms 时间阈值或 200 字符字符阈值，先到者触发），以避免高频小增量打满推送通道。
 
 #### Scenario: Mid-round text becomes visible in real time
-- **WHEN** 一个 Running 状态的子代理在当前轮生成中产出文字增量
-- **THEN** 该增量 SHALL 实时出现在进度事件流中，UI 可逐块渲染
+- **WHEN** 一个 Running 状态的子代理在当前轮生成中产出正文文字增量
+- **THEN** 该增量 SHALL 经节流聚合后实时出现在进度事件流中，UI 可渲染
 
 #### Scenario: Terminal snapshot semantics unchanged
 - **WHEN** 子代理到达终态（Completed/Failed/Cancelled）
@@ -33,6 +33,18 @@
 #### Scenario: Deltas respect redaction
 - **WHEN** 增量事件经过与既有 trace 事件相同的推送通道
 - **THEN** SHALL 应用与既有 trace 事件一致的脱敏规则
+
+### Requirement: Reasoning deltas are not forwarded
+
+子代理运行中产生的推理增量（reasoning delta）SHALL NOT 被转发到进度或 trace 推送通道。推理内容仍可经由既有轮次边界快照与 transcript 存储在事后查看。此限制避免长推理内容刷屏与敏感中间内容透出。
+
+#### Scenario: Reasoning delta dropped at source
+- **WHEN** provider 流式响应产生推理增量
+- **THEN** 该增量 SHALL NOT 出现在任何进度事件或 trace 推送事件中
+
+#### Scenario: Reasoning still visible via snapshots
+- **WHEN** 用户事后查看子代理的轮次记录或 transcript
+- **THEN** 轮次边界快照与既有存储语义 SHALL 不受本限制影响
 
 ### Requirement: Non-streaming fallback preserves behavior
 

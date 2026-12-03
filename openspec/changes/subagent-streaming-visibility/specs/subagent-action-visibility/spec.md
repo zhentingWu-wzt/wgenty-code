@@ -22,6 +22,10 @@ The TUI SHALL display the model's text responses alongside tool calls so users c
 - **WHEN** a subagent's round is in flight and text deltas arrive progressively
 - **THEN** the TUI SHALL render the text incrementally in the subagent status bar / focus view as it arrives, replacing the final snapshot when the round completes
 
+#### Scenario: Status bar shows trailing text summary alongside current tool
+- **WHEN** a running subagent has streamed text deltas and a current tool action
+- **THEN** the TUI status bar SHALL display a trailing summary of the latest streamed text (last ~80 characters, ellipsis-prefixed) next to the current tool, while the focus view shows the full live stream
+
 #### Scenario: Fallback without streaming shows round-boundary snapshot
 - **WHEN** subagent streaming is disabled or unavailable and the round completes non-streaming
 - **THEN** the TUI SHALL display the round's text snapshot at the round boundary as before, with no live incremental rendering
