@@ -1,7 +1,7 @@
 ## 1. 配置与流式开关
 
-- [ ] 1.1 `SubagentLimits`（`src/config/agent.rs`）新增 `streaming: bool` 字段，serde 默认 `true`；模板 `settings.json.template` 与 README/README.zh 配置表同步（含并发闸容量公式说明）
-- [ ] 1.2 单测：默认 true / 显式 false / 旧 settings.json 省略字段时反序列化兼容（`src/config/tests.rs`）
+- [x] 1.1 `SubagentLimits`（`src/config/agent.rs`）新增 `streaming: bool` 字段，serde 默认 `true`；模板 `settings.json.template` 与 README/README.zh 配置表同步（含并发闸容量公式说明）
+- [x] 1.2 单测：默认 true / 显式 false / 旧 settings.json 省略字段时反序列化兼容（`src/config/tests.rs`）
 
 ## 2. 运行时流式化
 
