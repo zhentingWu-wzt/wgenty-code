@@ -37,7 +37,7 @@ use crate::utils::stuck_detector::StuckDetector;
 use async_trait::async_trait;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -423,15 +423,104 @@ impl DeltaThrottle {
 
 // ── Ports ───────────────────────────────────────────────────────────────────
 
-struct NullEventSink;
+struct NullEventSink {
+    /// Live-delta forwarding target (`Some` only when subagent streaming is
+    /// enabled). `None` = legacy non-streaming behavior: drop everything.
+    observer: Option<Weak<dyn RoundObserver>>,
+    throttle: Mutex<DeltaThrottle>,
+}
+
+impl NullEventSink {
+    fn streaming(observer: Arc<dyn RoundObserver>) -> Self {
+        Self {
+            observer: Some(Arc::downgrade(&observer)),
+            throttle: Mutex::new(DeltaThrottle::new()),
+        }
+    }
+
+    /// Flush any pending buffered delta (round boundary / terminal).
+    ///
+    /// Reserved terminal hook: per the Task 4 round-boundary tradeoff, the
+    /// sink holds no back-reference to the observer, so residual buffered text
+    /// is drained by the next round's first delta or the terminal
+    /// `text_snapshot`. Kept as the explicit flush point for a future
+    /// terminal wiring without changing the whitelist semantics.
+    #[allow(dead_code)]
+    fn flush_pending(&self) {
+        if let Some(text) = self.throttle.lock().expect("lock poisoned: delta throttle").flush() {
+            self.forward(&text);
+        }
+    }
+
+    fn forward(&self, text: &str) {
+        if let Some(obs) = self.observer.as_ref().and_then(|w| w.upgrade()) {
+            obs.on_text_delta(text);
+        }
+    }
+}
 
 impl EventSink for NullEventSink {
     fn emit(&self, event: RuntimeEvent) {
-        // Subagent progress is driven by RoundObserver; still log stream errors.
-        if let RuntimeEvent::StreamError(msg) = event {
-            tracing::warn!(error = %msg, "Subagent stream/runtime error");
+        // Whitelist: content deltas -> throttled live forwarding; stream
+        // errors -> warn log. Everything else (StreamDone, UsageUpdate,
+        // ReasoningDelta, ...) is dropped: forwarding StreamDone would
+        // mis-trigger the host's TurnDone; reasoning is intentionally not
+        // forwarded (text-only policy).
+        match event {
+            RuntimeEvent::StreamError(msg) => {
+                tracing::warn!(error = %msg, "Subagent stream/runtime error");
+            }
+            RuntimeEvent::ContentDelta(delta) => {
+                if let Some(text) = self
+                    .throttle
+                    .lock()
+                    .expect("lock poisoned: delta throttle")
+                    .push(&delta)
+                {
+                    self.forward(&text);
+                }
+            }
+            _ => {}
         }
     }
+}
+
+#[cfg(test)]
+impl NullEventSink {
+    /// Test-only: forward via a shared collector instead of an Arc observer.
+    /// The sink holds only a `Weak`, so the shim's strong Arc is deliberately
+    /// leaked here to keep it alive for the whole test (bounded, test-only).
+    fn for_test(collector: Arc<Mutex<Vec<String>>>) -> Self {
+        let observer: Arc<dyn RoundObserver> = Arc::new(TestObserver(collector));
+        let sink = Self::streaming(Arc::clone(&observer));
+        std::mem::forget(observer);
+        sink
+    }
+}
+
+/// Test-only RoundObserver shim capturing forwarded text deltas. Uses
+/// `Arc<Mutex<_>>` (not the brief's `Rc<RefCell<_>>`) because
+/// `Arc<dyn RoundObserver>` requires `Send + Sync` (the trait is
+/// `Send + Sync`), which `Rc` does not satisfy. Whitelist assertions are
+/// unchanged from the brief.
+#[cfg(test)]
+struct TestObserver(Arc<Mutex<Vec<String>>>);
+
+#[cfg(test)]
+impl RoundObserver for TestObserver {
+    fn on_text_delta(&self, text: &str) {
+        self.0
+            .lock()
+            .expect("lock poisoned: test delta collector")
+            .push(text.to_string());
+    }
+
+    // Required trait methods are no-ops: this shim only observes text deltas
+    // for the whitelist assertions.
+    fn on_round_start(&self, _round: usize, _messages: &[ChatMessage]) {}
+    fn on_tool_start(&self, _round: usize, _tool_name: &str, _messages: &[ChatMessage]) {}
+    fn on_completed(&self, _round: usize, _messages: &[ChatMessage]) {}
+    fn on_failed(&self, _round: usize, _error: &str, _messages: &[ChatMessage]) {}
 }
 
 struct SubagentSynthesis {
@@ -1331,7 +1420,8 @@ pub async fn run_subagent_loop_with_permissions(
         .unwrap_or_else(|| Uuid::new_v4().to_string());
     let tools = GuardingToolPort::new(&tool_registry, context, allowed, workdir, permission)
         .with_origin_turn_id(origin_turn_id);
-    let events = NullEventSink;
+    // Note: `events` is built AFTER the observer below (Task 4) — the sink
+    // needs an `Arc` clone of the observer to hold as a `Weak` forward target.
 
     let is_non_root = context.parent_id.is_some();
 
@@ -1368,6 +1458,25 @@ pub async fn run_subagent_loop_with_permissions(
         cumulative_tokens: Mutex::new(0),
         current_round: AtomicUsize::new(0),
         permission_events: event_log,
+    };
+    // Task 4: observer moves into an `Arc` so it can be shared by BOTH wiring
+    // points: (a) `LoopHooks.observer` (plain `&dyn RoundObserver` deref of
+    // the Arc, unchanged semantics) and (b) `NullEventSink::streaming`'s
+    // `Weak<dyn RoundObserver>` live-delta forward target. The sink holds only
+    // a Weak so the Arc stays caller-owned and no reference cycle can form
+    // (sink → observer is one-directional; there is no events→observer
+    // back-reference by design — residual buffer flushes at the next round's
+    // first delta or the terminal snapshot).
+    let observer = Arc::new(observer);
+    let streaming_enabled = settings.agent.subagent.streaming;
+    let events = if streaming_enabled {
+        NullEventSink::streaming(Arc::clone(&observer) as Arc<dyn RoundObserver>)
+    } else {
+        // Streaming off = legacy behavior: drop every runtime event.
+        NullEventSink {
+            observer: None,
+            throttle: Mutex::new(DeltaThrottle::new()),
+        }
     };
 
     // Initial Running emit.
@@ -1409,7 +1518,18 @@ pub async fn run_subagent_loop_with_permissions(
         history: &history,
         config: &config,
         state: &mut state,
-        stream_style: StreamStyle::subagent(),
+        // Task 4: `StreamStyle::subagent()` itself is unchanged (const-like
+        // constructor). When the `agent.subagent.streaming` config is false we
+        // flip `prefer_non_stream` at this assembly point so the loop takes
+        // `complete_non_stream` (whole-round request, no live deltas).
+        stream_style: if streaming_enabled {
+            StreamStyle::subagent()
+        } else {
+            StreamStyle {
+                prefer_non_stream: true,
+                ..StreamStyle::subagent()
+            }
+        },
         hooks: LoopHooks {
             compactor: Some(&compactor),
             interaction: None,
@@ -1417,7 +1537,7 @@ pub async fn run_subagent_loop_with_permissions(
             stuck_detector: Some(&mut stuck),
             token_counter: None,
             synthesis: Some(&synthesis),
-            observer: Some(&observer),
+            observer: Some(observer.as_ref()),
             task_progress: None,
             inbox: inbox.as_ref().map(|i| i as &dyn InboxPort),
             session: None,
@@ -1612,6 +1732,39 @@ mod tests {
     fn delta_throttle_empty_flush_is_none() {
         let mut t = DeltaThrottle::new();
         assert!(t.flush().is_none());
+    }
+
+    #[test]
+    fn null_event_sink_whitelist_content_delta_and_stream_error_only() {
+        // StreamDone must NOT be forwarded (would mis-trigger TurnDone);
+        // ReasoningDelta must NOT be forwarded (text-only policy).
+        let forwarded = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let sink = NullEventSink::for_test(forwarded.clone());
+        sink.emit(RuntimeEvent::StreamDone { finish_reason: "stop".into() });
+        sink.emit(RuntimeEvent::ReasoningDelta("thinking".into()));
+        sink.emit(RuntimeEvent::UsageUpdate {
+            prompt_tokens: 1,
+            cached_tokens: None,
+            session_totals: None,
+        });
+        assert!(
+            forwarded
+                .lock()
+                .expect("lock poisoned: test delta collector")
+                .is_empty(),
+            "non-whitelisted events must be dropped"
+        );
+        // Force time threshold so the delta flushes.
+        sink.emit(RuntimeEvent::ContentDelta("hello ".into()));
+        std::thread::sleep(std::time::Duration::from_millis(260));
+        sink.emit(RuntimeEvent::ContentDelta("world".into()));
+        assert_eq!(
+            forwarded
+                .lock()
+                .expect("lock poisoned: test delta collector")
+                .join(""),
+            "hello world"
+        );
     }
 
     #[test]
