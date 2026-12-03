@@ -84,17 +84,14 @@ async fn test_exec_command_session_lifecycle() {
 
     let registry = ToolRegistry::new();
 
+    // Interactive lifecycle: a long-running command stays in the session map
+    // (not reaped), so follow-up write_stdin calls work while it runs.
     let start_result = registry
         .execute(
             "exec_command",
             json!({
-                "command": "printf 'hello'",
-                // read_incremental returns when the command exits OR the
-                // deadline passes. 50ms is too short on slow CI runners for
-                // the spawned process to even start; a generous deadline
-                // returns immediately for this fast command but tolerates
-                // scheduling latency.
-                "yield_time_ms": 2000,
+                "command": "sleep 5",
+                "yield_time_ms": 10,
                 "max_output_chars": 200
             }),
         )
@@ -102,7 +99,6 @@ async fn test_exec_command_session_lifecycle() {
         .expect("exec_command should succeed");
 
     assert_eq!(start_result.output_type, "text");
-    assert!(start_result.content.contains("hello"));
 
     let session_id = start_result.metadata["session_id"]
         .as_u64()
@@ -119,9 +115,45 @@ async fn test_exec_command_session_lifecycle() {
             }),
         )
         .await
-        .expect("write_stdin should succeed");
+        .expect("write_stdin should succeed for a live session");
 
     assert_eq!(followup_result.metadata["session_id"], json!(session_id));
+
+    // Finished sessions are reaped (fd-leak fix): once the command exits and
+    // both pipe readers hit EOF, the session is removed from the map, so a
+    // follow-up write fails with session_not_found. Use a fast command that
+    // finishes within one read call to observe the reap.
+    let done_result = registry
+        .execute(
+            "exec_command",
+            json!({
+                "command": "printf 'hello'",
+                "yield_time_ms": 2000,
+                "max_output_chars": 200
+            }),
+        )
+        .await
+        .expect("exec_command should succeed");
+    assert!(done_result.content.contains("hello"));
+
+    let done_session_id = done_result.metadata["session_id"]
+        .as_u64()
+        .expect("session_id should be present");
+
+    let reaped_result = registry
+        .execute(
+            "write_stdin",
+            json!({
+                "session_id": done_session_id,
+                "chars": "",
+                "yield_time_ms": 10,
+                "max_output_chars": 200
+            }),
+        )
+        .await;
+
+    let err = reaped_result.expect_err("reaped session must not accept write_stdin");
+    assert_eq!(err.code.as_deref(), Some("session_not_found"));
 }
 
 #[tokio::test]

@@ -4305,6 +4305,7 @@ dependencies = [
  "image",
  "jieba-rs",
  "js-sys",
+ "libc",
  "lru",
  "mockall",
  "notify",

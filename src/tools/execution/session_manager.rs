@@ -2,7 +2,7 @@ use crate::tools::{ToolError, ToolOutput};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicU64, AtomicU8, Ordering},
     Arc,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -34,8 +34,12 @@ struct SessionState {
     stdout_offset: Mutex<usize>,
     stderr_offset: Mutex<usize>,
     exit_status: RwLock<Option<i32>>,
+    /// Number of pipe readers (stdout/stderr) that reached EOF. When this
+    /// hits 2, all pipe output is guaranteed to be in the buffers above.
+    readers_done: AtomicU8,
 }
 
+#[derive(Debug)]
 pub struct SessionChunk {
     pub session_id: u64,
     pub stdout: String,
@@ -52,6 +56,28 @@ impl CommandSessionManager {
             sandbox_profile: None,
             sessions: RwLock::new(HashMap::new()),
             next_id: AtomicU64::new(1),
+        }
+    }
+
+    /// Close a finished session's stdin pipe and drop it from the session map.
+    ///
+    /// The remaining buffers were already drained by the caller, so dropping
+    /// the handle releases the stdin pipe write fd and the tokio::process
+    /// reaper resources. Readers hit EOF when the child exits and stop on
+    /// their own.
+    async fn reap_session(&self, session_id: u64, handle: &Arc<CommandSessionHandle>) {
+        // Close stdin first so the pipe write fd is released even if another
+        // task still holds an Arc to this handle.
+        drop(handle.stdin.lock().await.take());
+
+        let mut sessions = self.sessions.write().await;
+        // Only remove if we are still the registered handle (a new session
+        // could never reuse this id, but the guard keeps the intent explicit).
+        if sessions
+            .get(&session_id)
+            .is_some_and(|current| Arc::ptr_eq(current, handle))
+        {
+            sessions.remove(&session_id);
         }
     }
 
@@ -142,6 +168,7 @@ impl CommandSessionManager {
             stdout_offset: Mutex::new(0),
             stderr_offset: Mutex::new(0),
             exit_status: RwLock::new(None),
+            readers_done: AtomicU8::new(0),
         });
 
         Self::spawn_reader(stdout, state.clone(), true);
@@ -196,6 +223,7 @@ impl CommandSessionManager {
                     Err(_) => break,
                 }
             }
+            state.readers_done.fetch_add(1, Ordering::Release);
         });
     }
 
@@ -277,6 +305,7 @@ impl CommandSessionManager {
             loop {
                 self.refresh_exit_status(&handle).await;
                 if handle.state.exit_status.read().await.is_some()
+                    && handle.state.readers_done.load(Ordering::Acquire) >= 2
                     || std::time::Instant::now() >= deadline
                 {
                     break;
@@ -298,6 +327,16 @@ impl CommandSessionManager {
                 .await;
         let exit_code = *handle.state.exit_status.read().await;
         let finished = exit_code.is_some();
+
+        // Reap once the process has exited and both pipe readers hit EOF (all
+        // output is in the buffers and has just been sliced out). Without
+        // this, finished sessions — and their ChildStdin pipe write fd — stay
+        // in the map forever; every exec_command call creates a new session,
+        // so the leak grows linearly and eventually exhausts the process fd
+        // limit ("Too many open files").
+        if finished && handle.state.readers_done.load(Ordering::Acquire) >= 2 {
+            self.reap_session(session_id, &handle).await;
+        }
 
         let mut combined = String::new();
         if !stdout.is_empty() {
@@ -395,5 +434,112 @@ impl CommandSessionManager {
 impl Default for CommandSessionManager {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Sandbox settings are loaded from the user's real config file, so tests
+    /// must force a mode that never wraps commands in the OS sandbox
+    /// (`EffectiveMode::Yolo` short-circuits to direct spawn) and stays
+    /// independent of the host configuration.
+    fn yolo() -> EffectiveMode {
+        EffectiveMode::Yolo
+    }
+
+    #[tokio::test]
+    async fn finished_session_is_reaped_after_output_drain() {
+        let mgr = CommandSessionManager::new();
+
+        let session_id = mgr
+            .spawn("echo drained", None, yolo())
+            .await
+            .expect("spawn should succeed");
+
+        // Poll until the child exits and both pipe readers hit EOF, then take
+        // the output. This read reaps the session before returning its chunk.
+        let chunk = mgr
+            .read_incremental(session_id, 5_000, 10_000)
+            .await
+            .expect("read should succeed");
+        assert!(chunk.finished, "echo should exit within the yield window");
+        assert_eq!(chunk.stdout.trim(), "drained");
+
+        // The session must be gone on the NEXT access: the stdin pipe fd is
+        // released instead of leaking one ChildStdin write fd per
+        // exec_command call.
+        let err = mgr.read_incremental(session_id, 0, 100).await.unwrap_err();
+        assert_eq!(err.code.as_deref(), Some("session_not_found"));
+    }
+
+    #[tokio::test]
+    async fn running_session_is_not_reaped_early() {
+        let mgr = CommandSessionManager::new();
+
+        let session_id = mgr
+            .spawn("sleep 30", None, yolo())
+            .await
+            .expect("spawn should succeed");
+
+        // While the process is still running, reads must keep the session.
+        let chunk = mgr
+            .read_incremental(session_id, 200, 1_000)
+            .await
+            .expect("read should succeed");
+        assert!(!chunk.finished);
+        let _ = mgr.kill_session(session_id).await;
+    }
+
+    #[tokio::test]
+    async fn output_arriving_late_is_not_lost_to_early_reap() {
+        let mgr = CommandSessionManager::new();
+
+        // A command that prints after a delay: exit status becomes available
+        // quickly is NOT the case here (sleep runs first), but this guards the
+        // reap condition against being loosened to exit-status-only in the
+        // future — the readers_done gate must hold.
+        let session_id = mgr
+            .spawn("sleep 1; echo late-output", None, yolo())
+            .await
+            .expect("spawn should succeed");
+
+        let chunk = mgr
+            .read_incremental(session_id, 5_000, 10_000)
+            .await
+            .expect("read should succeed");
+        assert!(chunk.finished);
+        assert_eq!(
+            chunk.stdout.trim(),
+            "late-output",
+            "output must survive until readers hit EOF"
+        );
+    }
+
+    #[tokio::test]
+    async fn many_sequential_sessions_do_not_accumulate() {
+        let mgr = CommandSessionManager::new();
+
+        for i in 0..50 {
+            let command = format!("echo iteration-{}", i);
+            let session_id = mgr
+                .spawn(&command, None, yolo())
+                .await
+                .expect("spawn should succeed");
+            let chunk = mgr
+                .read_incremental(session_id, 5_000, 10_000)
+                .await
+                .expect("read should succeed");
+            assert!(chunk.finished, "echo {} should exit promptly", i);
+            assert_eq!(chunk.stdout.trim(), format!("iteration-{}", i));
+
+            let remaining = mgr.sessions.read().await.len();
+            assert_eq!(
+                remaining, 0,
+                "finished session {} must be reaped, not accumulated",
+                session_id
+            );
+        }
     }
 }

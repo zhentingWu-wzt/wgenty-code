@@ -47,6 +47,10 @@ unicode-width = "0.2"
 # Process & Shell
 which = "6.0"
 
+# Platform abstractions (rlimit on unix)
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 # Configuration
 config = "0.14"
 toml = "0.8"

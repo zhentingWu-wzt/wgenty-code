@@ -13,6 +13,10 @@ async fn main() -> anyhow::Result<()> {
     // Record the startup baseline BEFORE anything else (including logging
     // init) so every milestone below is measured from true process entry.
     startup_timing::init();
+    // Raise the fd soft limit before the first child process spawn. macOS
+    // defaults to 256 open files; each exec session holds several pipe fds,
+    // which otherwise exhausts the limit over a long agent session.
+    wgenty_code::utils::fd_limits::raise_file_descriptor_limit();
     logging::init();
     startup_timing::mark("logging initialized");
 
