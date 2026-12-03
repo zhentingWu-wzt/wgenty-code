@@ -381,6 +381,46 @@ pub fn format_child_result_batch(results: &[ChildResult]) -> String {
     format!("<child-results>\n{body}\n</child-results>")
 }
 
+/// Throttle window for live subagent text deltas: flush when either the
+/// accumulated char count or the time since last flush crosses the
+/// threshold. Keeps trace-hub broadcast frames small and bounded.
+const DELTA_FLUSH_INTERVAL_MS: u64 = 250;
+const DELTA_FLUSH_CHARS: usize = 200;
+
+#[derive(Debug)]
+struct DeltaThrottle {
+    buffer: String,
+    last_flush: std::time::Instant,
+}
+
+impl DeltaThrottle {
+    fn new() -> Self {
+        Self { buffer: String::new(), last_flush: std::time::Instant::now() }
+    }
+
+    /// Accumulate a delta; returns the aggregated text when a threshold fires.
+    fn push(&mut self, delta: &str) -> Option<String> {
+        self.buffer.push_str(delta);
+        let chars_full = self.buffer.chars().count() >= DELTA_FLUSH_CHARS;
+        let elapsed = self.last_flush.elapsed() >= std::time::Duration::from_millis(DELTA_FLUSH_INTERVAL_MS);
+        if chars_full || elapsed {
+            self.take_buffer()
+        } else {
+            None
+        }
+    }
+
+    /// Force-drain remaining buffered text (round boundary / terminal).
+    fn flush(&mut self) -> Option<String> {
+        self.take_buffer()
+    }
+
+    fn take_buffer(&mut self) -> Option<String> {
+        self.last_flush = std::time::Instant::now();
+        if self.buffer.is_empty() { None } else { Some(std::mem::take(&mut self.buffer)) }
+    }
+}
+
 // ── Ports ───────────────────────────────────────────────────────────────────
 
 struct NullEventSink;
@@ -1542,6 +1582,37 @@ mod tests {
 
     use crate::teams::failure_diagnostics::FailureRootCause;
     use crate::teams::failure_diagnostics::RetryOutcome;
+
+    #[test]
+    fn delta_throttle_flushes_on_char_threshold() {
+        let mut t = DeltaThrottle::new();
+        assert!(t.push(&"a".repeat(150)).is_none());
+        let flushed = t.push(&"b".repeat(51));
+        assert_eq!(flushed.map(|s| s.len()), Some(201));
+        assert!(t.flush().is_none(), "buffer cleared after threshold flush");
+    }
+
+    #[test]
+    fn delta_throttle_flushes_on_time_threshold() {
+        let mut t = DeltaThrottle::new();
+        t.last_flush -= std::time::Duration::from_millis(300);
+        let flushed = t.push("hello");
+        assert_eq!(flushed.as_deref(), Some("hello"));
+    }
+
+    #[test]
+    fn delta_throttle_under_thresholds_buffers() {
+        let mut t = DeltaThrottle::new();
+        assert!(t.push("abc").is_none());
+        assert!(t.flush().as_deref() == Some("abc"));
+        assert!(t.flush().is_none());
+    }
+
+    #[test]
+    fn delta_throttle_empty_flush_is_none() {
+        let mut t = DeltaThrottle::new();
+        assert!(t.flush().is_none());
+    }
 
     #[test]
     fn subagent_runtime_inherits_stream_resilience_settings() {
