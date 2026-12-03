@@ -1215,6 +1215,7 @@ mod tests {
             cumulative_tokens: 1234,
             error: None,
             result: None,
+            text_delta: None,
             kind,
             permission: None,
             question: None,

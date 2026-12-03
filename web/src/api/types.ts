@@ -250,6 +250,8 @@ export interface TraceEvent {
   /** Terminal-only final result text of the subagent (present on the last
    *  progress event once status is completed/failed/cancelled). */
   result?: string | null;
+  /** Non-terminal live text delta (throttled streaming chunk). */
+  text_delta?: string | null;
   kind?:
     | "progress"
     | "permission_pending"

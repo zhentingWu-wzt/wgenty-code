@@ -104,6 +104,9 @@ pub struct TraceEvent {
     /// `None` on non-terminal events to keep live frames small.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<String>,
+    /// Non-terminal live text delta (throttled). `None` on terminal events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_delta: Option<String>,
     /// Event discriminant. `"progress"` (default, the original subagent-progress
     /// event) or `"permission_pending"` / `"permission_resolved"` (subagent
     /// policy-Ask lifecycle, carried in `permission`). Defaults to `"progress"`
@@ -181,6 +184,11 @@ impl TraceEvent {
             } else {
                 None
             },
+            text_delta: if p.status.is_terminal() {
+                None
+            } else {
+                p.text_delta.clone()
+            },
             kind: TraceEventKind::Progress,
             permission: None,
             question: None,
@@ -215,6 +223,7 @@ impl TraceEvent {
             cumulative_tokens: 0,
             error: None,
             result: None,
+            text_delta: None,
             kind: if resolved {
                 TraceEventKind::PermissionResolved
             } else {
@@ -250,6 +259,7 @@ impl TraceEvent {
             cumulative_tokens: 0,
             error: None,
             result: None,
+            text_delta: None,
             kind: if resolved {
                 TraceEventKind::QuestionResolved
             } else {
@@ -632,6 +642,16 @@ mod tests {
         // Terminal without a snapshot stays `None`.
         p.text_snapshot = None;
         assert_eq!(TraceEvent::from_progress(&p, "sess-1").result, None);
+    }
+
+    #[tokio::test]
+    async fn from_progress_carries_text_delta_on_non_terminal() {
+        let mut p = make_progress(); // 既有 fixture（~568）
+        p.text_delta = Some("live chunk".into());
+        p.text_snapshot = None;
+        let ev = TraceEvent::from_progress(&p, "sess-1");
+        assert_eq!(ev.text_delta.as_deref(), Some("live chunk"));
+        assert_eq!(ev.result, None, "non-terminal must not carry result");
     }
 
     #[test]

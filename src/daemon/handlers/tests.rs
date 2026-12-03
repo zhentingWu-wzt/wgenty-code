@@ -1631,6 +1631,7 @@ fn should_emit_live_filters_session_and_since() {
         cumulative_tokens: 0,
         error: None,
         result: None,
+        text_delta: None,
         kind: crate::teams::trace_sink::TraceEventKind::Progress,
         permission: None,
         question: None,

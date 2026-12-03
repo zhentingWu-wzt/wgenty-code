@@ -567,6 +567,7 @@ mod tests {
             cumulative_tokens: 0,
             error: None,
             result: None,
+            text_delta: None,
             kind: TraceEventKind::Progress,
             permission: None,
             question: None,

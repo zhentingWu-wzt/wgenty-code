@@ -303,6 +303,8 @@ pub(super) fn trace_event_from_header(
         // Replay the persisted summary as the terminal result text so
         // reconnecting SSE clients get the finished result too.
         result: h.summary.clone(),
+        // Header replay is terminal-only; never carries a live delta.
+        text_delta: None,
         kind: crate::teams::trace_sink::TraceEventKind::Progress,
         permission: None,
         question: None,
