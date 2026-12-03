@@ -3,6 +3,8 @@ comet_change: subagent-result-delivery-hardening
 role: technical-design
 canonical_spec: openspec
 status: final
+archived-with: 2026-12-03-subagent-result-delivery-hardening
+status: final
 ---
 
 # Design: subagent-result-delivery-hardening

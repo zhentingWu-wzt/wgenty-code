@@ -16,7 +16,7 @@ verification_report: openspec/changes/subagent-result-delivery-hardening/verific
 branch_status: handled
 created_at: 2026-12-02
 verified_at: 2026-12-03
-archived: false
+archived: true
 direct_override: true
 handoff_context: openspec/changes/subagent-result-delivery-hardening/.comet/handoff/design-context.json
 handoff_hash: 0bfb6015dce43c12bb7dfe699d41cfc6f885d62911bc823db7f471ee994a46ee

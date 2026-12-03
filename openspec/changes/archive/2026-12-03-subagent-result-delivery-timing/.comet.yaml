@@ -16,6 +16,6 @@ verification_report: docs/superpowers/reports/2026-11-20-subagent-result-deliver
 branch_status: handled
 created_at: 2026-11-20
 verified_at: 2026-11-20
-archived: false
+archived: true
 handoff_context: openspec/changes/subagent-result-delivery-timing/.comet/handoff/design-context.json
 handoff_hash: 87e18a5d2ce2eab49a2a4f3e5e7ad7bc3f08fbd51e6384e57d48a00cee4b332a

@@ -2,6 +2,8 @@
 comet_change: subagent-result-delivery-timing
 role: technical-design
 canonical_spec: openspec
+archived-with: 2026-12-03-subagent-result-delivery-timing
+status: final
 ---
 
 # Technical Design: 子 agent 结果投递时机改进（L0 finalize-join + L1 回合内提示）
