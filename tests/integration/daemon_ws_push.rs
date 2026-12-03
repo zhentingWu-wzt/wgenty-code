@@ -105,6 +105,7 @@ fn trace_event(session_id: &str) -> TraceEvent {
         cumulative_tokens: 0,
         error: None,
         result: None,
+        text_delta: None,
         kind: TraceEventKind::Progress,
         permission: None,
         question: None,
@@ -255,5 +256,123 @@ async fn sse_and_ws_clients_observe_equivalent_global_streams() {
     assert_eq!(
         sse_events, ws_events,
         "identical (seq, kind) sequence on both channels"
+    );
+}
+
+/// Minimal subagent-progress fixture (tests/integration/refactor_e2e_test.rs
+/// pattern) for the Task 8 text_delta pipeline scenarios below.
+fn progress_event(
+    status: wgenty_code::progress::SubagentStatus,
+    text_delta: Option<String>,
+    text_snapshot: Option<String>,
+    session_id: &str,
+) -> TraceEvent {
+    TraceEvent::from_progress(
+        &wgenty_code::progress::SubagentProgress {
+            node_id: "node-1".to_string(),
+            parent_id: Some("node-0".to_string()),
+            label: "worker".to_string(),
+            status,
+            round: Some(2),
+            max_rounds: Some(10),
+            current_tool: Some("file_read".to_string()),
+            current_params: Some("src/main.rs".to_string()),
+            action_log: vec![],
+            text_snapshot,
+            text_delta,
+            started_at: 1000,
+            elapsed_ms: 500,
+            metadata: None,
+            progress_delta: Some(0.5),
+            token_budget_k: Some(10),
+            cumulative_tokens: 5000,
+            error_details: None,
+            events: vec![],
+            messages: vec![],
+        },
+        session_id,
+    )
+}
+
+/// End-to-end WS push (Task 8): a live `SubagentProgress.text_delta` rides the
+/// trace hub to a real WS client. Non-terminal progress keeps the delta:
+/// the frame carries `text_delta` with the exact plaintext chunk (subagent
+/// body text is assistant prose — the redaction pipeline must not touch it),
+/// while skip_serializing_if keeps every frame without a delta field-minimal.
+#[tokio::test]
+async fn ws_trace_push_carries_live_text_delta() {
+    let d = spawn_ws_daemon().await;
+    let sid = create_session(&d, "delta-push").await;
+
+    let (mut tx, mut rx) = ws_connect(&d, TEST_TOKEN).await;
+    subscribe(&mut tx, &mut rx, &sid, None).await;
+
+    // Non-terminal progress with a live delta: the pipeline-forwarded
+    // plaintext chunk must arrive verbatim in the text_delta field.
+    let chunk = "partial answer from the subagent";
+    let _ = trace_hub().send(progress_event(
+        wgenty_code::progress::SubagentStatus::Running,
+        Some(chunk.to_string()),
+        None,
+        &sid,
+    ));
+    let delta_frame = next_env(&mut rx).await;
+    assert_eq!(delta_frame["type"], "trace", "trace envelope, got {delta_frame}");
+    assert_eq!(delta_frame["event"]["session_id"], sid);
+    assert_eq!(delta_frame["event"]["node_id"], "node-1");
+    assert_eq!(delta_frame["event"]["status"], "Running");
+    assert_eq!(
+        delta_frame["event"]["text_delta"], chunk,
+        "delta must ride the WS frame as plaintext (assistant body, not a param)"
+    );
+
+    // Same-status progress WITHOUT a delta (throttled off-tick): the
+    // skip_serializing_if(None) contract means no text_delta key at all.
+    let _ = trace_hub().send(progress_event(
+        wgenty_code::progress::SubagentStatus::Running,
+        None,
+        None,
+        &sid,
+    ));
+    let quiet_frame = next_env(&mut rx).await;
+    assert_eq!(quiet_frame["type"], "trace");
+    assert!(
+        quiet_frame["event"].get("text_delta").is_none(),
+        "no text_delta key when None (skip_serializing_if), got {quiet_frame}"
+    );
+}
+
+/// Task 8 terminal case: a Completed subagent's progress carries the full
+/// snapshot in `result` and MUST NOT carry `text_delta` — the field is
+/// absent (not null) on the wire so stale live deltas can never overwrite
+/// the final result on clients.
+#[tokio::test]
+async fn ws_trace_push_terminal_result_without_text_delta() {
+    let d = spawn_ws_daemon().await;
+    let sid = create_session(&d, "terminal-push").await;
+
+    let (mut tx, mut rx) = ws_connect(&d, TEST_TOKEN).await;
+    subscribe(&mut tx, &mut rx, &sid, None).await;
+
+    // A final chunk arriving with the terminal event must still be dropped
+    // from text_delta (from_progress gates on is_terminal).
+    const FINAL: &str = "final answer: 42";
+    let _ = trace_hub().send(progress_event(
+        wgenty_code::progress::SubagentStatus::Completed,
+        Some("stale chunk".to_string()),
+        Some(FINAL.to_string()),
+        &sid,
+    ));
+    let frame = next_env(&mut rx).await;
+    assert_eq!(frame["type"], "trace", "trace envelope, got {frame}");
+    assert_eq!(frame["event"]["session_id"], sid);
+    assert_eq!(frame["event"]["status"], "Completed");
+    assert_eq!(
+        frame["event"]["result"], FINAL,
+        "terminal frame carries the full snapshot as result"
+    );
+    assert!(
+        frame["event"].get("text_delta").is_none(),
+        "terminal frame must not carry text_delta (absent, not null), got {frame}"
     );
 }
