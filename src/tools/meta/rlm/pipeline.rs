@@ -38,6 +38,7 @@ async fn build_sub_progress(
     root_node_id: &Option<String>,
     node_id: &str,
     label: &str,
+    max_rounds: usize,
 ) -> Option<ProgressCallback> {
     let (store, session_id) = progress_store?;
     let store = store.clone();
@@ -55,7 +56,7 @@ async fn build_sub_progress(
                 label: lbl.clone(),
                 status: SubagentStatus::Pending,
                 round: None,
-                max_rounds: Some(100),
+                max_rounds: Some(max_rounds),
                 current_tool: None,
                 current_params: None,
                 action_log: Vec::new(),
@@ -327,6 +328,7 @@ pub async fn run_rlm_pipeline(
                         &root_node_id,
                         &ghost_node_id,
                         &sub_label,
+                        settings.subagent_effective_max_rounds(),
                     )
                     .await;
                     let sub_coordinator = coordinator.clone();
@@ -361,7 +363,7 @@ pub async fn run_rlm_pipeline(
                             &sub_system_prompt,
                             &prompt,
                             &allowed,
-                            100,
+                            sub_settings.subagent_effective_max_rounds(),
                             timeout_secs,
                             sub_progress,
                             task_budget,
@@ -386,6 +388,7 @@ pub async fn run_rlm_pipeline(
                                 Some(sub_system_prompt.clone()),
                                 prompt.clone(),
                                 started_at,
+                                sub_settings.subagent_effective_max_rounds(),
                                 &result,
                                 sub_settings.agent.subagent.trace.context_char_limit,
                                 retention,
@@ -416,6 +419,7 @@ pub async fn run_rlm_pipeline(
                 &root_node_id,
                 &sub_node_id,
                 &sub_label,
+                settings.subagent_effective_max_rounds(),
             )
             .await;
             let sub_coordinator = coordinator.clone();
@@ -441,7 +445,7 @@ pub async fn run_rlm_pipeline(
                     &sub_system_prompt,
                     &prompt,
                     &allowed,
-                    100,
+                    sub_settings.subagent_effective_max_rounds(),
                     timeout_secs,
                     sub_progress,
                     task_budget,
@@ -466,6 +470,7 @@ pub async fn run_rlm_pipeline(
                         Some(sub_system_prompt.clone()),
                         prompt.clone(),
                         started_at,
+                        sub_settings.subagent_effective_max_rounds(),
                         &result,
                         sub_settings.agent.subagent.trace.context_char_limit,
                         retention,
@@ -696,6 +701,7 @@ pub async fn run_rlm_pipeline(
                     &root_node_id,
                     &sub_node_id,
                     &sub_label,
+                    settings.subagent_effective_max_rounds(),
                 )
                 .await;
                 let sub_coordinator = coordinator.clone();
@@ -722,7 +728,7 @@ pub async fn run_rlm_pipeline(
                         &sub_system_prompt,
                         &prompt,
                         &allowed,
-                        100,
+                        sub_settings.subagent_effective_max_rounds(),
                         timeout_secs,
                         sub_progress,
                         repl_task_budget,
@@ -747,6 +753,7 @@ pub async fn run_rlm_pipeline(
                             Some(sub_system_prompt.clone()),
                             prompt.clone(),
                             started_at,
+                            sub_settings.subagent_effective_max_rounds(),
                             &result,
                             sub_settings.agent.subagent.trace.context_char_limit,
                             retention,

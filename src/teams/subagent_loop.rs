@@ -6,9 +6,9 @@
 //! for `task` / RLM / run_script callers.
 
 use crate::agent::runtime::{
-    run_agent_loop, ApiLlmPort, EventSink, HistoryStore, InboxPort, LoopHooks, LoopTurnState,
-    MutexHistoryStore, RoundObserver, RunLoopArgs, RuntimeConfig, RuntimeError, RuntimeEvent,
-    StreamStyle, SynthesisPort,
+    run_agent_loop, ApiCompactor, ApiLlmPort, EventSink, HistoryStore, InboxPort, LlmPort,
+    LoopHooks, LoopTurnState, MutexHistoryStore, RoundObserver, RunLoopArgs, RuntimeConfig,
+    RuntimeError, RuntimeEvent, StreamStyle, SynthesisPort,
 };
 use crate::agent::{
     AgentCoordinator, AgentExecutionContext, AgentId, ChildResult, ChildTerminalStatus,
@@ -688,7 +688,7 @@ impl SubagentSynthesis {
             &system_prompt,
             &user_prompt,
             &allowed_tools,
-            self.settings.agent.subagent.max_rounds.unwrap_or(100),
+            self.settings.subagent_effective_max_rounds(),
             timeout_secs,
             None,
             None,
@@ -716,6 +716,7 @@ impl SubagentSynthesis {
                 Some(system_prompt.clone()),
                 user_prompt.clone(),
                 started_at,
+                self.settings.subagent_effective_max_rounds(),
                 &result,
                 self.settings.agent.subagent.trace.context_char_limit,
                 retention,
@@ -1188,6 +1189,34 @@ fn build_trace_sink(settings: &crate::config::Settings, session_id: &str) -> Opt
     TraceSink::for_mode(trace.sink, trace.dir.as_deref(), session_id)
 }
 
+fn subagent_runtime_config(
+    settings: &crate::config::Settings,
+    max_rounds: usize,
+    timeout_secs: u64,
+    session_id: &str,
+    turn_id: Option<String>,
+) -> RuntimeConfig {
+    RuntimeConfig {
+        max_rounds,
+        plan_mode: false,
+        subagent_timeout_secs: timeout_secs,
+        context_window: resolve_context_window(
+            &settings.models.main,
+            settings.models.context_window,
+        ),
+        max_tokens: settings.models.transport.max_tokens,
+        session_id: session_id.to_string(),
+        turn_id,
+        agent_generation: 0,
+        stream_max_retries: settings.agent.stream_max_retries,
+        stream_idle_timeout_secs: settings.agent.effective_stream_idle_timeout_secs(),
+    }
+}
+
+fn subagent_compactor(llm: Arc<dyn LlmPort>) -> ApiCompactor {
+    ApiCompactor::new(llm, None)
+}
+
 /// Run a subagent with an isolated agent loop via the shared runtime, with an
 /// explicit permission context (shared session_rules / optional approval
 /// bridge / guardian).
@@ -1247,24 +1276,6 @@ pub async fn run_subagent_loop_with_permissions(
         .with_origin_turn_id(origin_turn_id);
     let events = NullEventSink;
 
-    // Resolve the context window from the subagent's effective model (small
-    // endpoint if configured, else main) before `settings` is moved into the
-    // synthesis port below.
-    let context_window = resolve_context_window(
-        settings
-            .models
-            .small
-            .as_ref()
-            .unwrap_or(&settings.models.main),
-        settings.models.context_window,
-    );
-
-    // Resolve max_tokens from transport settings so the subagent's output
-    // budget matches the main agent. Previously this was hardcoded to 4096,
-    // which truncated tool-call JSON on local models and caused spin/hang
-    // failures while the main agent (using transport.max_tokens) succeeded.
-    let max_tokens = settings.models.transport.max_tokens;
-
     let is_non_root = context.parent_id.is_some();
 
     // s04/s09: optional trace sink (subagent.trace.sink). Built before
@@ -1281,7 +1292,7 @@ pub async fn run_subagent_loop_with_permissions(
         context: context.clone(),
         synthesized: Mutex::new(HashSet::new()),
         is_non_root,
-        settings,
+        settings: Arc::clone(&settings),
         transcript_store,
         tool_registry: Arc::clone(&tool_registry),
     };
@@ -1311,18 +1322,14 @@ pub async fn run_subagent_loop_with_permissions(
         history.get().await,
     );
 
-    let config = RuntimeConfig {
+    let config = subagent_runtime_config(
+        &settings,
         max_rounds,
-        plan_mode: false,
-        subagent_timeout_secs: timeout_secs,
-        context_window,
-        max_tokens,
-        session_id: context.session_id.as_str().to_string(),
-        turn_id: Some(loop_turn_id),
-        agent_generation: 0,
-        stream_max_retries: 0,
-        stream_idle_timeout_secs: crate::config::DEFAULT_STREAM_IDLE_TIMEOUT_SECS,
-    };
+        timeout_secs,
+        context.session_id.as_str(),
+        Some(loop_turn_id),
+    );
+    let compactor = subagent_compactor(Arc::new(llm.clone()));
 
     // s09/s10: open this subagent's team mailbox (best-effort). The shared
     // pending-approvals map is also held by the `request_approval` tool so
@@ -1346,7 +1353,7 @@ pub async fn run_subagent_loop_with_permissions(
         state: &mut state,
         stream_style: StreamStyle::subagent(),
         hooks: LoopHooks {
-            compactor: None,
+            compactor: Some(&compactor),
             interaction: None,
             planner: None,
             stuck_detector: Some(&mut stuck),
@@ -1506,10 +1513,70 @@ pub async fn run_subagent_loop_with_permissions(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::runtime::{ChatCompletion, Compactor, LlmPort};
     use crate::agent::SessionId;
+    use crate::api::ToolDefinition;
+    use bytes::Bytes;
+    use futures::stream::BoxStream;
 
     use crate::teams::failure_diagnostics::FailureRootCause;
     use crate::teams::failure_diagnostics::RetryOutcome;
+
+    #[test]
+    fn subagent_runtime_inherits_stream_resilience_settings() {
+        let mut settings = crate::config::Settings::default();
+        settings.agent.stream_max_retries = 7;
+        settings.agent.stream_idle_timeout_secs = 180;
+
+        let config = subagent_runtime_config(&settings, 42, 10_800, "session", None);
+
+        assert_eq!(config.max_rounds, 42);
+        assert_eq!(config.stream_max_retries, 7);
+        assert_eq!(config.stream_idle_timeout_secs, 180);
+    }
+
+    struct SummaryLlm;
+
+    #[async_trait]
+    impl LlmPort for SummaryLlm {
+        async fn open_chat_stream(
+            &self,
+            _messages: Vec<ChatMessage>,
+            _tools: Option<Vec<ToolDefinition>>,
+            _max_tokens: Option<usize>,
+            _plan_mode: Option<bool>,
+        ) -> Result<BoxStream<'static, Result<Bytes, RuntimeError>>, RuntimeError> {
+            unreachable!("compaction uses a non-streaming completion")
+        }
+
+        async fn chat_completion(
+            &self,
+            _messages: Vec<ChatMessage>,
+            _tools: Option<Vec<ToolDefinition>>,
+        ) -> Result<ChatCompletion, RuntimeError> {
+            Ok(ChatCompletion {
+                message: ChatMessage::assistant(
+                    r#"{"summary":"Preserved planning context","memories":[]}"#,
+                ),
+                finish_reason: "stop".into(),
+                usage: None,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn subagent_compactor_summarizes_without_rewriting_history() {
+        let compactor = subagent_compactor(Arc::new(SummaryLlm));
+        let history = MutexHistoryStore::new(Arc::new(tokio::sync::Mutex::new(vec![
+            ChatMessage::user("Write the implementation plan"),
+            ChatMessage::assistant("I found the affected modules"),
+        ])));
+
+        let summary = compactor.compact(&history).await;
+
+        assert_eq!(summary.as_deref(), Some("Preserved planning context"));
+        assert_eq!(history.get().await.len(), 2);
+    }
 
     fn ev(event_type: SubagentEventType, elapsed_ms: u64) -> SubagentEvent {
         SubagentEvent {

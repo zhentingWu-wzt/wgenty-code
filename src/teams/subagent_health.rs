@@ -510,7 +510,10 @@ fn recommend(mode: &FailureMode, count: usize, _avg_rounds: f64) -> String {
     match mode {
         FailureMode::Timeout => {
             if count >= 3 {
-                "Consider increasing subagent.timeout_secs (default 240s) to 480s+".into()
+                format!(
+                    "Consider increasing agent.subagent.timeout_secs (default {}s)",
+                    crate::config::DEFAULT_SUBAGENT_TIMEOUT_SECS
+                )
             } else {
                 "Occasional timeouts — monitor API latency".into()
             }
@@ -577,7 +580,7 @@ fn gen_recs(
     }
     if avg_rounds > 20.0 {
         r.push(format!(
-            "High avg rounds ({:.0}/100) — consider splitting complex tasks.",
+            "High avg rounds ({:.0}) — consider splitting complex tasks or checking agent.subagent.max_rounds.",
             avg_rounds
         ));
     }
@@ -651,6 +654,21 @@ mod tests {
             FailureMode::classify("API call failed: connection refused"),
             FailureMode::ApiError
         );
+    }
+
+    #[test]
+    fn timeout_recommendation_uses_current_default() {
+        let recommendation = recommend(&FailureMode::Timeout, 3, 0.0);
+        assert!(recommendation.contains("default 10800s"));
+    }
+
+    #[test]
+    fn high_round_recommendation_does_not_assume_hardcoded_limit() {
+        let recommendations = gen_recs(1.0, 25.0, 0.0, &[], 1);
+        assert!(recommendations
+            .iter()
+            .any(|item| item.contains("avg rounds (25)")));
+        assert!(!recommendations.iter().any(|item| item.contains("/100")));
     }
 
     #[test]

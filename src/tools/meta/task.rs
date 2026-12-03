@@ -453,6 +453,7 @@ impl TaskTool {
                 Some(system_prompt.to_string()),
                 full_prompt.to_string(),
                 started_at,
+                settings.subagent_effective_max_rounds(),
                 &result,
                 settings.agent.subagent.trace.context_char_limit,
                 retention,
@@ -873,6 +874,7 @@ impl Tool for TaskTool {
 
         // ── Unified spawn: progress record + spawned child future ──────
         let timeout_secs = settings.agent.subagent.timeout_secs;
+        let max_rounds = settings.subagent_effective_max_rounds();
         let mailbox_bg = self.mailbox.clone();
         let st_bg = _subagent_type.to_string();
         let desc_full_bg = description.to_string();
@@ -896,7 +898,7 @@ impl Tool for TaskTool {
                     label: format!("subagent: {}", description),
                     status: SubagentStatus::Pending,
                     round: None,
-                    max_rounds: Some(100),
+                    max_rounds: Some(max_rounds),
                     current_tool: None,
                     current_params: None,
                     action_log: Vec::new(),
@@ -1018,7 +1020,7 @@ impl Tool for TaskTool {
                     &sys_prompt_bg,
                     &prompt_bg,
                     &tools,
-                    100,
+                    max_rounds,
                     timeout_secs,
                     Some(cb),
                     token_budget,
@@ -1198,6 +1200,7 @@ impl Tool for TaskTool {
                     Some(sys_prompt_bg),
                     prompt_bg,
                     started_at_bg,
+                    max_rounds,
                     total_tokens,
                     actual_rounds,
                     token_budget,

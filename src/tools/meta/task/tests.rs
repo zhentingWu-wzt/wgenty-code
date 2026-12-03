@@ -556,6 +556,48 @@ fn task_schema_has_no_background_switch() {
 }
 
 #[tokio::test]
+async fn task_spawn_uses_effective_round_limit_in_loop_and_progress() {
+    let (tool, _registry, root, ctx) = root_task_fixture(4, 3, "turn-round-limit").await;
+    *tool.settings_handle.write().unwrap() = {
+        let mut settings = Settings::default();
+        settings.agent.max_rounds = Some(17);
+        settings
+    };
+
+    let output = tool
+        .execute_with_context(&ctx, task_input())
+        .await
+        .expect("task must spawn");
+    let child_id = output.metadata["child_id"].as_str().unwrap().to_string();
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let observed_max_rounds = loop {
+        let progress = tool.progress_store.read().await;
+        if let Some(progress) = progress
+            .get(root.session_id.as_str())
+            .and_then(|children| children.get(&child_id))
+        {
+            if progress.round.is_some() {
+                break progress.max_rounds;
+            }
+        }
+        drop(progress);
+        assert!(
+            std::time::Instant::now() < deadline,
+            "child made no progress"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    };
+
+    assert_eq!(observed_max_rounds, Some(17));
+    root.cancellation.cancel();
+    let _ = tool
+        .coordinator
+        .cancel_subtree(&root, AgentId::new(child_id))
+        .await;
+}
+
+#[tokio::test]
 async fn task_returns_running_acknowledgement_and_registers_child() {
     // The unified `task` path always spawns the child and returns a
     // structured acknowledgement immediately; it never blocks on the child
