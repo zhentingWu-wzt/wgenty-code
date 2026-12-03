@@ -20,6 +20,9 @@ export interface SubagentNode {
   status: string;
   round: number | null;
   currentTool: string | null;
+  /** Accumulated live text deltas (non-terminal streaming). Replaced by
+   *  `resultText` when the terminal event arrives (single source of truth). */
+  liveText: string;
   /** Final result text (from the terminal trace event's `result`). */
   resultText: string | null;
   elapsedMs: number;
@@ -37,28 +40,60 @@ export interface SubagentTraceState {
   clear: () => void;
 }
 
+/**
+ * Terminal lifecycle statuses — the event's `result` (if any) is authoritative
+ * for these; the live text buffer is dropped. Mirrors the panel's `isTerminal`.
+ */
+function isTerminalStatus(status: string): boolean {
+  const s = status.toLowerCase();
+  return (
+    s === "completed" ||
+    s === "done" ||
+    s === "failed" ||
+    s === "error" ||
+    s === "cancelled"
+  );
+}
+
 export const useSubagentTraceStore = create<SubagentTraceState>((set, get) => ({
   nodes: new Map(),
   rootSessionId: null,
 
   upsertFromEvent: (ev) => {
-    const node: SubagentNode = {
-      nodeId: ev.node_id,
-      parentId: ev.parent_id ?? null,
-      sessionId: ev.session_id,
-      label: ev.label,
-      status: ev.status,
-      round: ev.round ?? null,
-      currentTool: ev.current_tool ?? null,
-      resultText: ev.result ?? null,
-      elapsedMs: ev.elapsed_ms,
-      cumulativeTokens: ev.cumulative_tokens,
-      lastUpdated: Date.now(),
-    };
-
     set((state) => {
+      // Merge against the existing node so live text deltas ACCUMULATE: the
+      // current implementation replaces the whole node object, which would
+      // reset `liveText` to just the latest chunk on every progress event.
+      // Note: deltas may be missing frames (SSE replay / slow-subscriber
+      // `Lagged` drops) — the buffer is best-effort only; the terminal
+      // event's `result` remains the single source of truth for final text.
+      const existing = state.nodes.get(ev.node_id);
+      const terminal = isTerminalStatus(ev.status);
       const nodes = new Map(state.nodes);
       const isRoot = !ev.parent_id;
+
+      const node: SubagentNode = {
+        nodeId: ev.node_id,
+        parentId: ev.parent_id ?? null,
+        sessionId: ev.session_id,
+        label: ev.label,
+        status: ev.status,
+        round: ev.round ?? null,
+        currentTool: ev.current_tool ?? null,
+        // Delta append for non-terminal streaming; on the terminal event the
+        // result REPLACES the buffer (never concatenated) and liveText clears.
+        liveText:
+          !terminal && ev.text_delta
+            ? (existing?.liveText ?? "") + ev.text_delta
+            : terminal
+              ? ""
+              : (existing?.liveText ?? ""),
+        // Terminal event: resultText wins, liveText cleared above.
+        resultText: ev.result ?? null,
+        elapsedMs: ev.elapsed_ms,
+        cumulativeTokens: ev.cumulative_tokens,
+        lastUpdated: Date.now(),
+      };
 
       // When a new root arrives, clear previous turn's tree (the old root
       // has completed). This keeps the view focused on the current activity.

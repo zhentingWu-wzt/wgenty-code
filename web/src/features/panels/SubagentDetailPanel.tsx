@@ -296,6 +296,15 @@ export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Pr
       {/* Messages */}
       <SubagentMessages messages={self.messages} textSnapshot={self.text_snapshot} />
 
+      {/* Live text stream (SSE deltas) — collapsed to the trailing lines while
+          streaming; the terminal `result` replaces it (authoritative). */}
+      {!terminal && liveNode?.liveText && (
+        <LiveTextCard text={liveNode.liveText} streaming />
+      )}
+      {terminal && liveNode?.resultText && (
+        <LiveTextCard text={liveNode.resultText} />
+      )}
+
       {/* Direct children */}
       {view.children.length > 0 && (
         <div className="flex flex-col gap-1">
@@ -347,6 +356,59 @@ export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Pr
         </div>
       )}
       <div ref={bottomRef} />
+    </div>
+  );
+}
+
+/** Number of trailing lines shown while the live stream is collapsed. */
+const LIVE_TEXT_TAIL_LINES = 6;
+
+/**
+ * Live text card with collapse/expand for streaming subagent output.
+ *
+ * While `streaming` (non-terminal, fed by SSE `text_delta` deltas), only the
+ * last ~6 lines are shown by default; expanding reveals the full accumulated
+ * buffer and auto-scrolls to the bottom as new deltas land. The buffer is
+ * best-effort — frames can be missing (SSE replay / slow-subscriber Lagged
+ * drops) — so no continuous-completeness assumption is made; the terminal
+ * event's `result` replaces this entirely once the node finishes.
+ *
+ * Collapse/expand is pure UI state (`useState` here, not in the store).
+ */
+function LiveTextCard({ text, streaming = false }: { text: string; streaming?: boolean }) {
+  const [expanded, setExpanded] = useState(false);
+  const tailRef = useRef<HTMLDivElement>(null);
+  const lines = text.split("\n");
+  const overflows = lines.length > LIVE_TEXT_TAIL_LINES;
+  const collapsed = streaming && !expanded && overflows;
+  const shown = collapsed ? lines.slice(-LIVE_TEXT_TAIL_LINES).join("\n") : text;
+
+  // Expanded streaming view follows the growing tail as deltas land. Uses a
+  // scrollTop assignment rather than scrollIntoView: the tail div's scroll
+  // root is the panel body, and scrollTop writes work where scrollIntoView is
+  // unavailable (jsdom) — no test-only polyfill needed.
+  useEffect(() => {
+    const tail = tailRef.current;
+    if (expanded && streaming && tail) {
+      const scroller = tail.closest("div.mx-auto");
+      if (scroller) scroller.scrollTop = scroller.scrollHeight;
+    }
+  }, [expanded, streaming, text]);
+
+  return (
+    <div className="rounded-md border border-border bg-card">
+      <pre className="max-h-96 overflow-auto px-3 py-2 text-[12px] whitespace-pre-wrap break-words">
+        {shown}
+        {collapsed && <span className="text-muted-foreground"> …</span>}
+      </pre>
+      {overflows && streaming && (
+        <div className="border-t border-border px-3 py-1.5">
+          <Button variant="ghost" size="sm" onClick={() => setExpanded(!expanded)}>
+            {expanded ? "收起" : "展开完整流"}
+          </Button>
+        </div>
+      )}
+      {expanded && streaming && <div ref={tailRef} />}
     </div>
   );
 }
