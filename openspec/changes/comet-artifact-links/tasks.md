@@ -12,4 +12,4 @@
 ## 3. 收尾
 
 - [x] 3.1 全量 cargo lib + web test 绿；spec 4+3 Scenario 逐条核对
-- [ ] 3.2 手动验证：daemon+web 起来点开本仓库真实 streaming change 产物
+- [x] 3.2 手动验证：daemon+web 起来点开本仓库真实 streaming change 产物
