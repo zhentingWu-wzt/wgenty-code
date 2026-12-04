@@ -85,7 +85,11 @@ export function FilesPanel({ client }: { client: DaemonClient }) {
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto p-1">
         {tab === "changes" ? (
-          <ChangesTab client={client} workspaceRoot={root} />
+          <ChangesTab
+            client={client}
+            workspaceRoot={root}
+            projectPath={entry?.projectPath ?? root}
+          />
         ) : (
           /* key=root: switching workspaces remounts the tree so stale expanded
               dirs from the previous root never leak into the new one. */

@@ -1,5 +1,5 @@
 workflow: full
-phase: open
+phase: design
 context_compression: off
 build_mode: null
 build_pause: null
@@ -17,3 +17,5 @@ branch_status: pending
 created_at: 2026-12-04
 verified_at: null
 archived: false
+handoff_context: openspec/changes/comet-artifact-links/.comet/handoff/design-context.json
+handoff_hash: 2f7bee21a14da52dde4ac5c2763f10601eeeffe84f3c86821794ae5b680d6daf

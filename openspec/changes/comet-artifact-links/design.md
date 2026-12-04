@@ -14,7 +14,7 @@
 
 ### D1: 清单端点在 handler 层做纯文件枚举
 
-`GET /api/v1/changes/artifacts`：以会话项目根为边界，扫描固定目录规则：
+`GET /api/v1/changes/artifacts?root=<projectRoot>`：以调用方传入的主项目根（经 `ensure_within_roots` 边界校验）为范围，扫描固定目录规则：
 - 活跃：`openspec/changes/<name>/`（排除 `archive`），产物 = 该目录下 `proposal.md`、`design.md`、`tasks.md`、`specs/**/*.md`、`.comet/handoff/*`、`verification-report.md`
 - 归档：`openspec/changes/archive/<date>-<name>/` 同规则
 - 关联文档：`docs/superpowers/specs/*<name>*.md`、`docs/superpowers/plans/*<name>*.md`、`docs/superpowers/reports/*<name>*.md`（模糊匹配 change 名）
@@ -43,6 +43,6 @@ FilesPanel 已有文件树 tab 结构，加一个 "Changes" tab 消费清单端�
 
 ## Testing Strategy
 
-- handler 单测：临时目录构造活跃/归档/关联文档/空项目四场景清单断言。
+- handler 单测：临时目录构造活跃/归档/关联文档/空项目场景清单断言；符号链接跳过。
 - Web vitest：面板渲染分组、点击触发 fs 读取（mock client）、空态。
 - 手动：daemon + web 起来后点开本仓库真实产物。

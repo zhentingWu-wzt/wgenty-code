@@ -7,6 +7,11 @@ use crate::state::AppState;
 use axum::http::StatusCode;
 use std::sync::Arc;
 
+fn urlencode(s: &str) -> String {
+    // Test paths are ASCII temp dirs; minimal encoding for the query param.
+    s.replace('/', "%2F").replace(':', "%3A")
+}
+
 fn seed_project(root: &std::path::Path) {
     // Active change with full artifacts.
     let active = root.join("openspec/changes/demo-change");
@@ -55,8 +60,12 @@ async fn change_artifacts_list_active_archived_and_assoc_docs() {
     let base_url = format!("http://{address}");
     let client = reqwest::Client::new();
 
+    let root_str = temp.path().to_string_lossy().to_string();
     let resp = client
-        .get(format!("{base_url}/api/v1/changes/artifacts?session_id=session"))
+        .get(format!(
+            "{base_url}/api/v1/changes/artifacts?session_id=session&root={}",
+            urlencode(&root_str)
+        ))
         .header("authorization", "Bearer test-token")
         .send()
         .await
@@ -108,9 +117,23 @@ async fn change_artifacts_empty_project_returns_empty_groups() {
         axum::serve(listener, app).await.unwrap();
     });
 
+    // Unregistered root -> 403 (boundary respected).
     let resp = reqwest::Client::new()
         .get(format!(
-            "http://{address}/api/v1/changes/artifacts?session_id=session"
+            "http://{address}/api/v1/changes/artifacts?session_id=session&root=/etc"
+        ))
+        .header("authorization", "Bearer test-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+    // Registered (seeded) root without comet dirs -> 200 empty groups.
+    let root_str = temp.path().to_string_lossy().to_string();
+    let resp = reqwest::Client::new()
+        .get(format!(
+            "http://{address}/api/v1/changes/artifacts?session_id=session&root={}",
+            urlencode(&root_str)
         ))
         .header("authorization", "Bearer test-token")
         .send()

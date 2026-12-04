@@ -8,7 +8,7 @@
 
 ### Requirement: Change artifacts listing endpoint
 
-daemon SHALL 提供 `GET /api/v1/changes/artifacts?session_id=<id>`：以当前会话的项目根为路径边界，枚举 Comet change 目录（`openspec/changes/` 活跃目录与 `openspec/changes/archive/` 归档目录）及关联产物目录（`docs/superpowers/specs/`、`docs/superpowers/plans/`、`docs/superpowers/reports/` 中与 change 名匹配的文件），返回按 change 分组的产物数组，每个条目 MUST 含相对路径、类型标签（proposal/design/specs/tasks/plan/report/handoff/other）、存在性。端点 MUST 复用既有项目根边界约束（同 `/fs/*`），未注册项目的会话 SHALL 返回空清单（200 空数组，非错误）。
+daemon SHALL 提供 `GET /api/v1/changes/artifacts?root=<projectRoot>`：以 `root` 参数（MUST 通过既有项目根边界校验，非法越界返回 403）为枚举范围，列出 Comet change 目录（`openspec/changes/` 活跃目录与 `openspec/changes/archive/` 归档目录）及关联产物目录（`docs/superpowers/specs/`、`docs/superpowers/plans/`、`docs/superpowers/reports/` 中与 change 名匹配的文件），返回按 change 分组的产物数组，每个条目 MUST 含相对路径、类型标签（proposal/design/specs/tasks/plan/report/handoff/other）。清单范围是**主项目根**（Comet change 不存在于会话 worktree——明确的 Non-Goal）；枚举 MUST 跳过符号链接条目（与 `/fs/entries` 同策略），不泄漏边界外文件名。
 
 #### Scenario: Active change with full artifacts
 - **WHEN** 项目存在活跃 change 含 proposal/design/tasks/specs 与对应 Design Doc、验证报告
@@ -23,8 +23,8 @@ daemon SHALL 提供 `GET /api/v1/changes/artifacts?session_id=<id>`：以当前�
 - **THEN** 返回 200 与空清单
 
 #### Scenario: Path boundary respected
-- **WHEN** 会话的项目根未注册或清单枚举越出边界
-- **THEN** 返回空清单或边界错误，不泄漏边界外文件
+- **WHEN** 请求的 `root` 越出已注册项目边界，或枚举目录内存在指向边界外的符号链接
+- **THEN** 越界 root 请求返回 403；符号链接条目 SHALL 被跳过，不泄漏边界外文件名
 
 ### Requirement: Web artifacts panel opens artifacts in preview
 

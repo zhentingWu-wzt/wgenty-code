@@ -97,12 +97,20 @@ fn collect_md_files(dir: &Path, root: &Path, out: &mut Vec<PathBuf>) {
         return;
     };
     for entry in rd.flatten() {
+        // Skip symlinks entirely (same policy as /fs/entries): a symlinked
+        // dir could point outside the workspace boundary and leak external
+        // file names into the listing. `entry.file_type()` does not follow
+        // symlinks, so this is the pre-follow check.
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
         let path = entry.path();
-        if path.is_dir() {
+        if ft.is_dir() {
             collect_md_files(&path, root, out);
-        } else if path
-            .extension()
-            .is_some_and(|ext| matches!(ext.to_str(), Some("md") | Some("yaml")))
+        } else if ft.is_file()
+            && path
+                .extension()
+                .is_some_and(|ext| matches!(ext.to_str().map(|e| e.to_ascii_lowercase()).as_deref(), Some("md") | Some("yaml")))
         {
             if let Ok(rel) = path.strip_prefix(root) {
                 out.push(rel.to_path_buf());
@@ -116,12 +124,14 @@ pub async fn list_change_artifacts(
     State(state): State<Arc<DaemonState>>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Result<Json<ChangeArtifactsResponse>, (StatusCode, Json<workspace_files::ErrorBody>)> {
-    let _ = q; // reserved for future filters (e.g. active-only)
-    let root = workspace_files::resolve_workspace_roots(&state)
+    // Listing scope = the main project root (NOT the session's worktree):
+    // Comet changes live in the main checkout. The caller passes its root so
+    // the panel can build absolute preview paths consistently; the daemon
+    // validates it against the registered workspace boundary.
+    let requested = q.get("root").cloned().unwrap_or_default();
+    let root = workspace_files::ensure_within_roots(&requested, &state)
         .await
-        .first()
-        .cloned()
-        .ok_or((StatusCode::NOT_FOUND, error_body("no workspace root")))?;
+        .map_err(|_| (StatusCode::FORBIDDEN, error_body("path outside workspace boundary")))?;
 
     let changes_root = root.join(CHANGES_DIR);
     let mut groups: Vec<ChangeArtifactsGroup> = Vec::new();

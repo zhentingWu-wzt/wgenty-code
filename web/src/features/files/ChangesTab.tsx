@@ -28,13 +28,19 @@ const KIND_LABEL: Record<string, string> = {
 export function ChangesTab({
   client,
   workspaceRoot,
+  projectPath,
 }: {
   client: DaemonClient;
+  /** FilesPanel's current root — may be a session worktree; NOT used for
+   *  artifact paths (comet changes live in the main checkout). */
   workspaceRoot: string;
+  /** Main project path used to build artifact absolute paths. */
+  projectPath?: string | null;
 }) {
   const [groups, setGroups] = useState<ChangeArtifactsGroup[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  /** Archived groups start collapsed; active groups default expanded. */
+  /** Collapsed group names. Absence = expanded (archived groups seed this
+   *  set collapsed on first load; active groups default open). */
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
 
   const load = useCallback(() => {
@@ -44,11 +50,12 @@ export function ChangesTab({
       .then((resp) => {
         setGroups(resp.groups);
         setCollapsed((prev) => {
-          // First load: collapse every archived group (active stay open).
+          // First sight of an archived group: seed it collapsed. A name the
+          // user already toggled open is absent from the set — preserved.
           const next = new Set(prev);
           for (const g of resp.groups) {
-            if (!g.active && !prev.has(`collapse:${g.change}`) && !prev.has(`open:${g.change}`)) {
-              next.add(`collapse:${g.change}`);
+            if (!g.active && !prev.has(`open:${g.change}`)) {
+              next.add(g.change);
             }
           }
           return next;
@@ -64,27 +71,27 @@ export function ChangesTab({
   }, [load]);
 
   const openArtifact = (entry: ChangeArtifactEntry) => {
-    const fileName = entry.path.split("/").pop() ?? entry.path;
+    // Artifacts live under the MAIN project root (never the session
+    // worktree), so absolute paths are built from projectPath.
+    const base = projectPath ?? workspaceRoot;
     useUiStore.getState().openPreviewTab({
-      workspaceRoot,
-      absPath: `${workspaceRoot}/${entry.path}`,
+      workspaceRoot: base,
+      absPath: `${base}/${entry.path}`,
       relPath: entry.path,
-      kind: fileName.toLowerCase().endsWith(".md") ? "text" : "text",
+      kind: "text",
     });
   };
 
-  const toggleGroup = (change: string, currentlyCollapsed: boolean) => {
+  const toggleGroup = (change: string) => {
     setCollapsed((prev) => {
       const next = new Set(prev);
-      next.delete(`collapse:${change}`);
-      next.delete(`open:${change}`);
-      next.add(currentlyCollapsed ? `open:${change}` : `collapse:${change}`);
+      if (next.has(change)) next.delete(change);
+      else next.add(change);
       return next;
     });
   };
 
-  const isCollapsed = (g: ChangeArtifactsGroup) =>
-    collapsed.has(`collapse:${g.change}`);
+  const isCollapsed = (g: ChangeArtifactsGroup) => collapsed.has(g.change);
 
   if (error) {
     return <div className="p-3 text-xs text-danger">{error}</div>;
@@ -112,7 +119,7 @@ export function ChangesTab({
           <div key={g.change} className="rounded-md border border-border">
             <button
               type="button"
-              onClick={() => toggleGroup(g.change, groupCollapsed)}
+              onClick={() => toggleGroup(g.change)}
               className={cn(
                 "flex w-full items-center gap-1.5 px-2 py-1.5 text-left text-[12px] font-medium",
                 g.active ? "text-foreground" : "text-muted-foreground",
