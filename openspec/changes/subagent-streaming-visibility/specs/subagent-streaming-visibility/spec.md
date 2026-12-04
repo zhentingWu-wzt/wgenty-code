@@ -48,15 +48,15 @@
 
 ### Requirement: Non-streaming fallback preserves behavior
 
-当 provider 不支持流式或流式请求失败时，子代理 SHALL 回退到非流式整轮完成。回退路径下的可见性 SHALL 不劣于变更前的行为：轮次边界的文字快照与 Thought 事件照常产出。
+流式失败按失败发生阶段区分两级语义。**连接级失败**（`open_chat_stream` 直接失败，或流在产出任何增量前失败，含 provider 不支持流式）：子代理 SHALL 回退到非流式整轮完成当前轮，该轮不因切换可见性路径而失败，且 SHALL NOT 产生重复文本。**mid-stream 失败**（流已产出增量后失败且重试预算耗尽）：该轮 SHALL 维持失败，SHALL NOT 再以非流式重发（避免增量/快照重复），错误信息 SHALL 提示可通过配置 `agent.subagent.streaming=false` 关闭流式回退。回退路径下的可见性 SHALL 不劣于变更前的行为：轮次边界的文字快照与 Thought 事件照常产出。
 
 #### Scenario: Provider without streaming support
-- **WHEN** 子代理使用的 provider 端点不支持流式
-- **THEN** 子代理 SHALL 以非流式整轮完成该请求，进度事件保持在轮次边界投递
+- **WHEN** 子代理使用的 provider 端点不支持流式（`open_chat_stream` 在产出任何增量前失败）
+- **THEN** 子代理 SHALL 回退以非流式整轮完成该轮请求，进度事件保持在轮次边界投递，且不产生重复文本
 
 #### Scenario: Stream failure mid-round
-- **WHEN** 流式请求中途失败且重试预算耗尽
-- **THEN** 子代理 SHALL 回退到非流式请求完成当前轮，不因切换可见性路径而中断任务
+- **WHEN** 流式请求已产出增量后中途失败且重试预算耗尽
+- **THEN** 该轮 SHALL 以失败结束且不回退非流式重发（避免重复文本），错误信息 SHALL 提示可配置 `agent.subagent.streaming=false` 关闭流式
 
 ### Requirement: Streaming can be disabled
 

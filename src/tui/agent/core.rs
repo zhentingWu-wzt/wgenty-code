@@ -68,6 +68,7 @@ impl AgentLoop {
             last_request_chars: None,
             micro_compact_attempted: false,
             length_continuations: 0,
+            stream_deltas_emitted: false,
         };
 
         let planner_ref = planner

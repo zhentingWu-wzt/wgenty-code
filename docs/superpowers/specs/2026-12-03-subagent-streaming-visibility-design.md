@@ -73,7 +73,14 @@ UI（用户确认）：
 
 ### D6: 配置 = 装配点覆写，不改常量
 
-`SubagentLimits` 加 `streaming: bool`（serde default `true`）。装配点：`StreamStyle::subagent()` 后按配置覆写 `prefer_non_stream: !streaming`。非流式回退复用既有 `stream_with_retry` 降级，无新代码路径。
+`SubagentLimits` 加 `streaming: bool`（serde default `true`）。装配点：`StreamStyle::subagent()` 后按配置覆写 `prefer_non_stream: !streaming`。
+
+**非流式回退 = 两级语义（final-review 修正）**：本文初版声称"非流式回退复用既有 `stream_with_retry` 降级，无新代码路径"——该声称有误：既有共享 loop 对流式 Err 只有 payload-too-large 特殊处理，否则整轮直接失败，**不存在任何动态降级路径**，本次新增。按失败阶段区分：
+
+- **连接级失败**（`open_chat_stream` 直接 Err，即本轮未产出任何 delta）：回退 `complete_non_stream` 完成当前轮——provider 不支持流式时子代理不再整轮失败，避免重复文本（此前无增量）。
+- **mid-stream 失败**（已产出增量后重试耗尽）：维持该轮失败，不回退非流式（避免增量/快照重复）；错误信息（事件与返回 Err）追加提示 `set agent.subagent.streaming=false to fall back`。
+
+实现：`LoopTurnState.stream_deltas_emitted`（每轮流式调用前置 false）+ `StreamRetryOpts.deltas_emitted: &mut bool` 输出参数（`stream_response` 在派发首个 content/reasoning delta 时置 true）区分两类 Err；主 agent（tui_daemon/default StreamStyle）路径行为零变化。
 
 ### D7: 并发闸语义不变
 

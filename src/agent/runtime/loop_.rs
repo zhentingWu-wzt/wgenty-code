@@ -157,6 +157,13 @@ pub struct LoopTurnState {
     /// output-token limit (`finish_reason` length/max_tokens). Capped by
     /// [`MAX_LENGTH_CONTINUATIONS`].
     pub length_continuations: usize,
+    /// Whether the *current* LLM round already emitted a content/reasoning
+    /// delta while streaming. Reset to `false` before each streaming round;
+    /// the streaming branch reads it on error to distinguish a connect-level
+    /// failure (no delta yet → safe to fall back to a non-stream completion
+    /// for this round) from a mid-stream failure after deltas (falling back
+    /// would duplicate the partial text, so the round stays failed).
+    pub stream_deltas_emitted: bool,
 }
 
 /// Optional capabilities wired by each frontend.
@@ -494,13 +501,19 @@ async fn run_agent_loop_inner(args: RunLoopArgs<'_>) -> Result<String, RuntimeEr
                 }
             }
         } else {
+            // Per-round delta tracking: a fresh round starts with no deltas
+            // emitted, so a connect-level failure in *this* round can fall
+            // back to a non-stream completion (same reset pattern as
+            // `preparing_tools_fired` above).
+            state.stream_deltas_emitted = false;
             match stream_with_retry(
                 llm,
                 &gated_events,
                 StreamRetryOpts {
                     messages: &messages,
-                    tools: tool_defs,
+                    tools: tool_defs.clone(),
                     preparing_tools_fired: &mut state.preparing_tools_fired,
+                    deltas_emitted: &mut state.stream_deltas_emitted,
                     max_retries: config.stream_max_retries,
                     idle_timeout: std::time::Duration::from_secs(config.stream_idle_timeout_secs),
                     max_tokens,
@@ -522,9 +535,52 @@ async fn run_agent_loop_inner(args: RunLoopArgs<'_>) -> Result<String, RuntimeEr
                         ));
                         continue;
                     }
-                    events.emit(RuntimeEvent::StreamError(e.to_string()));
-                    events.emit(RuntimeEvent::SaveSession);
-                    return Err(e);
+                    // Connect-level failure (open_chat_stream errored before
+                    // any delta was produced this round): fall back to a
+                    // non-stream completion so the round still finishes. A
+                    // provider without streaming support keeps working instead
+                    // of failing every streaming subagent round.
+                    if !state.stream_deltas_emitted {
+                        events.emit(RuntimeEvent::StreamError(format!(
+                            "Streaming unavailable, falling back to non-streaming for this round ({e})"
+                        )));
+                        match complete_non_stream(llm, &gated_events, &messages, tool_defs).await {
+                            Ok(r) => r,
+                            Err(fb) => {
+                                if is_payload_too_large_error(&fb.to_string())
+                                    && !state.micro_compact_attempted
+                                    && fallback_micro_compact(history).await
+                                {
+                                    state.micro_compact_attempted = true;
+                                    events.emit(RuntimeEvent::StreamError(
+                                        "Request payload too large; applied micro-compact fallback and retrying."
+                                            .to_string(),
+                                    ));
+                                    continue;
+                                }
+                                // Preserve the original streaming error as
+                                // the round outcome; the fallback failure is
+                                // reported as context.
+                                events.emit(RuntimeEvent::StreamError(format!(
+                                    "Non-stream fallback also failed: {fb}"
+                                )));
+                                events.emit(RuntimeEvent::SaveSession);
+                                return Err(e);
+                            }
+                        }
+                    } else {
+                        // Mid-stream failure after deltas: retry budget
+                        // exhausted. Re-running the round non-stream would
+                        // duplicate the already-streamed text, so keep the
+                        // round failed — with a hint at the config switch
+                        // (both on the event stream and on the returned
+                        // error, which is what the subagent failure surface
+                        // shows the user).
+                        let hinted = append_streaming_off_hint(e);
+                        events.emit(RuntimeEvent::StreamError(hinted.to_string()));
+                        events.emit(RuntimeEvent::SaveSession);
+                        return Err(hinted);
+                    }
                 }
             }
         };
@@ -1146,13 +1202,22 @@ async fn run_agent_loop_inner(args: RunLoopArgs<'_>) -> Result<String, RuntimeEr
     }
 }
 
+/// Append the config-switch hint to a mid-stream streaming failure, keeping
+/// the original [`RuntimeError`] variant (timeout stays a timeout).
+fn append_streaming_off_hint(e: RuntimeError) -> RuntimeError {
+    const HINT: &str = " — set agent.subagent.streaming=false to fall back to non-streaming";
+    match e {
+        RuntimeError::StreamTimeout(msg) => RuntimeError::StreamTimeout(format!("{msg}{HINT}")),
+        other => RuntimeError::Stream(format!("{other}{HINT}")),
+    }
+}
+
 async fn complete_non_stream(
     llm: &dyn LlmPort,
     events: &dyn EventSink,
     messages: &[ChatMessage],
     tools: Option<Vec<crate::api::ToolDefinition>>,
-) -> Result<StreamResult, RuntimeError> {
-    events.emit(RuntimeEvent::Connecting {
+) -> Result<StreamResult, RuntimeError> {    events.emit(RuntimeEvent::Connecting {
         attempt: 1,
         max_retries: 1,
     });

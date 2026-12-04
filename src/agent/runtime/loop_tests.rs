@@ -26,6 +26,7 @@ use crate::utils::stuck_detector::StuckDetector;
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures::stream::BoxStream;
+use futures::StreamExt;
 use std::sync::{Arc, Mutex, RwLock};
 use tokio::sync::Mutex as TokioMutex;
 
@@ -721,8 +722,7 @@ async fn successful_compaction_updates_last_prompt_tokens() {
         compact_requested: true,
         ..LoopTurnState::default()
     };
-    let compactor = ShrinkCompactor;
-    let _ = run_agent_loop(RunLoopArgs {
+    let compactor = ShrinkCompactor;    let _ = run_agent_loop(RunLoopArgs {
         llm: &llm,
         tools: &tools,
         events: &events,
@@ -1133,4 +1133,191 @@ async fn exec_session_none_degrades_gracefully() {
     assert_eq!(out, "fine");
     // No session dir created when the hook is absent.
     assert!(tools.recorded().is_empty());
+}
+
+// ── Streaming fallback (final-review fix: connect-level fallback) ───────────
+
+/// SSE body that emits one content delta and then a provider error payload
+/// (truncated response — no finish_reason follows), which `stream_response`
+/// turns into a round failure.
+fn mid_stream_error_body() -> &'static str {
+    concat!(
+        "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"created\":0,",
+        "\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"},",
+        "\"finish_reason\":null}]}\n",
+        "data: {\"error\":{\"message\":\"unexpected EOF\",\"type\":\"server_error\",\"code\":\"internal_server_error\"}}\n",
+        "data: [DONE]\n",
+    )
+}
+
+/// LlmPort stub for the *streaming* subagent path (`prefer_non_stream=false`):
+/// `open_chat_stream` behaves per the scripted `StreamOpen` plan;
+/// `chat_completion` pops canned non-stream responses like [`ScriptedLlm`].
+enum StreamOpen {
+    /// Connect-level failure: `open_chat_stream` always errors.
+    AlwaysErr,
+    /// One successful open returning a raw SSE byte stream.
+    Once,
+}
+
+struct StreamingStubLlm {
+    open: StreamOpen,
+    /// Single-use stream body (taken by the first successful open).
+    stream_body: Arc<Mutex<Option<&'static str>>>,
+    responses: Arc<TokioMutex<Vec<ChatCompletion>>>,
+    calls: Arc<Mutex<usize>>,
+}
+
+impl StreamingStubLlm {
+    fn always_err(responses: Vec<ChatCompletion>) -> Self {
+        Self {
+            open: StreamOpen::AlwaysErr,
+            stream_body: Arc::new(Mutex::new(None)),
+            responses: Arc::new(TokioMutex::new(responses)),
+            calls: Arc::new(Mutex::new(0)),
+        }
+    }
+
+    fn once_stream(body: &'static str, responses: Vec<ChatCompletion>) -> Self {
+        Self {
+            open: StreamOpen::Once,
+            stream_body: Arc::new(Mutex::new(Some(body))),
+            responses: Arc::new(TokioMutex::new(responses)),
+            calls: Arc::new(Mutex::new(0)),
+        }
+    }
+
+    fn call_count(&self) -> usize {
+        *self.calls.lock().unwrap()
+    }
+}
+
+#[async_trait]
+impl LlmPort for StreamingStubLlm {
+    async fn open_chat_stream(
+        &self,
+        _messages: Vec<ChatMessage>,
+        _tools: Option<Vec<ToolDefinition>>,
+        _max_tokens: Option<usize>,
+        _plan_mode: Option<bool>,
+    ) -> Result<BoxStream<'static, Result<Bytes, RuntimeError>>, RuntimeError> {
+        match self.open {
+            StreamOpen::AlwaysErr => Err(RuntimeError::Stream(
+                "provider does not support streaming".into(),
+            )),
+            StreamOpen::Once => {
+                let body = self
+                    .stream_body
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .ok_or_else(|| RuntimeError::Stream("stream already consumed".into()))?;
+                Ok(futures::stream::once(async move { Ok(bytes::Bytes::from(body)) }).boxed())
+            }
+        }
+    }
+
+    async fn chat_completion(
+        &self,
+        _messages: Vec<ChatMessage>,
+        _tools: Option<Vec<ToolDefinition>>,
+    ) -> Result<ChatCompletion, RuntimeError> {
+        *self.calls.lock().unwrap() += 1;
+        let mut store = self.responses.lock().await;
+        if store.is_empty() {
+            return Err(RuntimeError::EmptyResponse);
+        }
+        Ok(store.remove(0))
+    }
+}
+
+/// Streaming subagent style: same shape as the loop takes when
+/// `agent.subagent.streaming = true` (live deltas), i.e. the
+/// `stream_with_retry` branch of the shared loop.
+fn streaming_subagent_style() -> StreamStyle {
+    StreamStyle {
+        prefer_non_stream: false,
+        ..StreamStyle::subagent()
+    }
+}
+
+/// 连接级失败（open_chat_stream 直接 Err、本轮未产出任何 delta）必须回退
+/// 非流式完成当前轮：该轮成功、结果来自非流式、无重复文本。
+#[tokio::test]
+async fn stream_fallback_on_connect_failure_completes_non_stream() {
+    let llm = StreamingStubLlm::always_err(vec![text_response("fallback answer")]);
+    let tools = MockToolPort::new();
+    let events = VecSink::new();
+    let history = MutexHistoryStore::new(Arc::new(TokioMutex::new(vec![ChatMessage::user("hi")])));
+    let mut state = LoopTurnState::default();
+    let out = run_agent_loop(RunLoopArgs {
+        llm: &llm,
+        tools: &tools,
+        events: &events,
+        history: &history,
+        config: &default_config(),
+        state: &mut state,
+        stream_style: streaming_subagent_style(),
+        hooks: LoopHooks::default(),
+        system_messages: &[],
+    })
+    .await
+    .expect("connect-level failure must fall back to non-stream and complete the round");
+
+    assert_eq!(out, "fallback answer");
+    // The result came from the non-stream completion (exactly one
+    // chat_completion call), not from a second streaming attempt.
+    assert_eq!(llm.call_count(), 1);
+    // No duplicated text: the whole answer is emitted exactly once as the
+    // non-stream round's single ContentDelta.
+    let deltas: Vec<String> = events
+        .snapshot()
+        .into_iter()
+        .filter(|s| s.starts_with("delta:"))
+        .collect();
+    assert_eq!(deltas, vec!["delta:fallback answer"], "deltas: {deltas:?}");
+    assert!(!state.stream_deltas_emitted);
+}
+
+/// mid-stream 失败（已发出 delta）且重试耗尽必须维持该轮失败：不回退非流式
+/// 重发（避免重复文本），且错误信息提示可通过 agent.subagent.streaming=false
+/// 关闭流式。
+#[tokio::test]
+async fn stream_mid_failure_after_deltas_fails_round() {
+    let llm = StreamingStubLlm::once_stream(mid_stream_error_body(), vec![text_response("NEVER")]);
+    let tools = MockToolPort::new();
+    let events = VecSink::new();
+    let history = MutexHistoryStore::new(Arc::new(TokioMutex::new(vec![ChatMessage::user("hi")])));
+
+    let mut state = LoopTurnState::default();
+    let result = run_agent_loop(RunLoopArgs {
+        llm: &llm,
+        tools: &tools,
+        events: &events,
+        history: &history,
+        config: &default_config(),
+        state: &mut state,
+        stream_style: streaming_subagent_style(),
+        hooks: LoopHooks::default(),
+        system_messages: &[],
+    })
+    .await;
+
+    let err = result.expect_err("mid-stream failure after deltas must fail the round");
+    let message = err.to_string();
+    assert!(
+        message.contains("set agent.subagent.streaming=false"),
+        "error must hint at disabling streaming: {message}"
+    );
+    // No duplicate non-stream result: chat_completion was never called and
+    // the canned "NEVER" answer never surfaced.
+    assert_eq!(llm.call_count(), 0);
+    let snap = events.snapshot();
+    assert!(
+        !snap.iter().any(|s| s.contains("NEVER")),
+        "non-stream fallback result must not leak after mid-stream failure: {snap:?}"
+    );
+    // The round failed after a delta was already emitted this round.
+    assert!(snap.iter().any(|s| s == "delta:partial"));
+    assert!(state.stream_deltas_emitted);
 }

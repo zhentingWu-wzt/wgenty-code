@@ -17,6 +17,13 @@ pub struct StreamRetryOpts<'a> {
     pub messages: &'a [ChatMessage],
     pub tools: Option<Vec<ToolDefinition>>,
     pub preparing_tools_fired: &'a mut bool,
+    /// Output flag: set to `true` as soon as any content/reasoning delta is
+    /// dispatched to `events`. Lets the caller distinguish a connect-level
+    /// failure (`open_chat_stream` errored, flag still `false`) from a
+    /// mid-stream failure after deltas (flag `true` — the caller must not
+    /// re-run the round non-stream, which would duplicate the partial text).
+    /// Purely additive: the retry/result behavior is unchanged.
+    pub deltas_emitted: &'a mut bool,
     pub max_retries: u32,
     /// Idle gap between SSE chunks before the stream is considered stalled.
     pub idle_timeout: Duration,
@@ -39,6 +46,7 @@ pub async fn stream_with_retry(
         messages,
         tools,
         preparing_tools_fired,
+        deltas_emitted,
         max_retries,
         idle_timeout,
         max_tokens,
@@ -57,8 +65,14 @@ pub async fn stream_with_retry(
             .await
         {
             Ok(byte_stream) => {
-                match stream_response(byte_stream, events, preparing_tools_fired, idle_timeout)
-                    .await
+                match stream_response(
+                    byte_stream,
+                    events,
+                    preparing_tools_fired,
+                    deltas_emitted,
+                    idle_timeout,
+                )
+                .await
                 {
                     Ok(result) => {
                         if result.has_tool_calls
@@ -100,10 +114,14 @@ pub async fn stream_with_retry(
 }
 
 /// Consume a raw SSE byte stream into a [`StreamResult`], emitting events.
+///
+/// `deltas_emitted` is flipped to `true` the moment a content or reasoning
+/// delta is dispatched (see [`StreamRetryOpts::deltas_emitted`]).
 pub async fn stream_response(
     mut byte_stream: impl futures::Stream<Item = Result<bytes::Bytes, RuntimeError>> + Unpin,
     events: &dyn EventSink,
     preparing_tools_fired: &mut bool,
+    deltas_emitted: &mut bool,
     idle_timeout: Duration,
 ) -> Result<StreamResult, RuntimeError> {
     let mut processor = StreamProcessor::new();
@@ -125,7 +143,7 @@ pub async fn stream_response(
             if let StreamEvent::StreamError(message) = &event {
                 stream_error = Some(message.clone());
             }
-            dispatch_event(event, events, preparing_tools_fired);
+            dispatch_event(event, events, preparing_tools_fired, deltas_emitted);
         }
     }
 
@@ -133,7 +151,7 @@ pub async fn stream_response(
         if let StreamEvent::StreamError(message) = &event {
             stream_error = Some(message.clone());
         }
-        dispatch_event(event, events, preparing_tools_fired);
+        dispatch_event(event, events, preparing_tools_fired, deltas_emitted);
     }
 
     // A provider error payload mid-stream means the response is truncated
@@ -147,12 +165,19 @@ pub async fn stream_response(
     Ok(processor.finish())
 }
 
-fn dispatch_event(event: StreamEvent, events: &dyn EventSink, preparing_tools_fired: &mut bool) {
+fn dispatch_event(
+    event: StreamEvent,
+    events: &dyn EventSink,
+    preparing_tools_fired: &mut bool,
+    deltas_emitted: &mut bool,
+) {
     match event {
         StreamEvent::ContentDelta(text) => {
+            *deltas_emitted = true;
             events.emit(RuntimeEvent::ContentDelta(text));
         }
         StreamEvent::ReasoningDelta(text) => {
+            *deltas_emitted = true;
             events.emit(RuntimeEvent::ReasoningDelta(text));
         }
         StreamEvent::ToolCallDelta { .. } => {
@@ -199,9 +224,11 @@ mod tests {
             events: Mutex::new(Vec::new()),
         };
         let mut preparing = false;
-        let _result = stream_response(stream, &sink, &mut preparing, STREAM_IDLE_TIMEOUT)
-            .await
-            .expect("stream ok");
+        let mut deltas = false;
+        let _result =
+            stream_response(stream, &sink, &mut preparing, &mut deltas, STREAM_IDLE_TIMEOUT)
+                .await
+                .expect("stream ok");
         drop(sink.events.lock().unwrap());
     }
 
@@ -230,7 +257,16 @@ mod tests {
             events: Mutex::new(Vec::new()),
         };
         let mut preparing = false;
-        let err = match stream_response(stream, &sink, &mut preparing, STREAM_IDLE_TIMEOUT).await {
+        let mut deltas = false;
+        let err = match stream_response(
+            stream,
+            &sink,
+            &mut preparing,
+            &mut deltas,
+            STREAM_IDLE_TIMEOUT,
+        )
+        .await
+        {
             Err(err) => err,
             Ok(_) => panic!("provider error payload must fail the round"),
         };
