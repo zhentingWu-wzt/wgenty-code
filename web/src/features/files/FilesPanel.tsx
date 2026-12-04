@@ -5,6 +5,9 @@ import { cn } from "../../lib/utils";
 import { useSessionManager } from "../../state/sessionManager";
 import { basename, useWorkspaceRoot } from "./useWorkspaceRoot";
 import { FileTree } from "./FileTree";
+import { ChangesTab } from "./ChangesTab";
+
+type PanelTab = "files" | "changes";
 
 /**
  * Files panel (right rail) — the file tree's first-class home, replacing the
@@ -19,6 +22,7 @@ export function FilesPanel({ client }: { client: DaemonClient }) {
   /** Bumped by the refresh button: remounts the tree (refetches listings and
    *  git status) after the agent has changed files on disk. */
   const [refreshKey, setRefreshKey] = useState(0);
+  const [tab, setTab] = useState<PanelTab>("files");
 
   if (loadError) {
     return <div className="p-3 text-xs text-danger">{loadError}</div>;
@@ -57,10 +61,36 @@ export function FilesPanel({ client }: { client: DaemonClient }) {
           <RefreshCw size={11} />
         </button>
       </div>
+      <div className="flex shrink-0 gap-1 border-b border-border px-2 pt-1">
+        {(
+          [
+            ["files", "Files"],
+            ["changes", "Changes"],
+          ] as Array<[PanelTab, string]>
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => setTab(key)}
+            className={cn(
+              "rounded-t-sm px-2 py-1 text-[11px]",
+              tab === key
+                ? "bg-accent text-foreground"
+                : "text-muted-foreground hover:bg-accent/50",
+            )}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
       <div className="min-h-0 flex-1 overflow-y-auto p-1">
-        {/* key=root: switching workspaces remounts the tree so stale expanded
-            dirs from the previous root never leak into the new one. */}
-        <FileTree key={`${root}:${refreshKey}`} workspaceRoot={root} client={client} />
+        {tab === "changes" ? (
+          <ChangesTab client={client} workspaceRoot={root} />
+        ) : (
+          /* key=root: switching workspaces remounts the tree so stale expanded
+              dirs from the previous root never leak into the new one. */
+          <FileTree key={`${root}:${refreshKey}`} workspaceRoot={root} client={client} />
+        )}
       </div>
     </div>
   );

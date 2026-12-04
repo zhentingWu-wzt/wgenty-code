@@ -56,6 +56,7 @@ import type {
   PermissionModeResponse,
   FileDiff,
   GitFileStatus,
+  ChangeArtifactsResponse,
 } from "./types";
 
 /** Error thrown when the daemon returns a non-2xx response. */
@@ -713,6 +714,15 @@ export class DaemonClient {
   }
 
   // ── Workspace file preview (read-only, path-bounded) ──────────────────────
+
+  /** `GET /changes/artifacts?session_id=<id>` — Comet change artifact
+   *  groups (active + archived) within the workspace boundary. Empty groups
+   *  array when the project has no comet dirs. */
+  async listChangeArtifacts(): Promise<ChangeArtifactsResponse> {
+    return jsonOrThrow(
+      await this.authedFetch(`${this.base}/changes/artifacts`),
+    );
+  }
 
   /** `GET /fs/entries?path=<dir>` — mixed listing (dirs first, then files,
    *  case-insensitive) for the workspace file tree. The path must resolve

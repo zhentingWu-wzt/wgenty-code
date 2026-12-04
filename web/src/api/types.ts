@@ -11,6 +11,36 @@
  * serde default / skip_if_none) become `undefined`-able TS fields.
  */
 
+// ── Comet change artifacts ──────────────────────────────────────────────────
+
+/** Mirrors the daemon change-artifacts listing
+ *  (src/daemon/change_artifacts.rs). */
+export type ChangeArtifactKind =
+  | "proposal"
+  | "design"
+  | "tasks"
+  | "specs"
+  | "plan"
+  | "report"
+  | "handoff"
+  | "other";
+
+export interface ChangeArtifactEntry {
+  /** Workspace-relative path (consumable by the /fs/file preview). */
+  path: string;
+  kind: ChangeArtifactKind;
+}
+
+export interface ChangeArtifactsGroup {
+  change: string;
+  active: boolean;
+  artifacts: ChangeArtifactEntry[];
+}
+
+export interface ChangeArtifactsResponse {
+  groups: ChangeArtifactsGroup[];
+}
+
 // ── Chat / messages ──────────────────────────────────────────────────────────
 
 /** Mirrors `crate::api::ChatMessage` (src/api/types.rs:58). */
