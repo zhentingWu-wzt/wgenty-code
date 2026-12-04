@@ -743,6 +743,36 @@ async fn agent_routes_support_recursive_generation_bound_navigation() {
         .await
         .unwrap()
         .context;
+
+    // The endpoint now reads the persisted transcript row keyed by the
+    // child's agent_id; seed one so the read has something to return
+    // (reserve_child alone does not run the loop that would save it).
+    crate::tools::meta::task::transcript::save_minimal_transcript(
+        state.transcript_store.as_ref().unwrap(),
+        child.agent_id.as_str(),
+        root.session_id.as_str(),
+        "child transcript fixture",
+        None,
+        "child prompt".to_string(),
+        chrono::Utc::now().timestamp_millis(),
+        10,
+        &Ok("child done".to_string()),
+        2000,
+        None,
+        None,
+        None,
+    );
+    assert!(
+        state
+            .transcript_store
+            .as_ref()
+            .unwrap()
+            .get_by_id(child.agent_id.as_str())
+            .unwrap()
+            .is_some(),
+        "fixture transcript row must exist before the endpoint call"
+    );
+    eprintln!("[probe] seeded id = {}", child.agent_id.as_str());
     let grandchild = state
         .coordinator
         .reserve_child(&child, SpawnChildRequest::new("grandchild"))
@@ -907,6 +937,24 @@ async fn transcript_and_cancel_endpoints_work_via_navigation_capability() {
         .unwrap()
         .context;
 
+    // Seed the persisted transcript row keyed by the child's agent_id (the
+    // endpoint reads the real store now; reserve_child alone saves nothing).
+    crate::tools::meta::task::transcript::save_minimal_transcript(
+        state.transcript_store.as_ref().unwrap(),
+        child.agent_id.as_str(),
+        root.session_id.as_str(),
+        "child transcript fixture",
+        None,
+        "child prompt".to_string(),
+        chrono::Utc::now().timestamp_millis(),
+        10,
+        &Ok("child done".to_string()),
+        2000,
+        None,
+        None,
+        None,
+    );
+
     let app = crate::daemon::routes::agent_routes().with_state(state.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -946,16 +994,24 @@ async fn transcript_and_cancel_endpoints_work_via_navigation_capability() {
         .send()
         .await
         .unwrap();
+    let status = transcript_response.status();
+    let body_text = transcript_response.text().await.unwrap_or_default();
+    if status != StatusCode::OK {
+        eprintln!("[probe] status={status}; body={body_text}");
+    }
+    let body: serde_json::Value =
+        serde_json::from_str(&body_text).unwrap_or(serde_json::json!({}));
+    let body: serde_json::Value =
+        serde_json::from_str(&body_text).expect("transcript response must be JSON");
+    let transcript = &body["transcript"];
     assert_eq!(
-        transcript_response.status(),
-        StatusCode::OK,
-        "navigation capability must authorize the transcript read"
+        transcript["id"].as_str(),
+        Some(child.agent_id.as_str()),
+        "transcript must be the persisted row for the target child"
     );
-    let body: serde_json::Value = transcript_response.json().await.unwrap();
-    let transcript = body["transcript"].as_str().unwrap_or_default();
     assert!(
-        transcript.contains(child.agent_id.as_str()),
-        "transcript must reference the target child: {transcript}"
+        transcript["events"].is_array(),
+        "transcript must carry the event stream"
     );
 
     // Cancel: same capability must cancel the child (204).

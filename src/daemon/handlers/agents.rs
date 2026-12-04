@@ -426,11 +426,33 @@ pub async fn get_child_transcript(
         .resolve_navigation(&capability, viewer.as_str(), session_id)
         .await
         .map_err(|_| StatusCode::NOT_FOUND)?;
-    let transcript = state
-        .coordinator
-        .read_transcript(&root, resolved.target)
-        .await
-        .map_err(|_| StatusCode::NOT_FOUND)?;
+    let transcript = {
+        // Authorization first (self/direct-child boundary, unchanged): the
+        // coordinator call is kept for its side effect; its placeholder return
+        // value is superseded by the persisted transcript below.
+        let _authorized = state
+            .coordinator
+            .read_transcript(&root, resolved.target.clone())
+            .await
+            .map_err(|_| StatusCode::NOT_FOUND)?;
+        // The transcript store keys rows by the child's agent_id, which is
+        // exactly `resolved.target` (see build_transcript(bg_node_id, ...)).
+        // Shared read connection also used by the SSE cold-start replay.
+        let Some(store) = state.transcript_store.as_ref() else {
+            eprintln!("[probe] transcript store is None");
+            return Err(StatusCode::NOT_FOUND);
+        };
+        let found = store
+            .get_by_id(resolved.target.as_str())
+            .map_err(|e| {
+                eprintln!("[probe] get_by_id error: {e}");
+                StatusCode::INTERNAL_SERVER_ERROR
+            })?;
+        if found.is_none() {
+            eprintln!("[probe] no transcript row for {}", resolved.target.as_str());
+        }
+        found.ok_or(StatusCode::NOT_FOUND)?
+    };
     Ok(Json(serde_json::json!({ "transcript": transcript })))
 }
 
