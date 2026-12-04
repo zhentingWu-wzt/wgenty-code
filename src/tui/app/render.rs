@@ -182,6 +182,7 @@ impl App {
             self.scroll_offset,
             self.user_scrolled,
             self.spinner_frame,
+            &self.tool_run_expanded,
         );
     }
 

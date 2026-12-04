@@ -1,8 +1,8 @@
 ## 1. TUI
 
-- [ ] 1.1 分组派生纯函数（chat.rs 或新模块）：输入 `&[UIMessage]` → 输出渲染项枚举（Single | Run{tool_name, count, start_idx, last_args}）；覆盖 spec 4 个 Scenario 的单测
-- [ ] 1.2 `chat.rs render()` 接入派生：Run 项渲染 `• {description(last_args)} ×N (collapsed)`；展开状态 Set（App 字段）+ 单条/全局切换事件的组语义适配
-- [ ] 1.3 既有 chat 渲染测试全过 + 新交互测试
+- [x] 1.1 分组派生纯函数（chat.rs 或新模块）：输入 `&[UIMessage]` → 输出渲染项枚举（Single | Run{tool_name, count, start_idx, last_args}）；覆盖 spec 4 个 Scenario 的单测
+- [x] 1.2 `chat.rs render()` 接入派生：Run 项渲染 `• {description(last_args)} ×N (collapsed)`；展开状态 Set（App 字段）+ 单条/全局切换事件的组语义适配
+- [x] 1.3 既有 chat 渲染测试全过 + 新交互测试
 
 ## 2. Web
 

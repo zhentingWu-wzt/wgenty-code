@@ -91,6 +91,9 @@ pub struct App {
     pub daemon_client: DaemonClient,
     pub input_box: InputBox,
     pub committed_messages: Vec<UIMessage>,
+    /// Expanded tool-run groups: message index of each group's FIRST member.
+    /// See `tui::components::tool_runs` for the grouping derivation.
+    pub tool_run_expanded: std::collections::HashSet<usize>,
     pub streaming_content: String,
     pub streaming_active: bool,
     pub token_counter: crate::api::token_counter::TokenCounter,
@@ -420,6 +423,7 @@ impl App {
             daemon_client,
             input_box: InputBox::new(),
             committed_messages: Vec::new(),
+            tool_run_expanded: std::collections::HashSet::new(),
             streaming_content: String::new(),
             streaming_active: false,
             token_counter: crate::api::token_counter::TokenCounter::new(),

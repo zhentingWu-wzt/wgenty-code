@@ -128,7 +128,28 @@ impl App {
                 } else {
                     // Real toggle for the last message: flip only the field that
                     // controls visibility for its role.
-                    if let Some(last) = self.committed_messages.last_mut() {
+                    // If the last message belongs to a derived tool-run group,
+                    // Enter toggles the GROUP expansion instead of the single
+                    // message's collapse state.
+                    let last_idx = self.committed_messages.len().saturating_sub(1);
+                    let run_items =
+                        crate::tui::components::tool_runs::derive_tool_runs(&self.committed_messages);
+                    let group_start = run_items.iter().find_map(|item| {
+                        if let crate::tui::components::tool_runs::ToolRunItem::Group {
+                            members,
+                            ..
+                        } = item
+                        {
+                            members.contains(&last_idx).then(|| members[0])
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(first_idx) = group_start {
+                        if !self.tool_run_expanded.remove(&first_idx) {
+                            self.tool_run_expanded.insert(first_idx);
+                        }
+                    } else if let Some(last) = self.committed_messages.last_mut() {
                         match last.role {
                             MessageRole::Assistant => {
                                 last.content_collapsed = !last.content_collapsed;

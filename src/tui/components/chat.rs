@@ -38,6 +38,7 @@ fn running_suffix(frame: u8) -> &'static str {
 /// followed by the assistant's streaming response and any tool calls.
 /// A gray separator line is drawn between turns.
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 pub fn render(
     f: &mut Frame,
     area: Rect,
@@ -47,28 +48,90 @@ pub fn render(
     scroll_offset: u16,
     user_scrolled: bool,
     spinner_frame: u8,
+    expanded_runs: &std::collections::HashSet<usize>,
 ) {
     let mut lines: Vec<Line> = Vec::new();
 
     let mut prev_role: Option<MessageRole> = None;
-    for (idx, msg) in committed_messages.iter().enumerate() {
-        if msg.role == MessageRole::User {
-            add_turn_separator(&mut lines, area.width);
-        } else if matches!(prev_role, Some(MessageRole::Tool)) && msg.role == MessageRole::Assistant
-        {
-            add_inline_separator(&mut lines, area.width);
+    // Derive run groups (consecutive read-only tool calls) before rendering;
+    // see `tool_runs` for the grouping rules. `expanded_runs` holds the
+    // message index of each group's FIRST member whose members are shown.
+    let run_items = crate::tui::components::tool_runs::derive_tool_runs(committed_messages);
+    let expanded: &std::collections::HashSet<usize> = expanded_runs;
+    for item in &run_items {
+        match item {
+            crate::tui::components::tool_runs::ToolRunItem::Group {
+                members,
+                last_tool_name,
+                last_args,
+            } => {
+                let first_idx = members[0];
+                if first_idx > 0 {
+                    if let Some(prev) = committed_messages.get(first_idx - 1) {
+                        if prev.role == MessageRole::User {
+                            add_turn_separator(&mut lines, area.width);
+                        }
+                    }
+                }
+                let desc = tool_description(
+                    last_tool_name,
+                    last_args.as_ref().unwrap_or(&serde_json::Value::Null),
+                    false,
+                );
+                let indicator = if expanded.contains(&first_idx) {
+                    format!(
+                        "  \u{25b8} {} \u{d7}{} (expanded - Enter to collapse)",
+                        desc,
+                        members.len()
+                    )
+                } else {
+                    format!(
+                        "  \u{25b8} {} \u{d7}{} (collapsed - Enter to expand)",
+                        desc,
+                        members.len()
+                    )
+                };
+                lines.push(Line::from(Span::styled(
+                    indicator,
+                    Style::default().fg(DIM_COLOR).add_modifier(Modifier::BOLD),
+                )));
+                // When expanded, render member lines individually (each keeps
+                // its own collapsed card state - two-layer progressive).
+                if expanded.contains(&first_idx) {
+                    for &idx in members {
+                        lines.extend(message_to_lines(
+                            &committed_messages[idx],
+                            area.width,
+                            spinner_frame,
+                            idx + 1 == committed_messages.len(),
+                        ));
+                    }
+                }
+                if let Some(&last_idx) = members.last() {
+                    prev_role = Some(committed_messages[last_idx].role.clone());
+                }
+            }
+            crate::tui::components::tool_runs::ToolRunItem::Single(idx) => {
+                let msg = &committed_messages[*idx];
+                if msg.role == MessageRole::User {
+                    add_turn_separator(&mut lines, area.width);
+                } else if matches!(prev_role, Some(MessageRole::Tool)) && msg.role == MessageRole::Assistant
+                {
+                    add_inline_separator(&mut lines, area.width);
+                }
+                let show_tool_expand_hint = *idx + 1 == committed_messages.len();
+                lines.extend(message_to_lines(
+                    msg,
+                    area.width,
+                    spinner_frame,
+                    show_tool_expand_hint,
+                ));
+                if msg.role == MessageRole::User {
+                    add_inline_separator(&mut lines, area.width);
+                }
+                prev_role = Some(msg.role.clone());
+            }
         }
-        let show_tool_expand_hint = idx + 1 == committed_messages.len();
-        lines.extend(message_to_lines(
-            msg,
-            area.width,
-            spinner_frame,
-            show_tool_expand_hint,
-        ));
-        if msg.role == MessageRole::User {
-            add_inline_separator(&mut lines, area.width);
-        }
-        prev_role = Some(msg.role.clone());
     }
 
     if let Some(last) = committed_messages.last() {
