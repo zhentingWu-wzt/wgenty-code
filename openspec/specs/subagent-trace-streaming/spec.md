@@ -26,6 +26,8 @@ When the `daemon` feature is enabled and the daemon is running, the system SHALL
 
 The same trace events SHALL additionally be deliverable over the WebSocket push channel as trace envelopes: a global live stream by default, with session filtering applied by the client. SSE and WebSocket consumers MUST observe equivalent event streams with identical redaction.
 
+The event stream SHALL include non-terminal text-delta events carrying the subagent's live assistant text increments emitted during streaming, so subscribers can render the subagent's in-flight narration. These delta events are subject to the same redaction and slow-subscriber drop semantics as other trace events.
+
 #### Scenario: Authenticated live subscription
 
 - **WHEN** an authenticated client connects to the SSE endpoint
@@ -38,13 +40,23 @@ The same trace events SHALL additionally be deliverable over the WebSocket push 
 
 #### Scenario: Session-filtered stream
 
-- **WHEN** a client connects with `?session_id=<id>`
-- **THEN** only trace events for that session SHALL be pushed
+- **WHEN** a client subscribes with `session_id=<id>`
+- **THEN** only trace events for subagents belonging to that session SHALL be delivered
 
 #### Scenario: WebSocket trace envelopes equivalent to SSE
 
 - **WHEN** one client consumes trace events over the WebSocket push channel while another consumes the SSE endpoint
 - **THEN** both observe the same events with the same redaction applied
+
+#### Scenario: Live text delta delivered mid-round
+
+- **WHEN** a running subagent streams assistant text increments mid-round
+- **THEN** SSE and WebSocket subscribers SHALL receive corresponding non-terminal delta events in real time, and slow subscribers SHALL observe drops consistent with the bounded channel semantics
+
+#### Scenario: Redaction applies to delta events
+
+- **WHEN** a text delta event passes through the trace push pipeline
+- **THEN** sensitive content SHALL be redacted identically to non-delta trace events
 
 ### Requirement: Daemon SSE cold-start replay
 When a client connects to the SSE endpoint with a `since` cursor or for a known session, the system SHALL replay persisted history from the transcript store before streaming live events, so late subscribers do not lose prior events.

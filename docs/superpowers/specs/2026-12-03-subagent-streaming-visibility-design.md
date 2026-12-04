@@ -3,6 +3,8 @@ comet_change: subagent-streaming-visibility
 role: technical-design
 canonical_spec: openspec
 status: final
+archived-with: 2026-12-04-subagent-streaming-visibility
+status: final
 ---
 
 # Design: subagent-streaming-visibility — 子代理流式实时文字可见性
