@@ -35,7 +35,7 @@
 **Interfaces:**
 - Produces: `SubagentLimits.streaming: bool`（serde default true）。后续任务经 `settings.agent.subagent.streaming` 读取。
 
-- [ ] **Step 1: 写失败测试**（`src/config/tests.rs`，加在 fallback_config_tests 模块附近）
+- [x] **Step 1: 写失败测试**（`src/config/tests.rs`，加在 fallback_config_tests 模块附近）
 
 ```rust
 #[test]
@@ -51,12 +51,12 @@ fn subagent_streaming_defaults_true_and_parses_false() {
 }
 ```
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
 Run: `cargo test --lib config::tests::subagent_streaming_defaults 2>&1 | tail -3`
 Expected: FAIL（no field `streaming`）
 
-- [ ] **Step 3: 最小实现**（`src/config/agent.rs`）
+- [x] **Step 3: 最小实现**（`src/config/agent.rs`）
 
 `SubagentLimits` 加字段（放在 `timeout_secs` 后）：
 
@@ -77,12 +77,12 @@ fn default_true() -> bool {
 
 `settings.json.template` subagent 块加 `"streaming": true,`。
 
-- [ ] **Step 4: 跑测试确认通过**
+- [x] **Step 4: 跑测试确认通过**
 
 Run: `cargo test --lib config::tests::subagent_streaming 2>&1 | tail -3`
 Expected: PASS
 
-- [ ] **Step 5: README 中英文配置表**（`agent.subagent.max_concurrent` 行后各加一行）
+- [x] **Step 5: README 中英文配置表**（`agent.subagent.max_concurrent` 行后各加一行）
 
 ```markdown
 | `agent.subagent.streaming` | `true` | 子代理流式请求（实时文字增量）；false 回退非流式整轮 |
@@ -91,7 +91,7 @@ Expected: PASS
 | `agent.subagent.streaming` | `true` | Stream subagent LLM requests (live text deltas); false restores non-streaming whole-round requests |
 ```
 
-- [ ] **Step 6: 全量 config 测试 + 提交**
+- [x] **Step 6: 全量 config 测试 + 提交**
 
 Run: `cargo test --lib config 2>&1 | tail -3`
 Expected: PASS
@@ -114,7 +114,7 @@ git commit -m "feat(config): agent.subagent.streaming toggle (default on)"
 **Interfaces:**
 - Produces: `RoundObserver::on_text_delta(&self, _text: &str) {}`（默认空）；`SubagentProgress.text_delta: Option<String>`（serde default）；`SubagentObserver::emit(status, round, current_tool, error_msg, messages, text_delta: Option<String>)`。
 
-- [ ] **Step 1: trait 加默认方法**（`ports.rs` `RoundObserver` 内、`on_usage` 前）
+- [x] **Step 1: trait 加默认方法**（`ports.rs` `RoundObserver` 内、`on_usage` 前）
 
 ```rust
     /// Live assistant text delta, forwarded only by streaming subagent
@@ -122,7 +122,7 @@ git commit -m "feat(config): agent.subagent.streaming toggle (default on)"
     fn on_text_delta(&self, _text: &str) {}
 ```
 
-- [ ] **Step 2: `SubagentProgress` 加字段**（`src/progress.rs:124` `text_snapshot` 后）
+- [x] **Step 2: `SubagentProgress` 加字段**（`src/progress.rs:124` `text_snapshot` 后）
 
 ```rust
     /// Live text delta chunk (throttled aggregation). `Some` only on
@@ -132,17 +132,17 @@ git commit -m "feat(config): agent.subagent.streaming toggle (default on)"
     pub text_delta: Option<String>,
 ```
 
-- [ ] **Step 3: 修复所有构造点**（编译器驱动）
+- [x] **Step 3: 修复所有构造点**（编译器驱动）
 
 Run: `cargo check --all-targets 2>&1 | grep 'text_delta' | head -20`
 
 对每个报错构造点补 `text_delta: None,`。预计位置：`src/teams/subagent_loop.rs`（SubagentObserver::emit 的 `SubagentProgress {`）、`src/tui/components/subagent_status_bar.rs:218`、`subagent_focus_view.rs:731`、`subagent_tree.rs` ×2、`src/daemon/`、`tests/` 下相关测试 fixture。
 
-- [ ] **Step 4: `SubagentObserver::emit` 加参数并透传**（`subagent_loop.rs:785`）
+- [x] **Step 4: `SubagentObserver::emit` 加参数并透传**（`subagent_loop.rs:785`）
 
 签名加尾参 `text_delta: Option<String>`，构造 `SubagentProgress` 时填 `text_delta`。所有既有调用点补 `None`（初始 Running ~1317、Cancelled ~1386、completed、failed、timeout 路径）。
 
-- [ ] **Step 5: 实现 `on_text_delta`**（`SubagentObserver` impl 块末尾，`on_usage` 附近）
+- [x] **Step 5: 实现 `on_text_delta`**（`SubagentObserver` impl 块末尾，`on_usage` 附近）
 
 ```rust
     fn on_text_delta(&self, text: &str) {
@@ -159,12 +159,12 @@ Run: `cargo check --all-targets 2>&1 | grep 'text_delta' | head -20`
 
 注意：delta 事件 `messages` 传 `Vec::new()`（messages 全量随终态/轮次边界走，delta 事件保持小帧）。既有 `emit` 内部 messages 用途不变。
 
-- [ ] **Step 6: 编译 + 全量 lib 测试**
+- [x] **Step 6: 编译 + 全量 lib 测试**
 
 Run: `cargo test --lib 2>&1 | tail -3`
 Expected: 全 PASS（既有测试不受影响——默认方法 + None 填充）
 
-- [ ] **Step 7: 提交**
+- [x] **Step 7: 提交**
 
 ```bash
 git add -A
@@ -181,7 +181,7 @@ git commit -m "feat(runtime): RoundObserver::on_text_delta + SubagentProgress.te
 **Interfaces:**
 - Produces: `DeltaThrottle::new()`、`push(&mut self, delta: &str) -> Option<String>`、`flush(&mut self) -> Option<String>`；常量 `DELTA_FLUSH_INTERVAL_MS: u64 = 250`、`DELTA_FLUSH_CHARS: usize = 200`。Task 4 的 hooks 使用。
 
-- [ ] **Step 1: 写失败测试**（`subagent_loop.rs` 底部 `mod tests` 内）
+- [x] **Step 1: 写失败测试**（`subagent_loop.rs` 底部 `mod tests` 内）
 
 ```rust
     #[test]
@@ -216,12 +216,12 @@ git commit -m "feat(runtime): RoundObserver::on_text_delta + SubagentProgress.te
     }
 ```
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
 Run: `cargo test --lib teams::subagent_loop::tests::delta_throttle 2>&1 | tail -3`
 Expected: FAIL（`DeltaThrottle` not found）
 
-- [ ] **Step 3: 实现**（`NullEventSink` 上方）
+- [x] **Step 3: 实现**（`NullEventSink` 上方）
 
 ```rust
 /// Throttle window for live subagent text deltas: flush when either the
@@ -265,12 +265,12 @@ impl DeltaThrottle {
 }
 ```
 
-- [ ] **Step 4: 跑测试确认通过**
+- [x] **Step 4: 跑测试确认通过**
 
 Run: `cargo test --lib teams::subagent_loop::tests::delta_throttle 2>&1 | tail -3`
 Expected: 4 PASS
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add src/teams/subagent_loop.rs
@@ -287,7 +287,7 @@ git commit -m "feat(teams): DeltaThrottle pure-function aggregation for live del
 **Interfaces:**
 - Produces: `NullEventSink { observer, throttle }`（原 unit struct 改为带字段）；流式开启时装配为 `NullEventSink::streaming(Arc<dyn RoundObserver>)`，否则保持 `NullEventSink`（丢弃一切）。`StreamStyle` 按配置覆写。
 
-- [ ] **Step 1: 写失败测试**（`mod tests`）
+- [x] **Step 1: 写失败测试**（`mod tests`）
 
 ```rust
     #[test]
@@ -312,12 +312,12 @@ git commit -m "feat(teams): DeltaThrottle pure-function aggregation for live del
 
 （`for_test` 是 `#[cfg(test)]` 构造器，接受 `Rc<RefCell<Vec<String>>>` 收集转发文本，绕过 Arc/RoundObserver 的异步复杂度。）
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
 Run: `cargo test --lib null_event_sink_whitelist 2>&1 | tail -3`
 Expected: FAIL（`for_test` not found）
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 `NullEventSink` 改造：
 
@@ -396,7 +396,7 @@ impl NullEventSink {
 
 （若 `Arc<dyn RoundObserver>` 要求 `Send+Sync` 而 `Rc` 不满足：`for_test` 改为直接构造 `NullEventSink { observer: None, throttle }` 并在 `forward` 上拆一个 `#[cfg(test)]` 可注入钩子——按编译器反馈调整，保持白名单断言不变。）
 
-- [ ] **Step 4: 装配点接线**（`run_subagent_loop_with_permissions` 内，~1277 与 ~1347）
+- [x] **Step 4: 装配点接线**（`run_subagent_loop_with_permissions` 内，~1277 与 ~1347）
 
 ```rust
     // ~1277 替换 `let events = NullEventSink;`
@@ -423,12 +423,12 @@ hooks 里 `observer: Some(&observer)` 改为 `observer: Some(observer_arc.as_ref
         }
 ```
 
-- [ ] **Step 5: 跑白名单测试 + 全量**
+- [x] **Step 5: 跑白名单测试 + 全量**
 
 Run: `cargo test --lib null_event_sink_whitelist delta_throttle 2>&1 | tail -4 && cargo test --lib 2>&1 | tail -3`
 Expected: 白名单 PASS + 全量 PASS（含既有 `subagent_runtime_inherits_stream_resilience_settings`）
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add src/teams/subagent_loop.rs
@@ -447,7 +447,7 @@ git commit -m "feat(teams): bridge streaming ContentDelta to observer via thrott
 **Interfaces:**
 - Produces: `TraceEvent.text_delta: Option<String>`（`#[serde(default, skip_serializing_if = "Option::is_none")]`，与 `result` 同款）；web `text_delta?: string | null`。
 
-- [ ] **Step 1: 写失败测试**（trace_sink tests 模块）
+- [x] **Step 1: 写失败测试**（trace_sink tests 模块）
 
 ```rust
     #[tokio::test]
@@ -461,12 +461,12 @@ git commit -m "feat(teams): bridge streaming ContentDelta to observer via thrott
     }
 ```
 
-- [ ] **Step 2: 跑失败**
+- [x] **Step 2: 跑失败**
 
 Run: `cargo test --lib trace_sink::tests::from_progress_carries_text_delta 2>&1 | tail -3`
 Expected: FAIL（no field `text_delta`）
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 `TraceEvent` 加（`result` 字段后）：
 
@@ -485,12 +485,12 @@ web `types.ts:252` `result` 后加：
   text_delta?: string | null;
 ```
 
-- [ ] **Step 4: 跑通过 + web 构建**
+- [x] **Step 4: 跑通过 + web 构建**
 
 Run: `cargo test --lib trace_sink 2>&1 | tail -3 && (cd web && npm run build 2>&1 | tail -3)`
 Expected: PASS + build OK
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add src/teams/trace_sink.rs web/src/api/types.ts
@@ -510,7 +510,7 @@ git commit -m "feat(trace): text_delta payload on non-terminal trace events"
 - Consumes: `SubagentProgress.text_delta`（Task 2）。
 - Produces: 状态栏 detail 显示 `…{末尾80字符}`；聚焦视图 delta append 到 live text buffer，终态以 `text_snapshot` 收口。
 
-- [ ] **Step 1: 状态栏摘要**（`subagent_status_bar.rs:97` detail match 处）
+- [x] **Step 1: 状态栏摘要**（`subagent_status_bar.rs:97` detail match 处）
 
 ```rust
         // Live text summary: trailing ~80 chars of the latest streamed delta,
@@ -524,11 +524,11 @@ git commit -m "feat(trace): text_delta payload on non-terminal trace events"
 
 detail 渲染行拼接 `live_summary`（在 `current_tool` 摘要后追加，空则跳过——具体格式对齐该文件既有渲染风格）。
 
-- [ ] **Step 2: 聚焦视图**：找到该组件渲染 `text_snapshot` 的位置，新增 live 流渲染：节点状态非终态且 `text_delta` 存在时，在快照区域上方渲染 delta 流（组件持有 `Vec<String>` per node_id 累积 buffer，收到 delta push，终态事件到达时清空 buffer 只显示 `text_snapshot`）。buffer 生命周期挂在组件状态（与该文件既有 per-node 状态同款管理）。
+- [x] **Step 2: 聚焦视图**：找到该组件渲染 `text_snapshot` 的位置，新增 live 流渲染：节点状态非终态且 `text_delta` 存在时，在快照区域上方渲染 delta 流（组件持有 `Vec<String>` per node_id 累积 buffer，收到 delta push，终态事件到达时清空 buffer 只显示 `text_snapshot`）。buffer 生命周期挂在组件状态（与该文件既有 per-node 状态同款管理）。
 
-- [ ] **Step 3: 手动验证**：`cargo run`（TUI）派发一个 task 子代理，观察状态栏摘要与聚焦视图文字滚动。无头环境则跳过手动，依赖 Task 8 集成测试。
+- [x] **Step 3: 手动验证**：`cargo run`（TUI）派发一个 task 子代理，观察状态栏摘要与聚焦视图文字滚动。无头环境则跳过手动，依赖 Task 8 集成测试。
 
-- [ ] **Step 4: 全量 TUI 测试 + 提交**
+- [x] **Step 4: 全量 TUI 测试 + 提交**
 
 Run: `cargo test --lib tui 2>&1 | tail -3`
 Expected: PASS（fixture 构造点补 `text_delta: None` 已在 Task 2 完成）
@@ -551,7 +551,7 @@ git commit -m "feat(tui): live delta summary in status bar + full stream in focu
 - Consumes: `TraceEvent.text_delta`（Task 5）。
 - Produces: `SubagentNode.liveText: string`（delta 累积，终态被 `resultText` 收口）；`expanded: Set<string>` 纯 UI state。
 
-- [ ] **Step 1: store 扩展**（`subagentTraceStore.ts`）
+- [x] **Step 1: store 扩展**（`subagentTraceStore.ts`）
 
 `SubagentNode` 加：
 
@@ -572,11 +572,11 @@ git commit -m "feat(tui): live delta summary in status bar + full stream in focu
 
 终态（`ev.status` 为 completed/failed/cancelled）时 `liveText: ""` 且 `resultText: ev.result ?? null`。注意现有实现整体替换 node 对象——需改为读 `state.nodes.get(ev.node_id)` 的 `liveText` 增量合并。
 
-- [ ] **Step 2: 折叠+展开**（`SubagentDetailPanel.tsx`）
+- [x] **Step 2: 折叠+展开**（`SubagentDetailPanel.tsx`）
 
 组件内 `const [expanded, setExpanded] = useState(false)`；渲染逻辑：非终态且 `liveText` 非空 → 默认显示末尾 ~6 行（按 `\n` 分割取尾），`expanded` 时全量 + 自动滚动到底；终态 → 只显示 `resultText`。展开按钮文案："展开完整流" / "收起"。
 
-- [ ] **Step 3: 测试**（仿 `SubagentDetailPanel.test.tsx` 既有 fixture 风格）
+- [x] **Step 3: 测试**（仿 `SubagentDetailPanel.test.tsx` 既有 fixture 风格）
 
 ```typescript
   it("appends text_delta to liveText and collapses on terminal", () => {
@@ -589,7 +589,7 @@ git commit -m "feat(tui): live delta summary in status bar + full stream in focu
   });
 ```
 
-- [ ] **Step 4: 跑 web 测试 + 提交**
+- [x] **Step 4: 跑 web 测试 + 提交**
 
 Run: `cd web && npm test -- --run 2>&1 | tail -5`
 Expected: PASS
@@ -606,14 +606,14 @@ git commit -m "feat(web): live delta stream with collapse/expand in subagent det
 **Files:**
 - Modify: `tests/integration/daemon_ws_push.rs`（扩展既有 trace 推送测试）
 
-- [ ] **Step 1: 扩展测试**：在既有 trace push 测试旁新增场景——构造带 `text_delta` 的 `SubagentProgress`（非终态）→ 断言 WS 帧携带 `text_delta` 字段且脱敏后透传；终态事件不带 `text_delta`。fixture 复用该文件既有进度构造模式。
+- [x] **Step 1: 扩展测试**：在既有 trace push 测试旁新增场景——构造带 `text_delta` 的 `SubagentProgress`（非终态）→ 断言 WS 帧携带 `text_delta` 字段且脱敏后透传；终态事件不带 `text_delta`。fixture 复用该文件既有进度构造模式。
 
-- [ ] **Step 2: 跑集成测试**
+- [x] **Step 2: 跑集成测试**
 
 Run: `cargo test --test integration daemon_ws_push 2>&1 | tail -3`
 Expected: PASS
 
-- [ ] **Step 3: 提交**
+- [x] **Step 3: 提交**
 
 ```bash
 git add tests/integration/daemon_ws_push.rs
@@ -628,14 +628,14 @@ git commit -m "test(integration): ws push carries live text_delta frames"
 - Modify: `openspec/changes/subagent-streaming-visibility/tasks.md`（勾选）
 - Modify: `README.md` / `README.zh.md`（并发闸容量说明，若 Task 1 未覆盖）
 
-- [ ] **Step 1: 全量验证**
+- [x] **Step 1: 全量验证**
 
 Run: `cargo test 2>&1 | grep -E '^test result' | awk '{p+=$4; f+=$6} END {print "passed:",p," failed:",f}' && (cd web && npm run build 2>&1 | tail -2)`
 Expected: failed: 0；web build OK
 
-- [ ] **Step 2: spec 场景核对**：逐条对照 `openspec/changes/subagent-streaming-visibility/specs/` 三个 spec 的 Scenario，确认实现覆盖（流式默认、并发闸计费、实时转发、终态快照、脱敏、非流式回退、配置关闭、reasoning 不转发、状态栏摘要、WS 等价）。
+- [x] **Step 2: spec 场景核对**：逐条对照 `openspec/changes/subagent-streaming-visibility/specs/` 三个 spec 的 Scenario，确认实现覆盖（流式默认、并发闸计费、实时转发、终态快照、脱敏、非流式回退、配置关闭、reasoning 不转发、状态栏摘要、WS 等价）。
 
-- [ ] **Step 3: tasks.md 全部勾选 + 提交**
+- [x] **Step 3: tasks.md 全部勾选 + 提交**
 
 ```bash
 git add openspec/changes/subagent-streaming-visibility/tasks.md README.md README.zh.md
