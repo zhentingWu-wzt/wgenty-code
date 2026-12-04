@@ -12,8 +12,8 @@ base_ref: 87582e15f641f8b4216395a49be79fb5b37517fb
 design_doc: null
 plan: null
 verify_result: pending
-verification_report: null
-branch_status: pending
+verification_report: docs/superpowers/reports/2026-12-04-comet-artifact-links-verify.md
+branch_status: handled
 created_at: 2026-12-04
 verified_at: null
 archived: false
