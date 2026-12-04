@@ -3,6 +3,8 @@ comet_change: tool-call-collapsible-display
 role: technical-design
 canonical_spec: openspec
 status: final
+archived-with: 2026-12-04-tool-call-collapsible-display
+status: final
 ---
 
 # Design: tool-call-collapsible-display — 连续同类工具调用聚合计数
