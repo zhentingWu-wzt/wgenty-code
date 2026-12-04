@@ -1,4 +1,4 @@
-import { Fragment, memo, useEffect, useRef, useState } from "react";
+import { Fragment, memo, useEffect, useMemo, useRef, useState } from "react";
 import type { ComponentPropsWithoutRef } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -303,7 +303,7 @@ export function ChatView() {
   return (
     <div className="mx-auto flex max-w-[1100px] flex-col gap-2 px-3 pt-4 sm:px-6 sm:pt-6">
       {(() => {
-        const runItems = deriveToolRuns(messages);
+        const runItems = useMemo(() => deriveToolRuns(messages), [messages]);
         return runItems.map((item, idx) => {
           if (item.kind === "single") {
             const m = item.message;

@@ -49,8 +49,12 @@ pub enum ToolRunItem {
 }
 
 fn groupable(msg: &UIMessage) -> bool {
+    // `tool_collapsed == false` means the user globally expanded tool output;
+    // such members leave their run so the global expand dissolves groups
+    // (spec: "全局折叠切换 SHALL 对聚合组同样生效——全局展开时组解散为逐条").
     msg.role == MessageRole::Tool
         && !msg.tool_running
+        && msg.tool_collapsed
         && msg
             .tool_name
             .as_deref()

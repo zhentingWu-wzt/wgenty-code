@@ -47,8 +47,10 @@ interface GroupableMessage {
   streaming?: boolean;
 }
 
-function groupable(m: GroupableMessage): boolean {
-  return m.role === "tool" && !m.streaming && isReadOnlyTool(m.toolName);
+function groupable(m: GroupableMessage & { collapsed?: boolean }): boolean {
+  // `collapsed === false` = the user globally expanded tool output; such
+  // members leave their run (global expand dissolves groups, mirroring TUI).
+  return m.role === "tool" && !m.streaming && m.collapsed !== false && isReadOnlyTool(m.toolName);
 }
 
 /**

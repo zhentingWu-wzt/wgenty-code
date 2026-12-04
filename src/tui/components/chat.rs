@@ -38,7 +38,6 @@ fn running_suffix(frame: u8) -> &'static str {
 /// followed by the assistant's streaming response and any tool calls.
 /// A gray separator line is drawn between turns.
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
 pub fn render(
     f: &mut Frame,
     area: Rect,

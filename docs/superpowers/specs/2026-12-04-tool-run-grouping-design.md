@@ -15,7 +15,7 @@ status: final
 
 **Goals:** TUI + Web 主聊天流聚合（≥3）；复用既有折叠体系；纯渲染层派生。
 
-**Non-Goals:** 不聚合子代理 action log/状态栏/聚焦视图；不改持久化与回放；不跨只读/写分类；不做 Web/TUI 状态同步。
+**Non-Goals:** 不聚合子代理 action log/状态栏/聚焦视图；不改持久化与回放；写类工具永不聚合（只读清单跨名聚合为用户确认的最终语义）；不做 Web/TUI 状态同步。
 
 ## Decisions
 
@@ -32,7 +32,8 @@ status: final
 - 组行：`• {last_desc} ×N (collapsed)`（D4 聚合行信息）。
 - 组展开（第一层）：显示成员行列表，每行 = 既有 `tool_description(name, args)` 单行折叠卡片（保留名字与参数，用户确认）。
 - 成员行展开（第二层）：既有行为，看完整输出。
-- TUI：App 加 `tool_run_expanded: HashSet<usize>`（组起始索引；消息只追加，索引稳定）。`ToggleCollapseLatest` 末条在组内 → toggle 组；`ToggleCollapse` 全局展开 → 清空 Set + 成员全展开（组解散）。
+- TUI：App 加 `tool_run_expanded: HashSet<usize>`（组起始索引；消息只追加，索引稳定）。`ToggleCollapseLatest` 末条在组内 → toggle 组；`ToggleCollapse` 全局展开 → 成员 `tool_collapsed=false` 退出分组（组解散）。
+- 键盘取舍（确认）：组展开后，第二层（成员行 → 完整输出）以鼠标点击成员行为主；键盘 Enter 在末组时作用于组级 toggle。非末组无键盘路径，接受。
 - Web：`ChatView` 内 `useState<Set<组首消息id>>`；成员行渲染既有 `ToolCallCard`。
 
 ### D4: 聚合行 = 末次调用描述 + 计数

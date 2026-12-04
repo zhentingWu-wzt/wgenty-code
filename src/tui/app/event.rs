@@ -837,6 +837,7 @@ impl App {
                 ui_messages,
             } => {
                 self.committed_messages.clear();
+        self.tool_run_expanded.clear();
                 self.sandbox_bypassed_session = false;
 
                 if !ui_messages.is_empty() {

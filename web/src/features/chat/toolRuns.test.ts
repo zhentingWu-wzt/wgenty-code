@@ -21,11 +21,6 @@ function tool(name: string, running = false): Msg {
   };
 }
 
-function user(): Msg {
-  seq += 1;
-  return { id: `m${seq}`, role: "user" };
-}
-
 describe("deriveToolRuns", () => {
   it("collapses 12 consecutive cross-name read-only calls into one group", () => {
     const msgs = Array.from({ length: 12 }, (_, i) =>
@@ -82,5 +77,17 @@ describe("deriveToolRuns", () => {
 
   it("group min constant matches spec threshold", () => {
     expect(TOOL_RUN_GROUP_MIN).toBe(3);
+  });
+});
+
+describe("deriveToolRuns boundary cases", () => {
+  it("empty array yields no items", () => {
+    expect(deriveToolRuns([])).toEqual([]);
+  });
+
+  it("all-running messages stay individual", () => {
+    const items = deriveToolRuns([tool("grep", true), tool("grep", true)]);
+    expect(items).toHaveLength(2);
+    expect(items.every((i) => i.kind === "single")).toBe(true);
   });
 });

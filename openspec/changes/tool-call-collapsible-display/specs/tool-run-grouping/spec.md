@@ -28,7 +28,7 @@
 
 ### Requirement: Aggregated run expands in two progressive layers
 
-聚合摘要行 SHALL 响应展开交互（复用既有折叠切换事件）：第一层展开 SHALL 显示组内成员行列表，每行保留该成员的工具名与参数描述并维持各自折叠态；成员行 SHALL 可再单独展开查看完整输出（第二层）。全局折叠切换 SHALL 对聚合组同样生效（全局展开时组解散为逐条）。
+聚合摘要行 SHALL 响应展开交互（复用既有折叠切换事件）：第一层展开 SHALL 显示组内成员行列表，每行保留该成员的工具名与参数描述并维持各自折叠态；成员行 SHALL 可再单独展开查看完整输出（第二层；键盘路径仅保证组级切换，成员级第二层以指针交互为主——已确认取舍）。全局折叠展开 SHALL 使组解散为逐条（成员退出分组）。
 
 #### Scenario: Expand a run shows member lines
 - **WHEN** 用户对 `×12` 聚合行触发展开（单条切换或全局展开）
@@ -40,8 +40,8 @@
 
 ### Requirement: Web chat applies the same grouping semantics
 
-Web 端 `ChatView` SHALL 应用相同分组规则（连续、同名、非 running、≥ 3），渲染为带计数的聚合条目；点击展开组内 `ToolCallCard` 列表，再点击收起。
+Web 端 `ChatView` SHALL 应用相同分组规则（连续、只读清单跨名、非 running、≥ 3），渲染为带计数的聚合条目；点击展开组内 `ToolCallCard` 列表，再点击收起。
 
 #### Scenario: Web grouped entry renders and expands
-- **WHEN** Web 聊天流出现连续 4 条同名已完成工具调用
+- **WHEN** Web 聊天流出现连续 4 条只读清单内（可跨名）已完成工具调用
 - **THEN** 渲染为 `×4` 聚合条目；点击展开 4 张 ToolCallCard，再点收起
