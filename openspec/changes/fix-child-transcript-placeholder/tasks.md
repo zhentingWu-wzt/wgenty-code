@@ -7,3 +7,5 @@
 
 - [x] 2.1 根因消除检查：桩返回字符串不再出现在该端点响应中
 - [x] 2.2 提交 `fix: wire child transcript endpoint to transcript store`
+- [x] 1.4 （review 补充）RLM pipeline 两处 transcript id 从随机 UUID 改为 `sub_context.agent_id`（对齐 task-tool 路径恒等式）；handler 注释修正恒等式适用范围并注明 generation 刻意不校验
+- [x] 2.3 清除调试探针与测试死代码（review Minor-4/5）

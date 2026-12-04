@@ -772,7 +772,6 @@ async fn agent_routes_support_recursive_generation_bound_navigation() {
             .is_some(),
         "fixture transcript row must exist before the endpoint call"
     );
-    eprintln!("[probe] seeded id = {}", child.agent_id.as_str());
     let grandchild = state
         .coordinator
         .reserve_child(&child, SpawnChildRequest::new("grandchild"))
@@ -994,15 +993,12 @@ async fn transcript_and_cancel_endpoints_work_via_navigation_capability() {
         .send()
         .await
         .unwrap();
-    let status = transcript_response.status();
-    let body_text = transcript_response.text().await.unwrap_or_default();
-    if status != StatusCode::OK {
-        eprintln!("[probe] status={status}; body={body_text}");
-    }
-    let body: serde_json::Value =
-        serde_json::from_str(&body_text).unwrap_or(serde_json::json!({}));
-    let body: serde_json::Value =
-        serde_json::from_str(&body_text).expect("transcript response must be JSON");
+    assert_eq!(
+        transcript_response.status(),
+        StatusCode::OK,
+        "navigation capability must authorize the transcript read"
+    );
+    let body: serde_json::Value = transcript_response.json().await.unwrap();
     let transcript = &body["transcript"];
     assert_eq!(
         transcript["id"].as_str(),

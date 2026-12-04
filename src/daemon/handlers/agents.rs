@@ -435,23 +435,22 @@ pub async fn get_child_transcript(
             .read_transcript(&root, resolved.target.clone())
             .await
             .map_err(|_| StatusCode::NOT_FOUND)?;
-        // The transcript store keys rows by the child's agent_id, which is
-        // exactly `resolved.target` (see build_transcript(bg_node_id, ...)).
-        // Shared read connection also used by the SSE cold-start replay.
+        // The task-tool dispatch path keys transcript rows by the child's
+        // agent_id (build_transcript(bg_node_id, ...)), which is exactly
+        // `resolved.target`. The RLM pipeline path does the same since
+        // fix-child-transcript-placeholder. Shared read connection also used
+        // by the SSE cold-start replay.
+        //
+        // Generation is deliberately NOT checked here (unlike the view
+        // endpoint): reading a cancelled generation's transcript is historical
+        // traceability, matching the restore design.
         let Some(store) = state.transcript_store.as_ref() else {
-            eprintln!("[probe] transcript store is None");
             return Err(StatusCode::NOT_FOUND);
         };
-        let found = store
+        store
             .get_by_id(resolved.target.as_str())
-            .map_err(|e| {
-                eprintln!("[probe] get_by_id error: {e}");
-                StatusCode::INTERNAL_SERVER_ERROR
-            })?;
-        if found.is_none() {
-            eprintln!("[probe] no transcript row for {}", resolved.target.as_str());
-        }
-        found.ok_or(StatusCode::NOT_FOUND)?
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .ok_or(StatusCode::NOT_FOUND)?
     };
     Ok(Json(serde_json::json!({ "transcript": transcript })))
 }

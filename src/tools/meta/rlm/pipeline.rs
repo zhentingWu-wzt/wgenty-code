@@ -465,7 +465,7 @@ pub async fn run_rlm_pipeline(
                     };
                     save_minimal_transcript(
                         store,
-                        &new_transcript_id(),
+                        sub_context.agent_id.as_str(),
                         sub_context.session_id.as_str(),
                         &prompt,
                         Some(sub_system_prompt.clone()),
@@ -748,7 +748,7 @@ pub async fn run_rlm_pipeline(
                         };
                         save_minimal_transcript(
                             store,
-                            &new_transcript_id(),
+                            sub_context.agent_id.as_str(),
                             sub_context.session_id.as_str(),
                             &prompt,
                             Some(sub_system_prompt.clone()),
