@@ -1,4 +1,4 @@
-import { Fragment, memo, useEffect, useRef } from "react";
+import { Fragment, memo, useEffect, useRef, useState } from "react";
 import type { ComponentPropsWithoutRef } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -7,6 +7,8 @@ import type { DisplayMessage } from "../../state/sessionStore";
 import { cn } from "../../lib/utils";
 import { Button } from "../../components/ui/button";
 import { RunningToolCard, ToolCallCard } from "./ToolCallCard";
+import { deriveToolRuns, type ToolRunItem } from "./toolRuns";
+import { describeTool } from "./toolDescribe";
 import { CodeBlock } from "./CodeBlock";
 import { MermaidBlock } from "./MermaidBlock";
 
@@ -99,6 +101,47 @@ function ToolEntry({ m }: { m: DisplayMessage }) {
     );
   }
   return null;
+}
+
+/**
+ * Aggregated card for a consecutive read-only tool run: one summary line
+ * (last-call description + ×N), click to expand member rows (each a normal
+ * ToolCallCard / RunningToolCard in its own collapsed state) — two-layer
+ * progressive expand, mirroring the TUI's tool_runs grouping.
+ */
+function ToolRunGroupCard({
+  item,
+  expanded,
+  onToggle,
+}: {
+  item: Extract<ToolRunItem<DisplayMessage>, { kind: "group" }>;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  const lastArgs = (item.lastArgs ?? undefined) as Record<string, unknown> | undefined;
+  const lastDesc = describeTool(item.lastToolName, lastArgs, false);
+  return (
+    <div className="flex flex-col gap-1">
+      <button
+        type="button"
+        onClick={onToggle}
+        className="flex w-full items-center gap-1.5 rounded-md border border-border bg-card px-3 py-1.5 text-left text-[12px] text-muted-foreground hover:bg-accent/50"
+      >
+        <span className="text-muted-foreground">{expanded ? "▾" : "▸"}</span>
+        <span className="truncate">{lastDesc}</span>
+        <span className="ml-auto shrink-0 rounded-sm bg-muted px-1.5 py-0.5 font-mono text-[11px]">
+          ×{item.members.length}
+        </span>
+      </button>
+      {expanded && (
+        <div className="flex flex-col gap-1 border-l-2 border-border pl-3">
+          {item.members.map((m) => (
+            <ToolEntry key={m.id} m={m} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 /** Reasoning trace block. The trace lives in its own scroll area
@@ -213,6 +256,9 @@ const MessageRow = memo(function MessageRow({
 export function ChatView() {
   const messages = useSessionStore((s) => s.messages);
   const lastError = useSessionStore((s) => s.lastError);
+  const [expandedRunKeys, setExpandedRunKeys] = useState<Set<string>>(
+    () => new Set(),
+  );
   const bottomRef = useRef<HTMLDivElement>(null);
   // The scroll container is the <main> wrapper in App.tsx (overflow-y-auto);
   // discovered from the bottom sentinel via closest().
@@ -256,9 +302,34 @@ export function ChatView() {
 
   return (
     <div className="mx-auto flex max-w-[1100px] flex-col gap-2 px-3 pt-4 sm:px-6 sm:pt-6">
-      {messages.map((m, i) => (
-        <MessageRow key={m.id} m={m} showDivider={m.role === "user" && i > 0} />
-      ))}
+      {(() => {
+        const runItems = deriveToolRuns(messages);
+        return runItems.map((item, idx) => {
+          if (item.kind === "single") {
+            const m = item.message;
+            const showDivider = m.role === "user" && idx > 0;
+            return (
+              <MessageRow key={m.id} m={m} showDivider={showDivider} />
+            );
+          }
+          const isExpanded = expandedRunKeys.has(item.memberIds[0]);
+          return (
+            <ToolRunGroupCard
+              key={item.memberIds[0]}
+              item={item}
+              expanded={isExpanded}
+              onToggle={() =>
+                setExpandedRunKeys((prevKeys) => {
+                  const next = new Set(prevKeys);
+                  if (next.has(item.memberIds[0])) next.delete(item.memberIds[0]);
+                  else next.add(item.memberIds[0]);
+                  return next;
+                })
+              }
+            />
+          );
+        });
+      })()}
       {lastError && (
         <div className="flex items-center justify-between gap-2 rounded-md border border-danger bg-danger/10 px-3 py-2 font-mono text-[13px] whitespace-pre-wrap text-danger">
           <span>{lastError.message}</span>
