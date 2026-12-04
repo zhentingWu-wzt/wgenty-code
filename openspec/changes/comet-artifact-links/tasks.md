@@ -1,7 +1,7 @@
 ## 1. daemon 清单端点
 
-- [ ] 1.1 `GET /api/v1/changes/artifacts` handler（枚举活跃/归档 change 产物 + docs/superpowers 关联文档，路径规则集中单模块）+ 路由注册
-- [ ] 1.2 handler 单测：活跃/归档/空项目三场景 + 类型标签断言
+- [x] 1.1 `GET /api/v1/changes/artifacts` handler（枚举活跃/归档 change 产物 + docs/superpowers 关联文档，路径规则集中单模块）+ 路由注册
+- [x] 1.2 handler 单测：活跃/归档/空项目三场景 + 类型标签断言
 
 ## 2. Web 面板
 

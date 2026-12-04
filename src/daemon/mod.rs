@@ -26,6 +26,7 @@ pub(crate) mod session_admin;
 pub(crate) mod skills_api;
 pub mod state;
 pub mod web_ui;
+pub mod change_artifacts;
 pub mod workspace_files;
 pub(crate) mod worktrees;
 pub(crate) mod ws_push;

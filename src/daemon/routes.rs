@@ -195,6 +195,10 @@ pub fn create_routers(state: Arc<DaemonState>, api_token: String) -> (Router, Ro
         // Workspace file tree + preview (read-only, scoped to registered
         // workspace roots incl. linked git worktrees)
         .route("/api/v1/fs/entries", get(workspace_files::list_entries))
+        .route(
+            "/api/v1/changes/artifacts",
+            get(crate::daemon::change_artifacts::list_change_artifacts),
+        )
         .route("/api/v1/fs/file", get(workspace_files::get_file))
         .route("/api/v1/fs/git-status", get(workspace_files::git_status))
         .route("/api/v1/fs/git-diff", get(workspace_files::git_diff))
