@@ -498,6 +498,33 @@ impl NullEventSink {
     }
 }
 
+/// Pick the subagent [`StreamStyle`] from the `agent.subagent.streaming`
+/// config at the [`run_subagent_loop_with_permissions`] assembly point.
+///
+/// `subagent()` itself keeps `prefer_non_stream = true` (historical
+/// non-streaming constructor), so the flip happens here and only here:
+/// `streaming_enabled = true` must take the stream branch
+/// (`prefer_non_stream: false`) so live `ContentDelta` events flow through
+/// the [`NullEventSink`] throttle to the observer; `false` keeps
+/// whole-round non-stream requests and the sink drops everything.
+fn assembly_stream_style(streaming_enabled: bool) -> StreamStyle {
+    if streaming_enabled {
+        // Streaming on: take the stream branch (live ContentDelta ->
+        // NullEventSink throttle -> observer). `subagent()` itself keeps
+        // prefer_non_stream=true for non-fallback callers, so flip here.
+        StreamStyle {
+            prefer_non_stream: false,
+            ..StreamStyle::subagent()
+        }
+    } else {
+        // Streaming off: whole-round requests, observer drops everything.
+        StreamStyle {
+            prefer_non_stream: true,
+            ..StreamStyle::subagent()
+        }
+    }
+}
+
 /// Test-only RoundObserver shim capturing forwarded text deltas. Uses
 /// `Arc<Mutex<_>>` (not the brief's `Rc<RefCell<_>>`) because
 /// `Arc<dyn RoundObserver>` requires `Send + Sync` (the trait is
@@ -1518,18 +1545,9 @@ pub async fn run_subagent_loop_with_permissions(
         history: &history,
         config: &config,
         state: &mut state,
-        // Task 4: `StreamStyle::subagent()` itself is unchanged (const-like
-        // constructor). When the `agent.subagent.streaming` config is false we
-        // flip `prefer_non_stream` at this assembly point so the loop takes
-        // `complete_non_stream` (whole-round request, no live deltas).
-        stream_style: if streaming_enabled {
-            StreamStyle::subagent()
-        } else {
-            StreamStyle {
-                prefer_non_stream: true,
-                ..StreamStyle::subagent()
-            }
-        },
+        // Task 4: `assembly_stream_style` picks the branch from the
+        // `agent.subagent.streaming` config at this assembly point.
+        stream_style: assembly_stream_style(streaming_enabled),
         hooks: LoopHooks {
             compactor: Some(&compactor),
             interaction: None,
@@ -1778,6 +1796,33 @@ mod tests {
         assert_eq!(config.max_rounds, 42);
         assert_eq!(config.stream_max_retries, 7);
         assert_eq!(config.stream_idle_timeout_secs, 180);
+    }
+
+    #[test]
+    fn assembly_streaming_config_flips_prefer_non_stream() {
+        // Non-tautological: the two configurations must produce opposite
+        // `prefer_non_stream` values, and streaming=true must NOT inherit the
+        // `subagent()` constructor's non-stream default — otherwise the
+        // whole ContentDelta -> NullEventSink -> observer delta channel is
+        // dead code.
+        let on = assembly_stream_style(true);
+        let off = assembly_stream_style(false);
+        assert!(
+            !on.prefer_non_stream,
+            "streaming=true must take the stream branch (prefer_non_stream=false)"
+        );
+        assert!(
+            off.prefer_non_stream,
+            "streaming=false must keep whole-round non-stream requests"
+        );
+        // Everything else stays identical to the `subagent()` constructor
+        // (tool defs in request, max tokens passed, sequential tools).
+        assert_eq!(on.use_tool_definitions, StreamStyle::subagent().use_tool_definitions);
+        assert_eq!(on.allow_parallel_tasks, StreamStyle::subagent().allow_parallel_tasks);
+        assert_eq!(on.pass_max_tokens, StreamStyle::subagent().pass_max_tokens);
+        assert_eq!(on.pass_plan_mode, StreamStyle::subagent().pass_plan_mode);
+        assert_eq!(off.use_tool_definitions, StreamStyle::subagent().use_tool_definitions);
+        assert_eq!(off.allow_parallel_tasks, StreamStyle::subagent().allow_parallel_tasks);
     }
 
     struct SummaryLlm;
