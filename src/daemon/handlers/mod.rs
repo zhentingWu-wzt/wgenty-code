@@ -64,4 +64,5 @@ pub use tools::*;
 
 #[cfg(test)]
 mod change_artifacts_tests;
+#[cfg(test)]
 mod tests;
