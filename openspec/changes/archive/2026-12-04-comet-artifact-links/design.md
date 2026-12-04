@@ -1,3 +1,10 @@
+---
+comet_change: comet-artifact-links
+role: technical-design
+canonical_spec: openspec
+status: final
+---
+
 # Design: comet-artifact-links
 
 ## Context
