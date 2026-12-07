@@ -267,6 +267,13 @@ export function ChatView() {
   const PIN_THRESHOLD = 80;
   const hasMessages = messages.length > 0;
 
+  // MUST stay a top-level unconditional hook: this component is NOT remounted
+  // on session switches, and the empty-state early return below used to skip
+  // this useMemo — flipping between an empty and a non-empty session crashed
+  // React with "Rendered more hooks than during the previous render" (black
+  // screen). deriveToolRuns([]) returns [], so the empty branch is safe too.
+  const runItems = useMemo(() => deriveToolRuns(messages), [messages]);
+
   // (Re)discover the scroll container when the sentinel mounts (the empty
   // state renders no sentinel, so discovery must retry once messages exist).
   useEffect(() => {
@@ -302,34 +309,29 @@ export function ChatView() {
 
   return (
     <div className="mx-auto flex max-w-[1100px] flex-col gap-2 px-3 pt-4 sm:px-6 sm:pt-6">
-      {(() => {
-        const runItems = useMemo(() => deriveToolRuns(messages), [messages]);
-        return runItems.map((item, idx) => {
-          if (item.kind === "single") {
-            const m = item.message;
-            const showDivider = m.role === "user" && idx > 0;
-            return (
-              <MessageRow key={m.id} m={m} showDivider={showDivider} />
-            );
-          }
-          const isExpanded = expandedRunKeys.has(item.memberIds[0]);
-          return (
-            <ToolRunGroupCard
-              key={item.memberIds[0]}
-              item={item}
-              expanded={isExpanded}
-              onToggle={() =>
-                setExpandedRunKeys((prevKeys) => {
-                  const next = new Set(prevKeys);
-                  if (next.has(item.memberIds[0])) next.delete(item.memberIds[0]);
-                  else next.add(item.memberIds[0]);
-                  return next;
-                })
-              }
-            />
-          );
-        });
-      })()}
+      {runItems.map((item, idx) => {
+        if (item.kind === "single") {
+          const m = item.message;
+          const showDivider = m.role === "user" && idx > 0;
+          return <MessageRow key={m.id} m={m} showDivider={showDivider} />;
+        }
+        const isExpanded = expandedRunKeys.has(item.memberIds[0]);
+        return (
+          <ToolRunGroupCard
+            key={item.memberIds[0]}
+            item={item}
+            expanded={isExpanded}
+            onToggle={() =>
+              setExpandedRunKeys((prevKeys) => {
+                const next = new Set(prevKeys);
+                if (next.has(item.memberIds[0])) next.delete(item.memberIds[0]);
+                else next.add(item.memberIds[0]);
+                return next;
+              })
+            }
+          />
+        );
+      })}
       {lastError && (
         <div className="flex items-center justify-between gap-2 rounded-md border border-danger bg-danger/10 px-3 py-2 font-mono text-[13px] whitespace-pre-wrap text-danger">
           <span>{lastError.message}</span>

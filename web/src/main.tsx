@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import { ErrorBoundary } from "./components/ui/ErrorBoundary";
 import { applyTheme, readStoredTheme } from "./lib/theme";
 import "@fontsource-variable/inter";
 import "@fontsource/jetbrains-mono";
@@ -15,6 +16,8 @@ applyTheme(readStoredTheme());
 
 createRoot(rootEl).render(
   <StrictMode>
-    <App />
+    <ErrorBoundary>
+      <App />
+    </ErrorBoundary>
   </StrictMode>,
 );
