@@ -45,6 +45,9 @@ interface GroupableMessage {
   toolName?: string;
   toolArgs?: unknown;
   streaming?: boolean;
+  /** Assistant round text; empty means the bubble carries no visible
+   *  content (a round boundary that only called tools). */
+  content?: string;
 }
 
 function groupable(m: GroupableMessage & { collapsed?: boolean }): boolean {
@@ -57,6 +60,12 @@ function groupable(m: GroupableMessage & { collapsed?: boolean }): boolean {
  * Derive render items: consecutive groupable runs of length
  * ≥ {@link TOOL_RUN_GROUP_MIN} become a group; shorter runs and any
  * non-groupable message stay single.
+ *
+ * Round-boundary assistant bubbles (no visible text — the round only called
+ * tools) do NOT break a run: they render nothing, so grouping across them
+ * keeps the timeline compact without hiding information. An assistant bubble
+ * with content still breaks the run — the model spoke between calls and its
+ * text must stay positioned between them.
  */
 export function deriveToolRuns<T extends GroupableMessage>(
   messages: T[],
@@ -80,9 +89,16 @@ export function deriveToolRuns<T extends GroupableMessage>(
     run = [];
   };
 
+  const invisibleRoundBoundary = (m: T): boolean =>
+    m.role === "assistant" && !m.streaming && !(m.content ?? "").trim();
+
   for (const m of messages) {
     if (groupable(m)) {
       run.push(m);
+    } else if (run.length > 0 && invisibleRoundBoundary(m)) {
+      // Empty assistant round bubble between tool calls: skip it — the run
+      // continues across the round boundary instead of splitting.
+      continue;
     } else {
       flush();
       items.push({ kind: "single", index: -1, message: m });
