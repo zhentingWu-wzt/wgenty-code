@@ -225,10 +225,15 @@ mod tests {
         };
         let mut preparing = false;
         let mut deltas = false;
-        let _result =
-            stream_response(stream, &sink, &mut preparing, &mut deltas, STREAM_IDLE_TIMEOUT)
-                .await
-                .expect("stream ok");
+        let _result = stream_response(
+            stream,
+            &sink,
+            &mut preparing,
+            &mut deltas,
+            STREAM_IDLE_TIMEOUT,
+        )
+        .await
+        .expect("stream ok");
         drop(sink.events.lock().unwrap());
     }
 

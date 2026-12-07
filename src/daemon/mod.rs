@@ -12,6 +12,7 @@ pub const DEFAULT_PORT: u16 = 8371;
 
 pub mod auth;
 pub mod catalog;
+pub mod change_artifacts;
 pub(crate) mod fs;
 pub mod global_events;
 pub mod handlers;
@@ -26,7 +27,6 @@ pub(crate) mod session_admin;
 pub(crate) mod skills_api;
 pub mod state;
 pub mod web_ui;
-pub mod change_artifacts;
 pub mod workspace_files;
 pub(crate) mod worktrees;
 pub(crate) mod ws_push;

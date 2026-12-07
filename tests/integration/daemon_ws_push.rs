@@ -317,7 +317,10 @@ async fn ws_trace_push_carries_live_text_delta() {
         &sid,
     ));
     let delta_frame = next_env(&mut rx).await;
-    assert_eq!(delta_frame["type"], "trace", "trace envelope, got {delta_frame}");
+    assert_eq!(
+        delta_frame["type"], "trace",
+        "trace envelope, got {delta_frame}"
+    );
     assert_eq!(delta_frame["event"]["session_id"], sid);
     assert_eq!(delta_frame["event"]["node_id"], "node-1");
     assert_eq!(delta_frame["event"]["status"], "Running");

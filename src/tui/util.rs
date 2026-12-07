@@ -987,7 +987,10 @@ mod tool_description_tests {
         let long_cmd = "x".repeat(200);
         let args = serde_json::json!({"command": long_cmd});
         let text = desc("execute_command", args, false, Language::English);
-        assert!(text.contains('…'), "truncated arg ends with ellipsis: {text}");
+        assert!(
+            text.contains('…'),
+            "truncated arg ends with ellipsis: {text}"
+        );
         assert!(
             text.len() < 100,
             "sentence stays short despite a 200-char argument: {text}"
@@ -996,7 +999,7 @@ mod tool_description_tests {
 
     #[test]
     fn truncate_desc_arg_unicode_safe() {
-        let long: String = std::iter::repeat('界').take(100).collect();
+        let long: String = "界".repeat(100);
         let truncated = truncate_desc_arg(&long);
         assert_eq!(truncated.chars().count(), 61);
         assert!(truncated.ends_with('…'));

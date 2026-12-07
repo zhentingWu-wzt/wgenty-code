@@ -59,7 +59,7 @@ impl App {
 
             // Clear visible state immediately so /clear returns a clean slate.
             self.committed_messages.clear();
-        self.tool_run_expanded.clear();
+            self.tool_run_expanded.clear();
             self.streaming_content.clear();
             self.streaming_active = false;
             self.scroll_offset = 0;

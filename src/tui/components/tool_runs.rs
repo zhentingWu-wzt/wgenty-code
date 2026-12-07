@@ -135,12 +135,7 @@ mod tests {
     #[test]
     fn twelve_read_only_calls_collapse_into_one_group() {
         let msgs: Vec<UIMessage> = (0..12)
-            .map(|i| {
-                tool_msg(
-                    if i % 2 == 0 { "grep" } else { "file_read" },
-                    false,
-                )
-            })
+            .map(|i| tool_msg(if i % 2 == 0 { "grep" } else { "file_read" }, false))
             .collect();
         let items = derive_tool_runs(&msgs);
         assert_eq!(items.len(), 1, "cross-name read-only run must group");
@@ -198,7 +193,10 @@ mod tests {
         let items = derive_tool_runs(&msgs);
         match &items[0] {
             ToolRunItem::Group { last_args, .. } => assert_eq!(
-                last_args.as_ref().and_then(|v| v.get("path")).and_then(|v| v.as_str()),
+                last_args
+                    .as_ref()
+                    .and_then(|v| v.get("path"))
+                    .and_then(|v| v.as_str()),
                 Some("last.rs")
             ),
             other => panic!("expected Group, got {other:?}"),

@@ -132,8 +132,9 @@ impl App {
                     // Enter toggles the GROUP expansion instead of the single
                     // message's collapse state.
                     let last_idx = self.committed_messages.len().saturating_sub(1);
-                    let run_items =
-                        crate::tui::components::tool_runs::derive_tool_runs(&self.committed_messages);
+                    let run_items = crate::tui::components::tool_runs::derive_tool_runs(
+                        &self.committed_messages,
+                    );
                     let group_start = run_items.iter().find_map(|item| {
                         if let crate::tui::components::tool_runs::ToolRunItem::Group {
                             members,
@@ -837,7 +838,7 @@ impl App {
                 ui_messages,
             } => {
                 self.committed_messages.clear();
-        self.tool_run_expanded.clear();
+                self.tool_run_expanded.clear();
                 self.sandbox_bypassed_session = false;
 
                 if !ui_messages.is_empty() {

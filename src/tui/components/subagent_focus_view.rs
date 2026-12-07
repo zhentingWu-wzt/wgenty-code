@@ -596,10 +596,7 @@ fn build_conversation_lines(
             Style::default().fg(Color::Rgb(108, 112, 134)),
         )]));
         lines.extend(live_lines);
-        lines.push(Line::from(vec![Span::styled(
-            "",
-            Style::default(),
-        )]));
+        lines.push(Line::from(vec![Span::styled("", Style::default())]));
     }
 
     if state.messages.is_empty() {
@@ -1362,7 +1359,10 @@ mod tests {
 
         state.observe_progress(&make_progress("b", SubagentStatus::Running, Some("hello ")));
         state.observe_progress(&make_progress("b", SubagentStatus::Running, Some("world")));
-        assert_eq!(state.live_deltas, vec!["hello ".to_string(), "world".to_string()]);
+        assert_eq!(
+            state.live_deltas,
+            vec!["hello ".to_string(), "world".to_string()]
+        );
     }
 
     #[test]
@@ -1448,7 +1448,10 @@ mod tests {
             .map(|s| s.content.as_ref())
             .collect::<Vec<_>>()
             .concat();
-        assert!(text.contains("abc"), "live line must contain the delta: {text}");
+        assert!(
+            text.contains("abc"),
+            "live line must contain the delta: {text}"
+        );
     }
 
     #[test]
@@ -1461,10 +1464,7 @@ mod tests {
         for line in &lines {
             // Rendered text is " " prefix + wrapped chunk (≤ wrap width 8).
             let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-            assert!(
-                text.chars().count() <= 9,
-                "line must fit width: {text}"
-            );
+            assert!(text.chars().count() <= 9, "line must fit width: {text}");
         }
     }
 
@@ -1472,7 +1472,11 @@ mod tests {
     fn test_conversation_lines_show_live_above_empty_timeline() {
         let tree = make_real_tree();
         let mut state = FocusViewState::build("b", &tree).unwrap();
-        state.observe_progress(&make_progress("b", SubagentStatus::Running, Some("streaming now")));
+        state.observe_progress(&make_progress(
+            "b",
+            SubagentStatus::Running,
+            Some("streaming now"),
+        ));
 
         let inner = Rect::new(0, 0, 80, 20);
         let lines = build_conversation_lines(&state, inner, 0);

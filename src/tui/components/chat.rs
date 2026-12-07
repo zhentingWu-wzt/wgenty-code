@@ -114,7 +114,8 @@ pub fn render(
                 let msg = &committed_messages[*idx];
                 if msg.role == MessageRole::User {
                     add_turn_separator(&mut lines, area.width);
-                } else if matches!(prev_role, Some(MessageRole::Tool)) && msg.role == MessageRole::Assistant
+                } else if matches!(prev_role, Some(MessageRole::Tool))
+                    && msg.role == MessageRole::Assistant
                 {
                     add_inline_separator(&mut lines, area.width);
                 }

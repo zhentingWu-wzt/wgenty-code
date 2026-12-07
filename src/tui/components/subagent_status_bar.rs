@@ -390,7 +390,10 @@ mod tests {
         // Tail, not head: with 84 chars total the trailing 80 drop the first
         // 4, leaving 76 'x's + "TAIL".
         let delta = format!("{}TAIL", "x".repeat(80));
-        assert_eq!(live_delta_summary(&delta), format!("…{}TAIL", "x".repeat(76)));
+        assert_eq!(
+            live_delta_summary(&delta),
+            format!("…{}TAIL", "x".repeat(76))
+        );
     }
 
     #[test]

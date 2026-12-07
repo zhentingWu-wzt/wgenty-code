@@ -1042,7 +1042,7 @@ async fn transcript_and_cancel_endpoints_work_via_navigation_capability() {
             "session",
         ),
         (
-            format!("/api/v1/agents/children/forged/transcript"),
+            "/api/v1/agents/children/forged/transcript".to_string(),
             viewer.as_str(),
             "session",
         ),

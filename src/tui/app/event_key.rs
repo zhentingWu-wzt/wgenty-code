@@ -603,7 +603,7 @@ impl App {
         // Ctrl+L: clear screen
         if key.code == KeyCode::Char('l') && key.modifiers.contains(KeyModifiers::CONTROL) {
             self.committed_messages.clear();
-        self.tool_run_expanded.clear();
+            self.tool_run_expanded.clear();
             self.streaming_content.clear();
             self.scroll_offset = 0;
             self.user_scrolled = false;

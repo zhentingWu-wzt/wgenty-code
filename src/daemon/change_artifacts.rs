@@ -108,9 +108,12 @@ fn collect_md_files(dir: &Path, root: &Path, out: &mut Vec<PathBuf>) {
         if ft.is_dir() {
             collect_md_files(&path, root, out);
         } else if ft.is_file()
-            && path
-                .extension()
-                .is_some_and(|ext| matches!(ext.to_str().map(|e| e.to_ascii_lowercase()).as_deref(), Some("md") | Some("yaml")))
+            && path.extension().is_some_and(|ext| {
+                matches!(
+                    ext.to_str().map(|e| e.to_ascii_lowercase()).as_deref(),
+                    Some("md") | Some("yaml")
+                )
+            })
         {
             if let Ok(rel) = path.strip_prefix(root) {
                 out.push(rel.to_path_buf());
@@ -131,7 +134,12 @@ pub async fn list_change_artifacts(
     let requested = q.get("root").cloned().unwrap_or_default();
     let root = workspace_files::ensure_within_roots(&requested, &state)
         .await
-        .map_err(|_| (StatusCode::FORBIDDEN, error_body("path outside workspace boundary")))?;
+        .map_err(|_| {
+            (
+                StatusCode::FORBIDDEN,
+                error_body("path outside workspace boundary"),
+            )
+        })?;
 
     let changes_root = root.join(CHANGES_DIR);
     let mut groups: Vec<ChangeArtifactsGroup> = Vec::new();
@@ -213,21 +221,24 @@ pub async fn list_change_artifacts(
     }
 
     // Stable order: active groups first (name-sorted), then archived.
-    groups.sort_by(|a, b| b.active.cmp(&a.active).then_with(|| a.change.cmp(&b.change)));
+    groups.sort_by(|a, b| {
+        b.active
+            .cmp(&a.active)
+            .then_with(|| a.change.cmp(&b.change))
+    });
 
     Ok(Json(ChangeArtifactsResponse { groups }))
 }
 
-fn build_group(
-    name: &str,
-    active: bool,
-    files: Vec<PathBuf>,
-    root: &Path,
-) -> ChangeArtifactsGroup {
+fn build_group(name: &str, active: bool, files: Vec<PathBuf>, root: &Path) -> ChangeArtifactsGroup {
     let artifacts = files
         .into_iter()
         .map(|p| {
-            let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().to_string();
+            let rel = p
+                .strip_prefix(root)
+                .unwrap_or(&p)
+                .to_string_lossy()
+                .to_string();
             let within = rel
                 .rsplit_once(format!("{CHANGES_DIR}/").as_str())
                 .map(|(_, tail)| tail.to_string())
