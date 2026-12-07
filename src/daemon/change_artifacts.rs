@@ -139,7 +139,7 @@ pub async fn list_change_artifacts(
     // Active changes: openspec/changes/<name>/ (name != archive).
     let mut active_names: Vec<String> = Vec::new();
     if changes_root.is_dir() {
-        let mut rd = std::fs::read_dir(&changes_root)
+        let rd = std::fs::read_dir(&changes_root)
             .map_err(|_| (StatusCode::NOT_FOUND, error_body("changes dir unreadable")))?;
         for entry in rd.flatten() {
             let path = entry.path();
@@ -162,7 +162,7 @@ pub async fn list_change_artifacts(
     // Archived changes: openspec/changes/archive/<date>-<name>/.
     let archive_root = changes_root.join(ARCHIVE_SUBDIR);
     if archive_root.is_dir() {
-        let mut rd = std::fs::read_dir(&archive_root)
+        let rd = std::fs::read_dir(&archive_root)
             .map_err(|_| (StatusCode::NOT_FOUND, error_body("archive dir unreadable")))?;
         for entry in rd.flatten() {
             let path = entry.path();
