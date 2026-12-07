@@ -640,7 +640,11 @@ export type SessionEventKind =
   /** Daemon-truth turn phase (thinking / connecting / preparing_tools /
    *  compacting). Authoritative when present; local derivation stays as the
    *  fallback for older daemons that never send it. */
-  | "phase_changed";
+  | "phase_changed"
+  /** Queued-message steering state change: a message was steered ("send
+   *  now") into the active run, consumed by a round, or restored to the
+   *  FIFO when the run ended. `data.snapshot` carries the fresh queue. */
+  | "queue_update";
 
 /** Mirrors SessionEvent (src/daemon/run_loop.rs:26). Server-side run broadcasts
  * these on GET /sessions/:id/events (SSE). data shape varies by kind. */
@@ -670,6 +674,9 @@ export interface RunResponse {
   session_id: string;
   queued?: boolean;
   queue_position?: number;
+  /** Queue message id, present only when queued — the handle for
+   *  "send now" steering (POST /queue/:id/send) and retraction. */
+  message_id?: string;
 }
 
 /** Response to GET /sessions/:id/run — active-run reconciliation snapshot
@@ -679,6 +686,18 @@ export interface RunResponse {
 export interface SessionRunStatus {
   run_id: string | null;
   queued: number;
+}
+
+/** Mirrors QueuedMessage (src/daemon/state.rs) — one entry of the session's
+ *  queue (messages submitted while the run slot was busy). `status`:
+ *  `pending` = FIFO waiting; `steering` = steered ("send now") into the
+ *  active run, injected at its next round boundary. */
+export interface QueuedMessage {
+  message_id: string;
+  message: string;
+  plan_mode: boolean;
+  run_id: string;
+  status: "pending" | "steering" | "claimed";
 }
 
 /** Mirrors PendingSubagentPermission (src/daemon/models.rs) — one blocked

@@ -205,6 +205,13 @@ export interface SessionState {
   enqueueInput: (text: string) => void;
   /** Pop the next queued message (FIFO). Returns undefined when empty. */
   shiftPendingInput: () => string | undefined;
+  /** Take (remove and return) the queued message at `index` — used by the
+   *  "send now" steer action, which hands the text to the daemon's steer
+   *  endpoint instead of waiting for the FIFO drain. */
+  takePendingInput: (index: number) => string | undefined;
+  /** Insert a queued message at `index` (bounded) — restores a taken entry
+   *  when the steer handoff failed before daemon-side delivery. */
+  insertPendingInput: (index: number, text: string) => void;
   /** Discard all queued messages. */
   clearPendingInputs: () => void;
   /** Replace the queued message at `index` with `text`. */
@@ -410,15 +417,28 @@ export function createSessionStore() {
 
       enqueueInput: (text) => set((s) => ({ pendingInputs: [...s.pendingInputs, text] })),
       shiftPendingInput: () => {
-        const list = get().pendingInputs;
+        const list = [...get().pendingInputs];
         let i = 0;
         while (i < list.length && list[i].trim() === "") i += 1;
         if (i >= list.length) {
           if (list.length > 0) set({ pendingInputs: [] });
           return undefined;
         }
-        set({ pendingInputs: list.slice(i + 1) });
-        return list[i];
+        const [next] = list.splice(i, 1);
+        set({ pendingInputs: list });
+        return next;
+      },
+      takePendingInput: (index) => {
+        const list = [...get().pendingInputs];
+        if (index < 0 || index >= list.length) return undefined;
+        const [taken] = list.splice(index, 1);
+        set({ pendingInputs: list });
+        return taken;
+      },
+      insertPendingInput: (index, text) => {
+        const list = [...get().pendingInputs];
+        list.splice(Math.max(0, Math.min(index, list.length)), 0, text);
+        set({ pendingInputs: list });
       },
       clearPendingInputs: () => set({ pendingInputs: [] }),
       editPendingInput: (index, text) =>

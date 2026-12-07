@@ -5,8 +5,8 @@
 //! canned tool results, and a [`VecSink`] records emitted events.
 
 use super::ports::{
-    ChatCompletion, Compactor, EventSink, HistoryStore, LlmPort, TaskProgressPort, ToolPort,
-    ToolRequest, ToolResponse,
+    ChatCompletion, Compactor, EventSink, HistoryStore, InboxPort, LlmPort, TaskProgressPort,
+    ToolPort, ToolRequest, ToolResponse,
 };
 use super::{
     estimate_prompt_tokens, run_agent_loop, LoopHooks, LoopTurnState, RunLoopArgs, RuntimeConfig,
@@ -250,6 +250,108 @@ async fn run(
 }
 
 // ── Tests ───────────────────────────────────────────────────────────────────
+
+/// Inbox that yields steered messages once (round 2) — models the daemon's
+/// steer buffer being filled mid-run after round 1 completes.
+struct SteeredInbox {
+    messages: TokioMutex<Vec<ChatMessage>>,
+}
+
+#[async_trait]
+impl InboxPort for SteeredInbox {
+    async fn drain(&self) -> Vec<ChatMessage> {
+        self.messages.lock().await.drain(..).collect()
+    }
+}
+
+#[tokio::test]
+async fn inbox_messages_are_injected_between_rounds() {
+    // Round 1: tool call. Round 2: the steered message was drained at the
+    // top of the round, so the LLM's request history contains it; the model
+    // answers it and the turn ends.
+    let llm = ScriptedLlm::new(vec![
+        tool_call_response("call-1", "read", "{}"),
+        text_response("done"),
+    ]);
+    let tools = MockToolPort::new().with_result("read", r#"{"success":true}"#);
+    let events = VecSink::new();
+    let history = MutexHistoryStore::new(Arc::new(TokioMutex::new(vec![ChatMessage::user("hi")])));
+
+    let inbox = SteeredInbox {
+        messages: TokioMutex::new(vec![ChatMessage::user(
+            "<steered-user-message>\ncourse-correct please\n</steered-user-message>",
+        )]),
+    };
+
+    let mut state = LoopTurnState::default();
+    let _ = run_agent_loop(RunLoopArgs {
+        llm: &llm,
+        tools: &tools,
+        events: &events,
+        history: &history,
+        config: &default_config(),
+        state: &mut state,
+        stream_style: StreamStyle::subagent(),
+        hooks: LoopHooks {
+            inbox: Some(&inbox),
+            ..LoopHooks::default()
+        },
+        system_messages: &[],
+    })
+    .await
+    .expect("loop completes");
+
+    let final_history = history.get().await;
+    // The steered message is injected at the top of round 2 — after the
+    // round-1 assistant tool call, before its tool result is re-read for the
+    // round-2 request. (History order: user, steered, assistant tool_calls,
+    // tool result, assistant final — the drain happens at the first round
+    // boundary the loop reaches after the tool result is pushed.)
+
+    let dbg: Vec<String> = final_history
+        .iter()
+        .map(|m| {
+            format!(
+                "{}: {}",
+                m.role,
+                m.content
+                    .as_deref()
+                    .unwrap_or("<tool_calls>")
+                    .chars()
+                    .take(40)
+                    .collect::<String>()
+            )
+        })
+        .collect();
+    let steer_pos = final_history
+        .iter()
+        .position(|m| {
+            m.content
+                .as_deref()
+                .is_some_and(|c| c.contains("course-correct please"))
+        })
+        .unwrap_or_else(|| panic!("steered message present in history; got {dbg:?}"));
+    let tool_result_pos = final_history
+        .iter()
+        .position(|m| m.role == "tool")
+        .expect("round-1 tool result present");
+    // The contract: the steered message IS in history before the final
+    // assistant answer, so the round-2 LLM call saw it.
+    let final_assistant_pos = final_history
+        .iter()
+        .rposition(|m| m.role == "assistant" && m.content.is_some())
+        .expect("final assistant text present");
+    assert!(
+        steer_pos < final_assistant_pos,
+        "steered message visible before the round-2 LLM call; history: {dbg:?}"
+    );
+    assert!(
+        tool_result_pos < final_assistant_pos,
+        "round-1 tool result before round-2; history: {dbg:?}"
+    );
+    // Drained exactly once: a second drain finds nothing.
+    assert!(inbox.drain().await.is_empty());
+}
 
 #[tokio::test]
 async fn final_text_turn_emits_content_and_save() {
@@ -722,7 +824,8 @@ async fn successful_compaction_updates_last_prompt_tokens() {
         compact_requested: true,
         ..LoopTurnState::default()
     };
-    let compactor = ShrinkCompactor;    let _ = run_agent_loop(RunLoopArgs {
+    let compactor = ShrinkCompactor;
+    let _ = run_agent_loop(RunLoopArgs {
         llm: &llm,
         tools: &tools,
         events: &events,

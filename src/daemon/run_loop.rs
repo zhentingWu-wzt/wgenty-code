@@ -65,6 +65,13 @@ pub enum SessionEventKind {
     /// phases locally keep their derivation as the fallback (older daemons
     /// never send this); when present it is authoritative.
     PhaseChanged,
+    /// Queued-message steering state change: `POST .../queue/:message_id/send`
+    /// moved a pending message into the active run's injection buffer, an
+    /// injected message was consumed by a round, or an unconsumed message was
+    /// restored to the FIFO when the run ended. Payload: `{snapshot}` — the
+    /// session's current pending queue (incl. `status` per message), so
+    /// clients reconcile their queue view in one event instead of polling.
+    QueueUpdate,
 }
 
 /// Broadcast channel over which one daemon run publishes [`SessionEvent`]s.
@@ -1040,6 +1047,45 @@ where
     claim.final_save_succeeded = turn.await;
 }
 
+/// Round-boundary inbox injecting "send now" (steered) queued messages into
+/// the ACTIVE run. Wired into `run_session_turn`'s `LoopHooks.inbox`; drains
+/// the session's steer buffer and wraps each message as a user-role
+/// `ChatMessage` the model sees as the user steering the current turn.
+///
+/// Robustness: any message left in the buffer when the turn ends is restored
+/// to the FIFO head by `run_session_turn`'s exit path — a message can be
+/// steered while a run is merely claimed-but-starting and still never lost.
+struct SteerInbox {
+    state: Arc<DaemonState>,
+    session_id: String,
+}
+
+#[async_trait::async_trait]
+impl crate::agent::runtime::ports::InboxPort for SteerInbox {
+    async fn drain(&self) -> Vec<crate::api::ChatMessage> {
+        let steered = match self.state.take_steered_messages(&self.session_id).await {
+            messages if messages.is_empty() => return Vec::new(),
+            messages => messages,
+        };
+        let mut injected = Vec::with_capacity(steered.len());
+        for message in &steered {
+            tracing::info!(
+                session_id = %self.session_id,
+                message_id = %message.message_id,
+                "steered queued message injected into active run"
+            );
+            injected.push(crate::api::ChatMessage::user(format!(
+                "<steered-user-message>\n{}\n</steered-user-message>\n\n\
+                 The user sent this message while your current turn was running, \
+                 via the \"send now\" action. Treat it as new user input steering \
+                 this turn and address it in your ongoing work.",
+                message.message
+            )));
+        }
+        injected
+    }
+}
+
 fn structured_background_continuation(
     results: &[crate::tools::execution::background::BackgroundResult],
 ) -> String {
@@ -1407,6 +1453,11 @@ pub struct RunResponse {
     /// 1-based queue position, present only when queued.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queue_position: Option<usize>,
+    /// Queue message id, present only when queued: the handle for
+    /// `POST .../queue/:message_id/send` ("send now" steering) and
+    /// `DELETE .../queue/:message_id` (retract).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
     /// Present only on subagent-retry responses: `true` when the retry
     /// carried the failed attempt's conversation context (progress summary),
     /// `false` when it degraded to a clean re-dispatch.
@@ -1656,6 +1707,7 @@ pub(crate) async fn post_subagent_retry(
                 session_id: id,
                 queued: true,
                 queue_position: Some(depth),
+                message_id: Some(queued.message_id),
                 resumed: Some(resumed),
             }),
         ));
@@ -1677,6 +1729,7 @@ pub(crate) async fn post_subagent_retry(
             session_id: id,
             queued: false,
             queue_position: None,
+            message_id: None,
             resumed: Some(resumed),
         }),
     ))
@@ -1771,6 +1824,7 @@ pub(crate) async fn post_run(
                 session_id: id,
                 queued: true,
                 queue_position: Some(depth),
+                message_id: Some(queued.message_id),
                 resumed: None,
             }),
         ));
@@ -1792,6 +1846,7 @@ pub(crate) async fn post_run(
             session_id: id,
             queued: false,
             queue_position: None,
+            message_id: None,
             resumed: None,
         }),
     ))
@@ -1871,6 +1926,12 @@ pub(crate) async fn delete_queue(
 
 /// DELETE /api/v1/sessions/:id/queue/:message_id — retract one queued
 /// message. 404 unknown session or already-started/gone message.
+/// POST /api/v1/sessions/:id/queue/:message_id/send — "send now" (steer):
+/// move the still-pending message into the ACTIVE run's injection buffer;
+/// the next round boundary injects it as a user message. 409 when the
+/// message is steering/claimed/unknown, or when the session has no active
+/// run to steer into (queue semantics then still apply — the message stays
+/// pending for the scheduler).
 pub(crate) async fn delete_queued_message(
     State(state): State<Arc<DaemonState>>,
     Path((id, message_id)): Path<(String, String)>,
@@ -1882,6 +1943,63 @@ pub(crate) async fn delete_queued_message(
         StatusCode::NO_CONTENT
     } else {
         StatusCode::NOT_FOUND
+    }
+}
+
+/// POST /api/v1/sessions/:id/queue/:message_id/send — steer ("send now") a
+/// still-pending queued message into the session's ACTIVE run. The run's
+/// round-boundary inbox injects it as a user message at the next round;
+/// if the run ends first, the message is restored to the FIFO head.
+///
+/// 202 `{snapshot}` on success; 409 (`{error, snapshot}`) when the session
+/// has no active run, or the message is unknown/claimed/already steering.
+/// A steered Plan-mode message keeps `plan_mode` on the queue entry — it
+/// simply runs as a normal steered message when injected (a Plan turn cannot
+/// start mid-run), and would have run as Plan mode had it waited.
+pub(crate) async fn post_steer_queued_message(
+    State(state): State<Arc<DaemonState>>,
+    Path((id, message_id)): Path<(String, String)>,
+) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, Json<serde_json::Value>)> {
+    if state.resolve_session(&id).await.is_none() {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": format!("no such session: {id}") })),
+        ));
+    }
+    // Only steer into a genuinely active run. When the slot is idle the queue
+    // is about to be drained by the scheduler anyway; steering would strand
+    // the message in a buffer nobody drains.
+    if state.session_runs.active_run_id(&id).is_none() {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": "session has no active run to steer into; message stays queued",
+                "snapshot": state.queued_messages_snapshot(&id).await,
+            })),
+        ));
+    }
+    match state.steer_queued_message(&id, &message_id).await {
+        Some(_steered) => {
+            tracing::info!(
+                session_id = %id,
+                message_id = %message_id,
+                "queued message steered into active run"
+            );
+            Ok((
+                StatusCode::ACCEPTED,
+                Json(serde_json::json!({
+                    "message_id": message_id,
+                    "snapshot": state.queued_messages_snapshot(&id).await,
+                })),
+            ))
+        }
+        None => Err((
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": "message not found, already started, or already steering",
+                "snapshot": state.queued_messages_snapshot(&id).await,
+            })),
+        )),
     }
 }
 
@@ -2510,6 +2628,11 @@ async fn run_session_turn(
     sink.set_todo_bridge(Arc::clone(state));
     let mut turn_state = LoopTurnState::default();
     let token_counter = crate::api::token_counter::TokenCounter::new();
+    // "Send now" inbox: drains steered queued messages at each round boundary.
+    let steer_inbox = SteerInbox {
+        state: state.clone(),
+        session_id: session_id.to_string(),
+    };
 
     // 7. Run the shared loop against the cancel token (subagent pattern):
     // cancellation drops the loop future; the final save below still runs.
@@ -2524,6 +2647,9 @@ async fn run_session_turn(
         hooks: LoopHooks {
             interaction: Some(&tools),
             token_counter: Some(&token_counter),
+            // "Send now": drain steered queued messages into this turn's
+            // rounds. Restores at turn end guarantee nothing is lost.
+            inbox: Some(&steer_inbox),
             ..LoopHooks::default()
         },
         system_messages: &system_messages,
@@ -2562,6 +2688,30 @@ async fn run_session_turn(
             "run final history save failed; retry the turn".to_string(),
         ));
     }
+
+    // 8a. Steering reconcile: any "send now" message this turn never consumed
+    // goes back to the FIFO head (pending again). Runs AFTER the final save
+    // either way — injected history is durable, and a failed save still hands
+    // the message back rather than dropping it. One QueueUpdate tells queue
+    // clients exactly what happened.
+    let restored = state.restore_steered_messages(session_id).await;
+    if !restored.is_empty() {
+        tracing::info!(
+            session_id = %session_id,
+            count = restored.len(),
+            "steered messages not consumed by the run; restored to queue head"
+        );
+    }
+    sink.publish(
+        SessionEventKind::QueueUpdate,
+        serde_json::json!({
+            "restored": restored.iter().map(|m| serde_json::json!({
+                "message_id": m.message_id,
+                "message": m.message,
+            })).collect::<Vec<_>>(),
+            "snapshot": state.queued_messages_snapshot(session_id).await,
+        }),
+    );
 
     // 9. TurnContext: broadcast inspector data (layers, recalled memories,
     // new messages, reminder, token usage). Emitted once per run after the
@@ -2637,6 +2787,7 @@ mod tests {
     use super::*;
     use crate::agent::runtime::ports::ToolPort;
     use crate::agent::runtime::{EventSink, RuntimeEvent};
+    use crate::daemon::state::QueuedStatus;
     use crate::teams::permission_bridge::PermissionBridge;
     use crate::tools::ToolRegistry;
     use std::collections::HashSet;
@@ -3845,6 +3996,131 @@ mod tests {
             .enqueue_message("session-b", "ok".to_string(), false)
             .await
             .is_ok());
+    }
+
+    // ── Steered ("send now") queued messages ──────────────────────────────
+
+    #[tokio::test]
+    async fn steer_moves_pending_to_steering_and_restores_to_head() {
+        let state = continuation_test_state().await;
+        state
+            .enqueue_message("session-a", "one".to_string(), false)
+            .await
+            .expect("enqueue one");
+        let second = state
+            .enqueue_message("session-a", "two".to_string(), false)
+            .await
+            .expect("enqueue two");
+
+        // Steer the second (non-head) message: it leaves the FIFO.
+        let steered = state
+            .steer_queued_message("session-a", &second.message_id)
+            .await
+            .expect("steer");
+        assert_eq!(steered.message, "two");
+        let snapshot = state.queued_messages_snapshot("session-a").await;
+        assert_eq!(snapshot.len(), 2, "steered entries stay snapshot-visible");
+        assert_eq!(snapshot[0].message, "one");
+        assert_eq!(snapshot[0].status, QueuedStatus::Pending);
+        assert_eq!(snapshot[1].message, "two");
+        assert_eq!(snapshot[1].status, QueuedStatus::Steering);
+        // The scheduler still sees only the FIFO head ("one") as startable.
+        assert_eq!(
+            state
+                .queued_head_run_id("session-a")
+                .await
+                .as_deref()
+                .map(|_| ()),
+            Some(())
+        );
+        let head = state.queued_messages_snapshot("session-a").await;
+        assert_eq!(head[0].message, "one");
+
+        // Double-steer is rejected (the message is already steering).
+        assert!(state
+            .steer_queued_message("session-a", &second.message_id)
+            .await
+            .is_none());
+
+        // A run ends without consuming it: restored to the FIFO HEAD (ahead
+        // of "one", which was never steered).
+        let restored = state.restore_steered_messages("session-a").await;
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].message, "two");
+        let snapshot = state.queued_messages_snapshot("session-a").await;
+        assert_eq!(snapshot.len(), 2);
+        assert_eq!(snapshot[0].message, "two", "restored to head");
+        assert_eq!(snapshot[0].status, QueuedStatus::Pending);
+        assert_eq!(snapshot[1].message, "one");
+
+        // The next run start claims the restored head, not "one".
+        let continuation = prepare_message_continuation(&state, "session-a")
+            .await
+            .expect("continuation after restore");
+        assert_eq!(continuation.message, "two");
+    }
+
+    #[tokio::test]
+    async fn take_steered_drains_for_injection_exactly_once() {
+        let state = continuation_test_state().await;
+        let first = state
+            .enqueue_message("session-a", "urgent-a".to_string(), false)
+            .await
+            .expect("enqueue a");
+        let second = state
+            .enqueue_message("session-a", "urgent-b".to_string(), false)
+            .await
+            .expect("enqueue b");
+        state
+            .steer_queued_message("session-a", &first.message_id)
+            .await
+            .expect("steer a");
+        state
+            .steer_queued_message("session-a", &second.message_id)
+            .await
+            .expect("steer b");
+
+        // The active run's inbox drains everything parked, in arrival order.
+        let drained = state.take_steered_messages("session-a").await;
+        assert_eq!(
+            drained
+                .iter()
+                .map(|m| m.message.as_str())
+                .collect::<Vec<_>>(),
+            vec!["urgent-a", "urgent-b"]
+        );
+        // A second drain (next round) finds nothing — no double injection.
+        assert!(state.take_steered_messages("session-a").await.is_empty());
+        // Consumed messages are gone for good: restore finds nothing.
+        assert!(state.restore_steered_messages("session-a").await.is_empty());
+        assert_eq!(state.message_queue_depth("session-a").await, 0);
+    }
+
+    #[tokio::test]
+    async fn steer_rejects_unknown_and_preserves_clear_semantics() {
+        let state = continuation_test_state().await;
+        assert!(state
+            .steer_queued_message("session-a", "no-such-id")
+            .await
+            .is_none());
+        let queued = state
+            .enqueue_message("session-a", "later".to_string(), false)
+            .await
+            .expect("enqueue");
+        // A steered message cannot be retracted (it is not pending); clearing
+        // the queue DOES drop it — "drop everything" wins, matching the
+        // user's intent to empty the queue.
+        state
+            .steer_queued_message("session-a", &queued.message_id)
+            .await
+            .expect("steer");
+        assert!(
+            !state
+                .remove_queued_message("session-a", &queued.message_id)
+                .await
+        );
+        assert_eq!(state.clear_queued_messages("session-a").await, 1);
+        assert!(state.take_steered_messages("session-a").await.is_empty());
     }
 
     #[test]

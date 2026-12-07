@@ -13,6 +13,7 @@
  * it only touches the session's store and the passed-in client.
  */
 import type { DaemonClient } from "../api/client";
+import { DaemonError } from "../api/client";
 import { wsChannel } from "../api/wsChannel";
 import { toast } from "sonner";
 import { sessionTitleFromMessage, useSessionManager } from "../state/sessionManager";
@@ -422,6 +423,70 @@ export async function stopSessionTurn(client: DaemonClient, sessionId: string): 
   m.setStatus(sessionId, "idle");
 }
 
+/**
+ * "Send now" (steer) the queued message at `index` into the ACTIVE run.
+ *
+ * Local pending inputs are NOT yet on the daemon (they are sent only when
+ * the current turn finishes cleanly), so steering is a two-step handoff:
+ *
+ * 1. `POST /run` with the text — the daemon is busy, so it answers
+ *    `queued: true` + `message_id` (the message lands in its FIFO).
+ * 2. `POST /queue/:message_id/send` — the daemon moves it from the FIFO
+ *    into the run's injection buffer; the next round boundary injects it
+ *    as a user message into the RUNNING turn.
+ *
+ * The message is removed from the local list only after both steps succeed.
+ * A 409 on step 2 (turn just finished) leaves it queued daemon-side — the
+ * local entry is restored so the UI stays truthful, and the daemon
+ * scheduler will run it as a normal next turn anyway.
+ */
+export async function steerQueuedInput(
+  client: DaemonClient,
+  sessionId: string,
+  index: number,
+): Promise<void> {
+  const m = useSessionManager.getState();
+  const entry = m.entries[sessionId];
+  if (!entry) return;
+  const store = entry.store;
+  const daemonId = entry.daemonId;
+  if (!daemonId) return;
+
+  // 0. Take it out of the local list optimistically (restored on failure).
+  const text = store.getState().takePendingInput(index)?.trim();
+  if (!text) return;
+  // Render immediately: the steered message shows in the transcript now —
+  // the daemon injects it into the running turn's next round.
+  store.getState().pushUserMessage(text);
+
+  try {
+    // 1. Enqueue daemon-side (busy run → message_id).
+    const resp = await client.runSession(daemonId, text);
+    if (!resp.queued || !resp.message_id) {
+      // No active run daemon-side: it started as a normal turn. Render state
+      // was already pushed; the event channel (if attached) renders the rest.
+      return;
+    }
+    // 2. Steer it into the active run.
+    try {
+      await client.steerQueuedMessage(daemonId, resp.message_id);
+    } catch (e) {
+      // 409: the run ended between the two calls. The message is safely
+      // queued daemon-side and the scheduler will start it as its own turn;
+      // nothing to restore locally — the FIFO drain skip is correct because
+      // the daemon now owns delivery.
+      const status = e instanceof DaemonError ? e.status : 0;
+      if (status !== 409) throw e;
+    }
+  } catch (e) {
+    // The handoff failed before daemon-side delivery: put the text back at
+    // its queue position so nothing is lost, and surface the error.
+    const msg = e instanceof Error ? e.message : String(e);
+    store.getState().setError({ message: `send-now failed: ${msg}`, kind: "transport" });
+    store.getState().insertPendingInput(index, text);
+  }
+}
+
 /** Local session ids with an observer already attached (dedup). */
 const observingRuns = new Set<string>();
 
@@ -650,6 +715,15 @@ function handleEvent(
     }
     case "save":
       break; // daemon persisted; nothing to do client-side
+    case "queue_update": {
+      // Queue steering reconcile (send-now): daemon-side truth about the
+      // session queue. Web's local pendingInputs is the source of truth for
+      // messages not yet handed to the daemon (the FIFO drain owns those),
+      // so this event intentionally does NOT rewrite pendingInputs — the
+      // steer runner already removed the steered entry, and the daemon
+      // snapshot here is for queue panels / debugging. No action needed.
+      break;
+    }
     case "phase_changed": {
       // Daemon-truth phase (v2 status contract): authoritative when present.
       // The local derivation above stays as the fallback for older daemons

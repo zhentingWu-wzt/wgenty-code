@@ -17,6 +17,10 @@ interface ComposerProps {
   /** Fired when the input is an exact slash command (e.g. /model) — the App
    *  opens the corresponding modal instead of sending a message. */
   onCommand: (cmd: SlashCommand) => void;
+  /** Steer ("send now") a queued message into the ACTIVE run: injected as a
+   *  user message at the next round boundary instead of waiting for the turn
+   *  to finish. Index refers to the store's pendingInputs order. */
+  onSteer: (index: number) => void;
 }
 
 /**
@@ -25,10 +29,10 @@ interface ComposerProps {
  * modal via `onCommand` instead of sending.
  *
  * While a turn runs, sends are queued (the parent enqueues them). Queued
- * messages render as an editable list above the input so the user can tweak
- * or remove them before they go out.
+ * messages render as an editable list above the input so the user can tweak,
+ * remove, or "send now" (steer into the running turn) before they go out.
  */
-export function Composer({ onSend, onStop, onCommand }: ComposerProps) {
+export function Composer({ onSend, onStop, onCommand, onSteer }: ComposerProps) {
   const [text, setText] = useState("");
   const isRunning = useSessionStore((s) => s.isRunning);
   const pendingInputs = useSessionStore((s) => s.pendingInputs);
@@ -149,6 +153,15 @@ export function Composer({ onSend, onStop, onCommand }: ComposerProps) {
                 rows={1}
                 aria-label={`Queued message ${i + 1}`}
               />
+              <button
+                type="button"
+                className="mt-0.5 shrink-0 text-muted-foreground hover:text-primary"
+                onClick={() => onSteer(i)}
+                aria-label={`Send queued message ${i + 1} now`}
+                title="Send now — injects this message into the running turn at the next round boundary"
+              >
+                <Send size={14} />
+              </button>
               <button
                 type="button"
                 className="mt-0.5 shrink-0 text-muted-foreground hover:text-destructive"

@@ -12,10 +12,11 @@ function renderComposer(
   store: SessionStore = createSessionStore(),
   onCommand: (cmd: SlashCommand) => void = () => {},
   onStop: () => void = () => {},
+  onSteer: (index: number) => void = () => {},
 ) {
   return render(
     <SessionStoreContext.Provider value={store}>
-      <Composer onSend={onSend} onCommand={onCommand} onStop={onStop} />
+      <Composer onSend={onSend} onCommand={onCommand} onStop={onStop} onSteer={onSteer} />
     </SessionStoreContext.Provider>,
   );
 }
@@ -202,6 +203,20 @@ describe("Composer pending queue", () => {
     await user.click(screen.getAllByLabelText("Remove queued message")[1]);
     expect(store.getState().pendingInputs).toEqual(["keep"]);
     expect(screen.queryByLabelText("Queued message 2")).not.toBeInTheDocument();
+  });
+
+  it("steers a queued message via its send-now button", async () => {
+    const store = createSessionStore();
+    store.getState().enqueueInput("urgent");
+    const onSteer = vi.fn();
+    const user = userEvent.setup();
+    renderComposer(vi.fn(), store, () => {}, () => {}, onSteer);
+
+    await user.click(screen.getByLabelText("Send queued message 1 now"));
+    expect(onSteer).toHaveBeenCalledWith(0);
+    // The store list is untouched here: the parent runner removes the entry
+    // only after the daemon-side steer handoff succeeds.
+    expect(store.getState().pendingInputs).toEqual(["urgent"]);
   });
 });
 

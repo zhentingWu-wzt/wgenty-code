@@ -141,15 +141,17 @@ pub trait TaskProgressPort: Send + Sync {
     async fn blocked_and_ready(&self) -> (usize, usize);
 }
 
-/// Optional async inbox drain run at the top of each loop round (s09 mailbox).
+/// Optional async inbox drain run at the top of each loop round.
 ///
-/// Returns a system message to inject into history before the LLM call, or
-/// `None` when the inbox is empty. Async so implementors can do file/HTTP I/O
+/// s09 mailbox: returns peer `system` messages to inject into history before
+/// the LLM call. The daemon steering path (user "send now" on a queued
+/// message) returns `user`-role messages so the injected text reads as the
+/// user steering the running turn. Async so implementors can do file/HTTP I/O
 /// (JSONL mailbox, daemon endpoint) without blocking the runtime.
 #[async_trait]
 pub trait InboxPort: Send + Sync {
-    /// Drain pending inbound messages; return a system message to inject, if any.
-    async fn drain(&self) -> Option<String>;
+    /// Drain pending inbound messages; return messages to inject, if any.
+    async fn drain(&self) -> Vec<ChatMessage>;
 }
 
 /// Input to [`ToolPort::execute`].

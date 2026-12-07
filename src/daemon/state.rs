@@ -359,6 +359,28 @@ pub struct QueuedMessage {
     /// contract the web observer never implemented, freezing its status on
     /// "running" forever.)
     pub run_id: String,
+    /// Queue-entry state for clients. `pending` = FIFO waiting for the run
+    /// slot; `steering` = marked "send now" and parked for injection into the
+    /// ACTIVE run's next round (`steer`); `claimed` entries never appear in
+    /// snapshots (already being persisted as a new run's start message).
+    /// `QueuedStatus` itself defaults to `Pending` via `#[serde(default)]`
+    /// semantics (unit variants implement `Default` through the derive on
+    /// `QueuedStatus`), keeping older payloads loadable.
+    #[serde(default)]
+    pub status: QueuedStatus,
+}
+
+/// Lifecycle state of a [`QueuedMessage`] as seen by queue clients.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueuedStatus {
+    /// FIFO position retained; the scheduler starts it after the active run.
+    #[default]
+    Pending,
+    /// Injected into the active run's next round (`POST .../queue/:mid/send`).
+    Steering,
+    /// Claimed by a run; the start save is in flight (never in snapshots).
+    Claimed,
 }
 
 #[derive(Default)]
@@ -370,6 +392,13 @@ struct SessionMessageQueue {
     /// removed) until the run's start save succeeds, so a crashed start can
     /// requeue it — mirrors `BackgroundResultClaim`.
     claim: Option<(String, QueuedMessage)>,
+    /// Messages marked "send now" via `steer`: parked for injection into the
+    /// active run's next LLM round by the run's steer inbox. Order of arrival
+    /// is preserved (they are injected together in one note). At turn end
+    /// (final save succeeded or not) anything not yet consumed is restored to
+    /// the FIFO head by `restore_steered` — the message is never lost, and a
+    /// turn that ends early still delivers it as its own full turn.
+    steered: VecDeque<QueuedMessage>,
 }
 
 /// Per-session FIFO of user messages submitted while a run was active.
@@ -404,16 +433,26 @@ impl MessageInbox {
             message,
             plan_mode,
             run_id: uuid::Uuid::new_v4().to_string(),
+            status: QueuedStatus::Pending,
         };
         session.pending.push_back(queued.clone());
         Ok(queued)
     }
 
     fn snapshot_for_session(&self, session_id: &str) -> Vec<QueuedMessage> {
-        self.by_session
-            .get(session_id)
-            .map(|session| session.pending.iter().cloned().collect())
-            .unwrap_or_default()
+        let Some(session) = self.by_session.get(session_id) else {
+            return Vec::new();
+        };
+        // Pending first (FIFO order), then steering entries — both remain
+        // client-visible so a steered message can be tracked until the run
+        // consumes or restores it. Claimed heads are excluded (already being
+        // persisted as a run's start message).
+        session
+            .pending
+            .iter()
+            .chain(session.steered.iter())
+            .cloned()
+            .collect()
     }
 
     fn depth(&self, session_id: &str) -> usize {
@@ -487,16 +526,75 @@ impl MessageInbox {
         before != session.pending.len()
     }
 
-    /// Drop every pending message for the session. Returns how many.
+    /// Drop every queued message for the session (pending + steered). Returns
+    /// how many. "Drop everything" wins over a mid-injection steer: the user
+    /// asked for an empty queue.
     fn clear(&mut self, session_id: &str) -> usize {
         self.by_session
             .get_mut(session_id)
             .map(|session| {
-                let n = session.pending.len();
+                let n = session.pending.len() + session.steered.len();
                 session.pending.clear();
+                session.steered.clear();
                 n
             })
             .unwrap_or(0)
+    }
+
+    /// Mark a still-pending message "send now": it moves from the FIFO into a
+    /// steered buffer that the active run's round-boundary inbox drains and
+    /// injects into the conversation as a user message. The message stays
+    /// queued (snapshot-visible, `status: "steering"`) until the run actually
+    /// consumes it, so a client can keep tracking it; if the run ends first,
+    /// [`MessageInbox::restore_steered`] puts it back at the FIFO head.
+    ///
+    /// Returns the moved message, or `None` when the id is unknown, already
+    /// claimed, or already steered.
+    fn steer(&mut self, session_id: &str, message_id: &str) -> Option<QueuedMessage> {
+        let session = self.by_session.get_mut(session_id)?;
+        let position = session
+            .pending
+            .iter()
+            .position(|m| m.message_id == message_id)?;
+        // Claimed heads are never in `pending`; a second steer of the same
+        // message finds nothing in `pending` (it lives in `steered`) and the
+        // guard below is belt-and-braces against re-entry.
+        let mut message = session.pending.remove(position)?;
+        if session.steered.iter().any(|m| m.message_id == message_id) {
+            session.pending.insert(position, message);
+            return None;
+        }
+        message.status = QueuedStatus::Steering;
+        session.steered.push_back(message.clone());
+        Some(message)
+    }
+
+    /// Take all steered messages for the round-boundary inbox to inject.
+    /// Empties the buffer (consumed by the active run); called only from the
+    /// inbox drain, which the loop runs at most once per round.
+    fn take_steered(&mut self, session_id: &str) -> Vec<QueuedMessage> {
+        self.by_session
+            .get_mut(session_id)
+            .map(|session| session.steered.drain(..).collect())
+            .unwrap_or_default()
+    }
+
+    /// Move every still-steered message back to the FIFO head, in arrival
+    /// order, and mark them `pending` again. Called when the active run ends
+    /// (after its final save) — steered-but-unconsumed messages must not be
+    /// lost; they simply run as their own full turns next. Restoring to the
+    /// head (not the tail) keeps "send now" ahead of never-steered messages.
+    fn restore_steered(&mut self, session_id: &str) -> Vec<QueuedMessage> {
+        let Some(session) = self.by_session.get_mut(session_id) else {
+            return Vec::new();
+        };
+        let mut restored = Vec::new();
+        while let Some(mut message) = session.steered.pop_front() {
+            message.status = QueuedStatus::Pending;
+            session.pending.push_front(message.clone());
+            restored.push(message);
+        }
+        restored
     }
 }
 
@@ -1551,6 +1649,36 @@ impl DaemonState {
 
     pub(crate) async fn clear_queued_messages(&self, session_id: &str) -> usize {
         self.message_inbox.write().await.clear(session_id)
+    }
+
+    /// Move a still-pending queued message into the steer buffer for
+    /// injection into the ACTIVE run's next LLM round. Returns the message
+    /// (with `status: "steering"`) on success; `None` when unknown/claimed/
+    /// already steered. Only meaningful while the session's run slot is held
+    /// by an active run — the steer inbox is only wired inside
+    /// `run_session_turn`.
+    pub(crate) async fn steer_queued_message(
+        &self,
+        session_id: &str,
+        message_id: &str,
+    ) -> Option<QueuedMessage> {
+        self.message_inbox
+            .write()
+            .await
+            .steer(session_id, message_id)
+    }
+
+    /// Drain steered messages for injection (called by the active run's
+    /// round-boundary inbox). Empties the buffer.
+    pub(crate) async fn take_steered_messages(&self, session_id: &str) -> Vec<QueuedMessage> {
+        self.message_inbox.write().await.take_steered(session_id)
+    }
+
+    /// Restore unconsumed steered messages to the FIFO head when the active
+    /// run ends. Called from `run_session_turn`'s exit path AFTER the final
+    /// save (so the injected history is durable) — nothing is ever lost.
+    pub(crate) async fn restore_steered_messages(&self, session_id: &str) -> Vec<QueuedMessage> {
+        self.message_inbox.write().await.restore_steered(session_id)
     }
 
     pub(crate) async fn background_continuation_is_blocked(&self, session_id: &str) -> bool {

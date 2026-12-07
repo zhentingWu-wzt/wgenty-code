@@ -115,10 +115,12 @@ One session runs one agent turn at a time. When `POST /api/v1/sessions/:id/run`
 finds the run slot busy, the message joins a per-session FIFO instead of
 failing (opt out with `"queue": false` in the request body to keep the legacy
 immediate-409 contract). A queued submission still answers `202` with
-`{"run_id": "<pre-minted>", "queued": true, "queue_position": N}` — the run id
+`{"run_id": "<pre-minted>", "queued": true, "queue_position": N,
+"message_id": "<queue-entry-id>"}` — the run id
 is minted at POST time and the scheduler reuses it verbatim when it starts
 the turn, so clients can subscribe and filter on it immediately (no
-first-event adoption needed).
+first-event adoption needed); `message_id` is the handle for the "send now"
+and retract endpoints below.
 
 After a run finishes, the daemon-owned scheduler drains pending work in a
 fixed order: background results first, then ready task groups, then queued
@@ -129,11 +131,26 @@ Queue management:
 
 | Endpoint | Effect |
 |:---------|:-------|
-| `GET /api/v1/sessions/:id/queue` | `{"session_id", "messages": [{message_id, message, plan_mode, run_id}]}` (pending only) |
-| `DELETE /api/v1/sessions/:id/queue` | drop all pending messages; answers `{"dropped": N}` |
+| `GET /api/v1/sessions/:id/queue` | `{"session_id", "messages": [{message_id, message, plan_mode, run_id, status}]}` — pending first (FIFO), then steering entries; claimed heads are never listed |
+| `DELETE /api/v1/sessions/:id/queue` | drop all queued messages (pending + steering); answers `{"dropped": N}` |
 | `DELETE /api/v1/sessions/:id/queue/:message_id` | retract one pending message; `204` or `404` (already started/gone) |
+| `POST /api/v1/sessions/:id/queue/:message_id/send` | "send now" (steer): move the message into the ACTIVE run's injection buffer; the next round boundary injects it as a user message. `202` with the fresh queue snapshot, or `409` when no run is active / the message is unknown, claimed, or already steering |
 
 The queue is in-memory: pending messages do not survive a daemon restart.
+
+#### Steering semantics ("send now")
+
+A steered message is injected into the RUNNING turn's next LLM round boundary
+(after the current tool call / streaming round completes — not mid-round), as
+a user-role message wrapped in a `<steered-user-message>` block. Injection
+consumes the queue entry for good. If the run ends before consuming it, the
+entry is restored to the FIFO HEAD (still ahead of never-steered messages) —
+a message can never be lost by steering. The daemon broadcasts a
+`queue_update` session event (payload `{restored, snapshot}`) whenever
+steering state changes, so queue views stay in sync without polling. Steered
+Plan-mode entries keep `plan_mode` on the queue entry, but injection into a
+running turn is a normal steering message — a Plan turn cannot start mid-run;
+it would have run as Plan mode had it waited in the FIFO.
 
 ### Run-status reconciliation
 

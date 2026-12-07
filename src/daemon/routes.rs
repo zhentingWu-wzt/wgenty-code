@@ -246,6 +246,11 @@ pub fn create_routers(state: Arc<DaemonState>, api_token: String) -> (Router, Ro
             "/api/v1/sessions/:id/queue",
             get(run_loop::get_queue).delete(run_loop::delete_queue),
         )
+        // Steer ("send now") a queued message into the active run
+        .route(
+            "/api/v1/sessions/:id/queue/:message_id/send",
+            post(run_loop::post_steer_queued_message),
+        )
         .route(
             "/api/v1/sessions/:id/queue/:message_id",
             delete(run_loop::delete_queued_message),

@@ -395,14 +395,18 @@ struct DeltaThrottle {
 
 impl DeltaThrottle {
     fn new() -> Self {
-        Self { buffer: String::new(), last_flush: std::time::Instant::now() }
+        Self {
+            buffer: String::new(),
+            last_flush: std::time::Instant::now(),
+        }
     }
 
     /// Accumulate a delta; returns the aggregated text when a threshold fires.
     fn push(&mut self, delta: &str) -> Option<String> {
         self.buffer.push_str(delta);
         let chars_full = self.buffer.chars().count() >= DELTA_FLUSH_CHARS;
-        let elapsed = self.last_flush.elapsed() >= std::time::Duration::from_millis(DELTA_FLUSH_INTERVAL_MS);
+        let elapsed =
+            self.last_flush.elapsed() >= std::time::Duration::from_millis(DELTA_FLUSH_INTERVAL_MS);
         if chars_full || elapsed {
             self.take_buffer()
         } else {
@@ -417,7 +421,11 @@ impl DeltaThrottle {
 
     fn take_buffer(&mut self) -> Option<String> {
         self.last_flush = std::time::Instant::now();
-        if self.buffer.is_empty() { None } else { Some(std::mem::take(&mut self.buffer)) }
+        if self.buffer.is_empty() {
+            None
+        } else {
+            Some(std::mem::take(&mut self.buffer))
+        }
     }
 }
 
@@ -447,7 +455,12 @@ impl NullEventSink {
     /// terminal wiring without changing the whitelist semantics.
     #[allow(dead_code)]
     fn flush_pending(&self) {
-        if let Some(text) = self.throttle.lock().expect("lock poisoned: delta throttle").flush() {
+        if let Some(text) = self
+            .throttle
+            .lock()
+            .expect("lock poisoned: delta throttle")
+            .flush()
+        {
             self.forward(&text);
         }
     }
@@ -1238,16 +1251,16 @@ impl MailboxInbox {
 
 #[async_trait]
 impl InboxPort for MailboxInbox {
-    async fn drain(&self) -> Option<String> {
+    async fn drain(&self) -> Vec<crate::api::ChatMessage> {
         let messages = match self.mailbox.receive_all().await {
             Ok(m) => m,
             Err(e) => {
                 tracing::warn!(error = %e, agent = %self.name, "mailbox drain failed");
-                return None;
+                return Vec::new();
             }
         };
         if messages.is_empty() {
-            return None;
+            return Vec::new();
         }
 
         let mut body: Vec<String> = Vec::new();
@@ -1327,7 +1340,7 @@ impl InboxPort for MailboxInbox {
             self.cancellation.cancel();
         }
 
-        Some(format!(
+        let note = format!(
             "<team-inbox>
 You received {} message(s) from teammates:
 {}
@@ -1337,7 +1350,8 @@ You received {} message(s) from teammates:
                 "
 "
             )
-        ))
+        );
+        vec![crate::api::ChatMessage::system(note)]
     }
 }
 
@@ -1758,7 +1772,9 @@ mod tests {
         // ReasoningDelta must NOT be forwarded (text-only policy).
         let forwarded = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let sink = NullEventSink::for_test(forwarded.clone());
-        sink.emit(RuntimeEvent::StreamDone { finish_reason: "stop".into() });
+        sink.emit(RuntimeEvent::StreamDone {
+            finish_reason: "stop".into(),
+        });
         sink.emit(RuntimeEvent::ReasoningDelta("thinking".into()));
         sink.emit(RuntimeEvent::UsageUpdate {
             prompt_tokens: 1,
@@ -1817,12 +1833,24 @@ mod tests {
         );
         // Everything else stays identical to the `subagent()` constructor
         // (tool defs in request, max tokens passed, sequential tools).
-        assert_eq!(on.use_tool_definitions, StreamStyle::subagent().use_tool_definitions);
-        assert_eq!(on.allow_parallel_tasks, StreamStyle::subagent().allow_parallel_tasks);
+        assert_eq!(
+            on.use_tool_definitions,
+            StreamStyle::subagent().use_tool_definitions
+        );
+        assert_eq!(
+            on.allow_parallel_tasks,
+            StreamStyle::subagent().allow_parallel_tasks
+        );
         assert_eq!(on.pass_max_tokens, StreamStyle::subagent().pass_max_tokens);
         assert_eq!(on.pass_plan_mode, StreamStyle::subagent().pass_plan_mode);
-        assert_eq!(off.use_tool_definitions, StreamStyle::subagent().use_tool_definitions);
-        assert_eq!(off.allow_parallel_tasks, StreamStyle::subagent().allow_parallel_tasks);
+        assert_eq!(
+            off.use_tool_definitions,
+            StreamStyle::subagent().use_tool_definitions
+        );
+        assert_eq!(
+            off.allow_parallel_tasks,
+            StreamStyle::subagent().allow_parallel_tasks
+        );
     }
 
     struct SummaryLlm;

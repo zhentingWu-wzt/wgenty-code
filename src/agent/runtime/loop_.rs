@@ -277,12 +277,14 @@ async fn run_agent_loop_inner(args: RunLoopArgs<'_>) -> Result<String, RuntimeEr
             );
         }
 
-        // s09 inbox: drain team mailbox at the top of each round so peer
-        // messages are visible to the model before it acts. Injected as a
-        // system message; an empty inbox is a no-op.
+        // s09 inbox / steering: drain inbound messages at the top of each
+        // round so they are visible to the model before it acts. Mailbox
+        // implementors return `system`-role notes; the daemon steer inbox
+        // returns `user`-role messages ("send now" on a queued message). An
+        // empty inbox is a no-op.
         if let Some(inbox) = hooks.inbox {
-            if let Some(note) = inbox.drain().await {
-                history.push(ChatMessage::system(note)).await;
+            for message in inbox.drain().await {
+                history.push(message).await;
             }
         }
 
@@ -1217,7 +1219,8 @@ async fn complete_non_stream(
     events: &dyn EventSink,
     messages: &[ChatMessage],
     tools: Option<Vec<crate::api::ToolDefinition>>,
-) -> Result<StreamResult, RuntimeError> {    events.emit(RuntimeEvent::Connecting {
+) -> Result<StreamResult, RuntimeError> {
+    events.emit(RuntimeEvent::Connecting {
         attempt: 1,
         max_retries: 1,
     });

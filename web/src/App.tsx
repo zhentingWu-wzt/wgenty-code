@@ -3,7 +3,7 @@ import { Toaster, toast } from "sonner";
 import { DaemonClient } from "./api/client";
 import { wsChannel } from "./api/wsChannel";
 import { getPlatform } from "./platform";
-import { runSessionTurn, stopSessionTurn } from "./agent/sessionRunner";
+import { runSessionTurn, steerQueuedInput, stopSessionTurn } from "./agent/sessionRunner";
 import { useContinuationObserver } from "./hooks/useContinuationObserver";
 import { useSessionManager } from "./state/sessionManager";
 import { SessionStoreContext } from "./state/sessionContext";
@@ -427,6 +427,9 @@ export function App() {
                     }}
                     onStop={() => {
                       if (activeId) void stopSessionTurn(client, activeId);
+                    }}
+                    onSteer={(index) => {
+                      if (activeId) void steerQueuedInput(client, activeId, index);
                     }}
                     onCommand={handleCommand}
                   />

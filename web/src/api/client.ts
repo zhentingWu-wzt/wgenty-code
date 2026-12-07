@@ -38,6 +38,7 @@ import type {
   MemoryStatus,
   PruneResult,
   ProjectInfo,
+  QueuedMessage,
   RunResponse,
   SessionRunStatus,
   SessionInfo,
@@ -954,6 +955,30 @@ export class DaemonClient {
     return jsonOrThrow(
       await this.authedFetch(`${this.base}/sessions/${encodeURIComponent(sessionId)}/run`),
     );
+  }
+
+  /** GET /sessions/:id/queue — the session's queued messages (pending and
+   *  steering). Local-only convenience; the authoritative queue state arrives
+   *  via queue_update session events. */
+  async getQueue(sessionId: string): Promise<QueuedMessage[]> {
+    const body = await jsonOrThrow<{ messages?: QueuedMessage[] }>(
+      await this.authedFetch(`${this.base}/sessions/${encodeURIComponent(sessionId)}/queue`),
+    );
+    return body.messages ?? [];
+  }
+
+  /** POST /sessions/:id/queue/:messageId/send — steer ("send now") a still-
+   *  pending queued message into the ACTIVE run: injected as a user message
+   *  at the next round boundary. Rejects (409) when no run is active or the
+   *  message is already steering/claimed. */
+  async steerQueuedMessage(sessionId: string, messageId: string): Promise<QueuedMessage[]> {
+    const body = await jsonOrThrow<{ snapshot?: QueuedMessage[] }>(
+      await this.authedFetch(
+        `${this.base}/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(messageId)}/send`,
+        { method: "POST" },
+      ),
+    );
+    return body.snapshot ?? [];
   }
 
   /** GET /sessions/:id/events — SSE stream of SessionEvent from a server-side

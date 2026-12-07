@@ -237,3 +237,96 @@ async fn busy_session_queues_with_pre_minted_run_id_and_reports_run_status() {
     assert_eq!(snapshot.len(), 1);
     assert_eq!(snapshot[0].run_id, queued_run_id);
 }
+
+/// "Send now" (steer) contract: while a run holds the session slot, a queued
+/// message can be steered into that run — POST /run enqueues with a
+/// `message_id` in the response; POST /queue/:id/send answers 202 with the
+/// fresh snapshot (message shows `status: "steering"`); steering without an
+/// active run answers 409; double-steer and unknown ids answer 409.
+#[tokio::test]
+async fn queued_message_steer_into_active_run_contract() {
+    let daemon = spawn_daemon_custom(|_| {}, |_| {}).await;
+    let session_id = create_session(&daemon, "steer-contract").await;
+
+    // No active run yet: a queue entry cannot be steered (nobody drains it).
+    // POST /run starts a REAL turn here, so occupy the slot only afterwards;
+    // for the no-run 409 use an id that can never exist.
+    let unknown_before = daemon
+        .client
+        .post(format!(
+            "{}/sessions/{session_id}/queue/no-such-id/send",
+            daemon.base
+        ))
+        .send()
+        .await
+        .expect("steer unknown id (idle)");
+    assert_eq!(unknown_before.status(), reqwest::StatusCode::CONFLICT);
+
+    // Occupy the slot (queue-path race only; no model involved).
+    daemon
+        .state
+        .session_runs
+        .claim(
+            &session_id,
+            wgenty_code::daemon::run_loop::SessionRun {
+                run_id: "foreground-run".to_string(),
+                cancel: tokio_util::sync::CancellationToken::new(),
+                started_at: std::time::Instant::now(),
+            },
+        )
+        .expect("claim foreground slot");
+
+    // Enqueue via the public POST /run contract (busy run → queued + message_id).
+    let queued_response = daemon
+        .client
+        .post(format!("{}/sessions/{session_id}/run", daemon.base))
+        .json(&serde_json::json!({"message": "steer me"}))
+        .send()
+        .await
+        .expect("queue while busy");
+    assert_eq!(queued_response.status(), reqwest::StatusCode::ACCEPTED);
+    let queued_body: serde_json::Value = queued_response.json().await.expect("queued body");
+    let message_id = queued_body["message_id"]
+        .as_str()
+        .expect("queue entry message_id in RunResponse")
+        .to_string();
+    assert!(!message_id.is_empty());
+
+    // Steer now succeeds and the response snapshot marks it steering.
+    let steered = daemon
+        .client
+        .post(format!(
+            "{}/sessions/{session_id}/queue/{message_id}/send",
+            daemon.base
+        ))
+        .send()
+        .await
+        .expect("steer into active run");
+    assert_eq!(steered.status(), reqwest::StatusCode::ACCEPTED);
+    let body: serde_json::Value = steered.json().await.expect("steer body");
+    let snapshot_entries = body["snapshot"].as_array().expect("snapshot array");
+    assert_eq!(snapshot_entries.len(), 1);
+    assert_eq!(snapshot_entries[0]["status"], serde_json::json!("steering"));
+
+    // Double-steer is a 409 (already steering), and unknown ids too.
+    let again = daemon
+        .client
+        .post(format!(
+            "{}/sessions/{session_id}/queue/{message_id}/send",
+            daemon.base
+        ))
+        .send()
+        .await
+        .expect("double steer");
+    assert_eq!(again.status(), reqwest::StatusCode::CONFLICT);
+    let unknown = daemon
+        .client
+        .post(format!(
+            "{}/sessions/{session_id}/queue/no-such-id/send",
+            daemon.base
+        ))
+        .send()
+        .await
+        .expect("steer unknown id");
+    assert_eq!(unknown.status(), reqwest::StatusCode::CONFLICT);
+}
