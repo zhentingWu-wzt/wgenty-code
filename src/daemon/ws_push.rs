@@ -402,6 +402,14 @@ async fn event_pump(
                         let buf = buffer.read().expect("session buffer lock poisoned");
                         plan_catch_up(after, &buf)
                     };
+                    // Ack anchor, read once before the match so the
+                    // LiveOnly/UpToDate arm can clamp `delivered` against it
+                    // (epoch regression after a daemon restart).
+                    let latest_seq = buffer
+                        .read()
+                        .expect("session buffer lock poisoned")
+                        .latest_seq()
+                        .unwrap_or(0);
 
                     let sub_state = match decision {
                         CatchUp::Replay(evs) => {
@@ -435,17 +443,20 @@ async fn event_pump(
                             }
                         }
                         CatchUp::LiveOnly | CatchUp::UpToDate => SubState {
-                            delivered: after.unwrap_or(0),
+                            // Epoch clamp: a client cursor from BEFORE a daemon
+                            // restart sits above this epoch's latest_seq (seq
+                            // restarts at 1). `delivered` must follow the clamp,
+                            // else every new-epoch event fails `seq > delivered`
+                            // forever and the connection silently drops
+                            // everything while looking healthy — the client's
+                            // `subscribed` realign does NOT resubscribe, so this
+                            // is the only self-heal point (web freeze regression).
+                            delivered: after.unwrap_or(0).min(latest_seq),
                             snapshot_tail: 0,
                             pending: VecDeque::new(),
                         },
                     };
 
-                    let latest_seq = buffer
-                        .read()
-                        .expect("session buffer lock poisoned")
-                        .latest_seq()
-                        .unwrap_or(0);
                     if !forward(
                         &outbound_tx,
                         DownstreamEnvelope::Subscribed {
@@ -927,6 +938,44 @@ mod tests {
         p.session_tx.send(ev(1, "s2")).unwrap();
         p.session_tx.send(ev(2, "s2")).unwrap();
         assert_session(recv_envelope(&mut p.outbound_rx).await, "s2", 2);
+
+        shutdown(p).await;
+    }
+
+    /// Epoch 回归陷阱（daemon 重启）：重订阅带着旧 epoch 的高位 after（500），
+    /// 服务端判 UpToDate 后 `delivered` 必须钳到本 epoch 的 latest（3）——
+    /// 否则本 epoch 后续新事件（seq 4+）永远满足不了 `seq > delivered`，
+    /// 连接看似健康却静默丢弃一切（旧 tab 断流，刷新才能看到新消息）。
+    /// 客户端 `subscribed` ack 的 realign 只改自己的 cursor，不会重发
+    /// subscribe，所以服务端钳制是唯一的自愈点。
+    #[tokio::test]
+    async fn subscribe_with_pre_epoch_cursor_still_forwards_new_events() {
+        let state = test_state().await;
+        save_session(&state, "s5").await;
+        // 本 epoch 已有 3 个事件（daemon 重启后产生的新事件）。
+        for seq in 1..=3 {
+            publish(&state, ev(seq, "s5"));
+        }
+        let mut p = spawn_pump(state).await;
+
+        // 客户端 cursor 停留在旧 epoch 的高位（重启前见过 seq 500）。
+        p.ctrl_tx
+            .send(ClientMessage::Subscribe {
+                session_id: "s5".to_string(),
+                after: Some(500),
+            })
+            .await
+            .unwrap();
+        assert_subscribed(recv_envelope(&mut p.outbound_rx).await, "s5", 3);
+
+        // 本 epoch 的后续新事件（seq 4）必须转发。修复前：静默丢弃，
+        // 下面的 recv_envelope 会超时失败。
+        p.session_tx.send(ev(4, "s5")).unwrap();
+        assert_session(recv_envelope(&mut p.outbound_rx).await, "s5", 4);
+        // 连续转发仍然去重正常（seq 4 重复不转发，seq 5 转发）。
+        p.session_tx.send(ev(4, "s5")).unwrap();
+        p.session_tx.send(ev(5, "s5")).unwrap();
+        assert_session(recv_envelope(&mut p.outbound_rx).await, "s5", 5);
 
         shutdown(p).await;
     }
