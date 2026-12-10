@@ -5,7 +5,70 @@
  */
 import type { ExecuteToolResponse, SessionMessage } from "../api/types";
 import type { ToolExecution } from "./types";
-import type { DisplayMessage } from "../state/sessionStore";
+import type {
+  BackgroundTaskResultEntry,
+  DisplayMessage,
+  RuntimeNotice,
+} from "../state/sessionStore";
+
+/**
+ * Classify a runtime-injected user message (producers, all in src/):
+ * - `<system-reminder>…</system-reminder>` — JSON-parse-error guidance
+ *   (`agent/runtime/loop_.rs`).
+ * - `<steered-user-message>…` — a queued message steered into the active
+ *   run (`daemon/run_loop.rs` SteerInbox).
+ * - `<child-results>…` — subagent synthesis delivery (`daemon/run_loop.rs`
+ *   structured_task_group_continuation; TUI agent/mod.rs uses the same tag).
+ * - `Continue exactly where it stopped…` / `Conversation history was just
+ *   compacted…` — auto-continue after token-limit truncation and the
+ *   post-compaction bridge (`agent/runtime/loop_.rs`, `compaction.rs`).
+ *
+ * TUI keeps all of these out of its display track (they never enter
+ * `ui_messages`); web shows them as a collapsed notice row so the timeline
+ * stays readable without hiding the fact that an injection happened.
+ */
+function parseRuntimeNotice(content: string): RuntimeNotice | null {
+  const text = content.trim();
+  if (text.startsWith("<system-reminder>")) {
+    return { kind: "guidance", title: "运行时提示", body: text };
+  }
+  if (text.startsWith("<steered-user-message>")) {
+    return { kind: "steered", title: "用户即时消息（注入运行中回合）", body: text };
+  }
+  if (text.startsWith("<child-results>")) {
+    return { kind: "child-results", title: "子代理结果投递", body: text };
+  }
+  // Exact-match producers (loop_.rs auto-continue / compaction.rs bridge):
+  // prefix-match the stable openings, not full sentences, so wording tweaks
+  // on the Rust side don't silently un-hide them.
+  if (text.startsWith("Your previous response was cut off")) {
+    return { kind: "continuation", title: "输出截断自动续写", body: text };
+  }
+  if (text.startsWith("Conversation history was just compacted")) {
+    return { kind: "continuation", title: "上下文已压缩", body: text };
+  }
+  // Legacy-repair demotion (api/types.rs): an orphan tool result whose
+  // pairing was lost on restore becomes a bracketed user message.
+  if (text.startsWith("[Previous tool result, pairing lost on restore:")) {
+    return { kind: "guidance", title: "孤立工具结果（恢复降级）", body: text };
+  }
+  return null;
+}
+
+/**
+ * Split a reminder-prepended user message: the daemon persists
+ * `<system-reminder>…</system-reminder>\n\n<user text>` as ONE message
+ * (run_loop.rs prepends the reminder to the seed user turn). Strip the
+ * leading block (it folds into the notice) and keep the trailing user text
+ * as the rendered bubble content — never hide the user's own words.
+ */
+function stripLeadingReminder(content: string): string {
+  const text = content.trimStart();
+  if (!text.startsWith("<system-reminder>")) return content;
+  const close = text.indexOf("</system-reminder>");
+  if (close < 0) return content;
+  return text.slice(close + "</system-reminder>".length).trim();
+}
 
 // Module-level counter for loaded-history message ids (same pattern as
 // sessionStore's genId; avoids impure Math.random in component scope).
@@ -14,6 +77,42 @@ const loadedId = (): string => `loaded-${++loadedCounter}`;
 
 /** Sentinel for a tool call whose result never arrived in the saved history. */
 const MISSING_RESULT = "tool result missing from saved history";
+
+/**
+ * Parse the daemon's structured background continuation message. The payload
+ * is `{"type":"background_task_results","results":[<BackgroundResult>…]}`
+ * with `session_id` on each entry (see `structured_background_continuation`
+ * in src/daemon/run_loop.rs). Returns `null` for anything else — including a
+ * malformed body, which falls back to plain-text rendering.
+ */
+function parseBackgroundReceipt(raw: unknown): BackgroundTaskResultEntry[] | null {
+  if (typeof raw !== "string" || raw.length === 0) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null) return null;
+  const o = parsed as Record<string, unknown>;
+  if (o["type"] !== "background_task_results") return null;
+  if (!Array.isArray(o["results"])) return null;
+  const results: BackgroundTaskResultEntry[] = [];
+  for (const item of o["results"]) {
+    if (typeof item !== "object" || item === null) return null;
+    const r = item as Record<string, unknown>;
+    if (typeof r["task_id"] !== "string" || r["task_id"].length === 0) return null;
+    results.push({
+      task_id: r["task_id"],
+      command: typeof r["command"] === "string" ? r["command"] : "",
+      exit_code: typeof r["exit_code"] === "number" ? r["exit_code"] : null,
+      success: typeof r["success"] === "boolean" ? r["success"] : undefined,
+      stdout: typeof r["stdout"] === "string" ? r["stdout"] : undefined,
+      stderr: typeof r["stderr"] === "string" ? r["stderr"] : undefined,
+    });
+  }
+  return results;
+}
 
 /**
  * Flatten a non-string `error`/`content` field to text. Older daemon builds
@@ -78,10 +177,44 @@ export function sessionMessagesToDisplay(messages: SessionMessage[]): DisplayMes
   // Tool calls of the most recent assistant message, awaiting their results.
   let pending: ToolExecution[] = [];
 
+  // Receipt dedup is task-id based (bug fix): the daemon may re-deliver a
+  // background task's result (e.g. the same task id appears in a later batch
+  // after a requeue). The first delivery wins; later duplicates render
+  // nothing instead of repeating the receipt.
+  const seenTaskIds = new Set<string>();
+
   for (const msg of messages) {
     if (msg.role === "user") {
       pending = [];
-      out.push({ id: loadedId(), role: "user", content: msg.content ?? "" });
+      const content = msg.content ?? "";
+      const receipt = parseBackgroundReceipt(content);
+      if (receipt) {
+        const fresh = receipt.filter((r) => !seenTaskIds.has(r.task_id));
+        if (fresh.length === 0) continue; // duplicate delivery of known tasks
+        for (const r of fresh) seenTaskIds.add(r.task_id);
+        const id = loadedId();
+        out.push({
+          id,
+          role: "user",
+          content: "",
+          backgroundReceipt: { messageId: id, results: fresh },
+        });
+      } else {
+        const notice = content ? parseRuntimeNotice(content) : null;
+        if (notice) {
+          // Reminder-prepended mixed messages keep the trailing user text
+          // visible; pure injections render the notice alone.
+          const rest = stripLeadingReminder(content);
+          out.push({
+            id: loadedId(),
+            role: "user",
+            content: rest,
+            runtimeNotice: notice,
+          });
+        } else {
+          out.push({ id: loadedId(), role: "user", content });
+        }
+      }
     } else if (msg.role === "assistant") {
       pending = (msg.tool_calls ?? []).map((call) => ({
         call,

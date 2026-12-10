@@ -2,11 +2,14 @@ import { Fragment, memo, useEffect, useMemo, useRef, useState } from "react";
 import type { ComponentPropsWithoutRef } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { ChevronDown, ChevronUp } from "lucide-react";
 import { useSessionStore } from "../../state/sessionContext";
 import type { DisplayMessage } from "../../state/sessionStore";
 import { cn } from "../../lib/utils";
 import { Button } from "../../components/ui/button";
 import { RunningToolCard, ToolCallCard } from "./ToolCallCard";
+import { BackgroundReceiptCard } from "./BackgroundReceiptCard";
+import { RuntimeNoticeCard } from "./RuntimeNoticeCard";
 import { deriveToolRuns, type ToolRunItem } from "./toolRuns";
 import { describeTool } from "./toolDescribe";
 import { CodeBlock } from "./CodeBlock";
@@ -54,11 +57,13 @@ const MARKDOWN_CLASSES = cn(
   "[&_a]:text-primary [&_a]:no-underline [&_a:hover]:underline",
   "[&_blockquote]:my-2 [&_blockquote]:border-l-[3px] [&_blockquote]:border-border [&_blockquote]:py-0.5 [&_blockquote]:pl-3.5 [&_blockquote]:text-muted-foreground",
   "[&_code]:rounded-sm [&_code]:bg-background [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-[0.85em]",
-  // 移动端防溢出：内联 code（长路径/命令）与链接必须可断行，否则撑出
-  // 页面级横向滚动条；表格改为块级 + 内部横滚（display:block 后内部仍按
-  // 匿名 table 盒渲染，列对齐保留），宽表不再撑破布局。
+  // 自适应换行：内联 code（长路径/命令）与链接在任意字符处断行；代码块
+  // pre 内的代码同样按字符断行，不再出现块级横向滚动条；表格改为块级 +
+  // 自动布局收缩到容器宽度（display:block 后内部仍按匿名 table 盒渲染，
+  // 列对齐保留），宽表不再撑破布局。
   "[&_code]:[overflow-wrap:anywhere] [&_a]:break-all",
-  "[&_table]:block [&_table]:overflow-x-auto [&_table]:w-max [&_table]:max-w-full",
+  "[&_pre]:whitespace-pre-wrap [&_pre]:[overflow-wrap:anywhere] [&_pre]:break-all",
+  "[&_table]:block [&_table]:table-fixed [&_table]:w-full [&_table]:[overflow-wrap:anywhere]",
   "[&_pre]:my-2.5 [&_pre]:overflow-x-auto [&_pre]:rounded-md [&_pre]:border [&_pre]:border-border [&_pre]:bg-background! [&_pre]:px-3.5 [&_pre]:py-2.5",
   "[&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_pre_code]:text-[0.82em] [&_pre_code]:leading-normal",
   "[&_table]:my-2.5 [&_table]:border-collapse [&_table]:text-[0.88em]",
@@ -165,7 +170,7 @@ function ReasoningBlock({ text, live }: { text: string; live: boolean }) {
           const el = preRef.current;
           if (el) pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
         }}
-        className="max-h-96 overflow-y-auto px-2 pb-2 whitespace-pre-wrap"
+        className="max-h-96 overflow-y-auto overflow-x-hidden px-2 pb-2 whitespace-pre-wrap [overflow-wrap:anywhere]"
       >
         {text}
       </pre>
@@ -189,9 +194,25 @@ const MessageRow = memo(function MessageRow({
     <Fragment>
       {showDivider && <div className="my-2 border-t border-border" />}
       <div
-        className={cn("flex flex-col gap-1 px-2 py-2 sm:px-4", m.role === "user" && "items-end")}
+        className={cn(
+          "flex flex-col gap-1 px-2 py-2 sm:px-4",
+          m.role === "user" && !m.backgroundReceipt && !m.runtimeNotice && "items-end",
+        )}
       >
-        {m.role === "tool" ? (
+        {m.backgroundReceipt ? (
+          <BackgroundReceiptCard results={m.backgroundReceipt.results} />
+        ) : m.runtimeNotice ? (
+          <>
+            <RuntimeNoticeCard notice={m.runtimeNotice} />
+            {/* Reminder-prepended mixed message: the notice folds, the
+                user's own trailing text stays a normal bubble below it. */}
+            {m.content && (
+              <div className="max-w-[85%] rounded-lg bg-primary/10 px-3 py-2 text-[13px] whitespace-pre-wrap [overflow-wrap:anywhere]">
+                {m.content}
+              </div>
+            )}
+          </>
+        ) : m.role === "tool" ? (
           <ToolEntry m={m} />
         ) : (
           <>
@@ -221,7 +242,9 @@ const MessageRow = memo(function MessageRow({
               <div
                 className={cn(
                   "rounded-lg px-3 py-2 text-[13px]",
-                  m.role === "user" ? "max-w-[85%] bg-primary/10 whitespace-pre-wrap" : "bg-card",
+                  m.role === "user"
+                    ? "max-w-[85%] bg-primary/10 whitespace-pre-wrap [overflow-wrap:anywhere]"
+                    : "bg-card",
                 )}
               >
                 {m.role === "assistant" ? (
@@ -256,9 +279,7 @@ const MessageRow = memo(function MessageRow({
 export function ChatView() {
   const messages = useSessionStore((s) => s.messages);
   const lastError = useSessionStore((s) => s.lastError);
-  const [expandedRunKeys, setExpandedRunKeys] = useState<Set<string>>(
-    () => new Set(),
-  );
+  const [expandedRunKeys, setExpandedRunKeys] = useState<Set<string>>(() => new Set());
   const bottomRef = useRef<HTMLDivElement>(null);
   // The scroll container is the <main> wrapper in App.tsx (overflow-y-auto);
   // discovered from the bottom sentinel via closest().
@@ -266,6 +287,14 @@ export function ChatView() {
   const pinnedRef = useRef(true);
   const PIN_THRESHOLD = 80;
   const hasMessages = messages.length > 0;
+
+  // Jump-to-top / jump-to-bottom floating buttons. Both are driven by the
+  // same scroll position state as the pinned-to-bottom tracking above: the
+  // ↑ button hides at the very top, the ↓ button hides when pinned at the
+  // bottom — so each button only appears when it can actually do something.
+  const [atTop, setAtTop] = useState(true);
+  const [atBottom, setAtBottom] = useState(true);
+  const EDGE_THRESHOLD = 40;
 
   // MUST stay a top-level unconditional hook: this component is NOT remounted
   // on session switches, and the empty-state early return below used to skip
@@ -282,6 +311,8 @@ export function ChatView() {
     if (!el) return;
     const onScroll = () => {
       pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < PIN_THRESHOLD;
+      setAtTop(el.scrollTop <= EDGE_THRESHOLD);
+      setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight <= EDGE_THRESHOLD);
     };
     el.addEventListener("scroll", onScroll, { passive: true });
     return () => el.removeEventListener("scroll", onScroll);
@@ -308,41 +339,89 @@ export function ChatView() {
   }
 
   return (
-    <div className="mx-auto flex max-w-[1100px] flex-col gap-2 px-3 pt-4 sm:px-6 sm:pt-6">
-      {runItems.map((item, idx) => {
-        if (item.kind === "single") {
-          const m = item.message;
-          const showDivider = m.role === "user" && idx > 0;
-          return <MessageRow key={m.id} m={m} showDivider={showDivider} />;
-        }
-        const isExpanded = expandedRunKeys.has(item.memberIds[0]);
-        return (
-          <ToolRunGroupCard
-            key={item.memberIds[0]}
-            item={item}
-            expanded={isExpanded}
-            onToggle={() =>
-              setExpandedRunKeys((prevKeys) => {
-                const next = new Set(prevKeys);
-                if (next.has(item.memberIds[0])) next.delete(item.memberIds[0]);
-                else next.add(item.memberIds[0]);
-                return next;
-              })
-            }
-          />
-        );
-      })}
-      {lastError && (
-        <div className="flex items-center justify-between gap-2 rounded-md border border-danger bg-danger/10 px-3 py-2 font-mono text-[13px] whitespace-pre-wrap text-danger">
-          <span>{lastError.message}</span>
-          {lastError.retry && (
-            <Button variant="destructive" size="sm" className="shrink-0" onClick={lastError.retry}>
-              Retry
-            </Button>
+    <div className="flex w-full flex-col">
+      <div className="mx-auto flex w-full max-w-[1100px] flex-col gap-2 px-3 pt-4 sm:px-6 sm:pt-6">
+        {runItems.map((item, idx) => {
+          if (item.kind === "single") {
+            const m = item.message;
+            const showDivider = m.role === "user" && idx > 0;
+            return <MessageRow key={m.id} m={m} showDivider={showDivider} />;
+          }
+          const isExpanded = expandedRunKeys.has(item.memberIds[0]);
+          return (
+            <ToolRunGroupCard
+              key={item.memberIds[0]}
+              item={item}
+              expanded={isExpanded}
+              onToggle={() =>
+                setExpandedRunKeys((prevKeys) => {
+                  const next = new Set(prevKeys);
+                  if (next.has(item.memberIds[0])) next.delete(item.memberIds[0]);
+                  else next.add(item.memberIds[0]);
+                  return next;
+                })
+              }
+            />
+          );
+        })}
+        {lastError && (
+          <div className="flex items-center justify-between gap-2 rounded-md border border-danger bg-danger/10 px-3 py-2 font-mono text-[13px] whitespace-pre-wrap text-danger">
+            <span>{lastError.message}</span>
+            {lastError.retry && (
+              <Button
+                variant="destructive"
+                size="sm"
+                className="shrink-0"
+                onClick={lastError.retry}
+              >
+                Retry
+              </Button>
+            )}
+          </div>
+        )}
+        <div ref={bottomRef} />
+      </div>
+      {/* 一键到顶/到底浮动按钮：sticky 定位跟随聊天视口右下角。这一层是
+          <main> 下的全宽兄弟节点（内容列 max-w-[1100px] 已在上方闭合），
+          因此按钮锚定视口右缘：宽屏时落在内容列右侧留白区，不遮正文。
+          ↑ 在顶部隐藏、↓ 在底部隐藏 —— 只在"按了才有意义"时出现。
+          点击用平滑滚动；↓ 到底后 pinnedRef 恢复，流式输出继续自动跟随。 */}
+      <div className="pointer-events-none sticky bottom-3 z-20 -mt-9 flex w-full justify-end pr-2">
+        <div className="pointer-events-auto flex flex-col gap-1">
+          {!atTop && (
+            <button
+              type="button"
+              aria-label="滚动到顶部"
+              title="滚动到顶部"
+              className="flex h-8 w-8 items-center justify-center rounded-full border border-border bg-card/90 text-muted-foreground shadow-sm backdrop-blur transition-colors hover:bg-accent hover:text-foreground"
+              onClick={() => {
+                const el = scrollerRef.current;
+                if (!el) return;
+                pinnedRef.current = false;
+                el.scrollTo({ top: 0, behavior: "smooth" });
+              }}
+            >
+              <ChevronUp size={16} />
+            </button>
+          )}
+          {!atBottom && (
+            <button
+              type="button"
+              aria-label="滚动到底部"
+              title="滚动到底部"
+              className="flex h-8 w-8 items-center justify-center rounded-full border border-border bg-card/90 text-muted-foreground shadow-sm backdrop-blur transition-colors hover:bg-accent hover:text-foreground"
+              onClick={() => {
+                const el = scrollerRef.current;
+                if (!el) return;
+                pinnedRef.current = true;
+                el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+              }}
+            >
+              <ChevronDown size={16} />
+            </button>
           )}
         </div>
-      )}
-      <div ref={bottomRef} />
+      </div>
     </div>
   );
 }

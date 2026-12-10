@@ -38,10 +38,56 @@ export interface DisplayMessage {
   toolExec?: ToolExecution;
   /** For tool messages: id of the tool call this is a result of. */
   toolCallId?: string;
+  /** User-role daemon receipt: a delivered background-task result batch
+   * (replay path). Rendered as a collapsed receipt card instead of raw
+   * JSON text. */
+  backgroundReceipt?: BackgroundTaskReceipt;
+  /** User-role runtime-injected guidance (replay path): `<system-reminder>`,
+   * `<steered-user-message>`, `<child-results>`… — the model-facing control
+   * messages the runtime seeds between rounds. TUI keeps these out of its UI
+   * track entirely; web folds them into a collapsed notice card. */
+  runtimeNotice?: RuntimeNotice;
   /** Whether this assistant message is still streaming. */
   streaming?: boolean;
   /** Round index within the current turn (assistant messages only). */
   round?: number;
+}
+
+/**
+ * Parsed payload of the daemon-injected user message
+ * `{"type":"background_task_results","results":[...]}` (see
+ * `structured_background_continuation` in src/daemon/run_loop.rs). During
+ * streaming this receipt is invisible (the daemon never emits an event for
+ * the injected user turn); on reload the saved history replays it — parse
+ * and render it as a receipt card instead of the raw JSON.
+ */
+export interface BackgroundTaskReceipt {
+  /** Unique per-message (never deduped across different messages). */
+  messageId: string;
+  results: BackgroundTaskResultEntry[];
+}
+
+/** One completed background task, mirrored from Rust `BackgroundResult`
+ * (src/tools/execution/background.rs). Fields optional-tolerant: older
+ * sessions may predate a field. */
+export interface BackgroundTaskResultEntry {
+  task_id: string;
+  command: string;
+  exit_code?: number | null;
+  success?: boolean;
+  stdout?: string;
+  stderr?: string;
+}
+
+/** Classification of a runtime-injected user message (see
+ * `parseRuntimeNotice` in sessionLoad.ts for the producers' exact formats). */
+export interface RuntimeNotice {
+  /** Short label for the collapsed summary line. */
+  kind: "guidance" | "steered" | "child-results" | "continuation";
+  /** Human-facing one-line description shown on the collapsed row. */
+  title: string;
+  /** The injected body (kept for expand). */
+  body: string;
 }
 
 export type ConnectionStatus = "unknown" | "connected" | "disconnected";
