@@ -98,7 +98,8 @@
   --radius-sm: calc(var(--radius) - 2px);
   --radius-md: var(--radius);
   --radius-lg: calc(var(--radius) + 2px);
-  --font-sans: "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --font-sans:
+    "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, "Menlo", monospace;
 }
 
@@ -118,6 +119,56 @@
 /* streaming 光标（ChatView 中配合 animate-[pulse-cursor_1s_infinite] 使用）——
    唯一保留的全局动画。 */
 @keyframes pulse-cursor {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0; }
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0;
+  }
+}
+
+/*
+ * 全局滚动条美化（零依赖）。
+ *
+ * 设计目标：细、圆角、跟随明暗主题、平时低调（半透明），悬停容器时加深。
+ * WebKit 系（Chrome/Edge/Safari）用 ::-webkit-scrollbar；Firefox 用
+ * scrollbar-width/color 两个标准属性。颜色基于 --foreground 派生，暗色
+ * 主题切换时自动跟随，无需分别定义两套值。
+ *
+ * 注意：不覆盖尺寸布局——经典滚动条仍占 8px 宽度；只是视觉上更细更轻。
+ */
+* {
+  scrollbar-width: thin;
+  /* Firefox：滑块色 + 轨道色（轨道透明） */
+  scrollbar-color: color-mix(in srgb, var(--foreground) 22%, transparent) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--foreground) 18%, transparent);
+  border-radius: 4px;
+  /* 悬停 / 拖动时加深；用 border 撑出与轨道的留白间隙，观感更轻 */
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--foreground) 35%, transparent);
+}
+
+::-webkit-scrollbar-thumb:active {
+  background-color: color-mix(in srgb, var(--foreground) 50%, transparent);
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
 }

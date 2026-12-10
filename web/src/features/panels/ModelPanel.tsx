@@ -80,7 +80,7 @@ export function ModelPanel({ client }: { client: DaemonClient }) {
           <span className="font-mono text-foreground">~/.wgenty-code/settings.json</span> to enable
           switching, e.g.:
         </div>
-        <pre className="overflow-x-auto rounded-md border border-border bg-background p-2 font-mono text-[11px] text-foreground">{`"models": {
+        <pre className="overflow-x-hidden rounded-md border border-border bg-background p-2 font-mono text-[11px] whitespace-pre-wrap [overflow-wrap:anywhere] text-foreground">{`"models": {
   "providers": {
     "zhipu": {
       "base_url": "https://…",

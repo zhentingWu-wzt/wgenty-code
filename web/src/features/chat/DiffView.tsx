@@ -49,12 +49,12 @@ function SingleFileDiff({ diff }: { diff: FileDiff }) {
           {diff.path}
         </div>
       )}
-      <pre className="max-h-[360px] overflow-auto font-mono text-[12px] leading-normal">
+      <pre className="max-h-[360px] overflow-y-auto overflow-x-hidden font-mono text-[12px] leading-normal">
         {lines.map((line, i) => (
           <div
             key={i}
             className={cn(
-              "flex whitespace-pre",
+              "flex whitespace-pre-wrap [overflow-wrap:anywhere]",
               line.type === "add" && "bg-success/10",
               line.type === "del" && "bg-danger/10",
             )}

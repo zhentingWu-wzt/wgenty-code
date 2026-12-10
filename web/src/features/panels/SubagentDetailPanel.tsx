@@ -3,14 +3,8 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { AlertCircle, Loader2, Network, RefreshCw, RotateCcw } from "lucide-react";
 import type { DaemonClient } from "../../api/client";
-import type {
-  ChatMessage,
-  LocalAgentViewResponse,
-} from "../../api/types";
-import {
-  buildAncestorChain,
-  useSubagentTraceStore,
-} from "../../state/subagentTraceStore";
+import type { ChatMessage, LocalAgentViewResponse } from "../../api/types";
+import { buildAncestorChain, useSubagentTraceStore } from "../../state/subagentTraceStore";
 import {
   directoryAncestorChain,
   useSubagentDirectoryStore,
@@ -56,13 +50,7 @@ function statusColor(status: string): string {
 
 function isTerminal(status: string): boolean {
   const s = status.toLowerCase();
-  return (
-    s === "completed" ||
-    s === "done" ||
-    s === "failed" ||
-    s === "error" ||
-    s === "cancelled"
-  );
+  return s === "completed" || s === "done" || s === "failed" || s === "error" || s === "cancelled";
 }
 
 export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Props) {
@@ -85,15 +73,10 @@ export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Pr
     // Prefer the durable per-session directory tree; fall back to the volatile
     // trace store when the directory has not loaded yet or is missing a
     // just-spawned node (poll lag).
-    const dirTree =
-      useSubagentDirectoryStore.getState().bySession[rootSessionId]?.tree ??
-      null;
+    const dirTree = useSubagentDirectoryStore.getState().bySession[rootSessionId]?.tree ?? null;
     let chain = directoryAncestorChain(dirTree, nodeId);
     if (chain.length === 0) {
-      chain = buildAncestorChain(
-        useSubagentTraceStore.getState().nodes,
-        nodeId,
-      );
+      chain = buildAncestorChain(useSubagentTraceStore.getState().nodes, nodeId);
     }
     if (chain.length === 0) {
       setError("未在当前会话的代理树中找到该 subagent（会话可能已重启或记录已被清理）。");
@@ -181,9 +164,7 @@ export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Pr
           : `${dispatch}未找到历史上下文（守护进程可能已重启），新子代理将从头开始。`,
       );
     } catch (e) {
-      setRetryNotice(
-        `重试失败：${e instanceof Error ? e.message : String(e)}`,
-      );
+      setRetryNotice(`重试失败：${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setRetrying(false);
     }
@@ -214,7 +195,14 @@ export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Pr
       <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-muted-foreground">
         <AlertCircle size={20} />
         <span className="max-w-[420px] text-[13px]">{error}</span>
-        <Button variant="outline" size="sm" onClick={() => { setLoading(true); void load(); }}>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => {
+            setLoading(true);
+            void load();
+          }}
+        >
           <RefreshCw size={13} /> 重试
         </Button>
       </div>
@@ -236,33 +224,17 @@ export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Pr
         <div className="flex min-w-0 items-center gap-2">
           <Network size={16} className="shrink-0 text-primary" />
           <h2 className="truncate text-[15px] font-semibold">{self.label || label}</h2>
-          <span className={cn("shrink-0 text-[12px]", statusColor(curStatus))}>
-            {curStatus}
-          </span>
+          <span className={cn("shrink-0 text-[12px]", statusColor(curStatus))}>{curStatus}</span>
         </div>
         <div className="flex shrink-0 items-center gap-1">
           {failed && (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={retrying}
-              onClick={() => void retry()}
-            >
-              {retrying ? (
-                <Loader2 size={13} className="animate-spin" />
-              ) : (
-                <RotateCcw size={13} />
-              )}
+            <Button variant="outline" size="sm" disabled={retrying} onClick={() => void retry()}>
+              {retrying ? <Loader2 size={13} className="animate-spin" /> : <RotateCcw size={13} />}
               重试
             </Button>
           )}
           {targetCap && !terminal && (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={cancelling}
-              onClick={() => void cancel()}
-            >
+            <Button variant="outline" size="sm" disabled={cancelling} onClick={() => void cancel()}>
               {cancelling ? "取消中…" : "取消"}
             </Button>
           )}
@@ -288,9 +260,7 @@ export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Pr
             {self.max_rounds ? `/${self.max_rounds}` : ""}
           </span>
         )}
-        {liveNode?.currentTool && (
-          <span className="text-primary">🔧 {liveNode.currentTool}</span>
-        )}
+        {liveNode?.currentTool && <span className="text-primary">🔧 {liveNode.currentTool}</span>}
       </div>
 
       {/* Messages */}
@@ -298,12 +268,8 @@ export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Pr
 
       {/* Live text stream (SSE deltas) — collapsed to the trailing lines while
           streaming; the terminal `result` replaces it (authoritative). */}
-      {!terminal && liveNode?.liveText && (
-        <LiveTextCard text={liveNode.liveText} streaming />
-      )}
-      {terminal && liveNode?.resultText && (
-        <LiveTextCard text={liveNode.resultText} />
-      )}
+      {!terminal && liveNode?.liveText && <LiveTextCard text={liveNode.liveText} streaming />}
+      {terminal && liveNode?.resultText && <LiveTextCard text={liveNode.resultText} />}
 
       {/* Direct children */}
       {view.children.length > 0 && (
@@ -339,18 +305,19 @@ export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Pr
       {targetCap && (
         <div className="rounded-md border border-border bg-card">
           <div className="flex items-center gap-2 px-3 py-2">
-            <Button variant="ghost" size="sm" onClick={() => void loadTranscript()} disabled={transcriptLoading}>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => void loadTranscript()}
+              disabled={transcriptLoading}
+            >
               {transcriptLoading ? "加载中…" : "查看完整 transcript"}
             </Button>
-            {transcriptError && (
-              <span className="text-[12px] text-danger">{transcriptError}</span>
-            )}
+            {transcriptError && <span className="text-[12px] text-danger">{transcriptError}</span>}
           </div>
           {transcript != null && (
             <pre className="max-h-96 overflow-auto border-t border-border px-3 py-2 text-[11px] whitespace-pre-wrap">
-              {typeof transcript === "string"
-                ? transcript
-                : JSON.stringify(transcript, null, 2)}
+              {typeof transcript === "string" ? transcript : JSON.stringify(transcript, null, 2)}
             </pre>
           )}
         </div>
@@ -442,7 +409,7 @@ function SubagentMessages({
 
   return (
     <div className="flex flex-col gap-2">
-      {messages.map((m, i) => (
+      {messages.map((m, i) =>
         m.role === "tool" ? null : (
           <div
             key={i}
@@ -492,8 +459,8 @@ function SubagentMessages({
               </div>
             )}
           </div>
-        )
-      ))}
+        ),
+      )}
     </div>
   );
 }
@@ -517,8 +484,8 @@ function Markdown({ children }: { children: string }) {
         "[&_ul]:my-1 [&_ul]:list-disc [&_ul]:pl-5",
         "[&_ol]:my-1 [&_ol]:list-decimal [&_ol]:pl-5",
         "[&_li]:my-0.5",
-        "[&_code]:rounded [&_code]:bg-background [&_code]:px-1 [&_code]:font-mono [&_code]:text-[0.85em]",
-        "[&_pre]:my-2 [&_pre]:overflow-x-auto [&_pre]:rounded-md [&_pre]:border [&_pre]:border-border [&_pre]:bg-background [&_pre]:px-3 [&_pre]:py-2",
+        "[&_code]:rounded [&_code]:bg-background [&_code]:px-1 [&_code]:font-mono [&_code]:text-[0.85em] [&_code]:[overflow-wrap:anywhere]",
+        "[&_pre]:my-2 [&_pre]:whitespace-pre-wrap [&_pre]:[overflow-wrap:anywhere] [&_pre]:rounded-md [&_pre]:border [&_pre]:border-border [&_pre]:bg-background [&_pre]:px-3 [&_pre]:py-2",
       )}
     >
       <ReactMarkdown remarkPlugins={[remarkGfm]}>{children}</ReactMarkdown>

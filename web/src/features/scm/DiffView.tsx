@@ -131,8 +131,8 @@ export function DiffView({ meta, client }: { meta: DiffTabMeta; client: DaemonCl
       )}
 
       {state.status === "done" && state.diff.lines.length > 0 && (
-        <div className="min-h-0 flex-1 overflow-auto">
-          <div className="min-w-max font-mono text-[12px] leading-5">
+        <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
+          <div className="font-mono text-[12px] leading-5">
             {state.diff.lines.map((l, i) => (
               <div key={i} className={cn("flex", ROW_STYLE[l.kind])}>
                 <span className="w-10 shrink-0 select-none pr-1 text-right text-[11px] text-muted-foreground/70">
@@ -150,7 +150,7 @@ export function DiffView({ meta, client }: { meta: DiffTabMeta; client: DaemonCl
                 >
                   {SIGN[l.kind]}
                 </span>
-                <span className="whitespace-pre pr-4">{l.text}</span>
+                <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{l.text}</span>
               </div>
             ))}
           </div>

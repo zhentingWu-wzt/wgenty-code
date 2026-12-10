@@ -66,9 +66,7 @@ export function CheckpointsPanel({ client }: { client: DaemonClient }) {
         {items.map((c) => (
           <li key={c.turn_id} className="flex flex-col gap-0.5 rounded-sm px-2 py-1">
             <div className="flex items-center gap-2">
-              <span className="text-[12px] text-muted-foreground">
-                {formatTime(c.created_at)}
-              </span>
+              <span className="text-[12px] text-muted-foreground">{formatTime(c.created_at)}</span>
               <span className="truncate text-[13px]" title={c.user_summary ?? undefined}>
                 {c.user_summary ?? shortPaths(c.files)}
               </span>
@@ -121,13 +119,7 @@ function DiffConfirmModal({
   const totalRemoved = diff.files.reduce((n, f) => n + f.removed, 0);
   const [expanded, setExpanded] = useState(true);
   const [busy, setBusy] = useState(false);
-  const summary = useCallback(
-    () =>
-      client
-        .listCheckpoints()
-        .catch(() => undefined),
-    [client],
-  );
+  const summary = useCallback(() => client.listCheckpoints().catch(() => undefined), [client]);
   void summary;
 
   return (
@@ -160,8 +152,7 @@ function DiffConfirmModal({
           )}
           {skipped.length > 0 && (
             <div className="text-muted-foreground">
-              Not restored (binary/large at capture time):{" "}
-              {skipped.map((f) => f.path).join(", ")}
+              Not restored (binary/large at capture time): {skipped.map((f) => f.path).join(", ")}
             </div>
           )}
           {diff.files.length === 0 && (
@@ -181,8 +172,8 @@ function DiffConfirmModal({
         </label>
 
         <div className="text-[11px] text-muted-foreground">
-          Restores files to their state at capture time. Changes you made by hand after the
-          turn to the same files are also reverted.
+          Restores files to their state at capture time. Changes you made by hand after the turn to
+          the same files are also reverted.
         </div>
 
         <div className="flex gap-2">
@@ -202,7 +193,9 @@ function DiffConfirmModal({
               await onConfirm();
             }}
           >
-            {busy ? "Undoing…" : `Undo ${diff.files.length} file change${diff.files.length === 1 ? "" : "s"}`}
+            {busy
+              ? "Undoing…"
+              : `Undo ${diff.files.length} file change${diff.files.length === 1 ? "" : "s"}`}
           </button>
         </div>
       </div>
@@ -210,13 +203,7 @@ function DiffConfirmModal({
   );
 }
 
-function DiffFile({
-  entry,
-  expanded,
-}: {
-  entry: CheckpointDiffEntry;
-  expanded: boolean;
-}) {
+function DiffFile({ entry, expanded }: { entry: CheckpointDiffEntry; expanded: boolean }) {
   return (
     <div className="rounded-sm border border-border">
       <div className="flex items-center gap-2 px-2 py-1">
@@ -227,7 +214,7 @@ function DiffFile({
         </span>
       </div>
       {expanded && entry.diff && (
-        <pre className="max-h-60 overflow-auto border-t border-border bg-card px-2 py-1 text-[11px] leading-snug">
+        <pre className="max-h-60 overflow-y-auto overflow-x-hidden border-t border-border bg-card px-2 py-1 text-[11px] leading-snug [overflow-wrap:anywhere]">
           {entry.diff.split("\n").map((line, i) => (
             <div
               key={i}

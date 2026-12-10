@@ -22,9 +22,7 @@ import type { Mermaid } from "mermaid";
 
 /** Dark-mode detection — re-render diagrams when the theme flips. */
 function useIsDark(): boolean {
-  const [isDark, setIsDark] = useState(
-    () => document.documentElement.classList.contains("dark"),
-  );
+  const [isDark, setIsDark] = useState(() => document.documentElement.classList.contains("dark"));
   useEffect(() => {
     const observer = new MutationObserver(() => {
       setIsDark(document.documentElement.classList.contains("dark"));
@@ -50,8 +48,7 @@ function getMermaid(isDark: boolean): Promise<Mermaid> {
         securityLevel: "strict",
         theme: key,
         // Match the app's typography scale; diagrams stay readable at chat width.
-        fontFamily:
-          "ui-sans-serif, system-ui, -apple-system, sans-serif",
+        fontFamily: "ui-sans-serif, system-ui, -apple-system, sans-serif",
         fontSize: 13,
       });
       return mod.default;
@@ -93,11 +90,9 @@ export function MermaidBlock({ value }: { value: string }) {
   if (error) {
     // Incomplete (still streaming) or invalid syntax: show the source.
     return (
-      <pre className="my-2.5 overflow-x-auto rounded-md border border-border bg-background px-3.5 py-2.5 font-mono text-[0.82em] leading-normal">
+      <pre className="my-2.5 overflow-x-hidden rounded-md border border-border bg-background px-3.5 py-2.5 font-mono text-[0.82em] leading-normal whitespace-pre-wrap [overflow-wrap:anywhere]">
         <code>{value}</code>
-        <div className="mt-1 text-[10px] text-muted-foreground">
-          mermaid: {error}
-        </div>
+        <div className="mt-1 text-[10px] text-muted-foreground">mermaid: {error}</div>
       </pre>
     );
   }
@@ -105,9 +100,12 @@ export function MermaidBlock({ value }: { value: string }) {
   return (
     <div
       ref={containerRef}
-      className="mermaid-diagram my-2.5 overflow-x-auto rounded-md border border-border bg-background p-3"
+      className="mermaid-diagram my-2.5 overflow-x-auto rounded-md border border-border bg-background p-3 [&_svg]:!mx-auto [&_svg]:!h-auto [&_svg]:!max-w-full"
       data-error={error ?? undefined}
       // mermaid.render output — sanitized under securityLevel "strict".
+      // SVG 由 CSS 约束为 max-width:100% 并水平居中：mermaid 内联的
+      // max-width/style 属性被 !important 覆盖，超宽的图等比缩小适配
+      // 容器宽度，不再出现横向滚动条。
       dangerouslySetInnerHTML={{ __html: svg }}
     />
   );

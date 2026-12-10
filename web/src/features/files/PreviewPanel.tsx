@@ -291,7 +291,7 @@ function CodeView({
   lineCount: number;
 }) {
   return (
-    <div className="min-h-0 flex-1 overflow-auto font-mono text-[12px] leading-5">
+    <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden font-mono text-[12px] leading-5">
       <div className="flex min-h-full">
         <pre
           aria-hidden="true"
@@ -304,10 +304,16 @@ function CodeView({
         {html !== null ? (
           // Highlighted by shiki from the file bytes — no user-controlled
           // markup survives tokenization. Keep shiki's own background so the
-          // one-dark-pro palette stays self-consistent.
-          <div className="min-w-0 flex-1 py-3 pl-3" dangerouslySetInnerHTML={{ __html: html }} />
+          // one-dark-pro palette stays self-consistent. Long lines wrap
+          // (pre-wrap + anywhere) instead of triggering horizontal scroll.
+          <div
+            className="min-w-0 flex-1 py-3 pl-3 whitespace-pre-wrap [overflow-wrap:anywhere]"
+            dangerouslySetInnerHTML={{ __html: html }}
+          />
         ) : (
-          <pre className="min-w-0 flex-1 whitespace-pre py-3 pl-3">{text}</pre>
+          <pre className="min-w-0 flex-1 py-3 pl-3 whitespace-pre-wrap [overflow-wrap:anywhere]">
+            {text}
+          </pre>
         )}
       </div>
     </div>
