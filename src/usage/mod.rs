@@ -125,6 +125,27 @@ pub fn effective_provider(settings: &Settings) -> String {
     .to_string()
 }
 
+/// Vendor label for usage attribution: which provider the call actually went
+/// to ("deepseek", "kimi", "zhipu", "opencode", …), not the API wire format.
+///
+/// Priority: the endpoint host's known vendor, then the active provider-group
+/// key (the only reliable clue for self-hosted relays), then the protocol
+/// detection name (previous behavior).
+pub fn attribution_provider(settings: &Settings) -> String {
+    crate::config::models::vendor_for_host(&crate::config::models::extract_host(
+        &settings.models.main.endpoint_base_url(),
+    ))
+    .map(str::to_string)
+    .or_else(|| {
+        settings
+            .models
+            .active_model
+            .as_ref()
+            .map(|active| active.provider.to_ascii_lowercase())
+    })
+    .unwrap_or_else(|| effective_provider(settings))
+}
+
 /// Recording handle: settings-derived pricing/model identity + attribution.
 #[derive(Clone)]
 pub struct UsageRecorder {
@@ -156,7 +177,7 @@ impl UsageRecorder {
         context: UsageContext,
         ledger: Option<UsageLedger>,
     ) -> Self {
-        let provider = effective_provider(settings);
+        let provider = attribution_provider(settings);
         let endpoint = settings.models.main.clone();
         let model = endpoint.name.clone();
         Self {
@@ -453,6 +474,54 @@ mod tests {
             prompt_cache_miss_tokens: None,
         };
         let _ = recorder.record(&usage);
+    }
+
+    #[test]
+    fn attribution_provider_prefers_endpoint_host_vendor() {
+        let mut settings = Settings {
+            models: ModelsConfig::default(),
+            ..Default::default()
+        };
+        settings.models.main = ModelEndpoint {
+            name: "glm-5.3".to_string(),
+            base_url: Some("https://api.z.ai/api/coding/paas/v4".to_string()),
+            provider: None,
+            ..Default::default()
+        };
+        settings.models.active_model = Some(crate::config::models::ActiveModelRef {
+            provider: "Zhipu".to_string(),
+            model: "glm-5.3".to_string(),
+        });
+        assert_eq!(attribution_provider(&settings), "zhipu");
+
+        settings.models.main.base_url = Some("https://api.kimi.com/coding/v1".to_string());
+        settings.models.active_model = None;
+        assert_eq!(attribution_provider(&settings), "kimi");
+    }
+
+    #[test]
+    fn attribution_provider_falls_back_to_active_group_then_protocol_name() {
+        let mut settings = Settings {
+            models: ModelsConfig::default(),
+            ..Default::default()
+        };
+        // Relay host unknown to vendor_for_host: use the active group key.
+        settings.models.main = ModelEndpoint {
+            name: "glm-5.3".to_string(),
+            base_url: Some("http://127.0.0.1:4000".to_string()),
+            provider: None,
+            ..Default::default()
+        };
+        settings.models.active_model = Some(crate::config::models::ActiveModelRef {
+            provider: "liteLLM".to_string(),
+            model: "glm-5.3".to_string(),
+        });
+        assert_eq!(attribution_provider(&settings), "litellm");
+
+        // No active model either: keep the protocol detection name.
+        settings.models.main.base_url = Some("http://127.0.0.1:4000".to_string());
+        settings.models.active_model = None;
+        assert_eq!(attribution_provider(&settings), "openai");
     }
 
     async fn spawn_openai_mock(body: &'static str) -> String {

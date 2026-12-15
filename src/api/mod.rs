@@ -317,7 +317,8 @@ impl ApiClient {
         let Some(usage) = response.usage.clone() else {
             return;
         };
-        let provider = self.provider.name().to_string();
+        // Vendor label for the ledger (zhipu/kimi/…), not the wire protocol.
+        let provider = crate::usage::attribution_provider(&self.settings);
         let model = self.settings.models.main.name.clone();
         if crate::usage::record_chat_usage(
             self,
