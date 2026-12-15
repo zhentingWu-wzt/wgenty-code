@@ -335,6 +335,59 @@ describe("runSessionTurn (server-side observer)", () => {
     expect(entry.store.getState().lastError?.message).toContain("upstream rejected");
   });
 
+  it("a recoverable stream error does not end the turn or block the answer", async () => {
+    const client = fakeClient({
+      events: [
+        makeEvent(1, "stream_error", { message: "upstream disconnected", terminal: false }),
+        makeEvent(2, "phase_changed", { phase: "connecting", attempt: 2, max_retries: 3 }),
+        makeEvent(3, "content_delta", { text: "recovered" }),
+        makeEvent(4, "turn_done", { finish_reason: "stop" }),
+      ],
+    });
+    const id = useSessionManager.getState().createLocalSession("s1");
+    await runSessionTurn(client as unknown as DaemonClient, id, "retry");
+
+    const entry = useSessionManager.getState().entries[id];
+    expect(entry.status).toBe("idle");
+    expect(entry.store.getState().isRunning).toBe(false);
+    expect(entry.store.getState().lastError).toBeNull();
+    expect(entry.store.getState().messages.some((m) => m.content === "recovered")).toBe(true);
+  });
+
+  it("a terminal run failure does not prevent observing the next user turn", async () => {
+    const client = fakeClient({});
+    vi.mocked(client.runSession).mockImplementationOnce(async () => {
+      serverSend("daemon-s1", {
+        ...makeEvent(1, "turn_error", { message: "upstream rejected" }),
+        run_id: "failed-run",
+      });
+      return { run_id: "failed-run", session_id: "daemon-s1" };
+    });
+    const id = useSessionManager.getState().createLocalSession("s1");
+    await runSessionTurn(client as unknown as DaemonClient, id, "first");
+
+    expect(useSessionManager.getState().entries[id].store.getState().isRunning).toBe(false);
+
+    vi.mocked(client.runSession).mockImplementationOnce(async () => {
+      serverSend("daemon-s1", {
+        ...makeEvent(2, "content_delta", { text: "second answer" }),
+        run_id: "next-run",
+      });
+      serverSend("daemon-s1", {
+        ...makeEvent(3, "turn_done", { finish_reason: "stop" }),
+        run_id: "next-run",
+      });
+      return { run_id: "next-run", session_id: "daemon-s1" };
+    });
+    await runSessionTurn(client as unknown as DaemonClient, id, "second");
+
+    const entry = useSessionManager.getState().entries[id];
+    expect(entry.status).toBe("idle");
+    expect(entry.store.getState().lastError).toBeNull();
+    expect(entry.store.getState().messages.some((m) => m.content === "second answer")).toBe(true);
+    expect(wsTest.sent.filter((s) => s.op === "subscribe")).toHaveLength(2);
+  });
+
   it("reasoning_delta appends to the reasoning block", async () => {
     const client = fakeClient({
       events: [
