@@ -619,6 +619,8 @@ export type SessionEventKind =
   | "tool_result"
   | "turn_done"
   | "turn_error"
+  /** Non-terminal model/stream error; the daemon may retry or fall back. */
+  | "stream_error"
   /** Live context occupancy: `data.prompt_tokens` after each LLM call. */
   | "usage_update"
   | "save"

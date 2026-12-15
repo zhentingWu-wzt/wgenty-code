@@ -45,6 +45,9 @@ pub enum SessionEventKind {
     ToolResult,
     TurnDone,
     TurnError,
+    /// A model/stream failure that the runtime may still retry or recover
+    /// from. Unlike TurnError, this never ends client-side turn observation.
+    StreamError,
     /// Real-time context occupancy: prompt tokens of the most recent LLM call,
     /// pushed after every API response (and after auto-compaction) so web
     /// clients can render the context bar live during a turn.
@@ -224,6 +227,15 @@ impl DaemonEventSink {
         self.todo_bridge = Some(TodoBridge { state });
     }
 
+    /// Publish the terminal failure for a run whose execution has already
+    /// ended. In-flight StreamErrors remain non-terminal notices.
+    fn publish_turn_error(&self, message: impl Into<String>) {
+        self.publish(
+            SessionEventKind::TurnError,
+            serde_json::json!({ "message": message.into() }),
+        );
+    }
+
     fn publish(&self, kind: SessionEventKind, data: serde_json::Value) {
         let event = SessionEvent {
             seq: self.next_seq.fetch_add(1, Ordering::Relaxed),
@@ -296,18 +308,20 @@ impl EventSink for DaemonEventSink {
                     );
                     return;
                 }
-                // An empty finish_reason means the provider stream terminated
-                // abnormally (mid-stream server error, truncated response).
-                // Publishing TurnDone here silently truncates the turn and
-                // leaves clients waiting on work that never arrives; surface
-                // TurnError so the turn ends with a visible failure instead.
+                // An empty finish_reason may still be retried, or carry tool
+                // calls that the runtime is about to execute. Report the
+                // truncation without ending observation; a genuinely empty
+                // final response returns from run_agent_loop with an error,
+                // which run_session_turn publishes as TurnError.
                 if finish_reason.is_empty() {
-                    tracing::warn!("StreamDone with empty finish_reason; publishing TurnError");
-                    self.turn_done_published.swap(true, Ordering::Relaxed);
+                    tracing::warn!(
+                        "StreamDone with empty finish_reason; publishing retryable StreamError"
+                    );
                     self.publish(
-                        SessionEventKind::TurnError,
+                        SessionEventKind::StreamError,
                         serde_json::json!({
-                            "message": "Stream ended without a finish reason — the provider likely truncated the response. Please retry."
+                            "message": "Stream ended without a finish reason — the provider likely truncated the response. Please retry.",
+                            "terminal": false,
                         }),
                     );
                     return;
@@ -325,8 +339,8 @@ impl EventSink for DaemonEventSink {
             }
             RuntimeEvent::StreamError(message) => {
                 self.publish(
-                    SessionEventKind::TurnError,
-                    serde_json::json!({ "message": message }),
+                    SessionEventKind::StreamError,
+                    serde_json::json!({ "message": message, "terminal": false }),
                 );
             }
             RuntimeEvent::UsageUpdate {
@@ -2388,18 +2402,14 @@ async fn run_session_turn(
     // round-trip), and append the new user message. The manager is captured
     // for every later save so an unregistered-project mid-run still persists.
     let Some((sessions, session)) = state.resolve_session(session_id).await else {
-        sink.emit(RuntimeEvent::StreamError(format!(
-            "session vanished before run start: {session_id}"
-        )));
+        sink.publish_turn_error(format!("session vanished before run start: {session_id}"));
         return false;
     };
     let mut seed: Vec<ChatMessage> =
         match serde_json::to_value(&session.messages).and_then(serde_json::from_value) {
             Ok(h) => h,
             Err(e) => {
-                sink.emit(RuntimeEvent::StreamError(format!(
-                    "history conversion failed: {e}"
-                )));
+                sink.publish_turn_error(format!("history conversion failed: {e}"));
                 return false;
             }
         };
@@ -2415,9 +2425,7 @@ async fn run_session_turn(
             .requeue_background_result_claim(session_id, run_id)
             .await;
         state.requeue_message_claim(session_id, run_id).await;
-        sink.emit(RuntimeEvent::StreamError(
-            "run start history save failed".to_string(),
-        ));
+        sink.publish_turn_error("run start history save failed");
         return false;
     }
     state.ack_background_result_claim(session_id, run_id).await;
@@ -2446,7 +2454,7 @@ async fn run_session_turn(
     let settings = match state.resolve_session_model(session_id).await {
         Ok(settings) => settings,
         Err(error) => {
-            sink.emit(RuntimeEvent::StreamError(error.to_string()));
+            sink.publish_turn_error(error.to_string());
             return false;
         }
     };
@@ -2467,7 +2475,7 @@ async fn run_session_turn(
         let agent = match state.root_context(session_id).await {
             Ok(ctx) => ctx,
             Err(e) => {
-                sink.emit(RuntimeEvent::StreamError(format!("root context: {e}")));
+                sink.publish_turn_error(format!("root context: {e}"));
                 return false;
             }
         };
@@ -2669,11 +2677,11 @@ async fn run_session_turn(
     tokio::select! {
         biased;
         _ = &mut cancelled => {
-            sink.emit(RuntimeEvent::StreamError("run cancelled".to_string()));
+            sink.publish_turn_error("run cancelled");
         }
         result = &mut loop_future => {
             if let Err(e) = result {
-                sink.emit(RuntimeEvent::StreamError(format!("run failed: {e}")));
+                sink.publish_turn_error(format!("run failed: {e}"));
             }
         }
     }
@@ -2693,9 +2701,7 @@ async fn run_session_turn(
     )
     .await;
     if !final_save_succeeded {
-        sink.emit(RuntimeEvent::StreamError(
-            "run final history save failed; retry the turn".to_string(),
-        ));
+        sink.publish_turn_error("run final history save failed; retry the turn");
     }
 
     // 8a. Steering reconcile: any "send now" message this turn never consumed
@@ -3202,8 +3208,9 @@ mod tests {
     fn unmapped_variants_are_skipped() {
         // v2 status contract: Connecting/PreparingTools/CompactionStarted now
         // broadcast PhaseChanged (daemon-truth phases); truly unmapped noise
-        // (BackgroundTaskResult) still produces nothing. StreamError →
-        // TurnError; StreamDone → TurnDone.
+        // (BackgroundTaskResult) still produces nothing. StreamError is a
+        // non-terminal StreamError notice; only run_session_turn publishes
+        // TurnError once the whole run fails.
         let (hub, mut rx) = tokio::sync::broadcast::channel(16);
         let sink = DaemonEventSink::new(
             "s1".into(),
@@ -3228,16 +3235,49 @@ mod tests {
             .is_ok_and(|e| e.kind == SessionEventKind::TurnDone));
         assert!(rx
             .try_recv()
-            .is_ok_and(|e| e.kind == SessionEventKind::TurnError));
+            .is_ok_and(|e| e.kind == SessionEventKind::StreamError));
         assert!(rx.try_recv().is_err());
     }
 
     #[test]
-    fn empty_finish_reason_publishes_turn_error() {
+    fn recoverable_stream_error_does_not_publish_terminal_turn_error() {
+        let (hub, mut rx) = tokio::sync::broadcast::channel(16);
+        let sink = DaemonEventSink::new(
+            "s1".into(),
+            "r1".into(),
+            hub,
+            Arc::new(AtomicU64::new(1)),
+            Arc::new(std::sync::RwLock::new(SessionEventBuffer::new(16))),
+        );
+
+        sink.emit(RuntimeEvent::StreamError(
+            "Stream error, retrying... (connection reset)".into(),
+        ));
+        sink.emit(RuntimeEvent::Connecting {
+            attempt: 2,
+            max_retries: 3,
+        });
+        sink.emit(RuntimeEvent::StreamDone {
+            finish_reason: "stop".into(),
+        });
+
+        assert!(rx
+            .try_recv()
+            .is_ok_and(|e| e.kind == SessionEventKind::StreamError));
+        assert!(rx
+            .try_recv()
+            .is_ok_and(|e| e.kind == SessionEventKind::PhaseChanged));
+        assert!(rx
+            .try_recv()
+            .is_ok_and(|e| e.kind == SessionEventKind::TurnDone));
+    }
+
+    #[test]
+    fn empty_finish_reason_does_not_end_a_retryable_turn() {
         // A stream that dies mid-generation reaches StreamDone with an empty
         // finish_reason (loop emits the terminal event even when the provider
-        // never sent one). That must end the turn as a visible error, not a
-        // silent TurnDone that truncates the response.
+        // never sent one). stream_with_retry may retry it, so it must not end
+        // the turn before the retry budget has actually been exhausted.
         let (hub, mut rx) = tokio::sync::broadcast::channel(16);
         let sink = DaemonEventSink::new(
             "s1".into(),
@@ -3249,16 +3289,9 @@ mod tests {
         sink.emit(RuntimeEvent::StreamDone {
             finish_reason: String::new(),
         });
-        let event = rx.try_recv().expect("TurnError must be published");
-        assert_eq!(event.kind, SessionEventKind::TurnError);
-        assert!(event.data["message"]
-            .as_str()
-            .unwrap()
-            .contains("finish reason"));
-        assert!(
-            rx.try_recv().is_err(),
-            "no TurnDone may follow the TurnError"
-        );
+        assert!(rx.try_recv().is_ok_and(|e| {
+            e.kind == SessionEventKind::StreamError && e.data["terminal"] == false
+        }));
     }
 
     #[test]

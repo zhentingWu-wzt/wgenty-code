@@ -51,7 +51,7 @@ interface RenderCtx {
 /** How a ws-backed turn observation ended. */
 type TurnOutcome = "finished" | "aborted" | "idle" | "stalled";
 
-/** turn_done/turn_error end the turn — except a tool_calls round boundary. */
+/** Only daemon-declared terminal events end a turn; stream_error is retryable. */
 function isTerminalEvent(ev: SessionEvent): boolean {
   const roundBoundary = ev.kind === "turn_done" && ev.data.finish_reason === "tool_calls";
   return (ev.kind === "turn_done" || ev.kind === "turn_error") && !roundBoundary;
@@ -606,6 +606,11 @@ function handleEvent(
       useSessionManager.getState().setPreview(sessionId, text);
       break;
     }
+    case "stream_error": {
+      const message = String(ev.data.message ?? "stream error");
+      s.setError({ message, kind: "upstream" });
+      break;
+    }
     case "reasoning_delta": {
       const text = String(ev.data.text ?? "");
       s.setAgentPhase({ phase: "streaming" });
@@ -745,6 +750,7 @@ function handleEvent(
       ) {
         const attempt = Number(ev.data.attempt);
         const maxRetries = Number(ev.data.max_retries);
+        s.setError(null);
         s.setAgentPhase({
           phase,
           ...(phase === "connecting" && Number.isFinite(attempt)

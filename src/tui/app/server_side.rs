@@ -127,6 +127,15 @@ pub(crate) fn session_event_to_app_events(ev: SessionEvent) -> Vec<AppEvent> {
                 .to_string();
             stream_termination_events(msg)
         }
+        SessionEventKind::StreamError => {
+            let msg = ev
+                .data
+                .get("message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("stream error")
+                .to_string();
+            vec![AppEvent::StreamError(msg)]
+        }
         SessionEventKind::PermissionRequired => {
             let request_id = ev
                 .data
@@ -1167,6 +1176,19 @@ mod tests {
         assert_eq!(apps.len(), 2);
         assert!(matches!(&apps[0], AppEvent::StreamError(m) if m == "boom"));
         assert!(matches!(&apps[1], AppEvent::ServerTurnTerminated));
+    }
+
+    #[test]
+    fn stream_error_does_not_terminate_server_turn() {
+        let apps = session_event_to_app_events(ev(
+            10,
+            SessionEventKind::StreamError,
+            serde_json::json!({"message": "connection reset", "terminal": false}),
+        ));
+        assert!(matches!(
+            apps.as_slice(),
+            [AppEvent::StreamError(message)] if message == "connection reset"
+        ));
     }
 
     #[test]
