@@ -538,6 +538,7 @@ pub fn provider_env_key(vendor: &str) -> Option<String> {
     let key = match vendor {
         "kimi" => "KIMI_API_KEY",
         "zhipu" => "ZHIPU_API_KEY",
+        "opencode" => "OPENCODE_API_KEY",
         "deepseek" => "DEEPSEEK_API_KEY",
         "anthropic" => "ANTHROPIC_API_KEY",
         "openai" => "OPENAI_API_KEY",
@@ -991,7 +992,9 @@ pub fn vendor_for_host(host: &str) -> Option<&'static str> {
                 .strip_suffix(domain)
                 .is_some_and(|prefix| prefix.ends_with('.'))
     };
-    if is_domain("kimi.com") || host.contains("moonshot") {
+    if is_domain("opencode.ai") {
+        Some("opencode")
+    } else if is_domain("kimi.com") || host.contains("moonshot") {
         Some("kimi")
     } else if is_domain("z.ai") || host.contains("bigmodel") {
         Some("zhipu")

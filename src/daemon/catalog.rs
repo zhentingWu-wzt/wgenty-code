@@ -19,6 +19,21 @@ const CATALOG_FETCH_TIMEOUT: Duration = Duration::from_millis(1500);
 /// Built-in model fallbacks, merged with provider responses and manual settings.
 pub const BUILTIN_CATALOGS: &[(&str, &[&str])] = &[
     (
+        "opencode",
+        &[
+            "big-pickle",
+            "deepseek-v4.1-flash",
+            "deepseek-v4-pro",
+            "glm-5.3",
+            "glm-5.3-flash",
+            "kimi-k3",
+            "kimi-k3.1-pro",
+            "minimax-m3",
+            "mistral-large-4",
+            "qwen3.8-max",
+        ],
+    ),
+    (
         "kimi",
         &[
             "k3",
@@ -39,6 +54,17 @@ pub const BUILTIN_CATALOGS: &[(&str, &[&str])] = &[
         "anthropic",
         &["claude-sonnet-4-5", "claude-opus-4-5", "claude-haiku-4-5"],
     ),
+];
+
+/// OpenCode fallback models served over the Anthropic `/v1/messages`
+/// protocol. Kept separate from [`BUILTIN_CATALOGS`] because the vendor's
+/// fallback depends on the provider group's protocol: the same OpenCode
+/// gateway exposes both OpenAI-compatible and Anthropic-native models.
+const OPENCODE_ANTHROPIC_MODELS: &[&str] = &[
+    "claude-fable-5-2",
+    "claude-haiku-5-5",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
 ];
 
 /// One deduplicated row in a provider's effective model catalog.
@@ -171,7 +197,10 @@ impl ModelCatalogService {
     async fn fetched(&self, settings: &Settings, provider_key: &str) -> Option<Vec<String>> {
         let group = settings.models.providers.get(provider_key)?;
         let provider = resolve_provider(&group.base_url, group.protocol.as_deref());
-        if !provider.is_openai_compat() || group.base_url.trim().is_empty() {
+        // OpenCode's public catalog is OpenAI-shaped even when the group talks
+        // Anthropic `/v1/messages`, so it is fetchable for both protocols.
+        let is_opencode = vendor_for_host(&extract_host(&group.base_url)) == Some("opencode");
+        if (!provider.is_openai_compat() && !is_opencode) || group.base_url.trim().is_empty() {
             return None;
         }
         let api_key = settings.models.resolve_provider_api_key(provider_key)?;
@@ -204,7 +233,7 @@ impl ModelCatalogService {
             .cloned();
         let fetched = match tokio::time::timeout(
             CATALOG_FETCH_TIMEOUT,
-            self.fetch_models(&identity.base_url, &api_key, provider_key),
+            self.fetch_models(&identity.base_url, &api_key, provider_key, provider.name()),
         )
         .await
         {
@@ -232,9 +261,14 @@ impl ModelCatalogService {
         base_url: &str,
         api_key: &str,
         provider_key: &str,
+        protocol: &str,
     ) -> Option<Vec<String>> {
-        let url = format!("{}/models", base_url.trim_end_matches('/'));
-        let response = match self.http.get(url).bearer_auth(api_key).send().await {
+        let url = models_url(base_url);
+        let mut request = self.http.get(&url);
+        if catalog_uses_bearer(&url) {
+            request = request.bearer_auth(api_key);
+        }
+        let response = match request.send().await {
             Ok(response) => response,
             Err(_) => {
                 tracing::warn!(provider = provider_key, "model catalog request failed");
@@ -259,7 +293,45 @@ impl ModelCatalogService {
                 return None;
             }
         };
-        Some(payload.data.into_iter().map(|model| model.id).collect())
+        Some(
+            payload
+                .data
+                .into_iter()
+                .filter(|model| model_matches_protocol(model, protocol))
+                .map(|model| model.id)
+                .collect(),
+        )
+    }
+}
+
+/// Where to fetch a provider group's model list.
+///
+/// Most OpenAI-compatible endpoints expose `{base_url}/models`, but OpenCode's
+/// inference base (`https://opencode.ai/inference/go`) does not route GETs —
+/// the browsable, public list lives on the Zen catalog instead.
+fn models_url(base_url: &str) -> String {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    if vendor_for_host(&extract_host(trimmed)) == Some("opencode") {
+        return "https://opencode.ai/zen/v1/models".to_string();
+    }
+    format!("{trimmed}/models")
+}
+
+/// OpenCode's public Zen catalog rejects unknown credentials (HTTP 401), and a
+/// Go subscription key is not necessarily valid there, so its model list is
+/// fetched anonymously. Every other provider's `/models` stays authenticated.
+fn catalog_uses_bearer(url: &str) -> bool {
+    vendor_for_host(&extract_host(url)) != Some("opencode")
+}
+
+/// Filter catalog rows by the group's wire protocol when the provider
+/// advertises per-model API kinds (OpenCode Zen does, via `recommended_api`).
+/// Catalogs without that metadata are returned unchanged.
+fn model_matches_protocol(model: &OpenAiModel, protocol: &str) -> bool {
+    match model.recommended_api.as_deref() {
+        None => true,
+        Some(api) if protocol == "anthropic" => api == "messages",
+        Some(api) => api == "chat-completions",
     }
 }
 
@@ -272,6 +344,11 @@ fn builtin_catalog(
     provider_key: &str,
 ) -> &'static [&'static str] {
     let vendor = vendor_for_host(&extract_host(&group.base_url));
+    if vendor == Some("opencode")
+        && resolve_provider(&group.base_url, group.protocol.as_deref()).name() == "anthropic"
+    {
+        return OPENCODE_ANTHROPIC_MODELS;
+    }
     BUILTIN_CATALOGS
         .iter()
         .find_map(|(provider, models)| {
@@ -289,6 +366,11 @@ struct OpenAiModelsResponse {
 #[derive(Deserialize)]
 struct OpenAiModel {
     id: String,
+    /// Which wire protocol the provider recommends for this model. Present in
+    /// the OpenCode Zen catalog (`"chat-completions"`, `"messages"`,
+    /// `"responses"`, …); absent for ordinary OpenAI-compatible endpoints.
+    #[serde(default)]
+    recommended_api: Option<String>,
 }
 
 #[cfg(test)]
@@ -719,5 +801,91 @@ mod tests {
         );
         let merged = service.merged(&custom, "custom").await;
         assert_eq!(merged.len(), 1, "only the manual model is present");
+    }
+
+    #[test]
+    fn opencode_catalog_uses_the_public_zen_models_endpoint() {
+        assert_eq!(
+            super::models_url("https://opencode.ai/inference/go"),
+            "https://opencode.ai/zen/v1/models"
+        );
+        assert_eq!(
+            super::models_url("https://opencode.ai/inference/anthropic/v1/"),
+            "https://opencode.ai/zen/v1/models"
+        );
+        // Other providers keep the conventional `{base}/models` suffix.
+        assert_eq!(
+            super::models_url("https://api.z.ai/api/coding/paas/v4/"),
+            "https://api.z.ai/api/coding/paas/v4/models"
+        );
+        assert_eq!(
+            super::models_url("http://127.0.0.1:9"),
+            "http://127.0.0.1:9/models"
+        );
+    }
+
+    #[test]
+    fn opencode_catalog_is_fetched_anonymously() {
+        assert!(!super::catalog_uses_bearer(
+            "https://opencode.ai/zen/v1/models"
+        ));
+        assert!(super::catalog_uses_bearer(
+            "https://api.z.ai/api/coding/paas/v4/models"
+        ));
+        assert!(super::catalog_uses_bearer("http://127.0.0.1:9/models"));
+    }
+
+    #[test]
+    fn model_filter_follows_the_group_protocol() {
+        let model = |recommended_api: Option<&str>| super::OpenAiModel {
+            id: "m".to_string(),
+            recommended_api: recommended_api.map(str::to_string),
+        };
+
+        // Catalogs without per-model API metadata (ordinary
+        // OpenAI-compatible endpoints) pass through unchanged.
+        assert!(super::model_matches_protocol(&model(None), "openai"));
+        assert!(super::model_matches_protocol(&model(None), "anthropic"));
+
+        assert!(super::model_matches_protocol(
+            &model(Some("chat-completions")),
+            "openai"
+        ));
+        assert!(!super::model_matches_protocol(
+            &model(Some("messages")),
+            "openai"
+        ));
+        assert!(!super::model_matches_protocol(
+            &model(Some("responses")),
+            "openai"
+        ));
+
+        assert!(super::model_matches_protocol(
+            &model(Some("messages")),
+            "anthropic"
+        ));
+        assert!(!super::model_matches_protocol(
+            &model(Some("chat-completions")),
+            "anthropic"
+        ));
+    }
+
+    #[test]
+    fn opencode_builtin_catalog_depends_on_the_group_protocol() {
+        let group = |protocol: &str| ProviderGroup {
+            display_name: None,
+            base_url: "https://opencode.ai/inference/go".to_string(),
+            api_key: None,
+            protocol: Some(protocol.to_string()),
+            models: Vec::new(),
+        };
+
+        let openai = super::builtin_catalog(&group("openai"), "opencode");
+        assert!(openai.contains(&"kimi-k3"));
+        assert!(openai.contains(&"deepseek-v4.1-flash"));
+
+        let anthropic = super::builtin_catalog(&group("anthropic"), "opencode");
+        assert_eq!(anthropic, super::OPENCODE_ANTHROPIC_MODELS);
+        assert!(anthropic.contains(&"claude-opus-5-5"));
     }
 }

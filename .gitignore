@@ -97,3 +97,6 @@ desktop/.wgenty-code/
 # Node dependencies and Playwright MCP artifacts
 node_modules/
 .playwright-mcp/
+.cursor/
+.trellis/
+.opencode/

@@ -11,6 +11,7 @@ Wgenty Code 通过 `ApiClient` + `Provider` trait 支持多家模型供应商，
 | Anthropic | `anthropic` | 否（原生 `/v1/messages`） | `api.anthropic.com` 等 | system prompt 单独字段；tool 用 Anthropic schema |
 | DeepSeek | `deepseek` | 是 | `api.deepseek.com` | **必须回传 `reasoning_content`**（后续请求） |
 | DashScope | `dashscope`（经 OpenAI-compat） | 是 | `dashscope.aliyuncs.com` | 阿里云通义系列 |
+| OpenCode | `openai` / `anthropic` | 视模型 | `opencode.ai` | 推理网关 `https://opencode.ai/inference/go`；**请求必须带 `x-opencode-session`**（客户端自动注入），模型列表由公开的 `https://opencode.ai/zen/v1/models` 自动拉取 |
 | OpenAI-compat（通用） | `openai` | 是 | 任意 relay | 显式 `provider=openai` 覆盖 |
 
 ## 路由规则（`resolve_provider`）
@@ -21,6 +22,41 @@ Wgenty Code 通过 `ApiClient` + `Provider` trait 支持多家模型供应商，
 4. 其余 -> OpenAI-compat
 
 模型别名映射（`sonnet`/`haiku`/`opus` 等）由各 provider 的 `resolve_model_id` 完成。
+
+## OpenCode
+
+OpenCode 的推理网关是 POST-only 的 `https://opencode.ai/inference/go`（GET `/models`
+返回 404）；模型清单从公开的 Zen catalog `https://opencode.ai/zen/v1/models` 自动拉取，
+不随 group 的 base_url 配置变化。网关用 `x-opencode-session` 头做粘性路由，客户端会为
+`opencode.ai` 端点自动带上稳定的进程级 session id，无需手动配置。
+
+OpenCode 同时暴露 OpenAI-compatible（`chat-completions`）和 Anthropic-native
+（`messages`）两类模型，协议按 group 划分，因此推荐配置两个 group：
+
+```json
+{
+  "models": {
+    "providers": {
+      "opencode": {
+        "display_name": "OpenCode",
+        "base_url": "https://opencode.ai/inference/go",
+        "models": []
+      },
+      "opencode-anthropic": {
+        "display_name": "OpenCode (Anthropic)",
+        "base_url": "https://opencode.ai/inference/go",
+        "protocol": "anthropic",
+        "models": []
+      }
+    }
+  }
+}
+```
+
+API key 从 group 的 `api_key` 或环境变量 `OPENCODE_API_KEY` 读取。模型列表按 group
+协议过滤：`openai` group 只展示 `recommended_api = chat-completions` 的模型，
+`anthropic` group 只展示 `messages` 的模型；`responses` / `images` / `embeddings`
+等本客户端不支持的 API 不会进入选择器。
 
 ## 能力矩阵（设计与实测目标）
 

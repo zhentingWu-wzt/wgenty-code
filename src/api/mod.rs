@@ -36,6 +36,22 @@ use provider::Provider;
 /// ("omit the field" on OpenAI-compatible APIs), send this fallback instead.
 const ANTHROPIC_MAX_TOKENS_FALLBACK: usize = 8192;
 
+/// Whether `base_url` points at OpenCode's inference gateway, which requires
+/// the `x-opencode-session` routing header.
+fn is_opencode_endpoint(base_url: &str) -> bool {
+    reqwest::Url::parse(base_url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
+        .is_some_and(|host| host == "opencode.ai" || host.ends_with(".opencode.ai"))
+}
+
+/// Stable per-process session id sent to OpenCode's gateway. The gateway uses
+/// it for routing/cache affinity, not for authentication.
+fn opencode_session_id() -> &'static str {
+    static SESSION_ID: OnceLock<String> = OnceLock::new();
+    SESSION_ID.get_or_init(|| uuid::Uuid::new_v4().to_string())
+}
+
 /// How long to wait before re-sending a rate-limited (429) request when the
 /// server did not send a parseable `Retry-After` header.
 const RATE_LIMIT_BACKOFF_BASE_SECS: u64 = 2;
@@ -359,6 +375,20 @@ impl ApiClient {
         self.settings.models.main.endpoint_base_url()
     }
 
+    /// Add headers the resolved endpoint requires. OpenCode's inference
+    /// gateway rejects requests without `x-opencode-session` (HTTP 400
+    /// `MissingSessionID`); a stable per-process id keeps sticky routing and
+    /// prompt-cache locality across calls.
+    fn request_headers(
+        &self,
+        mut headers: Vec<(&'static str, String)>,
+    ) -> Vec<(&'static str, String)> {
+        if is_opencode_endpoint(&self.get_base_url()) {
+            headers.push(("x-opencode-session", opencode_session_id().to_string()));
+        }
+        headers
+    }
+
     /// Build a full endpoint URL from `base_url` and a path suffix like
     /// `chat/completions` or `messages`.
     ///
@@ -540,14 +570,10 @@ impl ApiClient {
         };
 
         let url = self.build_endpoint("chat/completions");
+        let headers = self.request_headers(vec![("Authorization", format!("Bearer {}", api_key))]);
 
         let response = self
-            .send_with_retry(
-                "chat/completions",
-                &url,
-                &[("Authorization", format!("Bearer {}", api_key))],
-                &request,
-            )
+            .send_with_retry("chat/completions", &url, &headers, &request)
             .await?;
 
         let status = response.status();
@@ -615,17 +641,13 @@ impl ApiClient {
         };
 
         let url = self.build_endpoint("messages");
+        let headers = self.request_headers(vec![
+            ("x-api-key", api_key.to_string()),
+            ("anthropic-version", "2023-06-01".to_string()),
+        ]);
 
         let response = self
-            .send_with_retry(
-                "messages",
-                &url,
-                &[
-                    ("x-api-key", api_key.to_string()),
-                    ("anthropic-version", "2023-06-01".to_string()),
-                ],
-                &request,
-            )
+            .send_with_retry("messages", &url, &headers, &request)
             .await?;
 
         let status = response.status();
@@ -699,14 +721,10 @@ impl ApiClient {
         };
 
         let url = self.build_endpoint("chat/completions");
+        let headers = self.request_headers(vec![("Authorization", format!("Bearer {}", api_key))]);
 
         let response = self
-            .send_stream_with_retry(
-                "chat/completions",
-                &url,
-                &[("Authorization", format!("Bearer {}", api_key))],
-                &request,
-            )
+            .send_stream_with_retry("chat/completions", &url, &headers, &request)
             .await?;
 
         if !response.status().is_success() {
@@ -765,17 +783,13 @@ impl ApiClient {
         };
 
         let url = self.build_endpoint("messages");
+        let headers = self.request_headers(vec![
+            ("x-api-key", api_key.to_string()),
+            ("anthropic-version", "2023-06-01".to_string()),
+        ]);
 
         let response = self
-            .send_stream_with_retry(
-                "messages",
-                &url,
-                &[
-                    ("x-api-key", api_key.to_string()),
-                    ("anthropic-version", "2023-06-01".to_string()),
-                ],
-                &request,
-            )
+            .send_stream_with_retry("messages", &url, &headers, &request)
             .await?;
 
         if !response.status().is_success() {
@@ -867,6 +881,23 @@ mod tests {
             }]),
             tool_call_id: None,
         }
+    }
+
+    #[test]
+    fn opencode_endpoint_detection() {
+        assert!(is_opencode_endpoint("https://opencode.ai/inference/go"));
+        assert!(is_opencode_endpoint(
+            "https://opencode.ai/inference/anthropic/v1"
+        ));
+        assert!(!is_opencode_endpoint("https://api.deepseek.com"));
+        assert!(!is_opencode_endpoint("https://notopencode.ai.example"));
+        assert!(!is_opencode_endpoint("https://opencode.ai.evil.test"));
+    }
+
+    #[test]
+    fn opencode_session_id_is_stable() {
+        assert_eq!(opencode_session_id(), opencode_session_id());
+        assert!(!opencode_session_id().is_empty());
     }
 
     #[test]

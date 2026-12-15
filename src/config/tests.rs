@@ -753,6 +753,10 @@ fn provider_env_key_maps_supported_vendors() {
     assert_eq!(provider_env_key("kimi").as_deref(), Some("KIMI_API_KEY"));
     assert_eq!(provider_env_key("zhipu").as_deref(), Some("ZHIPU_API_KEY"));
     assert_eq!(
+        provider_env_key("opencode").as_deref(),
+        Some("OPENCODE_API_KEY")
+    );
+    assert_eq!(
         provider_env_key("deepseek").as_deref(),
         Some("DEEPSEEK_API_KEY")
     );
@@ -1512,6 +1516,7 @@ fn vendor_for_host_maps_builtin_vendors() {
     assert_eq!(vendor_for_host("api.moonshot.cn"), Some("kimi"));
     assert_eq!(vendor_for_host("api.z.ai"), Some("zhipu"));
     assert_eq!(vendor_for_host("open.bigmodel.cn"), Some("zhipu"));
+    assert_eq!(vendor_for_host("opencode.ai"), Some("opencode"));
     assert_eq!(vendor_for_host("api.deepseek.com"), Some("deepseek"));
     assert_eq!(vendor_for_host("api.openai.com"), Some("openai"));
     assert_eq!(vendor_for_host("api.anthropic.com"), Some("anthropic"));
@@ -1521,6 +1526,8 @@ fn vendor_for_host_maps_builtin_vendors() {
 #[test]
 fn vendor_for_host_requires_domain_boundaries() {
     assert_eq!(vendor_for_host("notkimi.com"), None);
+    assert_eq!(vendor_for_host("notopencode.ai"), None);
+    assert_eq!(vendor_for_host("opencode.ai.evil.test"), None);
     assert_eq!(vendor_for_host("api.openai.com.evil.test"), None);
     assert_eq!(vendor_for_host("notz.ai"), None);
     assert_eq!(vendor_for_host("notanthropic.com"), None);
