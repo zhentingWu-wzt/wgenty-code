@@ -22,6 +22,7 @@ use lru::LruCache;
 
 use crate::api::ApiClient;
 use crate::config::Settings;
+use crate::tools::context::ToolContext;
 use crate::tools::{Tool, ToolError, ToolOutput};
 
 /// Well-known documentation and developer sites that are auto-approved
@@ -433,6 +434,7 @@ impl WebFetchTool {
         url: &str,
         raw_text: &str,
         user_prompt: &str,
+        session_id: Option<&str>,
     ) -> Option<String> {
         let settings = {
             let s = self
@@ -463,7 +465,12 @@ impl WebFetchTool {
             Self::safe_byte_prefix(raw_text, 15000)
         );
 
-        let api_client = ApiClient::new(settings);
+        let usage_context = match session_id {
+            Some(id) => crate::usage::UsageContext::main(id),
+            None => crate::usage::UsageContext::unattributed(),
+        };
+        let api_client = ApiClient::new(settings)
+            .with_usage_context(usage_context.with_purpose(crate::usage::UsagePurpose::WebFetch));
 
         let messages = vec![
             crate::api::ChatMessage::system(system_prompt),
@@ -528,6 +535,28 @@ impl Tool for WebFetchTool {
     }
 
     async fn execute(&self, input: serde_json::Value) -> Result<ToolOutput, ToolError> {
+        self.execute_with_session(input, None).await
+    }
+
+    async fn execute_with_context(
+        &self,
+        context: &ToolContext<'_>,
+        input: serde_json::Value,
+    ) -> Result<ToolOutput, ToolError> {
+        self.execute_with_session(input, Some(context.agent.session_id.as_str()))
+            .await
+    }
+}
+
+impl WebFetchTool {
+    /// `session_id` is trusted execution identity when available; the
+    /// summarizer call then attributes to that session instead of
+    /// `__unattributed__`.
+    async fn execute_with_session(
+        &self,
+        input: serde_json::Value,
+        session_id: Option<&str>,
+    ) -> Result<ToolOutput, ToolError> {
         let url = input["url"].as_str().ok_or_else(|| ToolError {
             message: "url is required".to_string(),
             code: Some("missing_parameter".to_string()),
@@ -616,7 +645,7 @@ impl Tool for WebFetchTool {
 
         // Try Haiku-like summary via small model; fall back to raw truncated text
         let summary = self
-            .summarize_via_api(url, &truncated, user_prompt)
+            .summarize_via_api(url, &truncated, user_prompt, session_id)
             .await
             .unwrap_or_else(|| {
                 format!(

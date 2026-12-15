@@ -11,6 +11,7 @@ pub mod daemon_admin;
 pub mod headless_runtime;
 pub mod org_graph;
 pub mod subagent;
+pub mod usage;
 
 pub use args::Cli;
 
@@ -211,6 +212,31 @@ pub enum Commands {
     Subagent {
         #[command(subcommand)]
         action: SubagentCommands,
+    },
+
+    /// Query token usage statistics from the local ledger
+    Usage {
+        /// Filter to one session id (parent session for subagent calls)
+        #[arg(long)]
+        session: Option<String>,
+        /// Group results by provider|model|session
+        #[arg(long, value_name = "DIM")]
+        group_by: Option<String>,
+        /// Filter to one provider
+        #[arg(long)]
+        provider: Option<String>,
+        /// Filter to one model
+        #[arg(long)]
+        model: Option<String>,
+        /// Start time inclusive (RFC3339 or YYYY-MM-DD UTC)
+        #[arg(long)]
+        since: Option<String>,
+        /// End time inclusive (RFC3339 or YYYY-MM-DD UTC)
+        #[arg(long)]
+        until: Option<String>,
+        /// Emit JSON ({totals, groups})
+        #[arg(long)]
+        json: bool,
     },
 
     /// Inspect the Org-Graph node-contract registry

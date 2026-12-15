@@ -97,4 +97,63 @@ describe("createSessionStore", () => {
     expect(done.streaming).toBe(false);
     expect(done.toolExec?.response.content).toBe("ok");
   });
+
+  it("setSessionUsage ignores stale snapshots with fewer calls", () => {
+    const s = createSessionStore();
+    const base = {
+      calls: 0,
+      input_tokens: 0,
+      uncached_input_tokens: 0,
+      cache_read_tokens: 0,
+      cache_write_tokens: 0,
+      output_tokens: 0,
+      total_tokens: 0,
+      cost_usd: 0,
+      unknown_cost_calls: 0,
+    };
+    const newer = { ...base, calls: 3, total_tokens: 30 };
+    const older = { ...base, calls: 2, total_tokens: 20 };
+
+    s.getState().setSessionUsage(newer);
+    s.getState().setSessionUsage(older);
+    expect(s.getState().sessionUsage?.calls).toBe(3);
+
+    // A genuinely newer snapshot still lands.
+    s.getState().setSessionUsage({ ...base, calls: 4, total_tokens: 40 });
+    expect(s.getState().sessionUsage?.calls).toBe(4);
+  });
+
+  it("setTurnContext does not roll cumulative session usage backwards", () => {
+    const s = createSessionStore();
+    const base = {
+      calls: 0,
+      input_tokens: 0,
+      uncached_input_tokens: 0,
+      cache_read_tokens: 0,
+      cache_write_tokens: 0,
+      output_tokens: 0,
+      total_tokens: 0,
+      cost_usd: 0,
+      unknown_cost_calls: 0,
+    };
+    const turnContext = (usage: typeof base) => ({
+      layers: [],
+      recalled_memories: [],
+      new_messages: [],
+      reminder: null,
+      usage: {
+        prompt_tokens: 10,
+        completion_tokens: 5,
+        total_tokens: 15,
+        session_usage: usage,
+      },
+    });
+
+    s.getState().setSessionUsage({ ...base, calls: 3, total_tokens: 30 });
+    s.getState().setTurnContext(turnContext({ ...base, calls: 2, total_tokens: 20 }));
+    expect(s.getState().sessionUsage?.calls).toBe(3);
+
+    s.getState().setTurnContext(turnContext({ ...base, calls: 4, total_tokens: 40 }));
+    expect(s.getState().sessionUsage?.calls).toBe(4);
+  });
 });

@@ -711,6 +711,13 @@ function handleEvent(
           cache_write_tokens: totals.cache_write_tokens,
         });
       }
+      // Newer daemons include the session ledger aggregate in each usage event
+      // so the session view refreshes mid-turn without waiting for turn end.
+      const sessionUsage = ev.data.session_usage as
+        import("../api/types").UsageAggregate | null | undefined;
+      if (sessionUsage && typeof (sessionUsage as { calls?: unknown }).calls === "number") {
+        s.setSessionUsage(sessionUsage);
+      }
       break;
     }
     case "save":

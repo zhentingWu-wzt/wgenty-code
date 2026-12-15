@@ -26,11 +26,18 @@ use tokio::sync::mpsc;
 
 pub struct TuiEventSink {
     tx: mpsc::UnboundedSender<AppEvent>,
+    session_id: Option<String>,
 }
 
 impl TuiEventSink {
-    pub fn new(tx: mpsc::UnboundedSender<AppEvent>) -> Self {
-        Self { tx }
+    pub fn with_session(
+        tx: mpsc::UnboundedSender<AppEvent>,
+        session_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            tx,
+            session_id: Some(session_id.into()),
+        }
     }
 }
 
@@ -112,8 +119,13 @@ impl EventSink for TuiEventSink {
             RuntimeEvent::PreparingTools => AppEvent::PreparingTools,
             RuntimeEvent::StreamDone { finish_reason } => AppEvent::StreamDone { finish_reason },
             // The TUI context bar reads the shared TokenCounter directly
-            // (same value); no AppEvent needed.
-            RuntimeEvent::UsageUpdate { .. } => return,
+            // (same value), but the cumulative ledger summary is queried from
+            // SQLite. Refresh it off the runtime thread after every recorded
+            // call so local turns match server-side UsageUpdate events.
+            RuntimeEvent::UsageUpdate { .. } => {
+                self.refresh_session_usage();
+                return;
+            }
             RuntimeEvent::StreamError(msg) => AppEvent::StreamError(msg),
             RuntimeEvent::CompactionStarted => AppEvent::CompactionStarted,
             RuntimeEvent::ContextCompacted {
@@ -143,15 +155,50 @@ impl EventSink for TuiEventSink {
     }
 }
 
+impl TuiEventSink {
+    fn refresh_session_usage(&self) {
+        let Some(session_id) = self.session_id.clone() else {
+            return;
+        };
+        let tx = self.tx.clone();
+        let refresh = move || {
+            if let Some(usage) = crate::usage::session_usage_totals(&session_id) {
+                let _ = tx.send(AppEvent::SessionUsageUpdated {
+                    session_id: session_id.clone(),
+                    usage,
+                });
+            }
+        };
+        // `emit` runs inside the agent runtime normally, but tests and future
+        // callers may invoke it without a Tokio context.
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => {
+                handle.spawn_blocking(refresh);
+            }
+            Err(_) => refresh(),
+        }
+    }
+}
+
 // ── LLM (daemon) ────────────────────────────────────────────────────────────
 
 pub struct DaemonLlmPort {
     client: DaemonClient,
+    session_id: Option<String>,
+    purpose: Option<String>,
 }
 
 impl DaemonLlmPort {
-    pub fn new(client: DaemonClient) -> Self {
-        Self { client }
+    pub fn with_context(
+        client: DaemonClient,
+        session_id: impl Into<String>,
+        purpose: crate::usage::UsagePurpose,
+    ) -> Self {
+        Self {
+            client,
+            session_id: Some(session_id.into()),
+            purpose: Some(purpose.as_str().to_string()),
+        }
     }
 }
 
@@ -166,7 +213,13 @@ impl LlmPort for DaemonLlmPort {
     ) -> Result<BoxStream<'static, Result<Bytes, RuntimeError>>, RuntimeError> {
         let response = self
             .client
-            .chat_stream_with_plan(messages, max_tokens, plan_mode)
+            .chat_stream_with_context(
+                messages,
+                max_tokens,
+                plan_mode,
+                self.session_id.clone(),
+                self.purpose.clone(),
+            )
             .await
             .map_err(|e| RuntimeError::from_stream_failure(format_anyhow_error_chain(&e)))?;
 
@@ -600,20 +653,23 @@ pub struct TuiCompactor {
     memory_manager: Arc<MemoryManager>,
     /// Written on success so the AgentLoop can surface summary size.
     compacted_summary: Arc<tokio::sync::Mutex<String>>,
+    session_id: Option<String>,
 }
 
 impl TuiCompactor {
-    pub fn new(
+    pub fn with_session(
         client: DaemonClient,
         event_tx: mpsc::UnboundedSender<AppEvent>,
         memory_manager: Arc<MemoryManager>,
         compacted_summary: Arc<tokio::sync::Mutex<String>>,
+        session_id: impl Into<String>,
     ) -> Self {
         Self {
             client,
             event_tx,
             memory_manager,
             compacted_summary,
+            session_id: Some(session_id.into()),
         }
     }
 }
@@ -639,7 +695,13 @@ impl Compactor for TuiCompactor {
         // answer with a tool_call (empty content → silent compaction failure).
         let response = match self
             .client
-            .chat_stream_with_plan(summary_messages, None, Some(true))
+            .chat_stream_with_context(
+                summary_messages,
+                None,
+                Some(true),
+                self.session_id.clone(),
+                Some(crate::usage::UsagePurpose::Compaction.as_str().to_string()),
+            )
             .await
         {
             Ok(r) => r,

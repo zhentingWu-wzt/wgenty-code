@@ -74,6 +74,7 @@ impl LlmPort for ApiLlmPort {
             message: choice.message,
             finish_reason: choice.finish_reason.unwrap_or_default(),
             usage: response.usage,
+            usage_recorded: response.usage_recorded,
         })
     }
 }

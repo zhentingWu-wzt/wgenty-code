@@ -19,6 +19,7 @@ import type {
   PermissionRequiredInfo,
   QuestionPayload,
   StructuredApproval,
+  UsageAggregate,
 } from "../api/types";
 import type { StreamEvent } from "../api/sseParser";
 import type { ToolExecution } from "../agent/types";
@@ -120,6 +121,8 @@ export interface TurnContextUsage {
   /** Session-lifetime cache economy (newer daemons; Σ over calls that
    *  reported usage, recomputed server-side). */
   session_cache_totals?: SessionCacheTotals;
+  /** Current session's ledger aggregate from the daemon (newer daemons). */
+  session_usage?: UsageAggregate | null;
 }
 /** Session-lifetime cache-economy totals. Denominator is the OpenAI-inclusive
  *  prompt_tokens sum, so `cached / prompt` is the weighted hit rate. */
@@ -206,6 +209,9 @@ export interface SessionState {
    *  usage). Null until the first usage report arrives. Drives the StatusBar
    *  weighted hit-rate badge; recomputed server-side, so it survives compaction. */
   sessionCacheTotals: SessionCacheTotals | null;
+  /** Current session's cumulative ledger summary (tokens + known cost).
+   *  Null until a turn_context/usage_update from a newer daemon reports it. */
+  sessionUsage: UsageAggregate | null;
   /** Fine-grained turn phase (TUI-aligned), derived from SessionEvents by
    *  sessionRunner. Null when no turn is active. */
   agentPhase: AgentPhaseInfo | null;
@@ -243,6 +249,8 @@ export interface SessionState {
   setCachedTokens: (n: number | null) => void;
   /** Session-lifetime cache totals setter (usage_update + turn_context). */
   setSessionCacheTotals: (t: SessionCacheTotals | null) => void;
+  /** Current session ledger summary setter (usage_update + turn_context). */
+  setSessionUsage: (u: UsageAggregate | null) => void;
   /** Turn phase setter (sessionRunner derives from SessionEvents). */
   setAgentPhase: (p: AgentPhaseInfo | null) => void;
   /** Turn start timestamp setter (paired with agentPhase). */
@@ -348,6 +356,7 @@ export function createSessionStore() {
       contextTokens: null,
       cachedTokens: null,
       sessionCacheTotals: null,
+      sessionUsage: null,
       agentPhase: null,
       turnStartedAt: null,
 
@@ -430,17 +439,35 @@ export function createSessionStore() {
 
       setError: (msg) => set({ lastError: msg }),
       setTurnContext: (data) =>
-        set({
-          turnContext: data,
+        set((s) => {
           // The turn-end snapshot is authoritative for the same measure the
-          // live usage_update events carry.
-          contextTokens: data.usage.context_tokens ?? get().contextTokens,
-          cachedTokens: data.usage.cached_tokens ?? null,
-          sessionCacheTotals: data.usage.session_cache_totals ?? get().sessionCacheTotals,
+          // live usage_update events carry, but a replayed/older turn_context
+          // must not roll cumulative usage backwards.
+          const incoming = data.usage.session_usage;
+          const sessionUsage =
+            incoming && s.sessionUsage && incoming.calls < s.sessionUsage.calls
+              ? s.sessionUsage
+              : (incoming ?? s.sessionUsage);
+          return {
+            turnContext: data,
+            contextTokens: data.usage.context_tokens ?? s.contextTokens,
+            cachedTokens: data.usage.cached_tokens ?? null,
+            sessionCacheTotals: data.usage.session_cache_totals ?? s.sessionCacheTotals,
+            sessionUsage,
+          };
         }),
       setContextTokens: (n) => set({ contextTokens: n }),
       setCachedTokens: (n) => set({ cachedTokens: n }),
       setSessionCacheTotals: (t) => set({ sessionCacheTotals: t }),
+      setSessionUsage: (u) =>
+        set((s) => {
+          // Live updates and restore/refresh fetches race; a slower earlier
+          // snapshot must not roll the cumulative totals backwards.
+          if (u && s.sessionUsage && u.calls < s.sessionUsage.calls) {
+            return { sessionUsage: s.sessionUsage };
+          }
+          return { sessionUsage: u };
+        }),
       setAgentPhase: (p) => {
         // Delta handlers re-set "streaming" on every chunk; skip identical
         // values so phase subscribers don't re-render per token batch.
@@ -560,6 +587,7 @@ export function createSessionStore() {
           pendingInputs: [],
           agentPhase: null,
           turnStartedAt: null,
+          sessionUsage: null,
         });
       },
     };

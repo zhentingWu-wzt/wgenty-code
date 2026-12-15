@@ -58,6 +58,8 @@ import type {
   FileDiff,
   GitFileStatus,
   ChangeArtifactsResponse,
+  UsageSummary,
+  UsageSummaryQuery,
 } from "./types";
 
 /** Error thrown when the daemon returns a non-2xx response. */
@@ -232,6 +234,21 @@ export class DaemonClient {
 
   async getConfig(): Promise<ConfigResponse> {
     return jsonOrThrow(await this.authedFetch(`${this.base}/config`));
+  }
+
+  /** GET /api/v1/usage/summary — aggregated token/cost ledger query. */
+  async getUsageSummary(query: UsageSummaryQuery = {}): Promise<UsageSummary> {
+    const params = new URLSearchParams();
+    if (query.group_by) params.set("group_by", query.group_by);
+    if (query.session_id) params.set("session_id", query.session_id);
+    if (query.provider) params.set("provider", query.provider);
+    if (query.model) params.set("model", query.model);
+    if (query.since) params.set("since", query.since);
+    if (query.until) params.set("until", query.until);
+    const qs = params.toString();
+    return jsonOrThrow(
+      await this.authedFetch(`${this.base}/usage/summary${qs ? `?${qs}` : ""}`),
+    );
   }
 
   /**

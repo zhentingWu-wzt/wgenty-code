@@ -6,7 +6,7 @@ import { useUiStore } from "../../state/uiStore";
 
 describe("AppTopbar", () => {
   beforeEach(() => {
-    useUiStore.setState({ theme: "system", leftCollapsed: false, rightPanel: null });
+    useUiStore.setState({ theme: "system", leftCollapsed: false, rightPanel: null, usagePageOpen: false });
   });
 
   it("renders brand and toggles left sidebar via uiStore", async () => {
@@ -22,6 +22,14 @@ describe("AppTopbar", () => {
     await userEvent.click(await screen.findByText("Dark"));
     expect(useUiStore.getState().theme).toBe("dark");
     expect(document.documentElement.classList.contains("dark")).toBe(true);
+  });
+
+  it("toggles the global usage statistics page", async () => {
+    render(<AppTopbar />);
+    await userEvent.click(screen.getByTitle("Usage statistics"));
+    expect(useUiStore.getState().usagePageOpen).toBe(true);
+    await userEvent.click(screen.getByTitle("Usage statistics"));
+    expect(useUiStore.getState().usagePageOpen).toBe(false);
   });
 
   it("toggles right rail", async () => {

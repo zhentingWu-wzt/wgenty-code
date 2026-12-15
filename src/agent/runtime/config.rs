@@ -30,6 +30,10 @@ pub struct RuntimeConfig {
     /// Idle gap between SSE chunks before a stream is considered stalled, in
     /// seconds. Any received chunk (delta or keep-alive) resets the timer.
     pub stream_idle_timeout_secs: u64,
+    /// Optional usage ledger recorder for streamed responses consumed by the
+    /// agent loop. Non-stream responses are recorded inside `ApiClient::chat`
+    /// and deduped via `usage_recorded`.
+    pub usage_recorder: Option<crate::usage::SharedUsageRecorder>,
 }
 
 impl Default for RuntimeConfig {
@@ -45,6 +49,7 @@ impl Default for RuntimeConfig {
             agent_generation: 0,
             stream_max_retries: DEFAULT_STREAM_MAX_RETRIES,
             stream_idle_timeout_secs: DEFAULT_STREAM_IDLE_TIMEOUT_SECS,
+            usage_recorder: None,
         }
     }
 }

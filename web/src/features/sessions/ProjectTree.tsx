@@ -15,6 +15,7 @@ import { toast } from "sonner";
 import type { DaemonClient } from "../../api/client";
 import type { ProjectInfo, SessionInfo, WorktreeInfo } from "../../api/types";
 import { sessionMessagesToDisplay } from "../../agent/sessionLoad";
+import { loadSessionUsage } from "../../agent/sessionUsage";
 import { cn } from "../../lib/utils";
 import { useSessionManager, type SessionEntry } from "../../state/sessionManager";
 import { NewSessionModal, type NewSessionPreset } from "./NewSessionModal";
@@ -276,7 +277,10 @@ export function ProjectTree({
   /** Open a daemon session from a "Show more" list: same restore path the
    *  right-rail Sessions panel uses (load full history, create local entry). */
   const openDaemonSession = async (info: SessionInfo) => {
-    const full = await client.loadSession(info.id).catch(() => null);
+    const [full, usage] = await Promise.all([
+      client.loadSession(info.id).catch(() => null),
+      loadSessionUsage(client, info.id),
+    ]);
     if (!full) {
       toast.error(`Failed to open session "${info.name ?? info.id}"`);
       return;
@@ -287,10 +291,11 @@ export function ProjectTree({
       projectPath: info.project_path ?? null,
       ...(info.worktree ? { worktree: info.worktree } : {}),
     });
+    const store = useSessionManager.getState().entries[info.id]?.store;
     for (const dm of sessionMessagesToDisplay(full.messages ?? [])) {
-      const store = useSessionManager.getState().entries[info.id]?.store;
       store?.getState().pushLoadedMessage(dm);
     }
+    if (usage) store?.getState().setSessionUsage(usage);
   };
 
   // ── Session actions ────────────────────────────────────────────────────────

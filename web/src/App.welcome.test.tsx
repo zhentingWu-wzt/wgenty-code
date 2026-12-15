@@ -26,6 +26,18 @@ vi.mock("./api/wsChannel", () => ({
   },
 }));
 
+const SESSION_USAGE = {
+  calls: 3,
+  input_tokens: 120,
+  uncached_input_tokens: 80,
+  cache_read_tokens: 40,
+  cache_write_tokens: 0,
+  output_tokens: 30,
+  total_tokens: 150,
+  cost_usd: 0.25,
+  unknown_cost_calls: 0,
+};
+
 function resetStores() {
   useSessionManager.setState({
     entries: {},
@@ -64,6 +76,10 @@ describe("App welcome screen", () => {
     vi.spyOn(DaemonClient.prototype, "listWorktrees").mockRejectedValue(new Error("offline"));
     vi.spyOn(DaemonClient.prototype, "listSkills").mockRejectedValue(new Error("offline"));
     vi.spyOn(DaemonClient.prototype, "listSessions").mockRejectedValue(new Error("offline"));
+    vi.spyOn(DaemonClient.prototype, "getUsageSummary").mockResolvedValue({
+      totals: SESSION_USAGE,
+      groups: [],
+    });
   });
 
   it("shows the welcome screen after the last tab closes", async () => {
@@ -118,6 +134,12 @@ describe("App welcome screen", () => {
     // Session restored + activated → chat shell (no welcome yet).
     await waitFor(() => expect(useSessionManager.getState().activeId).toBe("d1"));
     expect(screen.queryByText("Wgenty Code", { selector: "h1" })).not.toBeInTheDocument();
+    // Restored sessions load their cumulative usage from the ledger.
+    await waitFor(() =>
+      expect(useSessionManager.getState().entries["d1"].store.getState().sessionUsage).toEqual(
+        SESSION_USAGE,
+      ),
+    );
 
     // Close the only tab → welcome screen, not a blank app.
     const closeBtn = await screen.findAllByRole("button", { name: /^Close /i });

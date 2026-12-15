@@ -194,7 +194,10 @@ impl VoiceService {
         println!("🎤 Transcribing {} bytes of audio...", audio_data.len());
 
         let state = self.state.read().await;
-        let api_client = crate::api::ApiClient::new(state.settings.clone());
+        let api_client = crate::api::ApiClient::new(state.settings.clone()).with_usage_context(
+            crate::usage::UsageContext::unattributed()
+                .with_purpose(crate::usage::UsagePurpose::Voice),
+        );
 
         let prompt = "Please transcribe the following audio. The audio contains speech that should be converted to text. Only output the transcribed text, nothing else.";
 

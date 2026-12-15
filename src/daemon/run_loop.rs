@@ -344,6 +344,9 @@ impl EventSink for DaemonEventSink {
                             "cached_tokens": t.cached_tokens,
                             "cache_write_tokens": t.cache_write_tokens,
                         })),
+                        "session_usage": serde_json::to_value(
+                            crate::usage::session_usage_totals(&self.session_id)
+                        ).unwrap_or(serde_json::Value::Null),
                     }),
                 );
             }
@@ -2447,17 +2450,19 @@ async fn run_session_turn(
             return false;
         }
     };
-    let client = ApiClient::with_clients(
-        settings.clone(),
-        state.http_client.clone(),
-        state.http_client_stream.clone(),
-    );
-    let llm = ApiLlmPort::new(client);
-
     // 4. Root tool port bound to the session's effective root (bound worktree
     // > the session's project > main working_dir). Tool path resolution, the
     // permission-policy boundary, and checkpoint storage all follow it.
     let root = state.effective_session_root(session_id).await;
+    let main_usage_ctx = crate::usage::UsageContext::main(session_id.to_string())
+        .with_project_path(root.to_string_lossy().to_string());
+    let client = ApiClient::with_clients(
+        settings.clone(),
+        state.http_client.clone(),
+        state.http_client_stream.clone(),
+    )
+    .with_usage_context(main_usage_ctx.clone());
+    let llm = ApiLlmPort::new(client);
     let tools = {
         let agent = match state.root_context(session_id).await {
             Ok(ctx) => ctx,
@@ -2592,6 +2597,10 @@ async fn run_session_turn(
         agent_generation: 0,
         stream_max_retries: settings.agent.stream_max_retries,
         stream_idle_timeout_secs: settings.agent.effective_stream_idle_timeout_secs(),
+        usage_recorder: Some(Arc::new(crate::usage::UsageRecorder::from_settings(
+            &settings,
+            main_usage_ctx.clone(),
+        ))),
     };
     // Open the per-turn checkpoint snapshot and record a human-readable
     // summary (first sentence of the user input) so checkpoint listings —
@@ -2748,7 +2757,31 @@ async fn run_session_turn(
             })
         })
         .collect();
-    let usage_json = serde_json::json!({
+    let usage_json = build_turn_usage_json(session_id, &token_counter);
+    sink.publish(
+        SessionEventKind::TurnContext,
+        serde_json::json!({
+            "layers": layers_json,
+            "recalled_memories": memories_json,
+            "new_messages": new_messages,
+            "reminder": reminder.as_ref().map(|r| serde_json::json!({
+                "to_model": r.to_model,
+                "to_transcript": r.to_transcript,
+            })),
+            "usage": usage_json,
+        }),
+    );
+    final_save_succeeded
+}
+
+/// Build the turn-context `usage` payload, including the current session's
+/// ledger aggregate (`session_usage`). No records -> zero aggregate; unknown
+/// pricing -> `cost_usd: null`.
+fn build_turn_usage_json(
+    session_id: &str,
+    token_counter: &crate::api::token_counter::TokenCounter,
+) -> serde_json::Value {
+    serde_json::json!({
         "prompt_tokens": token_counter.turn_input_tokens(),
         "completion_tokens": token_counter.turn_output_tokens(),
         "total_tokens": token_counter.used_tokens(),
@@ -2765,21 +2798,10 @@ async fn run_session_turn(
             "cached_tokens": token_counter.total_cached_tokens(),
             "cache_write_tokens": token_counter.total_cache_write_tokens(),
         },
-    });
-    sink.publish(
-        SessionEventKind::TurnContext,
-        serde_json::json!({
-            "layers": layers_json,
-            "recalled_memories": memories_json,
-            "new_messages": new_messages,
-            "reminder": reminder.as_ref().map(|r| serde_json::json!({
-                "to_model": r.to_model,
-                "to_transcript": r.to_transcript,
-            })),
-            "usage": usage_json,
-        }),
-    );
-    final_save_succeeded
+        "session_usage": serde_json::to_value(
+            crate::usage::session_usage_totals(session_id)
+        ).unwrap_or(serde_json::Value::Null),
+    })
 }
 
 #[cfg(test)]
@@ -4942,5 +4964,68 @@ mod tests {
         // verify the endpoint accepts a store-backed retry without error).
         assert!(state.session_runs.is_active("session-a"));
         state.session_runs.finish("session-a", &response.run_id);
+    }
+
+    #[test]
+    fn turn_context_usage_includes_session_ledger_summary_and_isolates_sessions() {
+        use crate::usage::{
+            query_summary, GroupBy, UsageContext, UsageEventRecord, UsageFilter, UsageLedger,
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("usage.db");
+        let ledger = UsageLedger::open(&path).unwrap();
+        let record = |session: &str, cost: Option<f64>, tokens: u64| UsageEventRecord {
+            occurred_at_ms: 1000,
+            session_id: session.to_string(),
+            purpose: "main".to_string(),
+            agent: None,
+            provider: "openai".to_string(),
+            model: "gpt-4o".to_string(),
+            input_tokens: tokens,
+            uncached_input_tokens: tokens,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            output_tokens: 1,
+            total_tokens: tokens + 1,
+            cost_usd: cost,
+            pricing_source: if cost.is_some() { "builtin" } else { "unknown" }.to_string(),
+            project_path: None,
+        };
+        ledger.record(record("session-a", Some(0.25), 100));
+        ledger.record(record("session-b", None, 50));
+        ledger.flush();
+
+        let previous = crate::usage::global_usage_ledger();
+        crate::usage::set_global_usage_ledger(Some(ledger));
+        let counter = crate::api::token_counter::TokenCounter::new();
+        let a = build_turn_usage_json("session-a", &counter);
+        let b = build_turn_usage_json("session-b", &counter);
+        let empty = build_turn_usage_json("session-empty", &counter);
+        crate::usage::set_global_usage_ledger(previous);
+
+        assert_eq!(a["session_usage"]["calls"], 1);
+        assert_eq!(a["session_usage"]["total_tokens"], 101);
+        assert!((a["session_usage"]["cost_usd"].as_f64().unwrap() - 0.25).abs() < 1e-9);
+        // Unknown cost stays null, never $0.
+        assert_eq!(b["session_usage"]["calls"], 1);
+        assert!(b["session_usage"]["cost_usd"].is_null());
+        assert_eq!(b["session_usage"]["unknown_cost_calls"], 1);
+        // No ledger records for this session -> zero aggregate with known $0.
+        assert_eq!(empty["session_usage"]["calls"], 0);
+        assert_eq!(empty["session_usage"]["cost_usd"], serde_json::json!(0.0));
+        // Cross-check with shared query layer.
+        let a_summary = query_summary(
+            &path,
+            &UsageFilter {
+                session_id: Some("session-a".into()),
+                ..Default::default()
+            },
+            GroupBy::None,
+        )
+        .unwrap();
+        assert_eq!(a_summary.totals.total_tokens, 101);
+        // Unused import guard for context helper API surface.
+        let _ = UsageContext::main("x");
     }
 }

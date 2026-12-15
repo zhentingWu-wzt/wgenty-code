@@ -190,6 +190,7 @@ impl StreamProcessor {
             tool_calls,
             finish_reason: self.finish_reason,
             usage: self.last_usage,
+            usage_recorded: false,
         }
     }
 

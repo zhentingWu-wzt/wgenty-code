@@ -157,6 +157,20 @@ impl SamplingManager {
         pending.retain(|r| r.response.is_none());
     }
 
+    /// Execute a sampling request with a freshly built client attributed to the
+    /// MCP sampling purpose. Use this when no caller-owned `ApiClient` exists.
+    pub async fn execute_with_settings(
+        &self,
+        request: SamplingRequest,
+        settings: &crate::config::Settings,
+    ) -> anyhow::Result<SamplingResponse> {
+        let client = crate::api::ApiClient::new(settings.clone()).with_usage_context(
+            crate::usage::UsageContext::unattributed()
+                .with_purpose(crate::usage::UsagePurpose::Mcp),
+        );
+        self.execute_with_api(request, &client).await
+    }
+
     pub async fn execute_with_api(
         &self,
         request: SamplingRequest,
@@ -199,5 +213,68 @@ impl SamplingManager {
 impl Default for SamplingManager {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn execute_with_settings_records_usage_as_mcp_purpose() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = r#"{"id":"x","object":"chat.completion","created":1,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":2,"total_tokens":9}}"#;
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut buf = [0u8; 8192];
+            let _ = stream.read(&mut buf).await;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                body.len(), body
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+            let _ = stream.shutdown().await;
+        });
+
+        let temp = tempfile::tempdir().unwrap();
+        let db = temp.path().join("usage.db");
+        let ledger = crate::usage::UsageLedger::open(&db).unwrap();
+        let prev = crate::usage::global_usage_ledger();
+        crate::usage::set_global_usage_ledger(Some(ledger));
+
+        let mut settings = crate::config::Settings::default();
+        settings.models.main.base_url = Some(format!("http://{addr}"));
+        settings.models.main.api_key = Some("secret-key".to_string());
+        settings.models.main.name = "gpt-4o".to_string();
+        settings.models.main.provider = Some("openai".to_string());
+
+        let manager = SamplingManager::new();
+        let req = SamplingRequest::new(vec![SamplingMessage {
+            role: "user".into(),
+            content: SamplingContent {
+                content_type: "text".into(),
+                text: "hi".into(),
+            },
+        }]);
+        let resp = manager.execute_with_settings(req, &settings).await.unwrap();
+        assert_eq!(resp.content.text, "ok");
+
+        crate::usage::global_usage_ledger().unwrap().flush();
+        let purpose: String = rusqlite::Connection::open(&db)
+            .unwrap()
+            .query_row("SELECT purpose FROM usage_events LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        let summary = crate::usage::query_summary(
+            &db,
+            &crate::usage::UsageFilter::default(),
+            crate::usage::GroupBy::None,
+        )
+        .unwrap();
+        crate::usage::set_global_usage_ledger(prev);
+        assert_eq!(summary.totals.calls, 1);
+        assert_eq!(summary.totals.total_tokens, 9);
+        assert_eq!(purpose, "mcp");
     }
 }

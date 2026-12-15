@@ -284,6 +284,9 @@ pub struct ChatResponse {
     pub model: String,
     pub choices: Vec<Choice>,
     pub usage: Option<Usage>,
+    /// True when this response's usage was already recorded into the ledger.
+    #[serde(skip)]
+    pub usage_recorded: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -309,13 +312,24 @@ pub struct Usage {
     /// already INCLUDES these tokens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_creation_tokens: Option<usize>,
+    /// DeepSeek cache-hit tokens (`prompt_cache_hit_tokens`). DeepSeek reports
+    /// the OpenClaw cache split at the top level instead of inside
+    /// `prompt_tokens_details`; `prompt_tokens` includes these tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_cache_hit_tokens: Option<usize>,
+    /// DeepSeek cache-miss tokens (`prompt_cache_miss_tokens`), retained for
+    /// diagnostics; hit + miss equals `prompt_tokens`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_cache_miss_tokens: Option<usize>,
 }
 
 impl Usage {
-    fn cached_tokens(&self) -> Option<usize> {
+    /// Cached prompt tokens across the OpenAI-compatible and DeepSeek shapes.
+    pub fn cached_tokens(&self) -> Option<usize> {
         self.prompt_tokens_details
             .as_ref()
             .and_then(|d| d.cached_tokens)
+            .or(self.prompt_cache_hit_tokens)
     }
 
     /// Normalizes gateway quirks before the value feeds any ratio, total, or
@@ -421,6 +435,8 @@ mod tests {
                 cached_tokens: Some(100_000),
             }),
             cache_creation_tokens: None,
+            prompt_cache_hit_tokens: None,
+            prompt_cache_miss_tokens: None,
         };
         let (prompt, total) = usage.normalized_totals();
         assert_eq!(prompt, 105_000);
@@ -438,6 +454,8 @@ mod tests {
                 cached_tokens: Some(12_000),
             }),
             cache_creation_tokens: None,
+            prompt_cache_hit_tokens: None,
+            prompt_cache_miss_tokens: None,
         };
         assert_eq!(usage.normalized_totals(), (15_000, 15_300));
     }
@@ -450,6 +468,8 @@ mod tests {
             total_tokens: 900,
             prompt_tokens_details: None,
             cache_creation_tokens: None,
+            prompt_cache_hit_tokens: None,
+            prompt_cache_miss_tokens: None,
         };
         assert_eq!(usage.normalized_totals(), (800, 900));
     }
@@ -475,6 +495,14 @@ mod tests {
         )
         .expect("parse usage without cache details");
         assert!(without_cache.prompt_tokens_details.is_none());
+
+        // DeepSeek reports the cache split at the top level.
+        let deepseek: Usage = serde_json::from_str(
+            r#"{"prompt_tokens":1000,"completion_tokens":10,"total_tokens":1010,
+                "prompt_cache_hit_tokens":600,"prompt_cache_miss_tokens":400}"#,
+        )
+        .expect("parse DeepSeek usage");
+        assert_eq!(deepseek.cached_tokens(), Some(600));
     }
 
     #[test]

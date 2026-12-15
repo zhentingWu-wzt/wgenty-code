@@ -818,7 +818,9 @@ impl SubagentSynthesis {
 
         // 3. Build fallback api_client (swap model name, reuse original endpoint).
         let fallback_settings = self.settings.fallback_model_settings(fallback_model);
-        let api_client = ApiClient::new(fallback_settings);
+        let usage_ctx = crate::usage::UsageContext::main(self.context.session_id.as_str())
+            .for_subagent(Some(failed.child_id.as_str()), Some("subagent"));
+        let api_client = ApiClient::new(fallback_settings.clone()).with_usage_context(usage_ctx);
 
         // 4. Allowed tools: leaf set only (no nested spawn from a ghost agent).
         let tool_registry = Arc::clone(&self.tool_registry);
@@ -863,7 +865,7 @@ impl SubagentSynthesis {
             None,
             workdir.clone(),
             permission,
-            Arc::clone(&self.settings),
+            Arc::new(fallback_settings),
             self.transcript_store.clone(),
             None, // interception-2 ghost has no root turn id
         )
@@ -1397,6 +1399,7 @@ fn subagent_runtime_config(
         agent_generation: 0,
         stream_max_retries: settings.agent.stream_max_retries,
         stream_idle_timeout_secs: settings.agent.effective_stream_idle_timeout_secs(),
+        usage_recorder: None,
     }
 }
 
@@ -1451,7 +1454,22 @@ pub async fn run_subagent_loop_with_permissions(
     let seed = vec![ChatMessage::user(user_prompt)];
     let history = MutexHistoryStore::new(Arc::new(tokio::sync::Mutex::new(seed)));
 
-    let llm = ApiLlmPort::new(api_client.clone());
+    // Every LLM call made by this subagent (streaming or not) must carry the
+    // parent session and subagent purpose. Caller contexts may already be a
+    // subagent (task-spawned, with the concrete agent type) or a different
+    // purpose such as `rlm`; normalise both.
+    let base_usage_ctx = api_client
+        .usage_context()
+        .cloned()
+        .unwrap_or_else(|| crate::usage::UsageContext::main(context.session_id.as_str()));
+    let subagent_usage_ctx = base_usage_ctx.for_subagent(
+        Some(context.agent_id.as_str()),
+        base_usage_ctx.agent.as_deref().or(Some("subagent")),
+    );
+    let llm_client = api_client
+        .clone()
+        .with_usage_context(subagent_usage_ctx.clone());
+    let llm = ApiLlmPort::new(llm_client);
     let allowed: HashSet<String> = allowed_tools.iter().cloned().collect();
     // Prefer the explicit root turn id; fall back to a fresh id only so the
     // shared loop still stamps ToolRequest.turn_id. Capture itself keys off
@@ -1530,14 +1548,22 @@ pub async fn run_subagent_loop_with_permissions(
         None,
     );
 
-    let config = subagent_runtime_config(
+    let mut config = subagent_runtime_config(
         &settings,
         max_rounds,
         timeout_secs,
         context.session_id.as_str(),
         Some(loop_turn_id),
     );
-    let compactor = subagent_compactor(Arc::new(llm.clone()));
+    config.usage_recorder = Some(Arc::new(crate::usage::UsageRecorder::from_settings(
+        api_client.settings(),
+        subagent_usage_ctx.clone(),
+    )));
+    let compactor_context = subagent_usage_ctx
+        .clone()
+        .with_purpose(crate::usage::UsagePurpose::Compaction);
+    let compactor_client = api_client.clone().with_usage_context(compactor_context);
+    let compactor = subagent_compactor(Arc::new(ApiLlmPort::new(compactor_client)));
 
     // s09/s10: open this subagent's team mailbox (best-effort). The shared
     // pending-approvals map is also held by the `request_approval` tool so
@@ -1878,6 +1904,7 @@ mod tests {
                 ),
                 finish_reason: "stop".into(),
                 usage: None,
+                usage_recorded: false,
             })
         }
     }

@@ -552,6 +552,67 @@ describe("runSessionTurn (server-side observer)", () => {
     });
   });
 
+  it("usage_update session_usage refreshes the current session summary live", async () => {
+    const first = {
+      calls: 1,
+      input_tokens: 100,
+      uncached_input_tokens: 100,
+      cache_read_tokens: 0,
+      cache_write_tokens: 0,
+      output_tokens: 20,
+      total_tokens: 120,
+      cost_usd: 0.01,
+      unknown_cost_calls: 0,
+    };
+    const second = { ...first, calls: 2, total_tokens: 240, cost_usd: null, unknown_cost_calls: 1 };
+    const client = fakeClient({
+      events: [
+        makeEvent(1, "usage_update", { prompt_tokens: 100, session_usage: first }),
+        makeEvent(2, "usage_update", { prompt_tokens: 200, session_usage: second }),
+        makeEvent(3, "turn_done", { finish_reason: "stop" }),
+      ],
+    });
+    const id = useSessionManager.getState().createLocalSession("s-usage");
+    await runSessionTurn(client as unknown as DaemonClient, id, "x");
+    const store = useSessionManager.getState().entries[id].store.getState();
+    expect(store.sessionUsage).toEqual(second);
+    expect(store.sessionUsage?.cost_usd).toBeNull();
+  });
+
+  it("turn_context session_usage populates the session summary", async () => {
+    const usage = {
+      calls: 3,
+      input_tokens: 300,
+      uncached_input_tokens: 300,
+      cache_read_tokens: 0,
+      cache_write_tokens: 0,
+      output_tokens: 30,
+      total_tokens: 330,
+      cost_usd: 0,
+      unknown_cost_calls: 0,
+    };
+    const client = fakeClient({
+      events: [
+        makeEvent(1, "turn_done", { finish_reason: "stop" }),
+        makeEvent(2, "turn_context", {
+          layers: [],
+          recalled_memories: [],
+          new_messages: [],
+          reminder: null,
+          usage: {
+            prompt_tokens: 300,
+            completion_tokens: 30,
+            total_tokens: 330,
+            session_usage: usage,
+          },
+        }),
+      ],
+    });
+    const id = useSessionManager.getState().createLocalSession("s-usage-ctx");
+    await runSessionTurn(client as unknown as DaemonClient, id, "x");
+    expect(useSessionManager.getState().entries[id].store.getState().sessionUsage).toEqual(usage);
+  });
+
   it("turn_context session_cache_totals sync the totals after the turn", async () => {
     const client = fakeClient({
       events: [

@@ -1410,6 +1410,10 @@ impl DaemonState {
                 app_state.settings.clone(),
                 http_client.clone(),
                 http_client_stream.clone(),
+            )
+            .with_usage_context(
+                crate::usage::UsageContext::unattributed()
+                    .with_purpose(crate::usage::UsagePurpose::Memory),
             );
             let llm: Arc<dyn crate::agent::runtime::LlmPort> =
                 Arc::new(crate::agent::runtime::ApiLlmPort::new(api_client));

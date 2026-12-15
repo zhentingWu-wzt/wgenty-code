@@ -553,12 +553,27 @@ impl DaemonClient {
         max_tokens: Option<usize>,
         plan_mode: Option<bool>,
     ) -> anyhow::Result<reqwest::Response> {
+        self.chat_stream_with_context(messages, max_tokens, plan_mode, None, None)
+            .await
+    }
+
+    /// Chat stream carrying usage attribution (session id + purpose).
+    pub async fn chat_stream_with_context(
+        &self,
+        messages: Vec<ChatMessage>,
+        max_tokens: Option<usize>,
+        plan_mode: Option<bool>,
+        session_id: Option<String>,
+        purpose: Option<String>,
+    ) -> anyhow::Result<reqwest::Response> {
         let url = format!("{}/api/v1/chat/stream", self.base_url);
         let body = ChatStreamRequest {
             messages,
             model: None,
             max_tokens,
             plan_mode,
+            session_id,
+            purpose,
         };
         let resp = self
             .send_with_auth_retry(|c| {
@@ -1064,6 +1079,37 @@ impl DaemonClient {
         Ok(resp.json().await?)
     }
 
+    /// GET /api/v1/usage/summary?session_id=:id
+    ///
+    /// Fetches the ledger aggregate for one session (used after switching to an
+    /// existing session so the cumulative usage panel reflects that session
+    /// rather than waiting for its next usage event).
+    pub async fn get_session_usage(
+        &self,
+        id: &str,
+    ) -> anyhow::Result<crate::usage::UsageAggregate> {
+        #[derive(serde::Deserialize)]
+        struct UsageSummaryResponse {
+            totals: crate::usage::UsageAggregate,
+        }
+        let encoded = urlencode(id);
+        let url = format!(
+            "{}/api/v1/usage/summary?session_id={}",
+            self.base_url, encoded
+        );
+        let resp = self
+            .http_tools()
+            .get(&url)
+            .send()
+            .await
+            .with_context(|| format!("fetch usage summary for session {id}"))?;
+        if !resp.status().is_success() {
+            anyhow::bail!("Failed to load session usage ({})", resp.status());
+        }
+        let summary: UsageSummaryResponse = resp.json().await?;
+        Ok(summary.totals)
+    }
+
     /// Return whether the daemon already persists this session id.
     pub(crate) async fn session_exists(&self, id: &str) -> anyhow::Result<bool> {
         let encoded = urlencode(id);
@@ -1331,6 +1377,10 @@ struct ChatStreamRequest {
     max_tokens: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     plan_mode: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    purpose: Option<String>,
 }
 
 #[derive(Debug, Serialize)]

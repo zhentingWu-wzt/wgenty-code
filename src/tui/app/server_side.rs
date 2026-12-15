@@ -41,6 +41,10 @@ pub(super) fn send_stream_termination(
 /// The TUI's `AppEvent` enum already mirrors the daemon's `SessionEventKind`
 /// (ContentDelta/ToolStart/ToolResult/...), so this is a 1:1 shape translation
 /// plus `data` JSON payload extraction.
+fn parse_usage_aggregate(value: &serde_json::Value) -> Option<crate::usage::UsageAggregate> {
+    serde_json::from_value(value.clone()).ok()
+}
+
 pub(crate) fn session_event_to_app_events(ev: SessionEvent) -> Vec<AppEvent> {
     match ev.kind {
         SessionEventKind::ContentDelta => ev
@@ -196,16 +200,37 @@ pub(crate) fn session_event_to_app_events(ev: SessionEvent) -> Vec<AppEvent> {
                 .and_then(serde_json::Value::as_u64)
                 .unwrap_or(0)
         ))],
-        // TurnContext is consumed by web/Tauri inspector panels; the TUI has
-        // its own in-process TurnContext via AppEvent::TurnContextCaptured.
-        SessionEventKind::TurnContext => Vec::new(),
+        // TurnContext carries the current session's ledger summary for the
+        // TUI cumulative status bar (inspector snapshots stay in-process).
+        SessionEventKind::TurnContext => ev
+            .data
+            .get("usage")
+            .and_then(|u| u.get("session_usage"))
+            .and_then(parse_usage_aggregate)
+            .map(|agg| {
+                vec![AppEvent::SessionUsageUpdated {
+                    session_id: ev.session_id.clone(),
+                    usage: agg,
+                }]
+            })
+            .unwrap_or_default(),
         // Queue steering is a web-queue concern; the TUI submits its own runs
         // directly and renders no queue panel. (QueueUpdate never reaches the
         // TUI today — no queue UI exists there.)
         SessionEventKind::QueueUpdate => Vec::new(),
-        // Live context occupancy for web/Tauri status bars; the TUI reads its
-        // in-process TokenCounter directly.
-        SessionEventKind::UsageUpdate => Vec::new(),
+        // Live context occupancy + refreshed session ledger summary for the
+        // cumulative status bar.
+        SessionEventKind::UsageUpdate => ev
+            .data
+            .get("session_usage")
+            .and_then(parse_usage_aggregate)
+            .map(|agg| {
+                vec![AppEvent::SessionUsageUpdated {
+                    session_id: ev.session_id.clone(),
+                    usage: agg,
+                }]
+            })
+            .unwrap_or_default(),
         // Daemon-truth turn phase: forward to the existing phase-deriving
         // AppEvents (agent_phase_from_event picks them up), so server-side
         // TUI turns show Connecting/Compacting like the in-process loop did.
@@ -1151,6 +1176,61 @@ mod tests {
         assert_eq!(apps.len(), 2);
         assert!(matches!(&apps[0], AppEvent::StreamError(message) if message == "run failed"));
         assert!(matches!(&apps[1], AppEvent::ServerTurnTerminated));
+    }
+
+    #[test]
+    fn turn_context_session_usage_maps_to_session_usage_event() {
+        let apps = session_event_to_app_events(ev(
+            11,
+            SessionEventKind::TurnContext,
+            serde_json::json!({
+                "usage": {
+                    "session_usage": {
+                        "calls": 2,
+                        "input_tokens": 100,
+                        "uncached_input_tokens": 80,
+                        "cache_read_tokens": 20,
+                        "cache_write_tokens": 0,
+                        "output_tokens": 10,
+                        "total_tokens": 110,
+                        "cost_usd": null,
+                        "unknown_cost_calls": 2
+                    }
+                }
+            }),
+        ));
+        assert!(matches!(
+            apps.as_slice(),
+            [AppEvent::SessionUsageUpdated { session_id, usage: agg }]
+                if session_id == "s" && agg.calls == 2 && agg.total_tokens == 110 && agg.cost_usd.is_none()
+        ));
+    }
+
+    #[test]
+    fn usage_update_session_usage_maps_to_session_usage_event() {
+        let apps = session_event_to_app_events(ev(
+            12,
+            SessionEventKind::UsageUpdate,
+            serde_json::json!({
+                "prompt_tokens": 100,
+                "session_usage": {
+                    "calls": 1,
+                    "input_tokens": 100,
+                    "uncached_input_tokens": 100,
+                    "cache_read_tokens": 0,
+                    "cache_write_tokens": 0,
+                    "output_tokens": 10,
+                    "total_tokens": 110,
+                    "cost_usd": 0.01,
+                    "unknown_cost_calls": 0
+                }
+            }),
+        ));
+        assert!(matches!(
+            apps.as_slice(),
+            [AppEvent::SessionUsageUpdated { session_id, usage: agg }]
+                if session_id == "s" && agg.calls == 1 && agg.total_tokens == 110
+        ));
     }
 
     #[test]

@@ -97,6 +97,9 @@ pub struct App {
     pub streaming_content: String,
     pub streaming_active: bool,
     pub token_counter: crate::api::token_counter::TokenCounter,
+    /// Current session's cumulative usage summary (from daemon events or the
+    /// local ledger after each turn). `None` until first report.
+    pub session_usage: Option<crate::usage::UsageAggregate>,
     pub phase: AgentPhase,
     /// When true, phase-changing events from a just-cancelled turn are ignored
     /// to prevent stale events (e.g. StreamDone, ToolResult) from overriding
@@ -427,6 +430,7 @@ impl App {
             streaming_content: String::new(),
             streaming_active: false,
             token_counter: crate::api::token_counter::TokenCounter::new(),
+            session_usage: None,
             phase: AgentPhase::Idle,
             suppress_phase_updates: false,
             session_id,
@@ -600,6 +604,9 @@ impl App {
     fn adopt_session_after_reset(&mut self, id: String, name: String) {
         self.session_id = id.clone();
         self.session_name = name;
+        // Cumulative usage belongs to the old session; keeping it would let
+        // the monotonic update guard display the previous session's totals.
+        self.session_usage = None;
         self.server_side_turn_active = false;
         self.session_event_last_seq = Arc::new(std::sync::atomic::AtomicU64::new(0));
         self.respawn_session_event_reader(None);

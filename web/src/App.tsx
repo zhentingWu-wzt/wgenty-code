@@ -30,12 +30,14 @@ import { AppTopbar } from "./components/layout/AppTopbar";
 import type { SlashCommand } from "./components/slashCommands";
 import { setSkillCommands } from "./components/slashCommands";
 import { sessionMessagesToDisplay } from "./agent/sessionLoad";
+import { loadSessionUsage } from "./agent/sessionUsage";
 import { usePermissionTrace } from "./hooks/usePermissionTrace";
 import { usePermissionModeSync } from "./hooks/usePermissionModeSync";
 import { useSubagentDirectory } from "./hooks/useSubagentDirectory";
 import { usePolling } from "./hooks/usePolling";
 import { startUiSync } from "./state/uiSync";
 import { useUiStore } from "./state/uiStore";
+import { UsageStatsView } from "./features/usage/UsageStatsView";
 
 /** How many most-recent daemon sessions to restore into the left rail on
  *  startup (newest first) **per project** — every project re-appears with its
@@ -78,6 +80,27 @@ export function App() {
   const subagentTabs = useUiStore((s) => s.subagentTabs);
   const subagentTabMeta =
     activeTabId && activeTabId.startsWith("subagent:") ? subagentTabs[activeTabId] : undefined;
+  const usagePageOpen = useUiStore((s) => s.usagePageOpen);
+  const setUsagePageOpen = useUiStore((s) => s.setUsagePageOpen);
+
+  // Hash route `#/usage` deep-links to the global usage page (and back works).
+  useEffect(() => {
+    const syncFromHash = () => setUsagePageOpen(window.location.hash === "#/usage");
+    syncFromHash();
+    window.addEventListener("hashchange", syncFromHash);
+    return () => window.removeEventListener("hashchange", syncFromHash);
+  }, [setUsagePageOpen]);
+
+  useEffect(() => {
+    if (usagePageOpen) {
+      if (window.location.hash !== "#/usage") {
+        window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}#/usage`);
+      }
+    } else if (window.location.hash === "#/usage") {
+      window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+    }
+  }, [usagePageOpen]);
+
   const previewTabs = useUiStore((s) => s.previewTabs);
   const previewTabMeta =
     activeTabId && activeTabId.startsWith("preview:") ? previewTabs[activeTabId] : undefined;
@@ -131,14 +154,17 @@ export function App() {
           // same path the right-rail Sessions panel uses to open one.
           const loaded = await Promise.all(
             recent.map(async (info) => {
-              const full = await client.loadSession(info.id).catch(() => null);
-              return full ? { info, full } : null;
+              const [full, usage] = await Promise.all([
+                client.loadSession(info.id).catch(() => null),
+                loadSessionUsage(client, info.id),
+              ]);
+              return full ? { info, full, usage } : null;
             }),
           );
           if (cancelled) return;
           for (const r of loaded) {
             if (!r) continue; // raced / daemon down mid-restore → skip
-            const { info, full } = r;
+            const { info, full, usage } = r;
             const state = useSessionManager.getState();
             if (Object.values(state.entries).some((e) => e.daemonId === info.id)) {
               continue; // already open (e.g. opened via the Sessions panel)
@@ -157,6 +183,7 @@ export function App() {
             for (const dm of sessionMessagesToDisplay(full.messages ?? [])) {
               store.getState().pushLoadedMessage(dm);
             }
+            if (usage) store.getState().setSessionUsage(usage);
           }
           // Activate the newest restored session (first after the desc sort;
           // createLocalSession appends to `order`, so order[0] is the newest).
@@ -369,7 +396,9 @@ export function App() {
               <div className="relative min-h-0 flex-1">
               <TodoPillShift>
               <main className="h-full overflow-y-auto">
-                {showWelcome ? (
+                {usagePageOpen ? (
+                  <UsageStatsView client={client} onClose={() => setUsagePageOpen(false)} />
+                ) : showWelcome ? (
                   <WelcomeView client={client} />
                 ) : subagentTabMeta ? (
                   <SubagentDetailPanel
@@ -398,17 +427,17 @@ export function App() {
                   无需打开右侧栏即可看到当轮计划完成度。外层 relative
                   包裹层锚定 <main>（不含 SessionTabBar），悬浮在消息流
                   之上但不遮内容流；展开时由 TodoPillShift 让 <main> 右让位。 */}
-              {!showWelcome && !subagentTabMeta && !previewTabMeta && !diffTabMeta && (
+              {!usagePageOpen && !showWelcome && !subagentTabMeta && !previewTabMeta && !diffTabMeta && (
                 <TodoPill client={client} sessionId={activeId ?? undefined} />
               )}
               </div>
               {/* 权限/问答卡片内嵌在聊天区与输入框之间（非 fixed 悬浮）：
                   出现时 flex 列让聊天区收缩让位，底部消息可滚动查看，
                   不遮挡任何内容。仅活跃会话有待处理项时占位。 */}
-              {!showWelcome && <PermissionModal client={client} />}
-              {!showWelcome && <QuestionModal client={client} />}
+              {!usagePageOpen && !showWelcome && <PermissionModal client={client} />}
+              {!usagePageOpen && !showWelcome && <QuestionModal client={client} />}
               {/* 轮次状态条仅显示 turn phase；会话级模型/模式 chips 紧贴输入框上方。 */}
-              {!showWelcome && (
+              {!usagePageOpen && !showWelcome && (
                 <>
                   <TurnStatus />
                   <ModelModeChips client={client} />

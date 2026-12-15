@@ -215,11 +215,12 @@ impl AgentLoop {
         let _ = self.event_tx.send(AppEvent::CompactionStarted);
         let history = MutexHistoryStore::new(self.conversation_history.clone());
         let summary_slot = Arc::new(tokio::sync::Mutex::new(String::new()));
-        let compactor = TuiCompactor::new(
+        let compactor = TuiCompactor::with_session(
             self.client.clone(),
             self.event_tx.clone(),
             self.memory_manager.clone(),
             summary_slot.clone(),
+            self.session_id.clone(),
         );
         let result = compactor.compact(&history).await;
         if let Some(ref summary) = result {

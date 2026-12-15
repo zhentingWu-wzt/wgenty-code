@@ -233,6 +233,8 @@ impl AnthropicStreamState {
                             }
                         }),
                         cache_creation_tokens: u.cache_creation_input_tokens,
+                        prompt_cache_hit_tokens: None,
+                        prompt_cache_miss_tokens: None,
                     }),
                 };
                 sse_events.push(format!(

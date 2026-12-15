@@ -1,4 +1,4 @@
-import { Monitor, Moon, PanelLeft, PanelRight, Sun } from "lucide-react";
+import { BarChart3, Monitor, Moon, PanelLeft, PanelRight, Sun } from "lucide-react";
 import { useUiStore } from "../../state/uiStore";
 import type { ThemeMode } from "../../lib/theme";
 import { Button } from "../ui/button";
@@ -17,6 +17,8 @@ export function AppTopbar() {
   const toggleLeft = useUiStore((s) => s.toggleLeft);
   const rightPanel = useUiStore((s) => s.rightPanel);
   const setRightPanel = useUiStore((s) => s.setRightPanel);
+  const usagePageOpen = useUiStore((s) => s.usagePageOpen);
+  const toggleUsagePage = useUiStore((s) => s.toggleUsagePage);
 
   return (
     <header className="flex h-10 shrink-0 items-center gap-1 border-b border-border bg-background px-2">
@@ -25,6 +27,15 @@ export function AppTopbar() {
       </Button>
       <span className="ml-1 text-[13px] font-semibold">wgenty-code</span>
       <div className="flex-1" />
+      <Button
+        variant="ghost"
+        size="icon"
+        onClick={toggleUsagePage}
+        title="Usage statistics"
+        aria-pressed={usagePageOpen}
+      >
+        <BarChart3 size={15} />
+      </Button>
       <DropdownMenu.Root>
         <DropdownMenu.Trigger asChild>
           <Button variant="ghost" size="icon" title="Theme">

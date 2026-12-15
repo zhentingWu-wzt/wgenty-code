@@ -480,6 +480,11 @@ pub enum AppEvent {
     SkillsReady(Box<SkillsReadyData>),
     /// Turn context snapshot captured from a completed agent turn.
     TurnContextCaptured(TurnContext),
+    /// Current session's cumulative ledger summary (tokens + cost).
+    SessionUsageUpdated {
+        session_id: String,
+        usage: crate::usage::UsageAggregate,
+    },
     /// Asynchronously fetch the switchable model profile list from the daemon
     /// to populate the `/model` picker. Sent by `open_model_picker`; the
     /// result arrives as [`AppEvent::ModelsReady`].

@@ -283,6 +283,9 @@ pub fn convert_anthropic_response(resp: &AnthropicResponse) -> ChatResponse {
                 }
             }),
             cache_creation_tokens: resp.usage.cache_creation_input_tokens,
+            prompt_cache_hit_tokens: None,
+            prompt_cache_miss_tokens: None,
         }),
+        usage_recorded: false,
     }
 }

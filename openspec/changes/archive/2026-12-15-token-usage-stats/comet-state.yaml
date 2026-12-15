@@ -1,0 +1,4526 @@
+# comet-execution: managed-run
+workflow: full
+language: zh-CN
+phase: archive
+context_compression: off
+build_mode: autonomous
+build_pause: null
+subagent_dispatch: null
+tdd_mode: tdd
+review_mode: standard
+isolation: current
+bound_branch: dev
+verify_mode: null
+auto_transition: true
+base_ref: 79a9e6fba4cb331975d789f87a0bc20398d504a0
+design_doc: openspec/changes/archive/2026-12-15-token-usage-stats/design.md
+plan: docs/superpowers/plans/2026-12-15-token-usage-stats.md
+verify_result: pass
+verify_failures: 0
+check_epoch: 10
+verification_report: docs/superpowers/reports/2026-12-15-token-usage-stats-verify.md
+branch_status: pending
+created_at: 2026-12-15
+verified_at: 2026-12-15
+archive_confirmation: confirmed
+archived: true
+direct_override: false
+handoff_context: openspec/changes/archive/2026-12-15-token-usage-stats/proposal.md
+handoff_hash: ddccbee603e1a585350da01eae084afb6029e1bea6a3b21995a2046e2ba85e53
+classic_profile: null
+classic_migration: null
+run_checkpoint:
+  schema: comet.workflow-run-checkpoint.v2
+  hash: be2dc8ee65b99a3f8c76fc9a67a107780f6e6f1fde897f17f6ede3d365ef3fcf
+  run:
+    protocolVersion: 1
+    schemaVersion: 1
+    runId: token-usage-stats
+    revision: 1
+    workflow:
+      id: comet-classic-full
+      version: "2"
+      hash: 7ce8fdaf0677ac46e6ccb70901eeb1f45a032d4eac90d4af3ffd9a5d906f5bbe
+    definitionHashes:
+      '["comet-classic-full","2"]': 7ce8fdaf0677ac46e6ccb70901eeb1f45a032d4eac90d4af3ffd9a5d906f5bbe
+    initialStateHash: 70afb71cc99a2bd0fe25715a65d56dd286efea138cc9537cb8457011ec69f1a1
+    input:
+      change: token-usage-stats
+      changeDir: openspec/changes/token-usage-stats
+      workspaceBaseline:
+        ref: e2a6c919-e134-458f-8827-8172c8315932
+    state:
+      archiveConfirmation: confirmed
+      archived: true
+      autoTransition: true
+      baseRef: 79a9e6fba4cb331975d789f87a0bc20398d504a0
+      boundBranch: dev
+      branchStatus: pending
+      buildMode: autonomous
+      buildPause: null
+      checkEpoch: 10
+      classicMigration: null
+      classicProfile: null
+      contextCompression: off
+      createdAt: 2026-12-15
+      designDoc: openspec/changes/archive/2026-12-15-token-usage-stats/design.md
+      directOverride: false
+      handoffContext: openspec/changes/archive/2026-12-15-token-usage-stats/proposal.md
+      handoffHash: ddccbee603e1a585350da01eae084afb6029e1bea6a3b21995a2046e2ba85e53
+      isolation: current
+      language: zh-CN
+      phase: archive
+      plan: docs/superpowers/plans/2026-12-15-token-usage-stats.md
+      reviewMode: standard
+      subagentDispatch: null
+      tddMode: tdd
+      verificationReport: docs/superpowers/reports/2026-12-15-token-usage-stats-verify.md
+      verifiedAt: 2026-12-15
+      verifyFailures: 0
+      verifyMode: null
+      verifyResult: pass
+      workflow: full
+    status: running
+    sequence: 30
+    actions:
+      - attempt: 1
+        claim:
+          executorId: comet-classic-guard
+          token: portable-9c15c05e17eddef26852ead3f64ae6a5c01d6a869d761762e5fe1f2a3e80fb9e
+        executionOrigin:
+          workflow:
+            hash: 7ce8fdaf0677ac46e6ccb70901eeb1f45a032d4eac90d4af3ffd9a5d906f5bbe
+            id: comet-classic-full
+            version: "2"
+        id: token-usage-stats:1
+        input:
+          input:
+            change: token-usage-stats
+            changeDir: openspec/changes/token-usage-stats
+            workspaceBaseline:
+              ref: e2a6c919-e134-458f-8827-8172c8315932
+          outputs: {}
+        inputHash: 280373544413ecc8e1111c6223131572913b85dee53ddc91e61d9a60ed452660
+        outcome:
+          actionId: token-usage-stats:1
+          attempt: 1
+          claimToken: portable-9c15c05e17eddef26852ead3f64ae6a5c01d6a869d761762e5fe1f2a3e80fb9e
+          inputHash: 280373544413ecc8e1111c6223131572913b85dee53ddc91e61d9a60ed452660
+          outcomeId: df211c69-d058-41a3-842d-49a85581a5af
+          output:
+            event: open-complete
+          status: succeeded
+        protocolVersion: 1
+        receipts:
+          - hash: 6eabe16a2845505c7cb4609c594b6ec1a92d8f6325c859c4b139978b8508530e
+            outcomeId: df211c69-d058-41a3-842d-49a85581a5af
+        reconciliations: []
+        ref: comet-open
+        requiredCapabilities: []
+        retry: manual
+        runId: token-usage-stats
+        status: succeeded
+        stepId: full.open
+        type: invoke_skill
+      - attempt: 1
+        claim:
+          executorId: comet-classic-open-revalidate
+          token: portable-539e7020578ec582cf504d1a9c500130750b7075bf28e1b7d5ec907530c4da6c
+        executionOrigin:
+          workflow:
+            hash: 7ce8fdaf0677ac46e6ccb70901eeb1f45a032d4eac90d4af3ffd9a5d906f5bbe
+            id: comet-classic-full
+            version: "2"
+        id: token-usage-stats:4
+        input:
+          input:
+            change: token-usage-stats
+            changeDir: openspec/changes/token-usage-stats
+            workspaceBaseline:
+              ref: e2a6c919-e134-458f-8827-8172c8315932
+          outputs: {}
+        inputHash: bd7f323768988d7ced94f6c7ce6016afeaab876295846ecbb4cf60f7ebe449b3
+        outcome:
+          actionId: token-usage-stats:4
+          attempt: 1
+          claimToken: portable-539e7020578ec582cf504d1a9c500130750b7075bf28e1b7d5ec907530c4da6c
+          inputHash: bd7f323768988d7ced94f6c7ce6016afeaab876295846ecbb4cf60f7ebe449b3
+          outcomeId: token-usage-stats:4:1:executor-result
+          output:
+            contentHash: bd7f323768988d7ced94f6c7ce6016afeaab876295846ecbb4cf60f7ebe449b3
+          status: succeeded
+        protocolVersion: 1
+        receipts:
+          - hash: 56ab7f94d342f5ab9c1385c9af2629619bb335f1000c35cd9e58c693ad80c9e5
+            outcomeId: token-usage-stats:4:1:executor-result
+        reconciliations: []
+        ref: classic-open-revalidate
+        requiredCapabilities: []
+        retry: manual
+        runId: token-usage-stats
+        status: succeeded
+        stepId: full.open.revalidate
+        type: call_tool
+      - attempt: 1
+        claim:
+          executorId: comet-classic-state
+          token: portable-bdd80f0237bc6d598836b9877be6327baf5c6b8d421183073efdaa98e7624970
+        executionOrigin:
+          workflow:
+            hash: 7ce8fdaf0677ac46e6ccb70901eeb1f45a032d4eac90d4af3ffd9a5d906f5bbe
+            id: comet-classic-full
+            version: "2"
+        id: token-usage-stats:5
+        input:
+          input:
+            change: token-usage-stats
+            changeDir: openspec/changes/token-usage-stats
+            workspaceBaseline:
+              ref: e2a6c919-e134-458f-8827-8172c8315932
+          outputs: {}
+        inputHash: 72cc7150730b1f8806b06d560ae853277f715f8ad03e746353cda7b33a89348a
+        outcome:
+          actionId: token-usage-stats:5
+          attempt: 1
+          claimToken: portable-bdd80f0237bc6d598836b9877be6327baf5c6b8d421183073efdaa98e7624970
+          inputHash: 72cc7150730b1f8806b06d560ae853277f715f8ad03e746353cda7b33a89348a
+          outcomeId: bcaa23e5-091d-404b-b24b-65a0cffb6724
+          output:
+            handoffContext: openspec/changes/token-usage-stats/proposal.md
+            handoffHash: 72cc7150730b1f8806b06d560ae853277f715f8ad03e746353cda7b33a89348a
+            proposal: Design 候选方案：在 src/usage/ 新增本地 SQLite 用量账本（usage.db 位于 wgenty 数据目录并遵循
+              WGENTY_HOME，WAL/busy_timeout/幂等迁移；后台写入线程逐条提交、失败仅告警）。记录边界：非流式统一在
+              ApiClient::chat 记录；流式在最终 usage 消费点（run_agent_loop_inner、TUI
+              本地流式适配器、daemon 直通代理 tee）记录；ChatCompletion/StreamResult 以
+              usage_recorded 标记保证 exactly-once，无 usage
+              不记。归因：ApiClient::with_usage_context 显式绑定
+              session/purpose/agent/project；subagent 继承父 session 并标注用途，缺失
+              session 记 __unattributed__。定价：settings endpoint pricing 覆盖 > 内置
+              LiteLLM 压缩快照（MIT 归属，provider+model 规范化，缓存单价回退 input）>
+              unknown（cost=null），记录时固化 cost 与
+              pricing_source。聚合：src/usage/query.rs 为 CLI/daemon/Web/TUI
+              唯一实现，支持时间/provider/model/session 过滤及 provider/model/session 分组；组内含
+              unknown 调用时费用返回 null 并附 unknown_cost_calls，空结果为零值。入口：CLI usage
+              子命令直接读账本；daemon 受保护 GET /api/v1/usage/summary；Web 统计页与会话汇总；TUI
+              会话累计并保留既有 per-turn/cache 展示。关键取舍：含未知定价时整组费用置 null 以免误导；流式记账采用共享
+              helper + 标记（因 chat_stream 返回原始
+              Response）降低侵入但需覆盖全部流式路径测试；记账失败丢弃该条仅记日志以不让请求失败；快照静态可能未命中新模型，可由配置覆盖。风险：构造点遗漏归因、多进程
+              SQLite 竞争、流式/非流式重复计数；以单元+集成测试覆盖。Spec Patch：无，现有 delta specs
+              已覆盖该方案。详细设计见
+              openspec/changes/token-usage-stats/design.md，brainstorm 摘要见
+              .comet/handoff/brainstorm-summary.md。
+            requirementsEvidence:
+              ref: openspec/changes/token-usage-stats
+            sourceEvidence:
+              ref: openspec/changes/token-usage-stats
+          status: succeeded
+        protocolVersion: 1
+        receipts:
+          - hash: ac813e66ad6874b75e6d640a1d4780e87cac9c8d37bb9dd1f9738c5a20738c92
+            outcomeId: bcaa23e5-091d-404b-b24b-65a0cffb6724
+        reconciliations: []
+        ref: comet-design
+        requiredCapabilities: []
+        retry: manual
+        runId: token-usage-stats
+        status: succeeded
+        stepId: full.design.handoff
+        type: invoke_skill
+      - attempt: 1
+        claim:
+          executorId: comet-classic-state
+          token: portable-162748633eeabd74c27b4cb4be67ae17da511aad7a4f74d657d7568702cf2cfc
+        executionOrigin:
+          workflow:
+            hash: 7ce8fdaf0677ac46e6ccb70901eeb1f45a032d4eac90d4af3ffd9a5d906f5bbe
+            id: comet-classic-full
+            version: "2"
+        id: token-usage-stats:7
+        input:
+          input:
+            change: token-usage-stats
+            changeDir: openspec/changes/token-usage-stats
+            workspaceBaseline:
+              ref: e2a6c919-e134-458f-8827-8172c8315932
+          outputs: {}
+        inputHash: ddccbee603e1a585350da01eae084afb6029e1bea6a3b21995a2046e2ba85e53
+        outcome:
+          actionId: token-usage-stats:7
+          attempt: 1
+          claimToken: portable-162748633eeabd74c27b4cb4be67ae17da511aad7a4f74d657d7568702cf2cfc
+          inputHash: ddccbee603e1a585350da01eae084afb6029e1bea6a3b21995a2046e2ba85e53
+          outcomeId: 35994529-e01f-4b30-b630-9cff5007de34
+          output:
+            handoffContext: openspec/changes/token-usage-stats/proposal.md
+            handoffHash: ddccbee603e1a585350da01eae084afb6029e1bea6a3b21995a2046e2ba85e53
+            proposal: Design 候选方案（已按反馈调整）：subagent 的 LLM 调用始终归入启动它的父 session id，即使 subagent
+              内部拥有独立 child session id 也不得记成子 session 或未归属；嵌套 subagent
+              沿父链向上传递同一个父 session；通过 purpose=subagent 与 agent 区分。其余设计：在
+              src/usage/ 新增本地 SQLite 用量账本（usage.db 位于 wgenty 数据目录并遵循
+              WGENTY_HOME，WAL/busy_timeout/幂等迁移；后台写入线程逐条提交、失败仅告警）。记录边界：非流式统一在
+              ApiClient::chat 记录；流式在最终 usage 消费点（run_agent_loop_inner、TUI
+              本地流式适配器、daemon 直通代理 tee）记录；ChatCompletion/StreamResult 以
+              usage_recorded 标记保证 exactly-once，无 usage
+              不记。归因：ApiClient::with_usage_context 显式绑定
+              session/purpose/agent/project；缺失 session 记
+              __unattributed__。定价：settings endpoint pricing 覆盖 > 内置 LiteLLM
+              压缩快照（MIT 归属，provider+model 规范化，缓存单价回退 input）>
+              unknown（cost=null），记录时固化 cost 与
+              pricing_source。聚合：src/usage/query.rs 为 CLI/daemon/Web/TUI
+              唯一实现，支持时间/provider/model/session 过滤及 provider/model/session 分组；组内含
+              unknown 调用时费用返回 null 并附 unknown_cost_calls，空结果为零值。入口：CLI usage
+              子命令直接读账本；daemon 受保护 GET /api/v1/usage/summary；Web 统计页与会话汇总；TUI
+              会话累计并保留既有 per-turn/cache 展示。关键取舍：含未知定价时整组费用置 null 以免误导；流式记账采用共享
+              helper + 标记（因 chat_stream 返回原始
+              Response）降低侵入但需覆盖全部流式路径测试；记账失败丢弃该条仅记日志以不让请求失败；快照静态可能未命中新模型，可由配置覆盖。风险：构造点遗漏归因、多进程
+              SQLite 竞争、流式/非流式重复计数；以单元+集成测试覆盖。Spec
+              Patch（依据用户反馈）：token-usage-ledger 归因要求明确 subagent MUST 归入父 session
+              标识（即使有内部 session id），更新 Subagent shares parent session
+              scenario；同步更新 design.md 与 tasks 3.5。详细设计见
+              openspec/changes/token-usage-stats/design.md。
+            requirementsEvidence:
+              ref: openspec/changes/token-usage-stats
+            sourceEvidence:
+              ref: openspec/changes/token-usage-stats
+          status: succeeded
+        protocolVersion: 1
+        receipts:
+          - hash: 6135a88bf04bb3fe2e72f2cb040c336d5e54022c6f4bf6f622e0e06f88dd3ccb
+            outcomeId: 35994529-e01f-4b30-b630-9cff5007de34
+        reconciliations: []
+        ref: comet-design
+        requiredCapabilities: []
+        retry: manual
+        runId: token-usage-stats
+        status: succeeded
+        stepId: full.design.handoff
+        type: invoke_skill
+      - attempt: 1
+        claim:
+          executorId: comet-classic-state
+          token: portable-837779e7f69bb15d0687c90d822e8cbe852cd092227a4e19a32e886ec472ba28
+        executionOrigin:
+          workflow:
+            hash: 7ce8fdaf0677ac46e6ccb70901eeb1f45a032d4eac90d4af3ffd9a5d906f5bbe
+            id: comet-classic-full
+            version: "2"
+        id: token-usage-stats:9
+        input:
+          input:
+            change: token-usage-stats
+            changeDir: openspec/changes/token-usage-stats
+            workspaceBaseline:
+              ref: e2a6c919-e134-458f-8827-8172c8315932
+          outputs: {}
+        inputHash: b99c83e6499ef5c39b693d521635f5e1a6e8f8a0e36637cc63ca27b735ea6054
+        outcome:
+          actionId: token-usage-stats:9
+          attempt: 1
+          claimToken: portable-837779e7f69bb15d0687c90d822e8cbe852cd092227a4e19a32e886ec472ba28
+          inputHash: b99c83e6499ef5c39b693d521635f5e1a6e8f8a0e36637cc63ca27b735ea6054
+          outcomeId: 9ca6a80e-e825-4867-be5b-6cbc83863478
+          output:
+            designDoc: openspec/changes/token-usage-stats/design.md
+          status: succeeded
+        protocolVersion: 1
+        receipts:
+          - hash: d16805b79cac91999c2e22e742e88db74d6b2e5bebedfd6f0ee5db9ec78ed232
+            outcomeId: 9ca6a80e-e825-4867-be5b-6cbc83863478
+        reconciliations: []
+        ref: comet-design
+        requiredCapabilities: []
+        retry: manual
+        runId: token-usage-stats
+        status: succeeded
+        stepId: full.design.document
+        type: invoke_skill
+      - attempt: 1
+        claim:
+          executorId: comet-classic-state
+          token: portable-254e0d9b76f5c7229d0d1066751bf1003701dc793e4500a4fdcbf623b5ff0728
+        executionOrigin:
+          workflow:
+            hash: 7ce8fdaf0677ac46e6ccb70901eeb1f45a032d4eac90d4af3ffd9a5d906f5bbe
+            id: comet-classic-full
+            version: "2"
+        id: token-usage-stats:11
+        input:
+          input:
+            change: token-usage-stats
+            changeDir: openspec/changes/token-usage-stats
+            workspaceBaseline:
+              ref: e2a6c919-e134-458f-8827-8172c8315932
+          outputs: {}
+        inputHash: c71f6b682a25b3771f65cbb06f560ccd0e91afe5a0c455977b927320b7e660bb
+        outcome:
+          actionId: token-usage-stats:11
+          attempt: 1
+          claimToken: portable-254e0d9b76f5c7229d0d1066751bf1003701dc793e4500a4fdcbf623b5ff0728
+          inputHash: c71f6b682a25b3771f65cbb06f560ccd0e91afe5a0c455977b927320b7e660bb
+          outcomeId: 9a97396c-b8eb-4809-bd16-6b12038719cb
+          output:
+            boundBranch: dev
+            buildMode: autonomous
+            directOverride: false
+            isolation: current
+            reviewMode: standard
+            subagentDispatch: null
+            tddMode: tdd
+          status: succeeded
+        protocolVersion: 1
+        receipts:
+          - hash: 02731014ef41107367cf9a52629bff70901d9c7578431e999adc651778dcbd14
+            outcomeId: 9a97396c-b8eb-4809-bd16-6b12038719cb
+        reconciliations: []
+        ref: comet-build
+        requiredCapabilities: []
+        retry: manual
+        runId: token-usage-stats
+        status: succeeded
+        stepId: full.build.configure
+        type: invoke_skill
+      - attempt: 1
+        claim:
+          executorId: comet-classic-state
+          token: portable-4784908f332fe5e66bb57bf9aa4c05a11b0dafe23d33add0392db26c4dbc7d18
+        executionOrigin:
+          workflow:
+            hash: 7ce8fdaf0677ac46e6ccb70901eeb1f45a032d4eac90d4af3ffd9a5d906f5bbe
+            id: comet-classic-full
+            version: "2"
+        id: token-usage-stats:13
+        input:
+          input:
+            change: token-usage-stats
+            changeDir: openspec/changes/token-usage-stats
+            workspaceBaseline:
+              ref: e2a6c919-e134-458f-8827-8172c8315932
+          outputs: {}
+        inputHash: c4d8afc45216969ec05d669d57a2f750c0e531dd4df45ff57a26420e7d3a2fd4
+        outcome:
+          actionId: token-usage-stats:13
+          attempt: 1
+          claimToken: portable-4784908f332fe5e66bb57bf9aa4c05a11b0dafe23d33add0392db26c4dbc7d18
+          inputHash: c4d8afc45216969ec05d669d57a2f750c0e531dd4df45ff57a26420e7d3a2fd4
+          outcomeId: c66df4d7-a03d-43d4-8305-0517681439b1
+          output:
+            designEvidence:
+              contentHash: b99c83e6499ef5c39b693d521635f5e1a6e8f8a0e36637cc63ca27b735ea6054
+              ref: openspec/changes/token-usage-stats/design.md
+            plan: docs/superpowers/plans/2026-12-15-token-usage-stats.md
+            planEvidence:
+              contentHash: c4d8afc45216969ec05d669d57a2f750c0e531dd4df45ff57a26420e7d3a2fd4
+              ref: docs/superpowers/plans/2026-12-15-token-usage-stats.md
+          status: succeeded
+        protocolVersion: 1
+        receipts:
+          - hash: c58d32d20ae3e418439aa9b3dc915e26755f1c67a8047e5e41891d2244e6653c
+            outcomeId: c66df4d7-a03d-43d4-8305-0517681439b1
+        reconciliations: []
+        ref: comet-build
+        requiredCapabilities: []
+        retry: manual
+        runId: token-usage-stats
+        status: succeeded
+        stepId: full.build.plan
+        type: invoke_skill
+      - attempt: 1
+        claim:
+          executorId: comet-classic-state
+          sessionId: classic-builder/token-usage-stats:15/1
+          token: portable-9f800592b9100e5db3c374ab2251f97ccb0cb56faba7b555190945d097c1e436
+        executionOrigin:
+          workflow:
+            hash: 7ce8fdaf0677ac46e6ccb70901eeb1f45a032d4eac90d4af3ffd9a5d906f5bbe
+            id: comet-classic-full
+            version: "2"
+        id: token-usage-stats:15
+        input:
+          input:
+            change: token-usage-stats
+            changeDir: openspec/changes/token-usage-stats
+            workspaceBaseline:
+              ref: e2a6c919-e134-458f-8827-8172c8315932
+          outputs: {}
+        inputHash: ecd54529cf70285d0d0bf207c07cee5e58c9cc47213ae825fec1ab8e9ffc091c
+        outcome:
+          actionId: token-usage-stats:15
+          attempt: 1
+          claimToken: portable-9f800592b9100e5db3c374ab2251f97ccb0cb56faba7b555190945d097c1e436
+          inputHash: ecd54529cf70285d0d0bf207c07cee5e58c9cc47213ae825fec1ab8e9ffc091c
+          outcomeId: 37757722-2361-4171-bd49-d1bac8459ec2
+          output:
+            checks:
+              - name: cargo fmt --all -- --check (repo root)
+                note: Formatting check passed after review fixes (FMT_OK), exit 0.
+                result: passed
+              - name: cargo clippy --all-targets -- -D warnings (repo root)
+                note: "Rerun after review fixes; finished dev profile with no warnings, exit 0.
+                  Log:
+                  /Users/ElioWu/.claude/jobs/d884103b/tmp/rust-checks-final.log"
+                result: passed
+              - name: cargo test (repo root)
+                note: "Rerun after review fixes: lib 2194 passed, 0 failed, 1 ignored;
+                  integration 222 passed, 0 failed, 3 ignored; doc tests 0; exit
+                  0. Log:
+                  /Users/ElioWu/.claude/jobs/d884103b/tmp/rust-checks-final.log"
+                result: passed
+              - name: npm test (web/)
+                note: "Rerun after formatting: Vitest 52 test files passed, 375 tests passed;
+                  exit 0. Log:
+                  /Users/ElioWu/.claude/jobs/d884103b/tmp/web-test-rerun.log"
+                result: passed
+              - name: npm run build (web/)
+                note: "Rerun after formatting: tsc -b && vite build succeeded (only pre-existing
+                  chunk-size warning); exit 0. Log:
+                  /Users/ElioWu/.claude/jobs/d884103b/tmp/web-build-rerun.log"
+                result: passed
+            event: build-complete
+          status: succeeded
+        protocolVersion: 1
+        receipts:
+          - hash: 181a4539923bd86350ffa69f17546f3e900f10be19bc963857ea1d2904c41b85
+            outcomeId: 37757722-2361-4171-bd49-d1bac8459ec2
+        reconciliations: []
+        ref: comet-build
+        requiredCapabilities: []
+        retry: manual
+        runId: token-usage-stats
+        status: succeeded
+        stepId: full.build.execute
+        type: invoke_skill
+      - attempt: 1
+        claim:
+          executorId: comet-classic-state
+          token: portable-e946c2ac84a857749b01537bbad7fc05c7d7db2128173c5ce3c6193ef3fcae12
+        executionOrigin:
+          workflow:
+            hash: 7ce8fdaf0677ac46e6ccb70901eeb1f45a032d4eac90d4af3ffd9a5d906f5bbe
+            id: comet-classic-full
+            version: "2"
+        id: token-usage-stats:16
+        input:
+          input:
+            change: token-usage-stats
+            changeDir: openspec/changes/token-usage-stats
+            workspaceBaseline:
+              ref: e2a6c919-e134-458f-8827-8172c8315932
+          outputs: {}
+        inputHash: b17413095621f9526614bd3525e0653e57645b72dbf18f69ef9042296c8612ce
+        outcome:
+          actionId: token-usage-stats:16
+          attempt: 1
+          claimToken: portable-e946c2ac84a857749b01537bbad7fc05c7d7db2128173c5ce3c6193ef3fcae12
+          inputHash: b17413095621f9526614bd3525e0653e57645b72dbf18f69ef9042296c8612ce
+          outcomeId: 64324aff-83d6-4b59-bc5f-4171ebcd5c66
+          output:
+            event: verify-fail
+            reason: Verify 最终集成审查发现 2 项 IMPORTANT：(1) Web 恢复/打开既有会话时不加载累计用量；(2) TUI 本地模式在
+              continuation/compaction 回合及每次 usage 记录后不更新会话累计。需回 Build
+              修复后重新检查与验收。
+          status: succeeded
+        protocolVersion: 1
+        receipts:
+          - hash: c4a1e53a207cbb29fd05a115218317db21ea77c94840eac104e1322c68dce455
+            outcomeId: 64324aff-83d6-4b59-bc5f-4171ebcd5c66
+        reconciliations: []
+        ref: comet-verify
+        requiredCapabilities: []
+        retry: manual
+        runId: token-usage-stats
+        status: succeeded
+        stepId: full.verify.run
+        type: invoke_skill
+      - attempt: 1
+        claim:
+          executorId: comet-classic-state
+          token: portable-2fce8f225030d977550bcf896035aef70b79b8a4700312ce07c964c280af59fa
+        executionOrigin:
+          workflow:
+            hash: 7ce8fdaf0677ac46e6ccb70901eeb1f45a032d4eac90d4af3ffd9a5d906f5bbe
+            id: comet-classic-full
+            version: "2"
+        id: token-usage-stats:17
+        input:
+          input:
+            change: token-usage-stats
+            changeDir: openspec/changes/token-usage-stats
+            workspaceBaseline:
+              ref: e2a6c919-e134-458f-8827-8172c8315932
+          outputs: {}
+        inputHash: 62d9c6819c491df00219e17857358994bd4a187fbe76e0f8fecce61b31525431
+        outcome:
+          actionId: token-usage-stats:17
+          attempt: 1
+          claimToken: portable-2fce8f225030d977550bcf896035aef70b79b8a4700312ce07c964c280af59fa
+          inputHash: 62d9c6819c491df00219e17857358994bd4a187fbe76e0f8fecce61b31525431
+          outcomeId: 59886ef7-472b-455a-b5b9-15340a86393f
+          output:
+            designEvidence:
+              contentHash: b99c83e6499ef5c39b693d521635f5e1a6e8f8a0e36637cc63ca27b735ea6054
+              ref: openspec/changes/token-usage-stats/design.md
+            plan: docs/superpowers/plans/2026-12-15-token-usage-stats.md
+            planEvidence:
+              contentHash: 62d9c6819c491df00219e17857358994bd4a187fbe76e0f8fecce61b31525431
+              ref: docs/superpowers/plans/2026-12-15-token-usage-stats.md
+          status: succeeded
+        protocolVersion: 1
+        receipts:
+          - hash: 9e7212b4560c58a54b92b757db6cfda703832ac043c1707b438195e674053d60
+            outcomeId: 59886ef7-472b-455a-b5b9-15340a86393f
+        reconciliations: []
+        ref: comet-build
+        requiredCapabilities: []
+        retry: manual
+        runId: token-usage-stats
+        status: succeeded
+        stepId: full.build.plan
+        type: invoke_skill
+      - attempt: 1
+        claim:
+          executorId: comet-classic-state
+          sessionId: classic-builder/token-usage-stats:19/1
+          token: portable-bc687ea89f8f4eca4e9a94c5d4b4ed460298b90f1fc82153bf0b60471cd21c4a
+        executionOrigin:
+          workflow:
+            hash: 7ce8fdaf0677ac46e6ccb70901eeb1f45a032d4eac90d4af3ffd9a5d906f5bbe
+            id: comet-classic-full
+            version: "2"
+        id: token-usage-stats:19
+        input:
+          input:
+            change: token-usage-stats
+            changeDir: openspec/changes/token-usage-stats
+            workspaceBaseline:
+              ref: e2a6c919-e134-458f-8827-8172c8315932
+          outputs: {}
+        inputHash: e496e5dea9bdf9c994adcfa1ccb4fa61fb5ab61ef398e2186a08fa814c8137c3
+        outcome:
+          actionId: token-usage-stats:19
+          attempt: 1
+          claimToken: portable-bc687ea89f8f4eca4e9a94c5d4b4ed460298b90f1fc82153bf0b60471cd21c4a
+          inputHash: e496e5dea9bdf9c994adcfa1ccb4fa61fb5ab61ef398e2186a08fa814c8137c3
+          outcomeId: 7fe5b24e-e4cb-4ee9-82c4-ce1c480ef452
+          output:
+            checks:
+              - name: cargo fmt --all -- --check (repo root)
+                note: Formatting check after the Verify-fix round and review follow-ups; exit 0
+                  (FMT_OK).
+                result: passed
+              - name: cargo clippy --all-targets -- -D warnings (repo root)
+                note: "Run after all fix edits; zero warnings, exit 0. Log:
+                  /Users/ElioWu/.claude/jobs/d884103b/tmp/clippy-final.log"
+                result: passed
+              - name: cargo test (repo root)
+                note: "Full suite after fixes and review follow-ups: lib 2196 passed / 0 failed
+                  / 1 ignored; integration 222 passed / 0 failed / 3 ignored;
+                  doc 0. Exit 0. Log:
+                  /Users/ElioWu/.claude/jobs/d884103b/tmp/rust-test-final.log"
+                result: passed
+              - name: "cargo test --lib usage:: (repo root)"
+                note: 36 passed / 0 failed (usage ledger, pricing, attribution, streaming
+                  exactly-once, CLI/daemon query consistency).
+                result: passed
+              - name: "cargo test --lib tui:: (repo root)"
+                note: 326 passed / 0 failed after usage-refresh and session-switch fixes.
+                result: passed
+              - name: npm test (web/)
+                note: "Full Vitest suite after session-usage restore and monotonic-guard
+                  changes: 52 test files / 376 tests passed; exit 0. Log:
+                  /Users/ElioWu/.claude/jobs/d884103b/tmp/web-test-build.log"
+                result: passed
+              - name: npm run build (web/)
+                note: "tsc -b && vite build succeeded; only pre-existing chunk-size warning;
+                  exit 0. Log:
+                  /Users/ElioWu/.claude/jobs/d884103b/tmp/web-build-final.log"
+                result: passed
+              - name: comet classic openspec -- validate token-usage-stats --strict
+                note: "Output: Change 'token-usage-stats' is valid; exit 0."
+                result: passed
+              - name: "Isolated CLI smoke: WGENTY_HOME=<temp> cargo run --quiet -- usage --json
+                  / invalid --group-by"
+                note: "Fresh isolated home: empty ledger returned zero totals with cost_usd 0.0
+                  and groups [] (exit 0); invalid `--group-by project` returned
+                  `Error: invalid group-by value: project` (exit 1). Home:
+                  /Users/ElioWu/.claude/jobs/d884103b/tmp/verify-home-2. Log:
+                  cli-smoke-final.log"
+                result: passed
+            event: build-complete
+          status: succeeded
+        protocolVersion: 1
+        receipts:
+          - hash: be5acaeab1f662e21b12e2968acc27493bbfd77bc03eae26d7a69c557f4b73fe
+            outcomeId: 7fe5b24e-e4cb-4ee9-82c4-ce1c480ef452
+        reconciliations: []
+        ref: comet-build
+        requiredCapabilities: []
+        retry: manual
+        runId: token-usage-stats
+        status: succeeded
+        stepId: full.build.execute
+        type: invoke_skill
+      - attempt: 1
+        claim:
+          executorId: comet-classic-state
+          token: portable-86502a5a5a52a95d2fe816a970d5a3845c32bfb3058f480511abfc65f9354bf1
+        executionOrigin:
+          workflow:
+            hash: 7ce8fdaf0677ac46e6ccb70901eeb1f45a032d4eac90d4af3ffd9a5d906f5bbe
+            id: comet-classic-full
+            version: "2"
+        id: token-usage-stats:20
+        input:
+          input:
+            change: token-usage-stats
+            changeDir: openspec/changes/token-usage-stats
+            workspaceBaseline:
+              ref: e2a6c919-e134-458f-8827-8172c8315932
+          outputs: {}
+        inputHash: c46989a713de20ecb7491f8497d588e5f6e453f3304656a5d69b2061b616f6e4
+        outcome:
+          actionId: token-usage-stats:20
+          attempt: 1
+          claimToken: portable-86502a5a5a52a95d2fe816a970d5a3845c32bfb3058f480511abfc65f9354bf1
+          inputHash: c46989a713de20ecb7491f8497d588e5f6e453f3304656a5d69b2061b616f6e4
+          outcomeId: 111741ae-aa65-4b13-92a3-548b4d55f504
+          output:
+            event: verify-fail
+            reason: Verify 最终复核发现 1 项 IMPORTANT：web setTurnContext 绕过 sessionUsage 单调保护，较旧的
+              turn_context 可回滚累计用量；另有 2 项低风险问题（账本不可用时缺失文件被当作空账本返回零；TUI
+              切换会话清空累计后未重新加载新会话用量）。返回 Build 修复后重新检查与验收。
+          status: succeeded
+        protocolVersion: 1
+        receipts:
+          - hash: 5eda2102c2ef8aaf5de828ccf6bc0607ba5b7228cb11d49a4f3d8173935b6ae2
+            outcomeId: 111741ae-aa65-4b13-92a3-548b4d55f504
+        reconciliations: []
+        ref: comet-verify
+        requiredCapabilities: []
+        retry: manual
+        runId: token-usage-stats
+        status: succeeded
+        stepId: full.verify.run
+        type: invoke_skill
+      - attempt: 1
+        claim:
+          executorId: comet-classic-state
+          token: portable-73ec962b0fb7d6988a78e95c207b2ff504b451de99338d938582c67e6f5a1518
+        executionOrigin:
+          workflow:
+            hash: 7ce8fdaf0677ac46e6ccb70901eeb1f45a032d4eac90d4af3ffd9a5d906f5bbe
+            id: comet-classic-full
+            version: "2"
+        id: token-usage-stats:21
+        input:
+          input:
+            change: token-usage-stats
+            changeDir: openspec/changes/token-usage-stats
+            workspaceBaseline:
+              ref: e2a6c919-e134-458f-8827-8172c8315932
+          outputs: {}
+        inputHash: 5a8db094859c9e045680414583577908f3b1a526bc2c2770342ab30105f1e662
+        outcome:
+          actionId: token-usage-stats:21
+          attempt: 1
+          claimToken: portable-73ec962b0fb7d6988a78e95c207b2ff504b451de99338d938582c67e6f5a1518
+          inputHash: 5a8db094859c9e045680414583577908f3b1a526bc2c2770342ab30105f1e662
+          outcomeId: f4f1f4e3-7224-4bf6-82a5-691762dd55a8
+          output:
+            designEvidence:
+              contentHash: b99c83e6499ef5c39b693d521635f5e1a6e8f8a0e36637cc63ca27b735ea6054
+              ref: openspec/changes/token-usage-stats/design.md
+            plan: docs/superpowers/plans/2026-12-15-token-usage-stats.md
+            planEvidence:
+              contentHash: 5a8db094859c9e045680414583577908f3b1a526bc2c2770342ab30105f1e662
+              ref: docs/superpowers/plans/2026-12-15-token-usage-stats.md
+          status: succeeded
+        protocolVersion: 1
+        receipts:
+          - hash: 8c740de00e85b5995d0353430423c1f428a91c5ecb85d676d8de33f7fd5da82a
+            outcomeId: f4f1f4e3-7224-4bf6-82a5-691762dd55a8
+        reconciliations: []
+        ref: comet-build
+        requiredCapabilities: []
+        retry: manual
+        runId: token-usage-stats
+        status: succeeded
+        stepId: full.build.plan
+        type: invoke_skill
+      - attempt: 1
+        claim:
+          executorId: comet-classic-state
+          sessionId: classic-builder/token-usage-stats:23/1
+          token: portable-76c48c0fc648b9073088d603a945a533be0de798d97420a61169fc638a0aba0a
+        executionOrigin:
+          workflow:
+            hash: 7ce8fdaf0677ac46e6ccb70901eeb1f45a032d4eac90d4af3ffd9a5d906f5bbe
+            id: comet-classic-full
+            version: "2"
+        id: token-usage-stats:23
+        input:
+          input:
+            change: token-usage-stats
+            changeDir: openspec/changes/token-usage-stats
+            workspaceBaseline:
+              ref: e2a6c919-e134-458f-8827-8172c8315932
+          outputs: {}
+        inputHash: bed0e14ad3b52e3a6a95b6cb747c638672eb673ee31f8bdc4c183cccde0a3230
+        outcome:
+          actionId: token-usage-stats:23
+          attempt: 1
+          claimToken: portable-76c48c0fc648b9073088d603a945a533be0de798d97420a61169fc638a0aba0a
+          inputHash: bed0e14ad3b52e3a6a95b6cb747c638672eb673ee31f8bdc4c183cccde0a3230
+          outcomeId: 83f99c3c-24b7-42d2-8380-b886e697f294
+          output:
+            checks:
+              - name: cargo fmt --all -- --check (repo root)
+                note: "Formatting check after the final review fixes (setTurnContext monotonic
+                  guard, unavailable-ledger distinction, TUI session-switch
+                  usage refresh); exit 0. Log:
+                  /Users/ElioWu/.claude/jobs/d884103b/tmp/fmt-final.log"
+                result: passed
+              - name: cargo clippy --all-targets -- -D warnings (repo root)
+                note: "Run after all fix edits (including new DaemonClient::get_session_usage
+                  and TUI switch refresh); zero warnings, exit 0. Log:
+                  /Users/ElioWu/.claude/jobs/d884103b/tmp/clippy-final.log"
+                result: passed
+              - name: cargo test (repo root)
+                note: "Full suite after final review fixes: lib 2196 passed / 0 failed / 1
+                  ignored; doc 0; integration 222 passed / 0 failed / 3 ignored;
+                  exit 0. Log:
+                  /Users/ElioWu/.claude/jobs/d884103b/tmp/rust-test-final.log"
+                result: passed
+              - name: "cargo test --lib usage:: (repo root)"
+                note: Usage ledger, pricing, attribution, streaming exactly-once, CLI/daemon
+                  query consistency tests passed in the full suite after
+                  unavailable-ledger handling change.
+                result: passed
+              - name: "cargo test --lib tui:: (repo root)"
+                note: TUI suite passed in the full suite, including
+                  loading_selected_session_restarts_session_scoped_readers which
+                  now verifies the freshly selected session's usage is fetched
+                  (calls=2) instead of leaking the previous session's totals
+                  (calls=9).
+                result: passed
+              - name: npm test (web/)
+                note: "Full Vitest suite after setTurnContext monotonic guard and new test: 52
+                  test files / 377 tests passed; exit 0. Log:
+                  /Users/ElioWu/.claude/jobs/d884103b/tmp/web-test-build.log"
+                result: passed
+              - name: npm run build (web/)
+                note: "tsc -b && vite build succeeded; only pre-existing chunk-size warning;
+                  exit 0. Log:
+                  /Users/ElioWu/.claude/jobs/d884103b/tmp/web-build-final.log"
+                result: passed
+              - name: comet classic openspec -- validate token-usage-stats --strict
+                note: "Output: Change 'token-usage-stats' is valid; exit 0."
+                result: passed
+              - name: "Isolated CLI smoke: WGENTY_HOME=<temp> cargo run --quiet -- usage --json
+                  / invalid --group-by"
+                note: "Fresh isolated home: empty ledger returned zero totals with cost_usd 0.0
+                  and groups [] (exit 0); invalid `--group-by project` returned
+                  `Error: invalid group-by value: project` (exit 1). Home:
+                  /Users/ElioWu/.claude/jobs/d884103b/tmp/verify-home-2. Log:
+                  /Users/ElioWu/.claude/jobs/d884103b/tmp/cli-smoke-final.log"
+                result: passed
+            event: build-complete
+          status: succeeded
+        protocolVersion: 1
+        receipts:
+          - hash: f76dc94d0f9345178ed5d0fbb3b97b7db8ba926091e4fee2d2b584c3dada780c
+            outcomeId: 83f99c3c-24b7-42d2-8380-b886e697f294
+        reconciliations: []
+        ref: comet-build
+        requiredCapabilities: []
+        retry: manual
+        runId: token-usage-stats
+        status: succeeded
+        stepId: full.build.execute
+        type: invoke_skill
+      - attempt: 1
+        claim:
+          executorId: comet-classic-guard
+          token: portable-ca92adbed6c62bd853166a01fc2ea098c76d0425e782da98bb9b6c9c0c1a2e0c
+        executionOrigin:
+          workflow:
+            hash: 7ce8fdaf0677ac46e6ccb70901eeb1f45a032d4eac90d4af3ffd9a5d906f5bbe
+            id: comet-classic-full
+            version: "2"
+        id: token-usage-stats:24
+        input:
+          input:
+            change: token-usage-stats
+            changeDir: openspec/changes/token-usage-stats
+            workspaceBaseline:
+              ref: e2a6c919-e134-458f-8827-8172c8315932
+          outputs: {}
+        inputHash: b6cb30a8f6952fd163e6393f1f9297f532d98dd8422075cd3488df3f66f1e3af
+        outcome:
+          actionId: token-usage-stats:24
+          attempt: 1
+          claimToken: portable-ca92adbed6c62bd853166a01fc2ea098c76d0425e782da98bb9b6c9c0c1a2e0c
+          inputHash: b6cb30a8f6952fd163e6393f1f9297f532d98dd8422075cd3488df3f66f1e3af
+          outcomeId: 08d0f63c-d65b-4c93-8769-5fc196d4f382
+          output:
+            checks:
+              - name: cargo fmt --all -- --check (repo root)
+                note: "Formatting check after the final review fixes (setTurnContext monotonic
+                  guard, unavailable-ledger distinction, TUI session-switch
+                  usage refresh); exit 0. Log:
+                  /Users/ElioWu/.claude/jobs/d884103b/tmp/fmt-final.log"
+                result: passed
+              - name: cargo clippy --all-targets -- -D warnings (repo root)
+                note: "Run after all fix edits (including new DaemonClient::get_session_usage
+                  and TUI switch refresh); zero warnings, exit 0. Log:
+                  /Users/ElioWu/.claude/jobs/d884103b/tmp/clippy-final.log"
+                result: passed
+              - name: cargo test (repo root)
+                note: "Full suite after final review fixes: lib 2196 passed / 0 failed / 1
+                  ignored; doc 0; integration 222 passed / 0 failed / 3 ignored;
+                  exit 0. Log:
+                  /Users/ElioWu/.claude/jobs/d884103b/tmp/rust-test-final.log"
+                result: passed
+              - name: "cargo test --lib usage:: (repo root)"
+                note: Usage ledger, pricing, attribution, streaming exactly-once, CLI/daemon
+                  query consistency tests passed in the full suite after
+                  unavailable-ledger handling change.
+                result: passed
+              - name: "cargo test --lib tui:: (repo root)"
+                note: TUI suite passed in the full suite, including
+                  loading_selected_session_restarts_session_scoped_readers which
+                  now verifies the freshly selected session's usage is fetched
+                  (calls=2) instead of leaking the previous session's totals
+                  (calls=9).
+                result: passed
+              - name: npm test (web/)
+                note: "Full Vitest suite after setTurnContext monotonic guard and new test: 52
+                  test files / 377 tests passed; exit 0. Log:
+                  /Users/ElioWu/.claude/jobs/d884103b/tmp/web-test-build.log"
+                result: passed
+              - name: npm run build (web/)
+                note: "tsc -b && vite build succeeded; only pre-existing chunk-size warning;
+                  exit 0. Log:
+                  /Users/ElioWu/.claude/jobs/d884103b/tmp/web-build-final.log"
+                result: passed
+              - name: comet classic openspec -- validate token-usage-stats --strict
+                note: "Output: Change 'token-usage-stats' is valid; exit 0."
+                result: passed
+              - name: "Isolated CLI smoke: WGENTY_HOME=<temp> cargo run --quiet -- usage --json
+                  / invalid --group-by"
+                note: "Fresh isolated home: empty ledger returned zero totals with cost_usd 0.0
+                  and groups [] (exit 0); invalid `--group-by project` returned
+                  `Error: invalid group-by value: project` (exit 1). Home:
+                  /Users/ElioWu/.claude/jobs/d884103b/tmp/verify-home-2. Log:
+                  /Users/ElioWu/.claude/jobs/d884103b/tmp/cli-smoke-final.log"
+                result: passed
+            event: verification-ready
+            verificationReport: docs/superpowers/reports/2026-12-15-token-usage-stats-verify.md
+          status: succeeded
+        protocolVersion: 1
+        receipts:
+          - hash: e21e3efe27b9600ebdf0875a844a01a6133bfd5f470ffe0ebf8c49e44a1cee22
+            outcomeId: 08d0f63c-d65b-4c93-8769-5fc196d4f382
+        reconciliations: []
+        ref: comet-verify
+        requiredCapabilities: []
+        retry: manual
+        runId: token-usage-stats
+        status: succeeded
+        stepId: full.verify.run
+        type: invoke_skill
+      - attempt: 1
+        claim:
+          executorId: comet-classic-state
+          token: portable-7febf45d57b18ff0b03abce9575e7f2bd74caf0461892e6d0be697945ba07683
+        executionOrigin:
+          workflow:
+            hash: 7ce8fdaf0677ac46e6ccb70901eeb1f45a032d4eac90d4af3ffd9a5d906f5bbe
+            id: comet-classic-full
+            version: "2"
+        id: token-usage-stats:26
+        input:
+          input:
+            change: token-usage-stats
+            changeDir: openspec/changes/token-usage-stats
+            workspaceBaseline:
+              ref: e2a6c919-e134-458f-8827-8172c8315932
+          outputs: {}
+        inputHash: 618990f39d756382d009f2733e2e45f527d30ba2ae85e48c05884d28bcdebedb
+        outcome:
+          actionId: token-usage-stats:26
+          attempt: 1
+          claimToken: portable-7febf45d57b18ff0b03abce9575e7f2bd74caf0461892e6d0be697945ba07683
+          inputHash: 618990f39d756382d009f2733e2e45f527d30ba2ae85e48c05884d28bcdebedb
+          outcomeId: 4259da63-b9ea-4992-9f06-5f0a792b4625
+          output:
+            deliveryPaths:
+              - src/agent/core.rs
+              - src/agent/events.rs
+              - src/agent/runtime/adapters/llm_api.rs
+              - src/agent/runtime/config.rs
+              - src/agent/runtime/loop_.rs
+              - src/agent/runtime/loop_tests.rs
+              - src/agent/runtime/ports.rs
+              - src/api/anthropic/conversions.rs
+              - src/api/anthropic/stream.rs
+              - src/api/mod.rs
+              - src/api/types.rs
+              - src/cli/args.rs
+              - src/cli/headless_runtime.rs
+              - src/cli/mod.rs
+              - src/cli/usage.rs
+              - src/daemon/handlers/chat.rs
+              - src/daemon/handlers/mod.rs
+              - src/daemon/handlers/usage.rs
+              - src/daemon/models.rs
+              - src/daemon/routes.rs
+              - src/daemon/run_loop.rs
+              - src/daemon/state.rs
+              - src/knowledge/docs.rs
+              - src/lib.rs
+              - src/main.rs
+              - src/mcp/sampling.rs
+              - src/teams/subagent.rs
+              - src/teams/subagent_loop.rs
+              - src/tools/meta/rlm/pipeline.rs
+              - src/tools/meta/rlm/planner.rs
+              - src/tools/meta/run_script.rs
+              - src/tools/meta/task.rs
+              - src/tools/search/web_fetch.rs
+              - src/tui/agent/adapters.rs
+              - src/tui/agent/core.rs
+              - src/tui/agent/mod.rs
+              - src/tui/app/event.rs
+              - src/tui/app/event_key.rs
+              - src/tui/app/mod.rs
+              - src/tui/app/render.rs
+              - src/tui/app/server_side.rs
+              - src/tui/app/turn.rs
+              - src/tui/app/types.rs
+              - src/tui/client.rs
+              - src/tui/components/status.rs
+              - src/tui/util.rs
+              - src/usage/Pricing.LICENSE
+              - src/usage/attribution.rs
+              - src/usage/ledger.rs
+              - src/usage/mod.rs
+              - src/usage/pricing.rs
+              - src/usage/pricing_snapshot.json
+              - src/usage/query.rs
+              - src/voice.rs
+              - web/src/App.tsx
+              - web/src/App.welcome.test.tsx
+              - web/src/agent/sessionRunner.test.ts
+              - web/src/agent/sessionRunner.ts
+              - web/src/agent/sessionUsage.ts
+              - web/src/api/client.ts
+              - web/src/api/types.ts
+              - web/src/components/SessionsBrowserModal.test.tsx
+              - web/src/components/SessionsBrowserModal.tsx
+              - web/src/components/StatusBar.tsx
+              - web/src/components/layout/AppTopbar.test.tsx
+              - web/src/components/layout/AppTopbar.tsx
+              - web/src/features/panels/InspectorPanel.test.tsx
+              - web/src/features/panels/InspectorPanel.tsx
+              - web/src/features/panels/SessionsPanel.test.tsx
+              - web/src/features/panels/SessionsPanel.tsx
+              - web/src/features/sessions/ProjectTree.test.tsx
+              - web/src/features/sessions/ProjectTree.tsx
+              - web/src/features/usage/UsageStatsView.test.tsx
+              - web/src/features/usage/UsageStatsView.tsx
+              - web/src/state/sessionStore.test.ts
+              - web/src/state/sessionStore.ts
+              - web/src/state/uiStore.ts
+            summary: 目标：完成 token-usage-stats 全流程归档与交付。验证：Verify guard 已通过（lib 2196/1
+              ignored，integration 222/3 ignored，web 52 files/377
+              tests，build/fmt/clippy/OpenSpec validate/隔离 CLI 冒烟均通过），验证报告位于
+              docs/superpowers/reports/2026-12-15-token-usage-stats-verify.md。归档影响：OpenSpec
+              将 token-usage-stats change 归档并把
+              token-usage-ledger、token-usage-reporting 增量规格合并进主 specs；同时纳入本次
+              token 用量统计实现（含 src/api/mod.rs 中本 change
+              相关修改）、设计/计划/验证报告、walkthrough.html。交付方式：local，仅在当前分支 dev 创建一个仅包含本
+              change 相关文件的归档提交（保留并明确不暂存工作区中既有的 .cursor/.opencode/trellis
+              删除等无关改动），不推送。
+            targetBranch: dev
+          status: succeeded
+        protocolVersion: 1
+        receipts:
+          - hash: b372babff9ba502904afb85fcb48f418795d6d2f48893f80e58c420dbfda2c5f
+            outcomeId: 4259da63-b9ea-4992-9f06-5f0a792b4625
+        reconciliations: []
+        ref: comet-archive
+        requiredCapabilities: []
+        retry: manual
+        runId: token-usage-stats
+        status: succeeded
+        stepId: full.archive.prepare
+        type: invoke_skill
+      - attempt: 1
+        claim:
+          executorId: comet-classic-archive-preflight
+          token: portable-3cf4949009b17d3fa9187aa1e91dd34ac4692034ce2bdb0e8508fe0d46649777
+        executionOrigin:
+          workflow:
+            hash: 7ce8fdaf0677ac46e6ccb70901eeb1f45a032d4eac90d4af3ffd9a5d906f5bbe
+            id: comet-classic-full
+            version: "2"
+        id: token-usage-stats:28
+        input:
+          input:
+            change: token-usage-stats
+            changeDir: openspec/changes/token-usage-stats
+            workspaceBaseline:
+              ref: e2a6c919-e134-458f-8827-8172c8315932
+          outputs: {}
+        inputHash: c820e17c06a9a777a91489034fc4142a910c816ee453c8aa927b7be9fa0aa07c
+        outcome:
+          actionId: token-usage-stats:28
+          attempt: 1
+          claimToken: portable-3cf4949009b17d3fa9187aa1e91dd34ac4692034ce2bdb0e8508fe0d46649777
+          inputHash: c820e17c06a9a777a91489034fc4142a910c816ee453c8aa927b7be9fa0aa07c
+          outcomeId: 87d85b29-f9b8-4cdf-af2e-bcd2805b1390
+          output:
+            baseCommit: 79a9e6fba4cb331975d789f87a0bc20398d504a0
+            deliveryAction: local
+            deliveryPaths:
+              - src/agent/core.rs
+              - src/agent/events.rs
+              - src/agent/runtime/adapters/llm_api.rs
+              - src/agent/runtime/config.rs
+              - src/agent/runtime/loop_.rs
+              - src/agent/runtime/loop_tests.rs
+              - src/agent/runtime/ports.rs
+              - src/api/anthropic/conversions.rs
+              - src/api/anthropic/stream.rs
+              - src/api/mod.rs
+              - src/api/types.rs
+              - src/cli/args.rs
+              - src/cli/headless_runtime.rs
+              - src/cli/mod.rs
+              - src/cli/usage.rs
+              - src/daemon/handlers/chat.rs
+              - src/daemon/handlers/mod.rs
+              - src/daemon/handlers/usage.rs
+              - src/daemon/models.rs
+              - src/daemon/routes.rs
+              - src/daemon/run_loop.rs
+              - src/daemon/state.rs
+              - src/knowledge/docs.rs
+              - src/lib.rs
+              - src/main.rs
+              - src/mcp/sampling.rs
+              - src/teams/subagent.rs
+              - src/teams/subagent_loop.rs
+              - src/tools/meta/rlm/pipeline.rs
+              - src/tools/meta/rlm/planner.rs
+              - src/tools/meta/run_script.rs
+              - src/tools/meta/task.rs
+              - src/tools/search/web_fetch.rs
+              - src/tui/agent/adapters.rs
+              - src/tui/agent/core.rs
+              - src/tui/agent/mod.rs
+              - src/tui/app/event.rs
+              - src/tui/app/event_key.rs
+              - src/tui/app/mod.rs
+              - src/tui/app/render.rs
+              - src/tui/app/server_side.rs
+              - src/tui/app/turn.rs
+              - src/tui/app/types.rs
+              - src/tui/client.rs
+              - src/tui/components/status.rs
+              - src/tui/util.rs
+              - src/usage/Pricing.LICENSE
+              - src/usage/attribution.rs
+              - src/usage/ledger.rs
+              - src/usage/mod.rs
+              - src/usage/pricing.rs
+              - src/usage/pricing_snapshot.json
+              - src/usage/query.rs
+              - src/voice.rs
+              - web/src/App.tsx
+              - web/src/App.welcome.test.tsx
+              - web/src/agent/sessionRunner.test.ts
+              - web/src/agent/sessionRunner.ts
+              - web/src/agent/sessionUsage.ts
+              - web/src/api/client.ts
+              - web/src/api/types.ts
+              - web/src/components/SessionsBrowserModal.test.tsx
+              - web/src/components/SessionsBrowserModal.tsx
+              - web/src/components/StatusBar.tsx
+              - web/src/components/layout/AppTopbar.test.tsx
+              - web/src/components/layout/AppTopbar.tsx
+              - web/src/features/panels/InspectorPanel.test.tsx
+              - web/src/features/panels/InspectorPanel.tsx
+              - web/src/features/panels/SessionsPanel.test.tsx
+              - web/src/features/panels/SessionsPanel.tsx
+              - web/src/features/sessions/ProjectTree.test.tsx
+              - web/src/features/sessions/ProjectTree.tsx
+              - web/src/features/usage/UsageStatsView.test.tsx
+              - web/src/features/usage/UsageStatsView.tsx
+              - web/src/state/sessionStore.test.ts
+              - web/src/state/sessionStore.ts
+              - web/src/state/uiStore.ts
+            targetBranch: dev
+            verifiedBranch: dev
+          status: succeeded
+        protocolVersion: 1
+        receipts:
+          - hash: 310d43e763b082f9dc7a616576b439eaa5730658aeac54480be2e019ce75432b
+            outcomeId: 87d85b29-f9b8-4cdf-af2e-bcd2805b1390
+        reconciliations: []
+        ref: classic-archive-preflight
+        requiredCapabilities: []
+        retry: manual
+        runId: token-usage-stats
+        status: succeeded
+        stepId: full.archive.preflight
+        type: call_tool
+      - attempt: 1
+        claim:
+          executorId: comet-classic-archive
+          token: portable-fbe417ecf01360eeae5d5f8287f6dad96e64b46dc0c1a47b2496f2a71871f4a6
+        executionOrigin:
+          workflow:
+            hash: 7ce8fdaf0677ac46e6ccb70901eeb1f45a032d4eac90d4af3ffd9a5d906f5bbe
+            id: comet-classic-full
+            version: "2"
+        id: token-usage-stats:29
+        input:
+          input:
+            change: token-usage-stats
+            changeDir: openspec/changes/token-usage-stats
+            workspaceBaseline:
+              ref: e2a6c919-e134-458f-8827-8172c8315932
+          outputs: {}
+        inputHash: 0eba8aa611ee7f9ccc36ebb12e3b10a18edb9b969b6f5a9bd9e6c3234b1ae790
+        outcome:
+          actionId: token-usage-stats:29
+          artifacts: []
+          attempt: 1
+          claimToken: portable-fbe417ecf01360eeae5d5f8287f6dad96e64b46dc0c1a47b2496f2a71871f4a6
+          inputHash: 0eba8aa611ee7f9ccc36ebb12e3b10a18edb9b969b6f5a9bd9e6c3234b1ae790
+          outcomeId: 17dc8b97-b0ce-4838-97c4-455367e766d1
+          output:
+            archiveDirectory: openspec/changes/archive/2026-12-15-token-usage-stats
+          status: succeeded
+        protocolVersion: 1
+        receipts:
+          - hash: 9afca94249a9eaceb4ba64d4d56c97cd378d092a6726be7618abde8689bf5a2b
+            outcomeId: 17dc8b97-b0ce-4838-97c4-455367e766d1
+        reconciliations: []
+        ref: classic-archive
+        requiredCapabilities: []
+        retry: manual
+        runId: token-usage-stats
+        status: succeeded
+        stepId: full.archive.execute
+        type: call_tool
+      - attempt: 1
+        id: token-usage-stats:30
+        input:
+          input:
+            change: token-usage-stats
+            changeDir: openspec/changes/token-usage-stats
+            workspaceBaseline:
+              ref: e2a6c919-e134-458f-8827-8172c8315932
+          outputs: {}
+        inputHash: 5f51c7a7042c48a5ae7b4710905e73e747f6367b64ae40594efafb0a1f4d7cff
+        protocolVersion: 1
+        receipts: []
+        reconciliations: []
+        ref: comet-archive
+        requiredCapabilities: []
+        retry: manual
+        runId: token-usage-stats
+        status: pending
+        stepId: full.archive.deliver
+        type: invoke_skill
+    actionContexts:
+      token-usage-stats:1:
+        results: {}
+        sequence: 1
+      token-usage-stats:11:
+        results: {}
+        sequence: 11
+      token-usage-stats:13:
+        results: {}
+        sequence: 13
+      token-usage-stats:15:
+        results: {}
+        sequence: 15
+      token-usage-stats:16:
+        results: {}
+        sequence: 16
+      token-usage-stats:17:
+        results: {}
+        sequence: 17
+      token-usage-stats:19:
+        results: {}
+        sequence: 19
+      token-usage-stats:20:
+        results: {}
+        sequence: 20
+      token-usage-stats:21:
+        results: {}
+        sequence: 21
+      token-usage-stats:23:
+        results: {}
+        sequence: 23
+      token-usage-stats:24:
+        results: {}
+        sequence: 24
+      token-usage-stats:26:
+        results: {}
+        sequence: 26
+      token-usage-stats:28:
+        results: {}
+        sequence: 28
+      token-usage-stats:29:
+        results: {}
+        sequence: 29
+      token-usage-stats:30:
+        results: {}
+        sequence: 30
+      token-usage-stats:4:
+        results: {}
+        sequence: 4
+      token-usage-stats:5:
+        results: {}
+        sequence: 5
+      token-usage-stats:7:
+        results: {}
+        sequence: 7
+      token-usage-stats:9:
+        results: {}
+        sequence: 9
+    waits:
+      - id: token-usage-stats:3
+        stepId: full.open.confirm
+        sequence: 3
+        status: resolved
+        proposal:
+          input:
+            change: token-usage-stats
+            changeDir: openspec/changes/token-usage-stats
+            workspaceBaseline:
+              ref: e2a6c919-e134-458f-8827-8172c8315932
+          outputs:
+            full.open:
+              event: open-complete
+            full.open.evidence:
+              contentHash: 280373544413ecc8e1111c6223131572913b85dee53ddc91e61d9a60ed452660
+              ref: openspec/changes/token-usage-stats
+        proposalHash: 7d740275d2833e2c3f8a841f6a7976571bdf0ad23c0cac94142b6d41fafd424f
+        choices:
+          - approved
+          - rejected
+        results: {}
+        decision:
+          id: classic-open-280373544413ecc8e1111c6223131572913b85dee53ddc91e61d9a60ed452660
+          choice: approved
+          proposalHash: 7d740275d2833e2c3f8a841f6a7976571bdf0ad23c0cac94142b6d41fafd424f
+      - id: token-usage-stats:6
+        stepId: full.design.confirm
+        sequence: 6
+        status: resolved
+        proposal:
+          input:
+            change: token-usage-stats
+            changeDir: openspec/changes/token-usage-stats
+            workspaceBaseline:
+              ref: e2a6c919-e134-458f-8827-8172c8315932
+          outputs:
+            full.design.handoff:
+              handoffContext: openspec/changes/token-usage-stats/proposal.md
+              handoffHash: 72cc7150730b1f8806b06d560ae853277f715f8ad03e746353cda7b33a89348a
+              proposal: Design 候选方案：在 src/usage/ 新增本地 SQLite 用量账本（usage.db 位于 wgenty 数据目录并遵循
+                WGENTY_HOME，WAL/busy_timeout/幂等迁移；后台写入线程逐条提交、失败仅告警）。记录边界：非流式统一在
+                ApiClient::chat 记录；流式在最终 usage 消费点（run_agent_loop_inner、TUI
+                本地流式适配器、daemon 直通代理 tee）记录；ChatCompletion/StreamResult 以
+                usage_recorded 标记保证 exactly-once，无 usage
+                不记。归因：ApiClient::with_usage_context 显式绑定
+                session/purpose/agent/project；subagent 继承父 session 并标注用途，缺失
+                session 记 __unattributed__。定价：settings endpoint pricing 覆盖 > 内置
+                LiteLLM 压缩快照（MIT 归属，provider+model 规范化，缓存单价回退 input）>
+                unknown（cost=null），记录时固化 cost 与
+                pricing_source。聚合：src/usage/query.rs 为 CLI/daemon/Web/TUI
+                唯一实现，支持时间/provider/model/session 过滤及 provider/model/session
+                分组；组内含 unknown 调用时费用返回 null 并附 unknown_cost_calls，空结果为零值。入口：CLI
+                usage 子命令直接读账本；daemon 受保护 GET /api/v1/usage/summary；Web
+                统计页与会话汇总；TUI 会话累计并保留既有 per-turn/cache 展示。关键取舍：含未知定价时整组费用置 null
+                以免误导；流式记账采用共享 helper + 标记（因 chat_stream 返回原始
+                Response）降低侵入但需覆盖全部流式路径测试；记账失败丢弃该条仅记日志以不让请求失败；快照静态可能未命中新模型，可由配置覆盖。风险：构造点遗漏归因、多进程
+                SQLite 竞争、流式/非流式重复计数；以单元+集成测试覆盖。Spec Patch：无，现有 delta specs
+                已覆盖该方案。详细设计见
+                openspec/changes/token-usage-stats/design.md，brainstorm 摘要见
+                .comet/handoff/brainstorm-summary.md。
+              requirementsEvidence:
+                ref: openspec/changes/token-usage-stats
+              sourceEvidence:
+                ref: openspec/changes/token-usage-stats
+        proposalHash: 115ee882348712ac46008264164ee90ea3dec009647e970aa2a7b3a0263fe23e
+        choices:
+          - approved
+          - rejected
+        results: {}
+        decision:
+          id: classic-design-115ee882348712ac46008264164ee90ea3dec009647e970aa2a7b3a0263fe23e-rejected
+          choice: rejected
+          proposalHash: 115ee882348712ac46008264164ee90ea3dec009647e970aa2a7b3a0263fe23e
+      - id: token-usage-stats:8
+        stepId: full.design.confirm
+        sequence: 8
+        status: resolved
+        proposal:
+          input:
+            change: token-usage-stats
+            changeDir: openspec/changes/token-usage-stats
+            workspaceBaseline:
+              ref: e2a6c919-e134-458f-8827-8172c8315932
+          outputs:
+            full.design.handoff:
+              handoffContext: openspec/changes/token-usage-stats/proposal.md
+              handoffHash: ddccbee603e1a585350da01eae084afb6029e1bea6a3b21995a2046e2ba85e53
+              proposal: Design 候选方案（已按反馈调整）：subagent 的 LLM 调用始终归入启动它的父 session id，即使 subagent
+                内部拥有独立 child session id 也不得记成子 session 或未归属；嵌套 subagent
+                沿父链向上传递同一个父 session；通过 purpose=subagent 与 agent 区分。其余设计：在
+                src/usage/ 新增本地 SQLite 用量账本（usage.db 位于 wgenty 数据目录并遵循
+                WGENTY_HOME，WAL/busy_timeout/幂等迁移；后台写入线程逐条提交、失败仅告警）。记录边界：非流式统一在
+                ApiClient::chat 记录；流式在最终 usage 消费点（run_agent_loop_inner、TUI
+                本地流式适配器、daemon 直通代理 tee）记录；ChatCompletion/StreamResult 以
+                usage_recorded 标记保证 exactly-once，无 usage
+                不记。归因：ApiClient::with_usage_context 显式绑定
+                session/purpose/agent/project；缺失 session 记
+                __unattributed__。定价：settings endpoint pricing 覆盖 > 内置 LiteLLM
+                压缩快照（MIT 归属，provider+model 规范化，缓存单价回退 input）>
+                unknown（cost=null），记录时固化 cost 与
+                pricing_source。聚合：src/usage/query.rs 为 CLI/daemon/Web/TUI
+                唯一实现，支持时间/provider/model/session 过滤及 provider/model/session
+                分组；组内含 unknown 调用时费用返回 null 并附 unknown_cost_calls，空结果为零值。入口：CLI
+                usage 子命令直接读账本；daemon 受保护 GET /api/v1/usage/summary；Web
+                统计页与会话汇总；TUI 会话累计并保留既有 per-turn/cache 展示。关键取舍：含未知定价时整组费用置 null
+                以免误导；流式记账采用共享 helper + 标记（因 chat_stream 返回原始
+                Response）降低侵入但需覆盖全部流式路径测试；记账失败丢弃该条仅记日志以不让请求失败；快照静态可能未命中新模型，可由配置覆盖。风险：构造点遗漏归因、多进程
+                SQLite 竞争、流式/非流式重复计数；以单元+集成测试覆盖。Spec
+                Patch（依据用户反馈）：token-usage-ledger 归因要求明确 subagent MUST 归入父
+                session 标识（即使有内部 session id），更新 Subagent shares parent session
+                scenario；同步更新 design.md 与 tasks 3.5。详细设计见
+                openspec/changes/token-usage-stats/design.md。
+              requirementsEvidence:
+                ref: openspec/changes/token-usage-stats
+              sourceEvidence:
+                ref: openspec/changes/token-usage-stats
+        proposalHash: 4daacb1dc8c053c5c94f1c306b9adcf51f6780ea7640947c32958e1881cbad59
+        choices:
+          - approved
+          - rejected
+        results: {}
+        decision:
+          id: classic-design-4daacb1dc8c053c5c94f1c306b9adcf51f6780ea7640947c32958e1881cbad59-approved
+          choice: approved
+          proposalHash: 4daacb1dc8c053c5c94f1c306b9adcf51f6780ea7640947c32958e1881cbad59
+      - id: token-usage-stats:12
+        stepId: full.build.confirm
+        sequence: 12
+        status: resolved
+        proposal:
+          input:
+            change: token-usage-stats
+            changeDir: openspec/changes/token-usage-stats
+            workspaceBaseline:
+              ref: e2a6c919-e134-458f-8827-8172c8315932
+          outputs:
+            full.build.configure:
+              boundBranch: dev
+              buildMode: autonomous
+              directOverride: false
+              isolation: current
+              reviewMode: standard
+              subagentDispatch: null
+              tddMode: tdd
+        proposalHash: ce0cc8e00429f9e3e063c5f0fa4a47fc8dd82ad84df8bdc4615352f505ee4cbb
+        choices:
+          - approved
+          - rejected
+        results: {}
+        decision:
+          id: 5c08523b-f9fe-4720-ad86-b4015693fccb
+          choice: approved
+          proposalHash: ce0cc8e00429f9e3e063c5f0fa4a47fc8dd82ad84df8bdc4615352f505ee4cbb
+      - id: token-usage-stats:27
+        stepId: full.archive.confirm
+        sequence: 27
+        status: resolved
+        proposal:
+          input:
+            change: token-usage-stats
+            changeDir: openspec/changes/token-usage-stats
+            workspaceBaseline:
+              ref: e2a6c919-e134-458f-8827-8172c8315932
+          outputs:
+            full.archive.prepare:
+              deliveryPaths:
+                - src/agent/core.rs
+                - src/agent/events.rs
+                - src/agent/runtime/adapters/llm_api.rs
+                - src/agent/runtime/config.rs
+                - src/agent/runtime/loop_.rs
+                - src/agent/runtime/loop_tests.rs
+                - src/agent/runtime/ports.rs
+                - src/api/anthropic/conversions.rs
+                - src/api/anthropic/stream.rs
+                - src/api/mod.rs
+                - src/api/types.rs
+                - src/cli/args.rs
+                - src/cli/headless_runtime.rs
+                - src/cli/mod.rs
+                - src/cli/usage.rs
+                - src/daemon/handlers/chat.rs
+                - src/daemon/handlers/mod.rs
+                - src/daemon/handlers/usage.rs
+                - src/daemon/models.rs
+                - src/daemon/routes.rs
+                - src/daemon/run_loop.rs
+                - src/daemon/state.rs
+                - src/knowledge/docs.rs
+                - src/lib.rs
+                - src/main.rs
+                - src/mcp/sampling.rs
+                - src/teams/subagent.rs
+                - src/teams/subagent_loop.rs
+                - src/tools/meta/rlm/pipeline.rs
+                - src/tools/meta/rlm/planner.rs
+                - src/tools/meta/run_script.rs
+                - src/tools/meta/task.rs
+                - src/tools/search/web_fetch.rs
+                - src/tui/agent/adapters.rs
+                - src/tui/agent/core.rs
+                - src/tui/agent/mod.rs
+                - src/tui/app/event.rs
+                - src/tui/app/event_key.rs
+                - src/tui/app/mod.rs
+                - src/tui/app/render.rs
+                - src/tui/app/server_side.rs
+                - src/tui/app/turn.rs
+                - src/tui/app/types.rs
+                - src/tui/client.rs
+                - src/tui/components/status.rs
+                - src/tui/util.rs
+                - src/usage/Pricing.LICENSE
+                - src/usage/attribution.rs
+                - src/usage/ledger.rs
+                - src/usage/mod.rs
+                - src/usage/pricing.rs
+                - src/usage/pricing_snapshot.json
+                - src/usage/query.rs
+                - src/voice.rs
+                - web/src/App.tsx
+                - web/src/App.welcome.test.tsx
+                - web/src/agent/sessionRunner.test.ts
+                - web/src/agent/sessionRunner.ts
+                - web/src/agent/sessionUsage.ts
+                - web/src/api/client.ts
+                - web/src/api/types.ts
+                - web/src/components/SessionsBrowserModal.test.tsx
+                - web/src/components/SessionsBrowserModal.tsx
+                - web/src/components/StatusBar.tsx
+                - web/src/components/layout/AppTopbar.test.tsx
+                - web/src/components/layout/AppTopbar.tsx
+                - web/src/features/panels/InspectorPanel.test.tsx
+                - web/src/features/panels/InspectorPanel.tsx
+                - web/src/features/panels/SessionsPanel.test.tsx
+                - web/src/features/panels/SessionsPanel.tsx
+                - web/src/features/sessions/ProjectTree.test.tsx
+                - web/src/features/sessions/ProjectTree.tsx
+                - web/src/features/usage/UsageStatsView.test.tsx
+                - web/src/features/usage/UsageStatsView.tsx
+                - web/src/state/sessionStore.test.ts
+                - web/src/state/sessionStore.ts
+                - web/src/state/uiStore.ts
+              summary: 目标：完成 token-usage-stats 全流程归档与交付。验证：Verify guard 已通过（lib 2196/1
+                ignored，integration 222/3 ignored，web 52 files/377
+                tests，build/fmt/clippy/OpenSpec validate/隔离 CLI 冒烟均通过），验证报告位于
+                docs/superpowers/reports/2026-12-15-token-usage-stats-verify.md。归档影响：OpenSpec
+                将 token-usage-stats change 归档并把
+                token-usage-ledger、token-usage-reporting 增量规格合并进主 specs；同时纳入本次
+                token 用量统计实现（含 src/api/mod.rs 中本 change
+                相关修改）、设计/计划/验证报告、walkthrough.html。交付方式：local，仅在当前分支 dev 创建一个仅包含本
+                change 相关文件的归档提交（保留并明确不暂存工作区中既有的 .cursor/.opencode/trellis
+                删除等无关改动），不推送。
+              targetBranch: dev
+        proposalHash: c08208893e93b42209045239a7498e2ef67ef4872302b56b9bb79af92302b5da
+        choices:
+          - local
+          - push
+          - pr
+          - reverify
+          - later
+        results: {}
+        decision:
+          id: classic-archive-c08208893e93b42209045239a7498e2ef67ef4872302b56b9bb79af92302b5da-local
+          choice: local
+          proposalHash: c08208893e93b42209045239a7498e2ef67ef4872302b56b9bb79af92302b5da
+    evidenceWaits:
+      - id: token-usage-stats:2
+        stepId: full.open.evidence
+        sequence: 2
+        kind: classic-open-artifacts
+        status: resolved
+        results: {}
+        receipt:
+          ref: openspec/changes/token-usage-stats
+          contentHash: 280373544413ecc8e1111c6223131572913b85dee53ddc91e61d9a60ed452660
+          submissionId: 27d35672-207e-4875-b8e1-b965c5322226
+      - id: token-usage-stats:10
+        stepId: full.design.evidence
+        sequence: 10
+        kind: classic-design-document
+        status: resolved
+        results: {}
+        receipt:
+          ref: openspec/changes/token-usage-stats/design.md
+          contentHash: b99c83e6499ef5c39b693d521635f5e1a6e8f8a0e36637cc63ca27b735ea6054
+          submissionId: 4b5fc8ad-401a-467b-88e2-fcae49fbe5a1
+      - id: token-usage-stats:14
+        stepId: full.build.plan.evidence
+        sequence: 14
+        kind: classic-build-plan
+        status: resolved
+        results: {}
+        receipt:
+          ref: docs/superpowers/plans/2026-12-15-token-usage-stats.md
+          contentHash: c4d8afc45216969ec05d669d57a2f750c0e531dd4df45ff57a26420e7d3a2fd4
+          submissionId: 7124982f-6942-4600-a616-7e4c7b23c5d1
+      - id: token-usage-stats:18
+        stepId: full.build.plan.evidence
+        sequence: 18
+        kind: classic-build-plan
+        status: resolved
+        results: {}
+        receipt:
+          ref: docs/superpowers/plans/2026-12-15-token-usage-stats.md
+          contentHash: 62d9c6819c491df00219e17857358994bd4a187fbe76e0f8fecce61b31525431
+          submissionId: ce9bd562-5416-4de4-8606-bd97bc82e1b4
+      - id: token-usage-stats:22
+        stepId: full.build.plan.evidence
+        sequence: 22
+        kind: classic-build-plan
+        status: resolved
+        results: {}
+        receipt:
+          ref: docs/superpowers/plans/2026-12-15-token-usage-stats.md
+          contentHash: 5a8db094859c9e045680414583577908f3b1a526bc2c2770342ab30105f1e662
+          submissionId: 19286d2f-06ba-4592-93dc-d102d5e6a13f
+      - id: token-usage-stats:25
+        stepId: full.verify.report.evidence
+        sequence: 25
+        kind: classic-verification-report
+        status: resolved
+        results: {}
+        receipt:
+          ref: docs/superpowers/reports/2026-12-15-token-usage-stats-verify.md
+          contentHash: b6cb30a8f6952fd163e6393f1f9297f532d98dd8422075cd3488df3f66f1e3af
+          submissionId: c521666e-36e4-4b2c-80f6-7cc233eb71e8
+    ready: []
+    joins: {}
+    outputs: {}
+    children: []
+    lineage: []
+  sourceRevision: 55
+  sourceHash: 032b71b683a887f50d8bb2d500022375d5a6ed17546e1de395a13872bdc6fa4c
+  pool:
+    version: 3
+    values:
+      - event: open-complete
+      - choice: approved
+        proposal:
+          input:
+            change: token-usage-stats
+            changeDir: openspec/changes/token-usage-stats
+            workspaceBaseline:
+              ref: e2a6c919-e134-458f-8827-8172c8315932
+          outputs:
+            full.open:
+              event: open-complete
+            full.open.evidence:
+              contentHash: 280373544413ecc8e1111c6223131572913b85dee53ddc91e61d9a60ed452660
+              ref: openspec/changes/token-usage-stats
+      - contentHash: 280373544413ecc8e1111c6223131572913b85dee53ddc91e61d9a60ed452660
+        ref: openspec/changes/token-usage-stats
+      - contentHash: bd7f323768988d7ced94f6c7ce6016afeaab876295846ecbb4cf60f7ebe449b3
+      - choice: rejected
+        proposal:
+          input:
+            change: token-usage-stats
+            changeDir: openspec/changes/token-usage-stats
+            workspaceBaseline:
+              ref: e2a6c919-e134-458f-8827-8172c8315932
+          outputs:
+            full.design.handoff:
+              handoffContext: openspec/changes/token-usage-stats/proposal.md
+              handoffHash: 72cc7150730b1f8806b06d560ae853277f715f8ad03e746353cda7b33a89348a
+              proposal: Design 候选方案：在 src/usage/ 新增本地 SQLite 用量账本（usage.db 位于 wgenty 数据目录并遵循
+                WGENTY_HOME，WAL/busy_timeout/幂等迁移；后台写入线程逐条提交、失败仅告警）。记录边界：非流式统一在
+                ApiClient::chat 记录；流式在最终 usage 消费点（run_agent_loop_inner、TUI
+                本地流式适配器、daemon 直通代理 tee）记录；ChatCompletion/StreamResult 以
+                usage_recorded 标记保证 exactly-once，无 usage
+                不记。归因：ApiClient::with_usage_context 显式绑定
+                session/purpose/agent/project；subagent 继承父 session 并标注用途，缺失
+                session 记 __unattributed__。定价：settings endpoint pricing 覆盖 > 内置
+                LiteLLM 压缩快照（MIT 归属，provider+model 规范化，缓存单价回退 input）>
+                unknown（cost=null），记录时固化 cost 与
+                pricing_source。聚合：src/usage/query.rs 为 CLI/daemon/Web/TUI
+                唯一实现，支持时间/provider/model/session 过滤及 provider/model/session
+                分组；组内含 unknown 调用时费用返回 null 并附 unknown_cost_calls，空结果为零值。入口：CLI
+                usage 子命令直接读账本；daemon 受保护 GET /api/v1/usage/summary；Web
+                统计页与会话汇总；TUI 会话累计并保留既有 per-turn/cache 展示。关键取舍：含未知定价时整组费用置 null
+                以免误导；流式记账采用共享 helper + 标记（因 chat_stream 返回原始
+                Response）降低侵入但需覆盖全部流式路径测试；记账失败丢弃该条仅记日志以不让请求失败；快照静态可能未命中新模型，可由配置覆盖。风险：构造点遗漏归因、多进程
+                SQLite 竞争、流式/非流式重复计数；以单元+集成测试覆盖。Spec Patch：无，现有 delta specs
+                已覆盖该方案。详细设计见
+                openspec/changes/token-usage-stats/design.md，brainstorm 摘要见
+                .comet/handoff/brainstorm-summary.md。
+              requirementsEvidence:
+                ref: openspec/changes/token-usage-stats
+              sourceEvidence:
+                ref: openspec/changes/token-usage-stats
+      - handoffContext: openspec/changes/token-usage-stats/proposal.md
+        handoffHash: 72cc7150730b1f8806b06d560ae853277f715f8ad03e746353cda7b33a89348a
+        proposal: Design 候选方案：在 src/usage/ 新增本地 SQLite 用量账本（usage.db 位于 wgenty 数据目录并遵循
+          WGENTY_HOME，WAL/busy_timeout/幂等迁移；后台写入线程逐条提交、失败仅告警）。记录边界：非流式统一在
+          ApiClient::chat 记录；流式在最终 usage 消费点（run_agent_loop_inner、TUI
+          本地流式适配器、daemon 直通代理 tee）记录；ChatCompletion/StreamResult 以
+          usage_recorded 标记保证 exactly-once，无 usage
+          不记。归因：ApiClient::with_usage_context 显式绑定
+          session/purpose/agent/project；subagent 继承父 session 并标注用途，缺失 session 记
+          __unattributed__。定价：settings endpoint pricing 覆盖 > 内置 LiteLLM 压缩快照（MIT
+          归属，provider+model 规范化，缓存单价回退 input）> unknown（cost=null），记录时固化 cost 与
+          pricing_source。聚合：src/usage/query.rs 为 CLI/daemon/Web/TUI
+          唯一实现，支持时间/provider/model/session 过滤及 provider/model/session 分组；组内含
+          unknown 调用时费用返回 null 并附 unknown_cost_calls，空结果为零值。入口：CLI usage
+          子命令直接读账本；daemon 受保护 GET /api/v1/usage/summary；Web 统计页与会话汇总；TUI
+          会话累计并保留既有 per-turn/cache 展示。关键取舍：含未知定价时整组费用置 null 以免误导；流式记账采用共享 helper
+          + 标记（因 chat_stream 返回原始
+          Response）降低侵入但需覆盖全部流式路径测试；记账失败丢弃该条仅记日志以不让请求失败；快照静态可能未命中新模型，可由配置覆盖。风险：构造点遗漏归因、多进程
+          SQLite 竞争、流式/非流式重复计数；以单元+集成测试覆盖。Spec Patch：无，现有 delta specs
+          已覆盖该方案。详细设计见 openspec/changes/token-usage-stats/design.md，brainstorm
+          摘要见 .comet/handoff/brainstorm-summary.md。
+        requirementsEvidence:
+          ref: openspec/changes/token-usage-stats
+        sourceEvidence:
+          ref: openspec/changes/token-usage-stats
+      - choice: approved
+        proposal:
+          input:
+            change: token-usage-stats
+            changeDir: openspec/changes/token-usage-stats
+            workspaceBaseline:
+              ref: e2a6c919-e134-458f-8827-8172c8315932
+          outputs:
+            full.design.handoff:
+              handoffContext: openspec/changes/token-usage-stats/proposal.md
+              handoffHash: ddccbee603e1a585350da01eae084afb6029e1bea6a3b21995a2046e2ba85e53
+              proposal: Design 候选方案（已按反馈调整）：subagent 的 LLM 调用始终归入启动它的父 session id，即使 subagent
+                内部拥有独立 child session id 也不得记成子 session 或未归属；嵌套 subagent
+                沿父链向上传递同一个父 session；通过 purpose=subagent 与 agent 区分。其余设计：在
+                src/usage/ 新增本地 SQLite 用量账本（usage.db 位于 wgenty 数据目录并遵循
+                WGENTY_HOME，WAL/busy_timeout/幂等迁移；后台写入线程逐条提交、失败仅告警）。记录边界：非流式统一在
+                ApiClient::chat 记录；流式在最终 usage 消费点（run_agent_loop_inner、TUI
+                本地流式适配器、daemon 直通代理 tee）记录；ChatCompletion/StreamResult 以
+                usage_recorded 标记保证 exactly-once，无 usage
+                不记。归因：ApiClient::with_usage_context 显式绑定
+                session/purpose/agent/project；缺失 session 记
+                __unattributed__。定价：settings endpoint pricing 覆盖 > 内置 LiteLLM
+                压缩快照（MIT 归属，provider+model 规范化，缓存单价回退 input）>
+                unknown（cost=null），记录时固化 cost 与
+                pricing_source。聚合：src/usage/query.rs 为 CLI/daemon/Web/TUI
+                唯一实现，支持时间/provider/model/session 过滤及 provider/model/session
+                分组；组内含 unknown 调用时费用返回 null 并附 unknown_cost_calls，空结果为零值。入口：CLI
+                usage 子命令直接读账本；daemon 受保护 GET /api/v1/usage/summary；Web
+                统计页与会话汇总；TUI 会话累计并保留既有 per-turn/cache 展示。关键取舍：含未知定价时整组费用置 null
+                以免误导；流式记账采用共享 helper + 标记（因 chat_stream 返回原始
+                Response）降低侵入但需覆盖全部流式路径测试；记账失败丢弃该条仅记日志以不让请求失败；快照静态可能未命中新模型，可由配置覆盖。风险：构造点遗漏归因、多进程
+                SQLite 竞争、流式/非流式重复计数；以单元+集成测试覆盖。Spec
+                Patch（依据用户反馈）：token-usage-ledger 归因要求明确 subagent MUST 归入父
+                session 标识（即使有内部 session id），更新 Subagent shares parent session
+                scenario；同步更新 design.md 与 tasks 3.5。详细设计见
+                openspec/changes/token-usage-stats/design.md。
+              requirementsEvidence:
+                ref: openspec/changes/token-usage-stats
+              sourceEvidence:
+                ref: openspec/changes/token-usage-stats
+      - handoffContext: openspec/changes/token-usage-stats/proposal.md
+        handoffHash: ddccbee603e1a585350da01eae084afb6029e1bea6a3b21995a2046e2ba85e53
+        proposal: Design 候选方案（已按反馈调整）：subagent 的 LLM 调用始终归入启动它的父 session id，即使 subagent
+          内部拥有独立 child session id 也不得记成子 session 或未归属；嵌套 subagent 沿父链向上传递同一个父
+          session；通过 purpose=subagent 与 agent 区分。其余设计：在 src/usage/ 新增本地 SQLite
+          用量账本（usage.db 位于 wgenty 数据目录并遵循
+          WGENTY_HOME，WAL/busy_timeout/幂等迁移；后台写入线程逐条提交、失败仅告警）。记录边界：非流式统一在
+          ApiClient::chat 记录；流式在最终 usage 消费点（run_agent_loop_inner、TUI
+          本地流式适配器、daemon 直通代理 tee）记录；ChatCompletion/StreamResult 以
+          usage_recorded 标记保证 exactly-once，无 usage
+          不记。归因：ApiClient::with_usage_context 显式绑定
+          session/purpose/agent/project；缺失 session 记
+          __unattributed__。定价：settings endpoint pricing 覆盖 > 内置 LiteLLM 压缩快照（MIT
+          归属，provider+model 规范化，缓存单价回退 input）> unknown（cost=null），记录时固化 cost 与
+          pricing_source。聚合：src/usage/query.rs 为 CLI/daemon/Web/TUI
+          唯一实现，支持时间/provider/model/session 过滤及 provider/model/session 分组；组内含
+          unknown 调用时费用返回 null 并附 unknown_cost_calls，空结果为零值。入口：CLI usage
+          子命令直接读账本；daemon 受保护 GET /api/v1/usage/summary；Web 统计页与会话汇总；TUI
+          会话累计并保留既有 per-turn/cache 展示。关键取舍：含未知定价时整组费用置 null 以免误导；流式记账采用共享 helper
+          + 标记（因 chat_stream 返回原始
+          Response）降低侵入但需覆盖全部流式路径测试；记账失败丢弃该条仅记日志以不让请求失败；快照静态可能未命中新模型，可由配置覆盖。风险：构造点遗漏归因、多进程
+          SQLite 竞争、流式/非流式重复计数；以单元+集成测试覆盖。Spec Patch（依据用户反馈）：token-usage-ledger
+          归因要求明确 subagent MUST 归入父 session 标识（即使有内部 session id），更新 Subagent
+          shares parent session scenario；同步更新 design.md 与 tasks 3.5。详细设计见
+          openspec/changes/token-usage-stats/design.md。
+        requirementsEvidence:
+          ref: openspec/changes/token-usage-stats
+        sourceEvidence:
+          ref: openspec/changes/token-usage-stats
+      - designDoc: openspec/changes/token-usage-stats/design.md
+      - contentHash: b99c83e6499ef5c39b693d521635f5e1a6e8f8a0e36637cc63ca27b735ea6054
+        ref: openspec/changes/token-usage-stats/design.md
+      - boundBranch: dev
+        buildMode: autonomous
+        directOverride: false
+        isolation: current
+        reviewMode: standard
+        subagentDispatch: null
+        tddMode: tdd
+      - choice: approved
+        proposal:
+          input:
+            change: token-usage-stats
+            changeDir: openspec/changes/token-usage-stats
+            workspaceBaseline:
+              ref: e2a6c919-e134-458f-8827-8172c8315932
+          outputs:
+            full.build.configure:
+              boundBranch: dev
+              buildMode: autonomous
+              directOverride: false
+              isolation: current
+              reviewMode: standard
+              subagentDispatch: null
+              tddMode: tdd
+      - designEvidence:
+          contentHash: b99c83e6499ef5c39b693d521635f5e1a6e8f8a0e36637cc63ca27b735ea6054
+          ref: openspec/changes/token-usage-stats/design.md
+        plan: docs/superpowers/plans/2026-12-15-token-usage-stats.md
+        planEvidence:
+          contentHash: c4d8afc45216969ec05d669d57a2f750c0e531dd4df45ff57a26420e7d3a2fd4
+          ref: docs/superpowers/plans/2026-12-15-token-usage-stats.md
+      - contentHash: c4d8afc45216969ec05d669d57a2f750c0e531dd4df45ff57a26420e7d3a2fd4
+        ref: docs/superpowers/plans/2026-12-15-token-usage-stats.md
+      - checks:
+          - name: cargo fmt --all -- --check (repo root)
+            note: Formatting check passed after review fixes (FMT_OK), exit 0.
+            result: passed
+          - name: cargo clippy --all-targets -- -D warnings (repo root)
+            note: "Rerun after review fixes; finished dev profile with no warnings, exit 0.
+              Log:
+              /Users/ElioWu/.claude/jobs/d884103b/tmp/rust-checks-final.log"
+            result: passed
+          - name: cargo test (repo root)
+            note: "Rerun after review fixes: lib 2194 passed, 0 failed, 1 ignored;
+              integration 222 passed, 0 failed, 3 ignored; doc tests 0; exit 0.
+              Log:
+              /Users/ElioWu/.claude/jobs/d884103b/tmp/rust-checks-final.log"
+            result: passed
+          - name: npm test (web/)
+            note: "Rerun after formatting: Vitest 52 test files passed, 375 tests passed;
+              exit 0. Log:
+              /Users/ElioWu/.claude/jobs/d884103b/tmp/web-test-rerun.log"
+            result: passed
+          - name: npm run build (web/)
+            note: "Rerun after formatting: tsc -b && vite build succeeded (only pre-existing
+              chunk-size warning); exit 0. Log:
+              /Users/ElioWu/.claude/jobs/d884103b/tmp/web-build-rerun.log"
+            result: passed
+        event: build-complete
+      - event: verify-fail
+        reason: Verify 最终集成审查发现 2 项 IMPORTANT：(1) Web 恢复/打开既有会话时不加载累计用量；(2) TUI 本地模式在
+          continuation/compaction 回合及每次 usage 记录后不更新会话累计。需回 Build 修复后重新检查与验收。
+      - designEvidence:
+          contentHash: b99c83e6499ef5c39b693d521635f5e1a6e8f8a0e36637cc63ca27b735ea6054
+          ref: openspec/changes/token-usage-stats/design.md
+        plan: docs/superpowers/plans/2026-12-15-token-usage-stats.md
+        planEvidence:
+          contentHash: 62d9c6819c491df00219e17857358994bd4a187fbe76e0f8fecce61b31525431
+          ref: docs/superpowers/plans/2026-12-15-token-usage-stats.md
+      - contentHash: 62d9c6819c491df00219e17857358994bd4a187fbe76e0f8fecce61b31525431
+        ref: docs/superpowers/plans/2026-12-15-token-usage-stats.md
+      - checks:
+          - name: cargo fmt --all -- --check (repo root)
+            note: Formatting check after the Verify-fix round and review follow-ups; exit 0
+              (FMT_OK).
+            result: passed
+          - name: cargo clippy --all-targets -- -D warnings (repo root)
+            note: "Run after all fix edits; zero warnings, exit 0. Log:
+              /Users/ElioWu/.claude/jobs/d884103b/tmp/clippy-final.log"
+            result: passed
+          - name: cargo test (repo root)
+            note: "Full suite after fixes and review follow-ups: lib 2196 passed / 0 failed
+              / 1 ignored; integration 222 passed / 0 failed / 3 ignored; doc 0.
+              Exit 0. Log:
+              /Users/ElioWu/.claude/jobs/d884103b/tmp/rust-test-final.log"
+            result: passed
+          - name: "cargo test --lib usage:: (repo root)"
+            note: 36 passed / 0 failed (usage ledger, pricing, attribution, streaming
+              exactly-once, CLI/daemon query consistency).
+            result: passed
+          - name: "cargo test --lib tui:: (repo root)"
+            note: 326 passed / 0 failed after usage-refresh and session-switch fixes.
+            result: passed
+          - name: npm test (web/)
+            note: "Full Vitest suite after session-usage restore and monotonic-guard
+              changes: 52 test files / 376 tests passed; exit 0. Log:
+              /Users/ElioWu/.claude/jobs/d884103b/tmp/web-test-build.log"
+            result: passed
+          - name: npm run build (web/)
+            note: "tsc -b && vite build succeeded; only pre-existing chunk-size warning;
+              exit 0. Log:
+              /Users/ElioWu/.claude/jobs/d884103b/tmp/web-build-final.log"
+            result: passed
+          - name: comet classic openspec -- validate token-usage-stats --strict
+            note: "Output: Change 'token-usage-stats' is valid; exit 0."
+            result: passed
+          - name: "Isolated CLI smoke: WGENTY_HOME=<temp> cargo run --quiet -- usage --json
+              / invalid --group-by"
+            note: "Fresh isolated home: empty ledger returned zero totals with cost_usd 0.0
+              and groups [] (exit 0); invalid `--group-by project` returned
+              `Error: invalid group-by value: project` (exit 1). Home:
+              /Users/ElioWu/.claude/jobs/d884103b/tmp/verify-home-2. Log:
+              cli-smoke-final.log"
+            result: passed
+        event: build-complete
+      - event: verify-fail
+        reason: Verify 最终复核发现 1 项 IMPORTANT：web setTurnContext 绕过 sessionUsage 单调保护，较旧的
+          turn_context 可回滚累计用量；另有 2 项低风险问题（账本不可用时缺失文件被当作空账本返回零；TUI
+          切换会话清空累计后未重新加载新会话用量）。返回 Build 修复后重新检查与验收。
+      - designEvidence:
+          contentHash: b99c83e6499ef5c39b693d521635f5e1a6e8f8a0e36637cc63ca27b735ea6054
+          ref: openspec/changes/token-usage-stats/design.md
+        plan: docs/superpowers/plans/2026-12-15-token-usage-stats.md
+        planEvidence:
+          contentHash: 5a8db094859c9e045680414583577908f3b1a526bc2c2770342ab30105f1e662
+          ref: docs/superpowers/plans/2026-12-15-token-usage-stats.md
+      - contentHash: 5a8db094859c9e045680414583577908f3b1a526bc2c2770342ab30105f1e662
+        ref: docs/superpowers/plans/2026-12-15-token-usage-stats.md
+      - checks:
+          - name: cargo fmt --all -- --check (repo root)
+            note: "Formatting check after the final review fixes (setTurnContext monotonic
+              guard, unavailable-ledger distinction, TUI session-switch usage
+              refresh); exit 0. Log:
+              /Users/ElioWu/.claude/jobs/d884103b/tmp/fmt-final.log"
+            result: passed
+          - name: cargo clippy --all-targets -- -D warnings (repo root)
+            note: "Run after all fix edits (including new DaemonClient::get_session_usage
+              and TUI switch refresh); zero warnings, exit 0. Log:
+              /Users/ElioWu/.claude/jobs/d884103b/tmp/clippy-final.log"
+            result: passed
+          - name: cargo test (repo root)
+            note: "Full suite after final review fixes: lib 2196 passed / 0 failed / 1
+              ignored; doc 0; integration 222 passed / 0 failed / 3 ignored;
+              exit 0. Log:
+              /Users/ElioWu/.claude/jobs/d884103b/tmp/rust-test-final.log"
+            result: passed
+          - name: "cargo test --lib usage:: (repo root)"
+            note: Usage ledger, pricing, attribution, streaming exactly-once, CLI/daemon
+              query consistency tests passed in the full suite after
+              unavailable-ledger handling change.
+            result: passed
+          - name: "cargo test --lib tui:: (repo root)"
+            note: TUI suite passed in the full suite, including
+              loading_selected_session_restarts_session_scoped_readers which now
+              verifies the freshly selected session's usage is fetched (calls=2)
+              instead of leaking the previous session's totals (calls=9).
+            result: passed
+          - name: npm test (web/)
+            note: "Full Vitest suite after setTurnContext monotonic guard and new test: 52
+              test files / 377 tests passed; exit 0. Log:
+              /Users/ElioWu/.claude/jobs/d884103b/tmp/web-test-build.log"
+            result: passed
+          - name: npm run build (web/)
+            note: "tsc -b && vite build succeeded; only pre-existing chunk-size warning;
+              exit 0. Log:
+              /Users/ElioWu/.claude/jobs/d884103b/tmp/web-build-final.log"
+            result: passed
+          - name: comet classic openspec -- validate token-usage-stats --strict
+            note: "Output: Change 'token-usage-stats' is valid; exit 0."
+            result: passed
+          - name: "Isolated CLI smoke: WGENTY_HOME=<temp> cargo run --quiet -- usage --json
+              / invalid --group-by"
+            note: "Fresh isolated home: empty ledger returned zero totals with cost_usd 0.0
+              and groups [] (exit 0); invalid `--group-by project` returned
+              `Error: invalid group-by value: project` (exit 1). Home:
+              /Users/ElioWu/.claude/jobs/d884103b/tmp/verify-home-2. Log:
+              /Users/ElioWu/.claude/jobs/d884103b/tmp/cli-smoke-final.log"
+            result: passed
+        event: build-complete
+      - contentHash: b6cb30a8f6952fd163e6393f1f9297f532d98dd8422075cd3488df3f66f1e3af
+        ref: docs/superpowers/reports/2026-12-15-token-usage-stats-verify.md
+      - checks:
+          - name: cargo fmt --all -- --check (repo root)
+            note: "Formatting check after the final review fixes (setTurnContext monotonic
+              guard, unavailable-ledger distinction, TUI session-switch usage
+              refresh); exit 0. Log:
+              /Users/ElioWu/.claude/jobs/d884103b/tmp/fmt-final.log"
+            result: passed
+          - name: cargo clippy --all-targets -- -D warnings (repo root)
+            note: "Run after all fix edits (including new DaemonClient::get_session_usage
+              and TUI switch refresh); zero warnings, exit 0. Log:
+              /Users/ElioWu/.claude/jobs/d884103b/tmp/clippy-final.log"
+            result: passed
+          - name: cargo test (repo root)
+            note: "Full suite after final review fixes: lib 2196 passed / 0 failed / 1
+              ignored; doc 0; integration 222 passed / 0 failed / 3 ignored;
+              exit 0. Log:
+              /Users/ElioWu/.claude/jobs/d884103b/tmp/rust-test-final.log"
+            result: passed
+          - name: "cargo test --lib usage:: (repo root)"
+            note: Usage ledger, pricing, attribution, streaming exactly-once, CLI/daemon
+              query consistency tests passed in the full suite after
+              unavailable-ledger handling change.
+            result: passed
+          - name: "cargo test --lib tui:: (repo root)"
+            note: TUI suite passed in the full suite, including
+              loading_selected_session_restarts_session_scoped_readers which now
+              verifies the freshly selected session's usage is fetched (calls=2)
+              instead of leaking the previous session's totals (calls=9).
+            result: passed
+          - name: npm test (web/)
+            note: "Full Vitest suite after setTurnContext monotonic guard and new test: 52
+              test files / 377 tests passed; exit 0. Log:
+              /Users/ElioWu/.claude/jobs/d884103b/tmp/web-test-build.log"
+            result: passed
+          - name: npm run build (web/)
+            note: "tsc -b && vite build succeeded; only pre-existing chunk-size warning;
+              exit 0. Log:
+              /Users/ElioWu/.claude/jobs/d884103b/tmp/web-build-final.log"
+            result: passed
+          - name: comet classic openspec -- validate token-usage-stats --strict
+            note: "Output: Change 'token-usage-stats' is valid; exit 0."
+            result: passed
+          - name: "Isolated CLI smoke: WGENTY_HOME=<temp> cargo run --quiet -- usage --json
+              / invalid --group-by"
+            note: "Fresh isolated home: empty ledger returned zero totals with cost_usd 0.0
+              and groups [] (exit 0); invalid `--group-by project` returned
+              `Error: invalid group-by value: project` (exit 1). Home:
+              /Users/ElioWu/.claude/jobs/d884103b/tmp/verify-home-2. Log:
+              /Users/ElioWu/.claude/jobs/d884103b/tmp/cli-smoke-final.log"
+            result: passed
+        event: verification-ready
+        verificationReport: docs/superpowers/reports/2026-12-15-token-usage-stats-verify.md
+      - choice: local
+        proposal:
+          input:
+            change: token-usage-stats
+            changeDir: openspec/changes/token-usage-stats
+            workspaceBaseline:
+              ref: e2a6c919-e134-458f-8827-8172c8315932
+          outputs:
+            full.archive.prepare:
+              deliveryPaths:
+                - src/agent/core.rs
+                - src/agent/events.rs
+                - src/agent/runtime/adapters/llm_api.rs
+                - src/agent/runtime/config.rs
+                - src/agent/runtime/loop_.rs
+                - src/agent/runtime/loop_tests.rs
+                - src/agent/runtime/ports.rs
+                - src/api/anthropic/conversions.rs
+                - src/api/anthropic/stream.rs
+                - src/api/mod.rs
+                - src/api/types.rs
+                - src/cli/args.rs
+                - src/cli/headless_runtime.rs
+                - src/cli/mod.rs
+                - src/cli/usage.rs
+                - src/daemon/handlers/chat.rs
+                - src/daemon/handlers/mod.rs
+                - src/daemon/handlers/usage.rs
+                - src/daemon/models.rs
+                - src/daemon/routes.rs
+                - src/daemon/run_loop.rs
+                - src/daemon/state.rs
+                - src/knowledge/docs.rs
+                - src/lib.rs
+                - src/main.rs
+                - src/mcp/sampling.rs
+                - src/teams/subagent.rs
+                - src/teams/subagent_loop.rs
+                - src/tools/meta/rlm/pipeline.rs
+                - src/tools/meta/rlm/planner.rs
+                - src/tools/meta/run_script.rs
+                - src/tools/meta/task.rs
+                - src/tools/search/web_fetch.rs
+                - src/tui/agent/adapters.rs
+                - src/tui/agent/core.rs
+                - src/tui/agent/mod.rs
+                - src/tui/app/event.rs
+                - src/tui/app/event_key.rs
+                - src/tui/app/mod.rs
+                - src/tui/app/render.rs
+                - src/tui/app/server_side.rs
+                - src/tui/app/turn.rs
+                - src/tui/app/types.rs
+                - src/tui/client.rs
+                - src/tui/components/status.rs
+                - src/tui/util.rs
+                - src/usage/Pricing.LICENSE
+                - src/usage/attribution.rs
+                - src/usage/ledger.rs
+                - src/usage/mod.rs
+                - src/usage/pricing.rs
+                - src/usage/pricing_snapshot.json
+                - src/usage/query.rs
+                - src/voice.rs
+                - web/src/App.tsx
+                - web/src/App.welcome.test.tsx
+                - web/src/agent/sessionRunner.test.ts
+                - web/src/agent/sessionRunner.ts
+                - web/src/agent/sessionUsage.ts
+                - web/src/api/client.ts
+                - web/src/api/types.ts
+                - web/src/components/SessionsBrowserModal.test.tsx
+                - web/src/components/SessionsBrowserModal.tsx
+                - web/src/components/StatusBar.tsx
+                - web/src/components/layout/AppTopbar.test.tsx
+                - web/src/components/layout/AppTopbar.tsx
+                - web/src/features/panels/InspectorPanel.test.tsx
+                - web/src/features/panels/InspectorPanel.tsx
+                - web/src/features/panels/SessionsPanel.test.tsx
+                - web/src/features/panels/SessionsPanel.tsx
+                - web/src/features/sessions/ProjectTree.test.tsx
+                - web/src/features/sessions/ProjectTree.tsx
+                - web/src/features/usage/UsageStatsView.test.tsx
+                - web/src/features/usage/UsageStatsView.tsx
+                - web/src/state/sessionStore.test.ts
+                - web/src/state/sessionStore.ts
+                - web/src/state/uiStore.ts
+              summary: 目标：完成 token-usage-stats 全流程归档与交付。验证：Verify guard 已通过（lib 2196/1
+                ignored，integration 222/3 ignored，web 52 files/377
+                tests，build/fmt/clippy/OpenSpec validate/隔离 CLI 冒烟均通过），验证报告位于
+                docs/superpowers/reports/2026-12-15-token-usage-stats-verify.md。归档影响：OpenSpec
+                将 token-usage-stats change 归档并把
+                token-usage-ledger、token-usage-reporting 增量规格合并进主 specs；同时纳入本次
+                token 用量统计实现（含 src/api/mod.rs 中本 change
+                相关修改）、设计/计划/验证报告、walkthrough.html。交付方式：local，仅在当前分支 dev 创建一个仅包含本
+                change 相关文件的归档提交（保留并明确不暂存工作区中既有的 .cursor/.opencode/trellis
+                删除等无关改动），不推送。
+              targetBranch: dev
+      - deliveryPaths:
+          - src/agent/core.rs
+          - src/agent/events.rs
+          - src/agent/runtime/adapters/llm_api.rs
+          - src/agent/runtime/config.rs
+          - src/agent/runtime/loop_.rs
+          - src/agent/runtime/loop_tests.rs
+          - src/agent/runtime/ports.rs
+          - src/api/anthropic/conversions.rs
+          - src/api/anthropic/stream.rs
+          - src/api/mod.rs
+          - src/api/types.rs
+          - src/cli/args.rs
+          - src/cli/headless_runtime.rs
+          - src/cli/mod.rs
+          - src/cli/usage.rs
+          - src/daemon/handlers/chat.rs
+          - src/daemon/handlers/mod.rs
+          - src/daemon/handlers/usage.rs
+          - src/daemon/models.rs
+          - src/daemon/routes.rs
+          - src/daemon/run_loop.rs
+          - src/daemon/state.rs
+          - src/knowledge/docs.rs
+          - src/lib.rs
+          - src/main.rs
+          - src/mcp/sampling.rs
+          - src/teams/subagent.rs
+          - src/teams/subagent_loop.rs
+          - src/tools/meta/rlm/pipeline.rs
+          - src/tools/meta/rlm/planner.rs
+          - src/tools/meta/run_script.rs
+          - src/tools/meta/task.rs
+          - src/tools/search/web_fetch.rs
+          - src/tui/agent/adapters.rs
+          - src/tui/agent/core.rs
+          - src/tui/agent/mod.rs
+          - src/tui/app/event.rs
+          - src/tui/app/event_key.rs
+          - src/tui/app/mod.rs
+          - src/tui/app/render.rs
+          - src/tui/app/server_side.rs
+          - src/tui/app/turn.rs
+          - src/tui/app/types.rs
+          - src/tui/client.rs
+          - src/tui/components/status.rs
+          - src/tui/util.rs
+          - src/usage/Pricing.LICENSE
+          - src/usage/attribution.rs
+          - src/usage/ledger.rs
+          - src/usage/mod.rs
+          - src/usage/pricing.rs
+          - src/usage/pricing_snapshot.json
+          - src/usage/query.rs
+          - src/voice.rs
+          - web/src/App.tsx
+          - web/src/App.welcome.test.tsx
+          - web/src/agent/sessionRunner.test.ts
+          - web/src/agent/sessionRunner.ts
+          - web/src/agent/sessionUsage.ts
+          - web/src/api/client.ts
+          - web/src/api/types.ts
+          - web/src/components/SessionsBrowserModal.test.tsx
+          - web/src/components/SessionsBrowserModal.tsx
+          - web/src/components/StatusBar.tsx
+          - web/src/components/layout/AppTopbar.test.tsx
+          - web/src/components/layout/AppTopbar.tsx
+          - web/src/features/panels/InspectorPanel.test.tsx
+          - web/src/features/panels/InspectorPanel.tsx
+          - web/src/features/panels/SessionsPanel.test.tsx
+          - web/src/features/panels/SessionsPanel.tsx
+          - web/src/features/sessions/ProjectTree.test.tsx
+          - web/src/features/sessions/ProjectTree.tsx
+          - web/src/features/usage/UsageStatsView.test.tsx
+          - web/src/features/usage/UsageStatsView.tsx
+          - web/src/state/sessionStore.test.ts
+          - web/src/state/sessionStore.ts
+          - web/src/state/uiStore.ts
+        summary: 目标：完成 token-usage-stats 全流程归档与交付。验证：Verify guard 已通过（lib 2196/1
+          ignored，integration 222/3 ignored，web 52 files/377
+          tests，build/fmt/clippy/OpenSpec validate/隔离 CLI 冒烟均通过），验证报告位于
+          docs/superpowers/reports/2026-12-15-token-usage-stats-verify.md。归档影响：OpenSpec
+          将 token-usage-stats change 归档并把
+          token-usage-ledger、token-usage-reporting 增量规格合并进主 specs；同时纳入本次 token
+          用量统计实现（含 src/api/mod.rs 中本 change
+          相关修改）、设计/计划/验证报告、walkthrough.html。交付方式：local，仅在当前分支 dev 创建一个仅包含本
+          change 相关文件的归档提交（保留并明确不暂存工作区中既有的 .cursor/.opencode/trellis
+          删除等无关改动），不推送。
+        targetBranch: dev
+      - baseCommit: 79a9e6fba4cb331975d789f87a0bc20398d504a0
+        deliveryAction: local
+        deliveryPaths:
+          - src/agent/core.rs
+          - src/agent/events.rs
+          - src/agent/runtime/adapters/llm_api.rs
+          - src/agent/runtime/config.rs
+          - src/agent/runtime/loop_.rs
+          - src/agent/runtime/loop_tests.rs
+          - src/agent/runtime/ports.rs
+          - src/api/anthropic/conversions.rs
+          - src/api/anthropic/stream.rs
+          - src/api/mod.rs
+          - src/api/types.rs
+          - src/cli/args.rs
+          - src/cli/headless_runtime.rs
+          - src/cli/mod.rs
+          - src/cli/usage.rs
+          - src/daemon/handlers/chat.rs
+          - src/daemon/handlers/mod.rs
+          - src/daemon/handlers/usage.rs
+          - src/daemon/models.rs
+          - src/daemon/routes.rs
+          - src/daemon/run_loop.rs
+          - src/daemon/state.rs
+          - src/knowledge/docs.rs
+          - src/lib.rs
+          - src/main.rs
+          - src/mcp/sampling.rs
+          - src/teams/subagent.rs
+          - src/teams/subagent_loop.rs
+          - src/tools/meta/rlm/pipeline.rs
+          - src/tools/meta/rlm/planner.rs
+          - src/tools/meta/run_script.rs
+          - src/tools/meta/task.rs
+          - src/tools/search/web_fetch.rs
+          - src/tui/agent/adapters.rs
+          - src/tui/agent/core.rs
+          - src/tui/agent/mod.rs
+          - src/tui/app/event.rs
+          - src/tui/app/event_key.rs
+          - src/tui/app/mod.rs
+          - src/tui/app/render.rs
+          - src/tui/app/server_side.rs
+          - src/tui/app/turn.rs
+          - src/tui/app/types.rs
+          - src/tui/client.rs
+          - src/tui/components/status.rs
+          - src/tui/util.rs
+          - src/usage/Pricing.LICENSE
+          - src/usage/attribution.rs
+          - src/usage/ledger.rs
+          - src/usage/mod.rs
+          - src/usage/pricing.rs
+          - src/usage/pricing_snapshot.json
+          - src/usage/query.rs
+          - src/voice.rs
+          - web/src/App.tsx
+          - web/src/App.welcome.test.tsx
+          - web/src/agent/sessionRunner.test.ts
+          - web/src/agent/sessionRunner.ts
+          - web/src/agent/sessionUsage.ts
+          - web/src/api/client.ts
+          - web/src/api/types.ts
+          - web/src/components/SessionsBrowserModal.test.tsx
+          - web/src/components/SessionsBrowserModal.tsx
+          - web/src/components/StatusBar.tsx
+          - web/src/components/layout/AppTopbar.test.tsx
+          - web/src/components/layout/AppTopbar.tsx
+          - web/src/features/panels/InspectorPanel.test.tsx
+          - web/src/features/panels/InspectorPanel.tsx
+          - web/src/features/panels/SessionsPanel.test.tsx
+          - web/src/features/panels/SessionsPanel.tsx
+          - web/src/features/sessions/ProjectTree.test.tsx
+          - web/src/features/sessions/ProjectTree.tsx
+          - web/src/features/usage/UsageStatsView.test.tsx
+          - web/src/features/usage/UsageStatsView.tsx
+          - web/src/state/sessionStore.test.ts
+          - web/src/state/sessionStore.ts
+          - web/src/state/uiStore.ts
+        targetBranch: dev
+        verifiedBranch: dev
+      - archiveDirectory: openspec/changes/archive/2026-12-15-token-usage-stats
+      - sequence: 8
+        value:
+          choice: approved
+          proposal:
+            input:
+              change: token-usage-stats
+              changeDir: openspec/changes/token-usage-stats
+              workspaceBaseline:
+                ref: e2a6c919-e134-458f-8827-8172c8315932
+            outputs:
+              full.design.handoff:
+                handoffContext: openspec/changes/token-usage-stats/proposal.md
+                handoffHash: ddccbee603e1a585350da01eae084afb6029e1bea6a3b21995a2046e2ba85e53
+                proposal: Design 候选方案（已按反馈调整）：subagent 的 LLM 调用始终归入启动它的父 session id，即使 subagent
+                  内部拥有独立 child session id 也不得记成子 session 或未归属；嵌套 subagent
+                  沿父链向上传递同一个父 session；通过 purpose=subagent 与 agent 区分。其余设计：在
+                  src/usage/ 新增本地 SQLite 用量账本（usage.db 位于 wgenty 数据目录并遵循
+                  WGENTY_HOME，WAL/busy_timeout/幂等迁移；后台写入线程逐条提交、失败仅告警）。记录边界：非流式统一在
+                  ApiClient::chat 记录；流式在最终 usage 消费点（run_agent_loop_inner、TUI
+                  本地流式适配器、daemon 直通代理 tee）记录；ChatCompletion/StreamResult 以
+                  usage_recorded 标记保证 exactly-once，无 usage
+                  不记。归因：ApiClient::with_usage_context 显式绑定
+                  session/purpose/agent/project；缺失 session 记
+                  __unattributed__。定价：settings endpoint pricing 覆盖 > 内置 LiteLLM
+                  压缩快照（MIT 归属，provider+model 规范化，缓存单价回退 input）>
+                  unknown（cost=null），记录时固化 cost 与
+                  pricing_source。聚合：src/usage/query.rs 为 CLI/daemon/Web/TUI
+                  唯一实现，支持时间/provider/model/session 过滤及 provider/model/session
+                  分组；组内含 unknown 调用时费用返回 null 并附
+                  unknown_cost_calls，空结果为零值。入口：CLI usage 子命令直接读账本；daemon 受保护 GET
+                  /api/v1/usage/summary；Web 统计页与会话汇总；TUI 会话累计并保留既有
+                  per-turn/cache 展示。关键取舍：含未知定价时整组费用置 null 以免误导；流式记账采用共享 helper +
+                  标记（因 chat_stream 返回原始
+                  Response）降低侵入但需覆盖全部流式路径测试；记账失败丢弃该条仅记日志以不让请求失败；快照静态可能未命中新模型，可由配置覆盖。风险：构造点遗漏归因、多进程
+                  SQLite 竞争、流式/非流式重复计数；以单元+集成测试覆盖。Spec
+                  Patch（依据用户反馈）：token-usage-ledger 归因要求明确 subagent MUST 归入父
+                  session 标识（即使有内部 session id），更新 Subagent shares parent session
+                  scenario；同步更新 design.md 与 tasks 3.5。详细设计见
+                  openspec/changes/token-usage-stats/design.md。
+                requirementsEvidence:
+                  ref: openspec/changes/token-usage-stats
+                sourceEvidence:
+                  ref: openspec/changes/token-usage-stats
+      - sequence: 9
+        value:
+          designDoc: openspec/changes/token-usage-stats/design.md
+      - sequence: 10
+        value:
+          contentHash: b99c83e6499ef5c39b693d521635f5e1a6e8f8a0e36637cc63ca27b735ea6054
+          ref: openspec/changes/token-usage-stats/design.md
+      - sequence: 7
+        value:
+          handoffContext: openspec/changes/token-usage-stats/proposal.md
+          handoffHash: ddccbee603e1a585350da01eae084afb6029e1bea6a3b21995a2046e2ba85e53
+          proposal: Design 候选方案（已按反馈调整）：subagent 的 LLM 调用始终归入启动它的父 session id，即使 subagent
+            内部拥有独立 child session id 也不得记成子 session 或未归属；嵌套 subagent 沿父链向上传递同一个父
+            session；通过 purpose=subagent 与 agent 区分。其余设计：在 src/usage/ 新增本地 SQLite
+            用量账本（usage.db 位于 wgenty 数据目录并遵循
+            WGENTY_HOME，WAL/busy_timeout/幂等迁移；后台写入线程逐条提交、失败仅告警）。记录边界：非流式统一在
+            ApiClient::chat 记录；流式在最终 usage 消费点（run_agent_loop_inner、TUI
+            本地流式适配器、daemon 直通代理 tee）记录；ChatCompletion/StreamResult 以
+            usage_recorded 标记保证 exactly-once，无 usage
+            不记。归因：ApiClient::with_usage_context 显式绑定
+            session/purpose/agent/project；缺失 session 记
+            __unattributed__。定价：settings endpoint pricing 覆盖 > 内置 LiteLLM
+            压缩快照（MIT 归属，provider+model 规范化，缓存单价回退 input）>
+            unknown（cost=null），记录时固化 cost 与 pricing_source。聚合：src/usage/query.rs
+            为 CLI/daemon/Web/TUI 唯一实现，支持时间/provider/model/session 过滤及
+            provider/model/session 分组；组内含 unknown 调用时费用返回 null 并附
+            unknown_cost_calls，空结果为零值。入口：CLI usage 子命令直接读账本；daemon 受保护 GET
+            /api/v1/usage/summary；Web 统计页与会话汇总；TUI 会话累计并保留既有 per-turn/cache
+            展示。关键取舍：含未知定价时整组费用置 null 以免误导；流式记账采用共享 helper + 标记（因 chat_stream
+            返回原始
+            Response）降低侵入但需覆盖全部流式路径测试；记账失败丢弃该条仅记日志以不让请求失败；快照静态可能未命中新模型，可由配置覆盖。风险：构造点遗漏归因、多进程
+            SQLite 竞争、流式/非流式重复计数；以单元+集成测试覆盖。Spec
+            Patch（依据用户反馈）：token-usage-ledger 归因要求明确 subagent MUST 归入父 session
+            标识（即使有内部 session id），更新 Subagent shares parent session scenario；同步更新
+            design.md 与 tasks 3.5。详细设计见
+            openspec/changes/token-usage-stats/design.md。
+          requirementsEvidence:
+            ref: openspec/changes/token-usage-stats
+          sourceEvidence:
+            ref: openspec/changes/token-usage-stats
+      - sequence: 1
+        value:
+          event: open-complete
+      - sequence: 3
+        value:
+          choice: approved
+          proposal:
+            input:
+              change: token-usage-stats
+              changeDir: openspec/changes/token-usage-stats
+              workspaceBaseline:
+                ref: e2a6c919-e134-458f-8827-8172c8315932
+            outputs:
+              full.open:
+                event: open-complete
+              full.open.evidence:
+                contentHash: 280373544413ecc8e1111c6223131572913b85dee53ddc91e61d9a60ed452660
+                ref: openspec/changes/token-usage-stats
+      - sequence: 2
+        value:
+          contentHash: 280373544413ecc8e1111c6223131572913b85dee53ddc91e61d9a60ed452660
+          ref: openspec/changes/token-usage-stats
+      - sequence: 4
+        value:
+          contentHash: bd7f323768988d7ced94f6c7ce6016afeaab876295846ecbb4cf60f7ebe449b3
+      - sequence: 11
+        value:
+          boundBranch: dev
+          buildMode: autonomous
+          directOverride: false
+          isolation: current
+          reviewMode: standard
+          subagentDispatch: null
+          tddMode: tdd
+      - sequence: 12
+        value:
+          choice: approved
+          proposal:
+            input:
+              change: token-usage-stats
+              changeDir: openspec/changes/token-usage-stats
+              workspaceBaseline:
+                ref: e2a6c919-e134-458f-8827-8172c8315932
+            outputs:
+              full.build.configure:
+                boundBranch: dev
+                buildMode: autonomous
+                directOverride: false
+                isolation: current
+                reviewMode: standard
+                subagentDispatch: null
+                tddMode: tdd
+      - sequence: 13
+        value:
+          designEvidence:
+            contentHash: b99c83e6499ef5c39b693d521635f5e1a6e8f8a0e36637cc63ca27b735ea6054
+            ref: openspec/changes/token-usage-stats/design.md
+          plan: docs/superpowers/plans/2026-12-15-token-usage-stats.md
+          planEvidence:
+            contentHash: c4d8afc45216969ec05d669d57a2f750c0e531dd4df45ff57a26420e7d3a2fd4
+            ref: docs/superpowers/plans/2026-12-15-token-usage-stats.md
+      - sequence: 14
+        value:
+          contentHash: c4d8afc45216969ec05d669d57a2f750c0e531dd4df45ff57a26420e7d3a2fd4
+          ref: docs/superpowers/plans/2026-12-15-token-usage-stats.md
+      - sequence: 15
+        value:
+          checks:
+            - name: cargo fmt --all -- --check (repo root)
+              note: Formatting check passed after review fixes (FMT_OK), exit 0.
+              result: passed
+            - name: cargo clippy --all-targets -- -D warnings (repo root)
+              note: "Rerun after review fixes; finished dev profile with no warnings, exit 0.
+                Log:
+                /Users/ElioWu/.claude/jobs/d884103b/tmp/rust-checks-final.log"
+              result: passed
+            - name: cargo test (repo root)
+              note: "Rerun after review fixes: lib 2194 passed, 0 failed, 1 ignored;
+                integration 222 passed, 0 failed, 3 ignored; doc tests 0; exit
+                0. Log:
+                /Users/ElioWu/.claude/jobs/d884103b/tmp/rust-checks-final.log"
+              result: passed
+            - name: npm test (web/)
+              note: "Rerun after formatting: Vitest 52 test files passed, 375 tests passed;
+                exit 0. Log:
+                /Users/ElioWu/.claude/jobs/d884103b/tmp/web-test-rerun.log"
+              result: passed
+            - name: npm run build (web/)
+              note: "Rerun after formatting: tsc -b && vite build succeeded (only pre-existing
+                chunk-size warning); exit 0. Log:
+                /Users/ElioWu/.claude/jobs/d884103b/tmp/web-build-rerun.log"
+              result: passed
+          event: build-complete
+      - sequence: 16
+        value:
+          event: verify-fail
+          reason: Verify 最终集成审查发现 2 项 IMPORTANT：(1) Web 恢复/打开既有会话时不加载累计用量；(2) TUI 本地模式在
+            continuation/compaction 回合及每次 usage 记录后不更新会话累计。需回 Build 修复后重新检查与验收。
+      - sequence: 17
+        value:
+          designEvidence:
+            contentHash: b99c83e6499ef5c39b693d521635f5e1a6e8f8a0e36637cc63ca27b735ea6054
+            ref: openspec/changes/token-usage-stats/design.md
+          plan: docs/superpowers/plans/2026-12-15-token-usage-stats.md
+          planEvidence:
+            contentHash: 62d9c6819c491df00219e17857358994bd4a187fbe76e0f8fecce61b31525431
+            ref: docs/superpowers/plans/2026-12-15-token-usage-stats.md
+      - sequence: 18
+        value:
+          contentHash: 62d9c6819c491df00219e17857358994bd4a187fbe76e0f8fecce61b31525431
+          ref: docs/superpowers/plans/2026-12-15-token-usage-stats.md
+      - sequence: 19
+        value:
+          checks:
+            - name: cargo fmt --all -- --check (repo root)
+              note: Formatting check after the Verify-fix round and review follow-ups; exit 0
+                (FMT_OK).
+              result: passed
+            - name: cargo clippy --all-targets -- -D warnings (repo root)
+              note: "Run after all fix edits; zero warnings, exit 0. Log:
+                /Users/ElioWu/.claude/jobs/d884103b/tmp/clippy-final.log"
+              result: passed
+            - name: cargo test (repo root)
+              note: "Full suite after fixes and review follow-ups: lib 2196 passed / 0 failed
+                / 1 ignored; integration 222 passed / 0 failed / 3 ignored; doc
+                0. Exit 0. Log:
+                /Users/ElioWu/.claude/jobs/d884103b/tmp/rust-test-final.log"
+              result: passed
+            - name: "cargo test --lib usage:: (repo root)"
+              note: 36 passed / 0 failed (usage ledger, pricing, attribution, streaming
+                exactly-once, CLI/daemon query consistency).
+              result: passed
+            - name: "cargo test --lib tui:: (repo root)"
+              note: 326 passed / 0 failed after usage-refresh and session-switch fixes.
+              result: passed
+            - name: npm test (web/)
+              note: "Full Vitest suite after session-usage restore and monotonic-guard
+                changes: 52 test files / 376 tests passed; exit 0. Log:
+                /Users/ElioWu/.claude/jobs/d884103b/tmp/web-test-build.log"
+              result: passed
+            - name: npm run build (web/)
+              note: "tsc -b && vite build succeeded; only pre-existing chunk-size warning;
+                exit 0. Log:
+                /Users/ElioWu/.claude/jobs/d884103b/tmp/web-build-final.log"
+              result: passed
+            - name: comet classic openspec -- validate token-usage-stats --strict
+              note: "Output: Change 'token-usage-stats' is valid; exit 0."
+              result: passed
+            - name: "Isolated CLI smoke: WGENTY_HOME=<temp> cargo run --quiet -- usage --json
+                / invalid --group-by"
+              note: "Fresh isolated home: empty ledger returned zero totals with cost_usd 0.0
+                and groups [] (exit 0); invalid `--group-by project` returned
+                `Error: invalid group-by value: project` (exit 1). Home:
+                /Users/ElioWu/.claude/jobs/d884103b/tmp/verify-home-2. Log:
+                cli-smoke-final.log"
+              result: passed
+          event: build-complete
+      - sequence: 20
+        value:
+          event: verify-fail
+          reason: Verify 最终复核发现 1 项 IMPORTANT：web setTurnContext 绕过 sessionUsage 单调保护，较旧的
+            turn_context 可回滚累计用量；另有 2 项低风险问题（账本不可用时缺失文件被当作空账本返回零；TUI
+            切换会话清空累计后未重新加载新会话用量）。返回 Build 修复后重新检查与验收。
+      - sequence: 21
+        value:
+          designEvidence:
+            contentHash: b99c83e6499ef5c39b693d521635f5e1a6e8f8a0e36637cc63ca27b735ea6054
+            ref: openspec/changes/token-usage-stats/design.md
+          plan: docs/superpowers/plans/2026-12-15-token-usage-stats.md
+          planEvidence:
+            contentHash: 5a8db094859c9e045680414583577908f3b1a526bc2c2770342ab30105f1e662
+            ref: docs/superpowers/plans/2026-12-15-token-usage-stats.md
+      - sequence: 22
+        value:
+          contentHash: 5a8db094859c9e045680414583577908f3b1a526bc2c2770342ab30105f1e662
+          ref: docs/superpowers/plans/2026-12-15-token-usage-stats.md
+      - sequence: 23
+        value:
+          checks:
+            - name: cargo fmt --all -- --check (repo root)
+              note: "Formatting check after the final review fixes (setTurnContext monotonic
+                guard, unavailable-ledger distinction, TUI session-switch usage
+                refresh); exit 0. Log:
+                /Users/ElioWu/.claude/jobs/d884103b/tmp/fmt-final.log"
+              result: passed
+            - name: cargo clippy --all-targets -- -D warnings (repo root)
+              note: "Run after all fix edits (including new DaemonClient::get_session_usage
+                and TUI switch refresh); zero warnings, exit 0. Log:
+                /Users/ElioWu/.claude/jobs/d884103b/tmp/clippy-final.log"
+              result: passed
+            - name: cargo test (repo root)
+              note: "Full suite after final review fixes: lib 2196 passed / 0 failed / 1
+                ignored; doc 0; integration 222 passed / 0 failed / 3 ignored;
+                exit 0. Log:
+                /Users/ElioWu/.claude/jobs/d884103b/tmp/rust-test-final.log"
+              result: passed
+            - name: "cargo test --lib usage:: (repo root)"
+              note: Usage ledger, pricing, attribution, streaming exactly-once, CLI/daemon
+                query consistency tests passed in the full suite after
+                unavailable-ledger handling change.
+              result: passed
+            - name: "cargo test --lib tui:: (repo root)"
+              note: TUI suite passed in the full suite, including
+                loading_selected_session_restarts_session_scoped_readers which
+                now verifies the freshly selected session's usage is fetched
+                (calls=2) instead of leaking the previous session's totals
+                (calls=9).
+              result: passed
+            - name: npm test (web/)
+              note: "Full Vitest suite after setTurnContext monotonic guard and new test: 52
+                test files / 377 tests passed; exit 0. Log:
+                /Users/ElioWu/.claude/jobs/d884103b/tmp/web-test-build.log"
+              result: passed
+            - name: npm run build (web/)
+              note: "tsc -b && vite build succeeded; only pre-existing chunk-size warning;
+                exit 0. Log:
+                /Users/ElioWu/.claude/jobs/d884103b/tmp/web-build-final.log"
+              result: passed
+            - name: comet classic openspec -- validate token-usage-stats --strict
+              note: "Output: Change 'token-usage-stats' is valid; exit 0."
+              result: passed
+            - name: "Isolated CLI smoke: WGENTY_HOME=<temp> cargo run --quiet -- usage --json
+                / invalid --group-by"
+              note: "Fresh isolated home: empty ledger returned zero totals with cost_usd 0.0
+                and groups [] (exit 0); invalid `--group-by project` returned
+                `Error: invalid group-by value: project` (exit 1). Home:
+                /Users/ElioWu/.claude/jobs/d884103b/tmp/verify-home-2. Log:
+                /Users/ElioWu/.claude/jobs/d884103b/tmp/cli-smoke-final.log"
+              result: passed
+          event: build-complete
+      - sequence: 25
+        value:
+          contentHash: b6cb30a8f6952fd163e6393f1f9297f532d98dd8422075cd3488df3f66f1e3af
+          ref: docs/superpowers/reports/2026-12-15-token-usage-stats-verify.md
+      - sequence: 24
+        value:
+          checks:
+            - name: cargo fmt --all -- --check (repo root)
+              note: "Formatting check after the final review fixes (setTurnContext monotonic
+                guard, unavailable-ledger distinction, TUI session-switch usage
+                refresh); exit 0. Log:
+                /Users/ElioWu/.claude/jobs/d884103b/tmp/fmt-final.log"
+              result: passed
+            - name: cargo clippy --all-targets -- -D warnings (repo root)
+              note: "Run after all fix edits (including new DaemonClient::get_session_usage
+                and TUI switch refresh); zero warnings, exit 0. Log:
+                /Users/ElioWu/.claude/jobs/d884103b/tmp/clippy-final.log"
+              result: passed
+            - name: cargo test (repo root)
+              note: "Full suite after final review fixes: lib 2196 passed / 0 failed / 1
+                ignored; doc 0; integration 222 passed / 0 failed / 3 ignored;
+                exit 0. Log:
+                /Users/ElioWu/.claude/jobs/d884103b/tmp/rust-test-final.log"
+              result: passed
+            - name: "cargo test --lib usage:: (repo root)"
+              note: Usage ledger, pricing, attribution, streaming exactly-once, CLI/daemon
+                query consistency tests passed in the full suite after
+                unavailable-ledger handling change.
+              result: passed
+            - name: "cargo test --lib tui:: (repo root)"
+              note: TUI suite passed in the full suite, including
+                loading_selected_session_restarts_session_scoped_readers which
+                now verifies the freshly selected session's usage is fetched
+                (calls=2) instead of leaking the previous session's totals
+                (calls=9).
+              result: passed
+            - name: npm test (web/)
+              note: "Full Vitest suite after setTurnContext monotonic guard and new test: 52
+                test files / 377 tests passed; exit 0. Log:
+                /Users/ElioWu/.claude/jobs/d884103b/tmp/web-test-build.log"
+              result: passed
+            - name: npm run build (web/)
+              note: "tsc -b && vite build succeeded; only pre-existing chunk-size warning;
+                exit 0. Log:
+                /Users/ElioWu/.claude/jobs/d884103b/tmp/web-build-final.log"
+              result: passed
+            - name: comet classic openspec -- validate token-usage-stats --strict
+              note: "Output: Change 'token-usage-stats' is valid; exit 0."
+              result: passed
+            - name: "Isolated CLI smoke: WGENTY_HOME=<temp> cargo run --quiet -- usage --json
+                / invalid --group-by"
+              note: "Fresh isolated home: empty ledger returned zero totals with cost_usd 0.0
+                and groups [] (exit 0); invalid `--group-by project` returned
+                `Error: invalid group-by value: project` (exit 1). Home:
+                /Users/ElioWu/.claude/jobs/d884103b/tmp/verify-home-2. Log:
+                /Users/ElioWu/.claude/jobs/d884103b/tmp/cli-smoke-final.log"
+              result: passed
+          event: verification-ready
+          verificationReport: docs/superpowers/reports/2026-12-15-token-usage-stats-verify.md
+      - sequence: 27
+        value:
+          choice: local
+          proposal:
+            input:
+              change: token-usage-stats
+              changeDir: openspec/changes/token-usage-stats
+              workspaceBaseline:
+                ref: e2a6c919-e134-458f-8827-8172c8315932
+            outputs:
+              full.archive.prepare:
+                deliveryPaths:
+                  - src/agent/core.rs
+                  - src/agent/events.rs
+                  - src/agent/runtime/adapters/llm_api.rs
+                  - src/agent/runtime/config.rs
+                  - src/agent/runtime/loop_.rs
+                  - src/agent/runtime/loop_tests.rs
+                  - src/agent/runtime/ports.rs
+                  - src/api/anthropic/conversions.rs
+                  - src/api/anthropic/stream.rs
+                  - src/api/mod.rs
+                  - src/api/types.rs
+                  - src/cli/args.rs
+                  - src/cli/headless_runtime.rs
+                  - src/cli/mod.rs
+                  - src/cli/usage.rs
+                  - src/daemon/handlers/chat.rs
+                  - src/daemon/handlers/mod.rs
+                  - src/daemon/handlers/usage.rs
+                  - src/daemon/models.rs
+                  - src/daemon/routes.rs
+                  - src/daemon/run_loop.rs
+                  - src/daemon/state.rs
+                  - src/knowledge/docs.rs
+                  - src/lib.rs
+                  - src/main.rs
+                  - src/mcp/sampling.rs
+                  - src/teams/subagent.rs
+                  - src/teams/subagent_loop.rs
+                  - src/tools/meta/rlm/pipeline.rs
+                  - src/tools/meta/rlm/planner.rs
+                  - src/tools/meta/run_script.rs
+                  - src/tools/meta/task.rs
+                  - src/tools/search/web_fetch.rs
+                  - src/tui/agent/adapters.rs
+                  - src/tui/agent/core.rs
+                  - src/tui/agent/mod.rs
+                  - src/tui/app/event.rs
+                  - src/tui/app/event_key.rs
+                  - src/tui/app/mod.rs
+                  - src/tui/app/render.rs
+                  - src/tui/app/server_side.rs
+                  - src/tui/app/turn.rs
+                  - src/tui/app/types.rs
+                  - src/tui/client.rs
+                  - src/tui/components/status.rs
+                  - src/tui/util.rs
+                  - src/usage/Pricing.LICENSE
+                  - src/usage/attribution.rs
+                  - src/usage/ledger.rs
+                  - src/usage/mod.rs
+                  - src/usage/pricing.rs
+                  - src/usage/pricing_snapshot.json
+                  - src/usage/query.rs
+                  - src/voice.rs
+                  - web/src/App.tsx
+                  - web/src/App.welcome.test.tsx
+                  - web/src/agent/sessionRunner.test.ts
+                  - web/src/agent/sessionRunner.ts
+                  - web/src/agent/sessionUsage.ts
+                  - web/src/api/client.ts
+                  - web/src/api/types.ts
+                  - web/src/components/SessionsBrowserModal.test.tsx
+                  - web/src/components/SessionsBrowserModal.tsx
+                  - web/src/components/StatusBar.tsx
+                  - web/src/components/layout/AppTopbar.test.tsx
+                  - web/src/components/layout/AppTopbar.tsx
+                  - web/src/features/panels/InspectorPanel.test.tsx
+                  - web/src/features/panels/InspectorPanel.tsx
+                  - web/src/features/panels/SessionsPanel.test.tsx
+                  - web/src/features/panels/SessionsPanel.tsx
+                  - web/src/features/sessions/ProjectTree.test.tsx
+                  - web/src/features/sessions/ProjectTree.tsx
+                  - web/src/features/usage/UsageStatsView.test.tsx
+                  - web/src/features/usage/UsageStatsView.tsx
+                  - web/src/state/sessionStore.test.ts
+                  - web/src/state/sessionStore.ts
+                  - web/src/state/uiStore.ts
+                summary: 目标：完成 token-usage-stats 全流程归档与交付。验证：Verify guard 已通过（lib 2196/1
+                  ignored，integration 222/3 ignored，web 52 files/377
+                  tests，build/fmt/clippy/OpenSpec validate/隔离 CLI 冒烟均通过），验证报告位于
+                  docs/superpowers/reports/2026-12-15-token-usage-stats-verify.md。归档影响：OpenSpec
+                  将 token-usage-stats change 归档并把
+                  token-usage-ledger、token-usage-reporting 增量规格合并进主 specs；同时纳入本次
+                  token 用量统计实现（含 src/api/mod.rs 中本 change
+                  相关修改）、设计/计划/验证报告、walkthrough.html。交付方式：local，仅在当前分支 dev
+                  创建一个仅包含本 change 相关文件的归档提交（保留并明确不暂存工作区中既有的
+                  .cursor/.opencode/trellis 删除等无关改动），不推送。
+                targetBranch: dev
+      - sequence: 26
+        value:
+          deliveryPaths:
+            - src/agent/core.rs
+            - src/agent/events.rs
+            - src/agent/runtime/adapters/llm_api.rs
+            - src/agent/runtime/config.rs
+            - src/agent/runtime/loop_.rs
+            - src/agent/runtime/loop_tests.rs
+            - src/agent/runtime/ports.rs
+            - src/api/anthropic/conversions.rs
+            - src/api/anthropic/stream.rs
+            - src/api/mod.rs
+            - src/api/types.rs
+            - src/cli/args.rs
+            - src/cli/headless_runtime.rs
+            - src/cli/mod.rs
+            - src/cli/usage.rs
+            - src/daemon/handlers/chat.rs
+            - src/daemon/handlers/mod.rs
+            - src/daemon/handlers/usage.rs
+            - src/daemon/models.rs
+            - src/daemon/routes.rs
+            - src/daemon/run_loop.rs
+            - src/daemon/state.rs
+            - src/knowledge/docs.rs
+            - src/lib.rs
+            - src/main.rs
+            - src/mcp/sampling.rs
+            - src/teams/subagent.rs
+            - src/teams/subagent_loop.rs
+            - src/tools/meta/rlm/pipeline.rs
+            - src/tools/meta/rlm/planner.rs
+            - src/tools/meta/run_script.rs
+            - src/tools/meta/task.rs
+            - src/tools/search/web_fetch.rs
+            - src/tui/agent/adapters.rs
+            - src/tui/agent/core.rs
+            - src/tui/agent/mod.rs
+            - src/tui/app/event.rs
+            - src/tui/app/event_key.rs
+            - src/tui/app/mod.rs
+            - src/tui/app/render.rs
+            - src/tui/app/server_side.rs
+            - src/tui/app/turn.rs
+            - src/tui/app/types.rs
+            - src/tui/client.rs
+            - src/tui/components/status.rs
+            - src/tui/util.rs
+            - src/usage/Pricing.LICENSE
+            - src/usage/attribution.rs
+            - src/usage/ledger.rs
+            - src/usage/mod.rs
+            - src/usage/pricing.rs
+            - src/usage/pricing_snapshot.json
+            - src/usage/query.rs
+            - src/voice.rs
+            - web/src/App.tsx
+            - web/src/App.welcome.test.tsx
+            - web/src/agent/sessionRunner.test.ts
+            - web/src/agent/sessionRunner.ts
+            - web/src/agent/sessionUsage.ts
+            - web/src/api/client.ts
+            - web/src/api/types.ts
+            - web/src/components/SessionsBrowserModal.test.tsx
+            - web/src/components/SessionsBrowserModal.tsx
+            - web/src/components/StatusBar.tsx
+            - web/src/components/layout/AppTopbar.test.tsx
+            - web/src/components/layout/AppTopbar.tsx
+            - web/src/features/panels/InspectorPanel.test.tsx
+            - web/src/features/panels/InspectorPanel.tsx
+            - web/src/features/panels/SessionsPanel.test.tsx
+            - web/src/features/panels/SessionsPanel.tsx
+            - web/src/features/sessions/ProjectTree.test.tsx
+            - web/src/features/sessions/ProjectTree.tsx
+            - web/src/features/usage/UsageStatsView.test.tsx
+            - web/src/features/usage/UsageStatsView.tsx
+            - web/src/state/sessionStore.test.ts
+            - web/src/state/sessionStore.ts
+            - web/src/state/uiStore.ts
+          summary: 目标：完成 token-usage-stats 全流程归档与交付。验证：Verify guard 已通过（lib 2196/1
+            ignored，integration 222/3 ignored，web 52 files/377
+            tests，build/fmt/clippy/OpenSpec validate/隔离 CLI 冒烟均通过），验证报告位于
+            docs/superpowers/reports/2026-12-15-token-usage-stats-verify.md。归档影响：OpenSpec
+            将 token-usage-stats change 归档并把
+            token-usage-ledger、token-usage-reporting 增量规格合并进主 specs；同时纳入本次 token
+            用量统计实现（含 src/api/mod.rs 中本 change
+            相关修改）、设计/计划/验证报告、walkthrough.html。交付方式：local，仅在当前分支 dev 创建一个仅包含本
+            change 相关文件的归档提交（保留并明确不暂存工作区中既有的 .cursor/.opencode/trellis
+            删除等无关改动），不推送。
+          targetBranch: dev
+      - sequence: 28
+        value:
+          baseCommit: 79a9e6fba4cb331975d789f87a0bc20398d504a0
+          deliveryAction: local
+          deliveryPaths:
+            - src/agent/core.rs
+            - src/agent/events.rs
+            - src/agent/runtime/adapters/llm_api.rs
+            - src/agent/runtime/config.rs
+            - src/agent/runtime/loop_.rs
+            - src/agent/runtime/loop_tests.rs
+            - src/agent/runtime/ports.rs
+            - src/api/anthropic/conversions.rs
+            - src/api/anthropic/stream.rs
+            - src/api/mod.rs
+            - src/api/types.rs
+            - src/cli/args.rs
+            - src/cli/headless_runtime.rs
+            - src/cli/mod.rs
+            - src/cli/usage.rs
+            - src/daemon/handlers/chat.rs
+            - src/daemon/handlers/mod.rs
+            - src/daemon/handlers/usage.rs
+            - src/daemon/models.rs
+            - src/daemon/routes.rs
+            - src/daemon/run_loop.rs
+            - src/daemon/state.rs
+            - src/knowledge/docs.rs
+            - src/lib.rs
+            - src/main.rs
+            - src/mcp/sampling.rs
+            - src/teams/subagent.rs
+            - src/teams/subagent_loop.rs
+            - src/tools/meta/rlm/pipeline.rs
+            - src/tools/meta/rlm/planner.rs
+            - src/tools/meta/run_script.rs
+            - src/tools/meta/task.rs
+            - src/tools/search/web_fetch.rs
+            - src/tui/agent/adapters.rs
+            - src/tui/agent/core.rs
+            - src/tui/agent/mod.rs
+            - src/tui/app/event.rs
+            - src/tui/app/event_key.rs
+            - src/tui/app/mod.rs
+            - src/tui/app/render.rs
+            - src/tui/app/server_side.rs
+            - src/tui/app/turn.rs
+            - src/tui/app/types.rs
+            - src/tui/client.rs
+            - src/tui/components/status.rs
+            - src/tui/util.rs
+            - src/usage/Pricing.LICENSE
+            - src/usage/attribution.rs
+            - src/usage/ledger.rs
+            - src/usage/mod.rs
+            - src/usage/pricing.rs
+            - src/usage/pricing_snapshot.json
+            - src/usage/query.rs
+            - src/voice.rs
+            - web/src/App.tsx
+            - web/src/App.welcome.test.tsx
+            - web/src/agent/sessionRunner.test.ts
+            - web/src/agent/sessionRunner.ts
+            - web/src/agent/sessionUsage.ts
+            - web/src/api/client.ts
+            - web/src/api/types.ts
+            - web/src/components/SessionsBrowserModal.test.tsx
+            - web/src/components/SessionsBrowserModal.tsx
+            - web/src/components/StatusBar.tsx
+            - web/src/components/layout/AppTopbar.test.tsx
+            - web/src/components/layout/AppTopbar.tsx
+            - web/src/features/panels/InspectorPanel.test.tsx
+            - web/src/features/panels/InspectorPanel.tsx
+            - web/src/features/panels/SessionsPanel.test.tsx
+            - web/src/features/panels/SessionsPanel.tsx
+            - web/src/features/sessions/ProjectTree.test.tsx
+            - web/src/features/sessions/ProjectTree.tsx
+            - web/src/features/usage/UsageStatsView.test.tsx
+            - web/src/features/usage/UsageStatsView.tsx
+            - web/src/state/sessionStore.test.ts
+            - web/src/state/sessionStore.ts
+            - web/src/state/uiStore.ts
+          targetBranch: dev
+          verifiedBranch: dev
+      - sequence: 29
+        value:
+          archiveDirectory: openspec/changes/archive/2026-12-15-token-usage-stats
+      - sequence: 6
+        value:
+          choice: rejected
+          proposal:
+            input:
+              change: token-usage-stats
+              changeDir: openspec/changes/token-usage-stats
+              workspaceBaseline:
+                ref: e2a6c919-e134-458f-8827-8172c8315932
+            outputs:
+              full.design.handoff:
+                handoffContext: openspec/changes/token-usage-stats/proposal.md
+                handoffHash: 72cc7150730b1f8806b06d560ae853277f715f8ad03e746353cda7b33a89348a
+                proposal: Design 候选方案：在 src/usage/ 新增本地 SQLite 用量账本（usage.db 位于 wgenty 数据目录并遵循
+                  WGENTY_HOME，WAL/busy_timeout/幂等迁移；后台写入线程逐条提交、失败仅告警）。记录边界：非流式统一在
+                  ApiClient::chat 记录；流式在最终 usage 消费点（run_agent_loop_inner、TUI
+                  本地流式适配器、daemon 直通代理 tee）记录；ChatCompletion/StreamResult 以
+                  usage_recorded 标记保证 exactly-once，无 usage
+                  不记。归因：ApiClient::with_usage_context 显式绑定
+                  session/purpose/agent/project；subagent 继承父 session 并标注用途，缺失
+                  session 记 __unattributed__。定价：settings endpoint pricing 覆盖 >
+                  内置 LiteLLM 压缩快照（MIT 归属，provider+model 规范化，缓存单价回退 input）>
+                  unknown（cost=null），记录时固化 cost 与
+                  pricing_source。聚合：src/usage/query.rs 为 CLI/daemon/Web/TUI
+                  唯一实现，支持时间/provider/model/session 过滤及 provider/model/session
+                  分组；组内含 unknown 调用时费用返回 null 并附
+                  unknown_cost_calls，空结果为零值。入口：CLI usage 子命令直接读账本；daemon 受保护 GET
+                  /api/v1/usage/summary；Web 统计页与会话汇总；TUI 会话累计并保留既有
+                  per-turn/cache 展示。关键取舍：含未知定价时整组费用置 null 以免误导；流式记账采用共享 helper +
+                  标记（因 chat_stream 返回原始
+                  Response）降低侵入但需覆盖全部流式路径测试；记账失败丢弃该条仅记日志以不让请求失败；快照静态可能未命中新模型，可由配置覆盖。风险：构造点遗漏归因、多进程
+                  SQLite 竞争、流式/非流式重复计数；以单元+集成测试覆盖。Spec Patch：无，现有 delta specs
+                  已覆盖该方案。详细设计见
+                  openspec/changes/token-usage-stats/design.md，brainstorm 摘要见
+                  .comet/handoff/brainstorm-summary.md。
+                requirementsEvidence:
+                  ref: openspec/changes/token-usage-stats
+                sourceEvidence:
+                  ref: openspec/changes/token-usage-stats
+      - sequence: 5
+        value:
+          handoffContext: openspec/changes/token-usage-stats/proposal.md
+          handoffHash: 72cc7150730b1f8806b06d560ae853277f715f8ad03e746353cda7b33a89348a
+          proposal: Design 候选方案：在 src/usage/ 新增本地 SQLite 用量账本（usage.db 位于 wgenty 数据目录并遵循
+            WGENTY_HOME，WAL/busy_timeout/幂等迁移；后台写入线程逐条提交、失败仅告警）。记录边界：非流式统一在
+            ApiClient::chat 记录；流式在最终 usage 消费点（run_agent_loop_inner、TUI
+            本地流式适配器、daemon 直通代理 tee）记录；ChatCompletion/StreamResult 以
+            usage_recorded 标记保证 exactly-once，无 usage
+            不记。归因：ApiClient::with_usage_context 显式绑定
+            session/purpose/agent/project；subagent 继承父 session 并标注用途，缺失 session
+            记 __unattributed__。定价：settings endpoint pricing 覆盖 > 内置 LiteLLM
+            压缩快照（MIT 归属，provider+model 规范化，缓存单价回退 input）>
+            unknown（cost=null），记录时固化 cost 与 pricing_source。聚合：src/usage/query.rs
+            为 CLI/daemon/Web/TUI 唯一实现，支持时间/provider/model/session 过滤及
+            provider/model/session 分组；组内含 unknown 调用时费用返回 null 并附
+            unknown_cost_calls，空结果为零值。入口：CLI usage 子命令直接读账本；daemon 受保护 GET
+            /api/v1/usage/summary；Web 统计页与会话汇总；TUI 会话累计并保留既有 per-turn/cache
+            展示。关键取舍：含未知定价时整组费用置 null 以免误导；流式记账采用共享 helper + 标记（因 chat_stream
+            返回原始
+            Response）降低侵入但需覆盖全部流式路径测试；记账失败丢弃该条仅记日志以不让请求失败；快照静态可能未命中新模型，可由配置覆盖。风险：构造点遗漏归因、多进程
+            SQLite 竞争、流式/非流式重复计数；以单元+集成测试覆盖。Spec Patch：无，现有 delta specs
+            已覆盖该方案。详细设计见 openspec/changes/token-usage-stats/design.md，brainstorm
+            摘要见 .comet/handoff/brainstorm-summary.md。
+          requirementsEvidence:
+            ref: openspec/changes/token-usage-stats
+          sourceEvidence:
+            ref: openspec/changes/token-usage-stats
+    nodes:
+      - key: full.open
+        value: 0
+        left: null
+        right: null
+        height: 1
+      - key: full.open.evidence
+        value: 2
+        left: null
+        right: null
+        height: 1
+      - key: full.open.confirm
+        value: 1
+        left: 0
+        right: 1
+        height: 2
+      - key: full.open.revalidate
+        value: 3
+        left: null
+        right: null
+        height: 1
+      - key: full.open.evidence
+        value: 2
+        left: null
+        right: 3
+        height: 2
+      - key: full.open.confirm
+        value: 1
+        left: 0
+        right: 4
+        height: 3
+      - key: full.design.confirm
+        value: 4
+        left: null
+        right: null
+        height: 1
+      - key: full.open
+        value: 0
+        left: null
+        right: null
+        height: 1
+      - key: full.design.handoff
+        value: 5
+        left: 6
+        right: 7
+        height: 2
+      - key: full.open.confirm
+        value: 1
+        left: 8
+        right: 4
+        height: 3
+      - key: full.design.confirm
+        value: 6
+        left: null
+        right: null
+        height: 1
+      - key: full.design.handoff
+        value: 7
+        left: 10
+        right: 7
+        height: 2
+      - key: full.open.confirm
+        value: 1
+        left: 11
+        right: 4
+        height: 3
+      - key: full.design.confirm
+        value: 6
+        left: null
+        right: null
+        height: 1
+      - key: full.design.evidence
+        value: 9
+        left: null
+        right: null
+        height: 1
+      - key: full.design.document
+        value: 8
+        left: 13
+        right: 14
+        height: 2
+      - key: full.design.handoff
+        value: 7
+        left: 15
+        right: 7
+        height: 3
+      - key: full.open.confirm
+        value: 1
+        left: 16
+        right: 4
+        height: 4
+      - key: full.build.configure
+        value: 10
+        left: null
+        right: null
+        height: 1
+      - key: full.design.confirm
+        value: 6
+        left: null
+        right: null
+        height: 1
+      - key: full.build.confirm
+        value: 11
+        left: 18
+        right: 19
+        height: 2
+      - key: full.design.handoff
+        value: 7
+        left: 14
+        right: 7
+        height: 2
+      - key: full.design.document
+        value: 8
+        left: 20
+        right: 21
+        height: 3
+      - key: full.open.confirm
+        value: 1
+        left: 22
+        right: 4
+        height: 4
+      - key: full.build.plan
+        value: 12
+        left: null
+        right: null
+        height: 1
+      - key: full.design.confirm
+        value: 6
+        left: null
+        right: null
+        height: 1
+      - key: full.build.plan.evidence
+        value: 13
+        left: 24
+        right: 25
+        height: 2
+      - key: full.build.confirm
+        value: 11
+        left: 18
+        right: 26
+        height: 3
+      - key: full.open.confirm
+        value: 1
+        left: 21
+        right: 4
+        height: 3
+      - key: full.design.document
+        value: 8
+        left: 27
+        right: 28
+        height: 4
+      - key: full.build.execute
+        value: 14
+        left: null
+        right: null
+        height: 1
+      - key: full.build.confirm
+        value: 11
+        left: 18
+        right: 30
+        height: 2
+      - key: full.build.plan.evidence
+        value: 13
+        left: null
+        right: 25
+        height: 2
+      - key: full.build.plan
+        value: 12
+        left: 31
+        right: 32
+        height: 3
+      - key: full.design.document
+        value: 8
+        left: 33
+        right: 28
+        height: 4
+      - key: full.open.evidence
+        value: 2
+        left: null
+        right: null
+        height: 1
+      - key: full.verify.run
+        value: 15
+        left: null
+        right: null
+        height: 1
+      - key: full.open.revalidate
+        value: 3
+        left: 35
+        right: 36
+        height: 2
+      - key: full.open.confirm
+        value: 1
+        left: 21
+        right: 37
+        height: 3
+      - key: full.design.document
+        value: 8
+        left: 33
+        right: 38
+        height: 4
+      - key: full.build.plan.evidence
+        value: 17
+        left: null
+        right: 25
+        height: 2
+      - key: full.build.plan
+        value: 16
+        left: 31
+        right: 40
+        height: 3
+      - key: full.design.document
+        value: 8
+        left: 41
+        right: 38
+        height: 4
+      - key: full.build.execute
+        value: 18
+        left: null
+        right: null
+        height: 1
+      - key: full.build.confirm
+        value: 11
+        left: 18
+        right: 43
+        height: 2
+      - key: full.build.plan
+        value: 16
+        left: 44
+        right: 40
+        height: 3
+      - key: full.design.document
+        value: 8
+        left: 45
+        right: 38
+        height: 4
+      - key: full.verify.run
+        value: 19
+        left: null
+        right: null
+        height: 1
+      - key: full.open.revalidate
+        value: 3
+        left: 35
+        right: 47
+        height: 2
+      - key: full.open.confirm
+        value: 1
+        left: 21
+        right: 48
+        height: 3
+      - key: full.design.document
+        value: 8
+        left: 45
+        right: 49
+        height: 4
+      - key: full.build.plan.evidence
+        value: 21
+        left: null
+        right: 25
+        height: 2
+      - key: full.build.plan
+        value: 20
+        left: 44
+        right: 51
+        height: 3
+      - key: full.design.document
+        value: 8
+        left: 52
+        right: 49
+        height: 4
+      - key: full.build.execute
+        value: 22
+        left: null
+        right: null
+        height: 1
+      - key: full.build.confirm
+        value: 11
+        left: 18
+        right: 54
+        height: 2
+      - key: full.build.plan
+        value: 20
+        left: 55
+        right: 51
+        height: 3
+      - key: full.design.document
+        value: 8
+        left: 56
+        right: 49
+        height: 4
+      - key: full.verify.report.evidence
+        value: 23
+        left: null
+        right: null
+        height: 1
+      - key: full.verify.run
+        value: 24
+        left: 58
+        right: null
+        height: 2
+      - key: full.open.revalidate
+        value: 3
+        left: 35
+        right: 59
+        height: 3
+      - key: full.open.confirm
+        value: 1
+        left: 21
+        right: 60
+        height: 4
+      - key: full.design.document
+        value: 8
+        left: 56
+        right: 61
+        height: 5
+      - key: full.archive.confirm
+        value: 25
+        left: null
+        right: null
+        height: 1
+      - key: full.build.configure
+        value: 10
+        left: null
+        right: null
+        height: 1
+      - key: full.archive.prepare
+        value: 26
+        left: 63
+        right: 64
+        height: 2
+      - key: full.build.confirm
+        value: 11
+        left: 65
+        right: 54
+        height: 3
+      - key: full.build.plan
+        value: 20
+        left: 66
+        right: 51
+        height: 4
+      - key: full.design.document
+        value: 8
+        left: 67
+        right: 61
+        height: 5
+      - key: full.archive.preflight
+        value: 27
+        left: null
+        right: null
+        height: 1
+      - key: full.archive.confirm
+        value: 25
+        left: null
+        right: 69
+        height: 2
+      - key: full.build.confirm
+        value: 11
+        left: 64
+        right: 54
+        height: 2
+      - key: full.archive.prepare
+        value: 26
+        left: 70
+        right: 71
+        height: 3
+      - key: full.build.plan
+        value: 20
+        left: 72
+        right: 51
+        height: 4
+      - key: full.design.document
+        value: 8
+        left: 73
+        right: 61
+        height: 5
+      - key: full.archive.confirm
+        value: 25
+        left: null
+        right: null
+        height: 1
+      - key: full.archive.preflight
+        value: 27
+        left: null
+        right: null
+        height: 1
+      - key: full.archive.execute
+        value: 28
+        left: 75
+        right: 76
+        height: 2
+      - key: full.archive.prepare
+        value: 26
+        left: 77
+        right: 71
+        height: 3
+      - key: full.build.plan
+        value: 20
+        left: 78
+        right: 51
+        height: 4
+      - key: full.design.document
+        value: 8
+        left: 79
+        right: 61
+        height: 5
+      - key: full.design.confirm
+        value: 29
+        left: null
+        right: null
+        height: 1
+      - key: full.design.evidence
+        value: 31
+        left: null
+        right: null
+        height: 1
+      - key: full.design.document
+        value: 30
+        left: 81
+        right: 82
+        height: 2
+      - key: full.open
+        value: 33
+        left: null
+        right: null
+        height: 1
+      - key: full.open.revalidate
+        value: 36
+        left: null
+        right: null
+        height: 1
+      - key: full.open.evidence
+        value: 35
+        left: null
+        right: 85
+        height: 2
+      - key: full.open.confirm
+        value: 34
+        left: 84
+        right: 86
+        height: 3
+      - key: full.design.handoff
+        value: 32
+        left: 83
+        right: 87
+        height: 4
+      - key: full.build.configure
+        value: 37
+        left: null
+        right: null
+        height: 1
+      - key: full.design.confirm
+        value: 29
+        left: null
+        right: null
+        height: 1
+      - key: full.build.confirm
+        value: 38
+        left: 89
+        right: 90
+        height: 2
+      - key: full.design.document
+        value: 30
+        left: 91
+        right: 82
+        height: 3
+      - key: full.design.handoff
+        value: 32
+        left: 92
+        right: 87
+        height: 4
+      - key: full.build.plan.evidence
+        value: 40
+        left: null
+        right: null
+        height: 1
+      - key: full.build.plan
+        value: 39
+        left: null
+        right: 94
+        height: 2
+      - key: full.build.confirm
+        value: 38
+        left: 89
+        right: 95
+        height: 3
+      - key: full.design.document
+        value: 30
+        left: null
+        right: 82
+        height: 2
+      - key: full.design.confirm
+        value: 29
+        left: 96
+        right: 97
+        height: 4
+      - key: full.design.handoff
+        value: 32
+        left: 98
+        right: 87
+        height: 5
+      - key: full.build.execute
+        value: 41
+        left: null
+        right: null
+        height: 1
+      - key: full.build.plan
+        value: 39
+        left: 100
+        right: 94
+        height: 2
+      - key: full.build.confirm
+        value: 38
+        left: 89
+        right: 101
+        height: 3
+      - key: full.design.confirm
+        value: 29
+        left: 102
+        right: 97
+        height: 4
+      - key: full.design.handoff
+        value: 32
+        left: 103
+        right: 87
+        height: 5
+      - key: full.open.evidence
+        value: 35
+        left: null
+        right: null
+        height: 1
+      - key: full.verify.run
+        value: 42
+        left: null
+        right: null
+        height: 1
+      - key: full.open.revalidate
+        value: 36
+        left: 105
+        right: 106
+        height: 2
+      - key: full.open.confirm
+        value: 34
+        left: 84
+        right: 107
+        height: 3
+      - key: full.design.handoff
+        value: 32
+        left: 103
+        right: 108
+        height: 5
+      - key: full.build.plan.evidence
+        value: 44
+        left: null
+        right: null
+        height: 1
+      - key: full.build.plan
+        value: 43
+        left: 100
+        right: 110
+        height: 2
+      - key: full.build.confirm
+        value: 38
+        left: 89
+        right: 111
+        height: 3
+      - key: full.design.confirm
+        value: 29
+        left: 112
+        right: 97
+        height: 4
+      - key: full.design.handoff
+        value: 32
+        left: 113
+        right: 108
+        height: 5
+      - key: full.build.execute
+        value: 45
+        left: null
+        right: null
+        height: 1
+      - key: full.build.plan
+        value: 43
+        left: 115
+        right: 110
+        height: 2
+      - key: full.build.confirm
+        value: 38
+        left: 89
+        right: 116
+        height: 3
+      - key: full.design.confirm
+        value: 29
+        left: 117
+        right: 97
+        height: 4
+      - key: full.design.handoff
+        value: 32
+        left: 118
+        right: 108
+        height: 5
+      - key: full.verify.run
+        value: 46
+        left: null
+        right: null
+        height: 1
+      - key: full.open.revalidate
+        value: 36
+        left: 105
+        right: 120
+        height: 2
+      - key: full.open.confirm
+        value: 34
+        left: 84
+        right: 121
+        height: 3
+      - key: full.design.handoff
+        value: 32
+        left: 118
+        right: 122
+        height: 5
+      - key: full.build.plan.evidence
+        value: 48
+        left: null
+        right: null
+        height: 1
+      - key: full.build.plan
+        value: 47
+        left: 115
+        right: 124
+        height: 2
+      - key: full.build.confirm
+        value: 38
+        left: 89
+        right: 125
+        height: 3
+      - key: full.design.confirm
+        value: 29
+        left: 126
+        right: 97
+        height: 4
+      - key: full.design.handoff
+        value: 32
+        left: 127
+        right: 122
+        height: 5
+      - key: full.build.execute
+        value: 49
+        left: null
+        right: null
+        height: 1
+      - key: full.build.plan
+        value: 47
+        left: 129
+        right: 124
+        height: 2
+      - key: full.build.confirm
+        value: 38
+        left: 89
+        right: 130
+        height: 3
+      - key: full.design.confirm
+        value: 29
+        left: 131
+        right: 97
+        height: 4
+      - key: full.design.handoff
+        value: 32
+        left: 132
+        right: 122
+        height: 5
+      - key: full.open.confirm
+        value: 34
+        left: 84
+        right: 105
+        height: 2
+      - key: full.verify.report.evidence
+        value: 50
+        left: null
+        right: null
+        height: 1
+      - key: full.verify.run
+        value: 51
+        left: 135
+        right: null
+        height: 2
+      - key: full.open.revalidate
+        value: 36
+        left: 134
+        right: 136
+        height: 3
+      - key: full.design.handoff
+        value: 32
+        left: 132
+        right: 137
+        height: 5
+      - key: full.archive.confirm
+        value: 52
+        left: null
+        right: null
+        height: 1
+      - key: full.build.configure
+        value: 37
+        left: null
+        right: null
+        height: 1
+      - key: full.archive.prepare
+        value: 53
+        left: 139
+        right: 140
+        height: 2
+      - key: full.build.confirm
+        value: 38
+        left: 141
+        right: 130
+        height: 3
+      - key: full.design.confirm
+        value: 29
+        left: 142
+        right: 97
+        height: 4
+      - key: full.design.handoff
+        value: 32
+        left: 143
+        right: 137
+        height: 5
+      - key: full.archive.preflight
+        value: 54
+        left: null
+        right: null
+        height: 1
+      - key: full.archive.confirm
+        value: 52
+        left: null
+        right: 145
+        height: 2
+      - key: full.archive.prepare
+        value: 53
+        left: 146
+        right: 140
+        height: 3
+      - key: full.design.confirm
+        value: 29
+        left: 130
+        right: 97
+        height: 3
+      - key: full.build.confirm
+        value: 38
+        left: 147
+        right: 148
+        height: 4
+      - key: full.design.handoff
+        value: 32
+        left: 149
+        right: 137
+        height: 5
+      - key: full.archive.confirm
+        value: 52
+        left: null
+        right: null
+        height: 1
+      - key: full.archive.preflight
+        value: 54
+        left: null
+        right: null
+        height: 1
+      - key: full.archive.execute
+        value: 55
+        left: 151
+        right: 152
+        height: 2
+      - key: full.archive.prepare
+        value: 53
+        left: 153
+        right: 140
+        height: 3
+      - key: full.build.confirm
+        value: 38
+        left: 154
+        right: 148
+        height: 4
+      - key: full.design.handoff
+        value: 32
+        left: 155
+        right: 137
+        height: 5
+      - key: full.open
+        value: 33
+        left: null
+        right: null
+        height: 1
+      - key: full.open.evidence
+        value: 35
+        left: null
+        right: null
+        height: 1
+      - key: full.open.confirm
+        value: 34
+        left: 157
+        right: 158
+        height: 2
+      - key: full.open.revalidate
+        value: 36
+        left: null
+        right: null
+        height: 1
+      - key: full.open.evidence
+        value: 35
+        left: null
+        right: 160
+        height: 2
+      - key: full.open.confirm
+        value: 34
+        left: 157
+        right: 161
+        height: 3
+      - key: full.design.confirm
+        value: 56
+        left: null
+        right: null
+        height: 1
+      - key: full.open
+        value: 33
+        left: null
+        right: null
+        height: 1
+      - key: full.design.handoff
+        value: 57
+        left: 163
+        right: 164
+        height: 2
+      - key: full.open.confirm
+        value: 34
+        left: 165
+        right: 161
+        height: 3
+      - key: full.design.confirm
+        value: 29
+        left: null
+        right: null
+        height: 1
+      - key: full.design.handoff
+        value: 32
+        left: 167
+        right: 164
+        height: 2
+      - key: full.open.confirm
+        value: 34
+        left: 168
+        right: 161
+        height: 3
+      - key: full.open.evidence
+        value: 35
+        left: null
+        right: null
+        height: 1
+      - key: full.open
+        value: 33
+        left: null
+        right: 170
+        height: 2
+      - key: full.design.handoff
+        value: 57
+        left: null
+        right: null
+        height: 1
+      - key: full.open.confirm
+        value: 34
+        left: null
+        right: null
+        height: 1
+      - key: full.open.revalidate
+        value: 36
+        left: null
+        right: null
+        height: 1
+      - key: full.open.evidence
+        value: 35
+        left: 173
+        right: 174
+        height: 2
+      - key: full.open
+        value: 33
+        left: 172
+        right: 175
+        height: 3
+      - key: full.design.confirm
+        value: 56
+        left: null
+        right: null
+        height: 1
+      - key: full.design.handoff
+        value: 32
+        left: 177
+        right: null
+        height: 2
+      - key: full.open
+        value: 33
+        left: 178
+        right: 175
+        height: 3
+      - key: full.build.configure
+        value: 37
+        left: null
+        right: null
+        height: 1
+      - key: full.design.document
+        value: 30
+        left: null
+        right: null
+        height: 1
+      - key: full.design.handoff
+        value: 32
+        left: null
+        right: null
+        height: 1
+      - key: full.design.evidence
+        value: 31
+        left: 181
+        right: 182
+        height: 2
+      - key: full.design.confirm
+        value: 29
+        left: 180
+        right: 183
+        height: 3
+      - key: full.open
+        value: 33
+        left: 184
+        right: 175
+        height: 4
+      - key: full.archive.prepare
+        value: 53
+        left: null
+        right: null
+        height: 1
+      - key: full.build.confirm
+        value: 38
+        left: null
+        right: null
+        height: 1
+      - key: full.build.configure
+        value: 37
+        left: 186
+        right: 187
+        height: 2
+      - key: full.build.plan.evidence
+        value: 48
+        left: null
+        right: null
+        height: 1
+      - key: full.build.plan
+        value: 47
+        left: null
+        right: 189
+        height: 2
+      - key: full.build.execute
+        value: 49
+        left: 188
+        right: 190
+        height: 3
+      - key: full.open.revalidate
+        value: 36
+        left: null
+        right: null
+        height: 1
+      - key: full.verify.run
+        value: 51
+        left: null
+        right: null
+        height: 1
+      - key: full.verify.report.evidence
+        value: 50
+        left: 192
+        right: 193
+        height: 2
+      - key: full.open.evidence
+        value: 35
+        left: 173
+        right: 194
+        height: 3
+      - key: full.open
+        value: 33
+        left: 183
+        right: 195
+        height: 4
+      - key: full.design.confirm
+        value: 29
+        left: 191
+        right: 196
+        height: 5
+      - key: full.open
+        value: 33
+        left: null
+        right: null
+        height: 1
+      - key: full.design.confirm
+        value: 29
+        left: null
+        right: null
+        height: 1
+      - key: full.design.handoff
+        value: 32
+        left: null
+        right: null
+        height: 1
+      - key: full.design.document
+        value: 30
+        left: 199
+        right: 200
+        height: 2
+      - key: full.open.confirm
+        value: 34
+        left: null
+        right: null
+        height: 1
+      - key: full.open.revalidate
+        value: 36
+        left: null
+        right: null
+        height: 1
+      - key: full.open.evidence
+        value: 35
+        left: 202
+        right: 203
+        height: 2
+      - key: full.open
+        value: 33
+        left: 201
+        right: 204
+        height: 3
+      - key: full.build.configure
+        value: 37
+        left: null
+        right: null
+        height: 1
+      - key: full.build.plan
+        value: 39
+        left: null
+        right: null
+        height: 1
+      - key: full.build.confirm
+        value: 38
+        left: 206
+        right: 207
+        height: 2
+      - key: full.design.document
+        value: 30
+        left: null
+        right: null
+        height: 1
+      - key: full.design.handoff
+        value: 32
+        left: null
+        right: null
+        height: 1
+      - key: full.design.evidence
+        value: 31
+        left: 209
+        right: 210
+        height: 2
+      - key: full.design.confirm
+        value: 29
+        left: 208
+        right: 211
+        height: 3
+      - key: full.open
+        value: 33
+        left: 212
+        right: 204
+        height: 4
+      - key: full.build.execute
+        value: 41
+        left: null
+        right: null
+        height: 1
+      - key: full.build.plan.evidence
+        value: 40
+        left: null
+        right: null
+        height: 1
+      - key: full.build.plan
+        value: 43
+        left: 214
+        right: 215
+        height: 2
+      - key: full.build.confirm
+        value: 38
+        left: 206
+        right: 216
+        height: 3
+      - key: full.verify.run
+        value: 42
+        left: null
+        right: null
+        height: 1
+      - key: full.open.revalidate
+        value: 36
+        left: null
+        right: 218
+        height: 2
+      - key: full.open.evidence
+        value: 35
+        left: 202
+        right: 219
+        height: 3
+      - key: full.open
+        value: 33
+        left: 211
+        right: 220
+        height: 4
+      - key: full.design.confirm
+        value: 29
+        left: 217
+        right: 221
+        height: 5
+      - key: full.build.execute
+        value: 45
+        left: null
+        right: null
+        height: 1
+      - key: full.build.plan.evidence
+        value: 44
+        left: null
+        right: null
+        height: 1
+      - key: full.build.plan
+        value: 47
+        left: 223
+        right: 224
+        height: 2
+      - key: full.build.confirm
+        value: 38
+        left: 206
+        right: 225
+        height: 3
+      - key: full.verify.run
+        value: 46
+        left: null
+        right: null
+        height: 1
+      - key: full.open.revalidate
+        value: 36
+        left: null
+        right: 227
+        height: 2
+      - key: full.open.evidence
+        value: 35
+        left: 202
+        right: 228
+        height: 3
+      - key: full.open
+        value: 33
+        left: 211
+        right: 229
+        height: 4
+      - key: full.design.confirm
+        value: 29
+        left: 226
+        right: 230
+        height: 5
+      - key: full.build.execute
+        value: 49
+        left: null
+        right: null
+        height: 1
+      - key: full.build.plan.evidence
+        value: 48
+        left: null
+        right: null
+        height: 1
+      - key: full.build.plan
+        value: 47
+        left: 232
+        right: 233
+        height: 2
+      - key: full.build.confirm
+        value: 38
+        left: 206
+        right: 234
+        height: 3
+      - key: full.verify.run
+        value: 51
+        left: null
+        right: null
+        height: 1
+      - key: full.open.revalidate
+        value: 36
+        left: null
+        right: 236
+        height: 2
+      - key: full.open.evidence
+        value: 35
+        left: 202
+        right: 237
+        height: 3
+      - key: full.open
+        value: 33
+        left: 211
+        right: 238
+        height: 4
+      - key: full.design.confirm
+        value: 29
+        left: 235
+        right: 239
+        height: 5
+    maps:
+      - null
+      - 2
+      - 5
+      - 9
+      - 12
+      - 17
+      - 23
+      - 29
+      - 34
+      - 39
+      - 42
+      - 46
+      - 50
+      - 53
+      - 57
+      - 62
+      - 68
+      - 74
+      - 80
+      - 88
+      - 93
+      - 99
+      - 104
+      - 109
+      - 114
+      - 119
+      - 123
+      - 128
+      - 133
+      - 138
+      - 144
+      - 150
+      - 156
+      - 159
+      - 162
+      - 166
+      - 169
+      - 171
+      - 176
+      - 179
+      - 185
+      - 197
+      - 198
+      - 205
+      - 213
+      - 222
+      - 231
+      - 240
+    bindings:
+      - path:
+          - actions
+          - "0"
+          - input
+          - outputs
+        map: 0
+      - path:
+          - actions
+          - "1"
+          - input
+          - outputs
+        map: 1
+      - path:
+          - actions
+          - "2"
+          - input
+          - outputs
+        map: 2
+      - path:
+          - actions
+          - "3"
+          - input
+          - outputs
+        map: 3
+      - path:
+          - actions
+          - "4"
+          - input
+          - outputs
+        map: 4
+      - path:
+          - actions
+          - "5"
+          - input
+          - outputs
+        map: 5
+      - path:
+          - actions
+          - "6"
+          - input
+          - outputs
+        map: 6
+      - path:
+          - actions
+          - "7"
+          - input
+          - outputs
+        map: 7
+      - path:
+          - actions
+          - "8"
+          - input
+          - outputs
+        map: 8
+      - path:
+          - actions
+          - "9"
+          - input
+          - outputs
+        map: 9
+      - path:
+          - actions
+          - "10"
+          - input
+          - outputs
+        map: 10
+      - path:
+          - actions
+          - "11"
+          - input
+          - outputs
+        map: 11
+      - path:
+          - actions
+          - "12"
+          - input
+          - outputs
+        map: 12
+      - path:
+          - actions
+          - "13"
+          - input
+          - outputs
+        map: 13
+      - path:
+          - actions
+          - "14"
+          - input
+          - outputs
+        map: 14
+      - path:
+          - actions
+          - "15"
+          - input
+          - outputs
+        map: 15
+      - path:
+          - actions
+          - "16"
+          - input
+          - outputs
+        map: 16
+      - path:
+          - actions
+          - "17"
+          - input
+          - outputs
+        map: 17
+      - path:
+          - actions
+          - "18"
+          - input
+          - outputs
+        map: 18
+      - path:
+          - actionContexts
+          - token-usage-stats:1
+          - results
+        map: 0
+      - path:
+          - actionContexts
+          - token-usage-stats:11
+          - results
+        map: 19
+      - path:
+          - actionContexts
+          - token-usage-stats:13
+          - results
+        map: 20
+      - path:
+          - actionContexts
+          - token-usage-stats:15
+          - results
+        map: 21
+      - path:
+          - actionContexts
+          - token-usage-stats:16
+          - results
+        map: 22
+      - path:
+          - actionContexts
+          - token-usage-stats:17
+          - results
+        map: 23
+      - path:
+          - actionContexts
+          - token-usage-stats:19
+          - results
+        map: 24
+      - path:
+          - actionContexts
+          - token-usage-stats:20
+          - results
+        map: 25
+      - path:
+          - actionContexts
+          - token-usage-stats:21
+          - results
+        map: 26
+      - path:
+          - actionContexts
+          - token-usage-stats:23
+          - results
+        map: 27
+      - path:
+          - actionContexts
+          - token-usage-stats:24
+          - results
+        map: 28
+      - path:
+          - actionContexts
+          - token-usage-stats:26
+          - results
+        map: 29
+      - path:
+          - actionContexts
+          - token-usage-stats:28
+          - results
+        map: 30
+      - path:
+          - actionContexts
+          - token-usage-stats:29
+          - results
+        map: 31
+      - path:
+          - actionContexts
+          - token-usage-stats:30
+          - results
+        map: 32
+      - path:
+          - actionContexts
+          - token-usage-stats:4
+          - results
+        map: 33
+      - path:
+          - actionContexts
+          - token-usage-stats:5
+          - results
+        map: 34
+      - path:
+          - actionContexts
+          - token-usage-stats:7
+          - results
+        map: 35
+      - path:
+          - actionContexts
+          - token-usage-stats:9
+          - results
+        map: 36
+      - path:
+          - outputs
+        map: 32
+      - path:
+          - waits
+          - "0"
+          - results
+        map: 37
+      - path:
+          - waits
+          - "1"
+          - results
+        map: 38
+      - path:
+          - waits
+          - "2"
+          - results
+        map: 39
+      - path:
+          - waits
+          - "3"
+          - results
+        map: 40
+      - path:
+          - waits
+          - "4"
+          - results
+        map: 41
+      - path:
+          - evidenceWaits
+          - "0"
+          - results
+        map: 42
+      - path:
+          - evidenceWaits
+          - "1"
+          - results
+        map: 43
+      - path:
+          - evidenceWaits
+          - "2"
+          - results
+        map: 44
+      - path:
+          - evidenceWaits
+          - "3"
+          - results
+        map: 45
+      - path:
+          - evidenceWaits
+          - "4"
+          - results
+        map: 46
+      - path:
+          - evidenceWaits
+          - "5"
+          - results
+        map: 47
+  storageHash: 1cc13cdfdfc46cbada73c631c194e45d44c8e9721e812e947eaca01162551c3c

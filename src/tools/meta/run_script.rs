@@ -115,7 +115,8 @@ impl Tool for RunScriptTool {
             engine.register_fn("task", move |prompt: String| -> String {
                 let n = cnt.fetch_add(1, Ordering::Relaxed);
                 if n >= 10 { return "[ERROR] Max 10 subagent calls per script".to_string(); }
-                let client = ApiClient::new(settings.clone());
+                let client = ApiClient::new(settings.clone())
+                    .with_usage_context(crate::usage::UsageContext::main(session_id.clone()).for_subagent(None, Some("script")));
                 let coordinator = coordinator.clone();
                 let caller = caller_context.clone();
                 rt.block_on(async {

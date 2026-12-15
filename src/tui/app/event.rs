@@ -579,6 +579,22 @@ impl App {
                 // Sync inspector with latest data (don't auto-jump to latest)
                 self.inspector.sync(&self.turn_contexts);
             }
+            AppEvent::SessionUsageUpdated { session_id, usage } => {
+                // Ignore asynchronous refreshes that belong to a session the
+                // TUI has already switched away from.
+                if session_id != self.session_id {
+                    return;
+                }
+                // Refreshes are asynchronous; a slower earlier query must not
+                // overwrite a newer monotonic ledger snapshot.
+                if self
+                    .session_usage
+                    .as_ref()
+                    .is_none_or(|current| usage.calls >= current.calls)
+                {
+                    self.session_usage = Some(usage);
+                }
+            }
             AppEvent::PermissionRequired {
                 tool_name,
                 reason,
@@ -1213,7 +1229,24 @@ impl App {
                     let history = self.conversation_history.clone();
                     let tx = self.event_tx.clone();
                     tokio::spawn(async move {
-                        match client.load_session(&id).await {
+                        let (session_result, usage_result) =
+                            tokio::join!(client.load_session(&id), client.get_session_usage(&id),);
+                        match usage_result {
+                            Ok(usage) => {
+                                let _ = tx.send(AppEvent::SessionUsageUpdated {
+                                    session_id: id.clone(),
+                                    usage,
+                                });
+                            }
+                            Err(error) => {
+                                tracing::debug!(
+                                    session_id = %id,
+                                    error = %error,
+                                    "could not load session usage after switch"
+                                );
+                            }
+                        }
+                        match session_result {
                             Ok(resp) => {
                                 let messages = resp.messages;
                                 let ui_messages = resp.ui_messages;

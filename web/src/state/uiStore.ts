@@ -54,6 +54,8 @@ interface UiState {
   /** 左栏展开态宽度（px），可拖拽调整，clamp 到 [180, 400]。 */
   leftWidth: number;
   rightPanel: RightPanelId | null;
+  /** 全局 token 用量统计页（独立于 session tab 的整页视图）。 */
+  usagePageOpen: boolean;
   /** 聊天区右上角计划胶囊用户偏好（展开/折叠），由 TodoPill 切换。 */
   todoPillExpanded: boolean;
   /** 派生布局事实：胶囊展开且有计划内容时为 true，聊天 <main> 据此右让位。
@@ -64,6 +66,8 @@ interface UiState {
   toggleLeft: () => void;
   setLeftWidth: (w: number) => void;
   setRightPanel: (p: RightPanelId | null) => void;
+  setUsagePageOpen: (open: boolean) => void;
+  toggleUsagePage: () => void;
   /** 点已激活的图标 = 收起右栏；点其他图标 = 切换面板。 */
   toggleRightPanel: (p: RightPanelId) => void;
   setTodoPillExpanded: (expanded: boolean) => void;
@@ -105,6 +109,7 @@ export const useUiStore = create<UiState>((set) => ({
     window.matchMedia("(max-width: 767px)").matches,
   leftWidth: 256,
   rightPanel: null,
+  usagePageOpen: false,
   todoPillExpanded: true,
   todoPillOverlay: false,
 
@@ -115,6 +120,8 @@ export const useUiStore = create<UiState>((set) => ({
   toggleLeft: () => set((s) => ({ leftCollapsed: !s.leftCollapsed })),
   setLeftWidth: (w) => set({ leftWidth: Math.min(400, Math.max(180, Math.round(w))) }),
   setRightPanel: (rightPanel) => set({ rightPanel }),
+  setUsagePageOpen: (usagePageOpen) => set({ usagePageOpen }),
+  toggleUsagePage: () => set((s) => ({ usagePageOpen: !s.usagePageOpen })),
   toggleRightPanel: (p) => set((s) => ({ rightPanel: s.rightPanel === p ? null : p })),
   setTodoPillExpanded: (expanded) => set({ todoPillExpanded: expanded }),
   setTodoPillOverlay: (overlay) => set({ todoPillOverlay: overlay }),

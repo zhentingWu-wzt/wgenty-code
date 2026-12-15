@@ -18,8 +18,12 @@ impl AgentLoop {
     /// builds TUI ports (daemon LLM/tools, permission UI, auto-compactor) and
     /// maps `RuntimeError` → `AgentError`.
     pub(super) async fn run_agent_loop(&mut self) -> Result<(), AgentError> {
-        let llm = DaemonLlmPort::new(self.client.clone());
-        let events = TuiEventSink::new(self.event_tx.clone());
+        let llm = DaemonLlmPort::with_context(
+            self.client.clone(),
+            self.session_id.clone(),
+            crate::usage::UsagePurpose::Main,
+        );
+        let events = TuiEventSink::with_session(self.event_tx.clone(), self.session_id.clone());
         let tools = DaemonToolPort::new(
             self.client.clone(),
             self.event_tx.clone(),
@@ -32,11 +36,12 @@ impl AgentLoop {
         let interaction = TuiInteractionPort::new(self.event_tx.clone());
 
         let compacted_summary = Arc::new(tokio::sync::Mutex::new(self.compacted_summary.clone()));
-        let compactor = TuiCompactor::new(
+        let compactor = TuiCompactor::with_session(
             self.client.clone(),
             self.event_tx.clone(),
             self.memory_manager.clone(),
             compacted_summary.clone(),
+            self.session_id.clone(),
         );
 
         let planner = self.planner_client.clone().map(ApiPlannerPort::new);
@@ -52,6 +57,7 @@ impl AgentLoop {
             agent_generation: self.agent_generation,
             stream_max_retries: self.stream_max_retries,
             stream_idle_timeout_secs: self.stream_idle_timeout_secs,
+            usage_recorder: None,
         };
 
         let mut state = LoopTurnState {

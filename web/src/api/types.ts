@@ -16,14 +16,7 @@
 /** Mirrors the daemon change-artifacts listing
  *  (src/daemon/change_artifacts.rs). */
 export type ChangeArtifactKind =
-  | "proposal"
-  | "design"
-  | "tasks"
-  | "specs"
-  | "plan"
-  | "report"
-  | "handoff"
-  | "other";
+  "proposal" | "design" | "tasks" | "specs" | "plan" | "report" | "handoff" | "other";
 
 export interface ChangeArtifactEntry {
   /** Workspace-relative path (consumable by the /fs/file preview). */
@@ -803,4 +796,41 @@ export interface FileDiff {
   status: GitChangeKind;
   truncated: boolean;
   lines: DiffLine[];
+}
+
+// ── Usage statistics ────────────────────────────────────────────────────────
+
+/** Mirrors `crate::usage::UsageAggregate`. `cost_usd` is null when any call in
+ *  the set has unknown pricing (never coerced to 0). */
+export interface UsageAggregate {
+  calls: number;
+  input_tokens: number;
+  uncached_input_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  cost_usd: number | null;
+  unknown_cost_calls: number;
+}
+
+export interface UsageGroup {
+  key: string;
+  aggregate: UsageAggregate;
+}
+
+export interface UsageSummary {
+  totals: UsageAggregate;
+  groups: UsageGroup[];
+}
+
+export type UsageGroupBy = "none" | "provider" | "model" | "session";
+
+export interface UsageSummaryQuery {
+  group_by?: UsageGroupBy;
+  session_id?: string;
+  provider?: string;
+  model?: string;
+  since?: string;
+  until?: string;
 }

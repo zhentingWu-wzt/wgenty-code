@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import { selectPendingApprovalCount, useSessionManager } from "../state/sessionManager";
 import type { DaemonClient } from "../api/client";
 import { useWorkspaceRoot } from "../features/files/useWorkspaceRoot";
+import { formatUsageCost } from "../features/usage/UsageStatsView";
 
 /** 底部状态栏：daemon 连接 · 待审批数 · workspace · context/cache。
  *  轮次 phase 在 TurnStatus，模型与权限模式在 Composer 上方的 chips。 */
@@ -45,6 +46,12 @@ export function StatusBar({ client }: { client: DaemonClient }) {
           Math.min(sessionCacheTotals.cached_tokens / sessionCacheTotals.prompt_tokens, 1) * 100,
         )
       : null;
+  // Current session's cumulative ledger summary from the daemon (tokens +
+  // known cost; unknown cost renders "—", never "$0").
+  const sessionUsage = useSyncExternalStore(
+    activeStore?.subscribe ?? noopSubscribe,
+    () => activeStore?.getState().sessionUsage ?? null,
+  );
 
   const statusText =
     connection === "connected"
@@ -106,6 +113,17 @@ export function StatusBar({ client }: { client: DaemonClient }) {
           <span className="tabular-nums">
             {Math.round(Math.min(contextTokens / contextWindow, 1) * 100)}%
           </span>
+        </span>
+      )}
+      {sessionUsage && sessionUsage.calls > 0 && (
+        <span
+          className="shrink-0 tabular-nums"
+          title={`session usage: ${sessionUsage.total_tokens.toLocaleString()} tokens, ${
+            sessionUsage.cost_usd === null ? "cost unknown" : `cost ${formatUsageCost(sessionUsage.cost_usd)}`
+          }`}
+        >
+          {sessionUsage.total_tokens.toLocaleString()} tok ·{" "}
+          {formatUsageCost(sessionUsage.cost_usd)}
         </span>
       )}
       {/* Cache badge — session-lifetime provider prompt-cache hit rate,

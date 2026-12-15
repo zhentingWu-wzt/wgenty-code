@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { useSessionManager } from "../../state/sessionManager";
 import type {
   TurnContextData,
@@ -6,6 +6,8 @@ import type {
   TurnContextMemory,
   TurnContextMessage,
 } from "../../state/sessionStore";
+import type { UsageAggregate } from "../../api/types";
+import { formatUsageCost } from "../usage/UsageStatsView";
 
 /**
  * Inspector perspective panel — shows turn-context data from the most recent
@@ -19,6 +21,12 @@ import type {
 export function InspectorPanel() {
   const activeStore = useSessionManager((s) => (s.activeId ? s.entries[s.activeId]?.store : null));
   const turnContext = activeStore?.getState().turnContext ?? null;
+  // Subscribe to the session ledger summary separately so live `usage_update`
+  // events refresh the session view even before the next turn-context snapshot.
+  const sessionUsage = useSyncExternalStore(
+    activeStore?.subscribe ?? (() => () => {}),
+    () => activeStore?.getState().sessionUsage ?? null,
+  );
 
   if (!turnContext) {
     return (
@@ -30,10 +38,16 @@ export function InspectorPanel() {
     );
   }
 
-  return <TurnContextView data={turnContext} />;
+  return <TurnContextView data={turnContext} sessionUsage={sessionUsage} />;
 }
 
-function TurnContextView({ data }: { data: TurnContextData }) {
+function TurnContextView({
+  data,
+  sessionUsage,
+}: {
+  data: TurnContextData;
+  sessionUsage: UsageAggregate | null;
+}) {
   const [tab, setTab] = useState<"layers" | "memories" | "messages" | "hooks" | "tokens">("layers");
 
   const tabs = [
@@ -70,7 +84,7 @@ function TurnContextView({ data }: { data: TurnContextData }) {
       {tab === "memories" && <MemoriesTab memories={data.recalled_memories} />}
       {tab === "messages" && <MessagesTab messages={data.new_messages} />}
       {tab === "hooks" && <HooksTab reminder={data.reminder} />}
-      {tab === "tokens" && <TokensTab usage={data.usage} />}
+      {tab === "tokens" && <TokensTab usage={data.usage} sessionUsage={sessionUsage} />}
     </div>
   );
 }
@@ -162,7 +176,13 @@ function HooksTab({ reminder }: { reminder: TurnContextData["reminder"] }) {
   );
 }
 
-function TokensTab({ usage }: { usage: TurnContextData["usage"] }) {
+function TokensTab({
+  usage,
+  sessionUsage,
+}: {
+  usage: TurnContextData["usage"];
+  sessionUsage: UsageAggregate | null;
+}) {
   const cached = usage.cached_tokens;
   const cachedDisplay =
     cached == null
@@ -175,6 +195,7 @@ function TokensTab({ usage }: { usage: TurnContextData["usage"] }) {
     totals && totals.prompt_tokens > 0
       ? Math.round(Math.min(totals.cached_tokens / totals.prompt_tokens, 1) * 100)
       : null;
+  const ledger = sessionUsage ?? usage.session_usage ?? null;
   return (
     <div className="flex flex-col gap-2">
       <div className="flex gap-4 p-1">
@@ -182,6 +203,27 @@ function TokensTab({ usage }: { usage: TurnContextData["usage"] }) {
         <Metric label="Completion (turn)" value={usage.completion_tokens} />
         <Metric label="Total" value={usage.total_tokens} />
         <Metric label="Cached (last call)" value={cachedDisplay} />
+      </div>
+      <div className="rounded-sm border border-border p-1.5">
+        <div className="flex items-baseline gap-2">
+          <span className="text-[10px] text-muted-foreground">Session usage (cumulative)</span>
+        </div>
+        {ledger ? (
+          <div className="flex flex-wrap gap-4 pt-1">
+            <Metric label="Calls" value={ledger.calls} />
+            <Metric label="Total tokens" value={ledger.total_tokens} />
+            <Metric label="Input" value={ledger.input_tokens} />
+            <Metric label="Output" value={ledger.output_tokens} />
+            <Metric
+              label={ledger.unknown_cost_calls > 0 ? "Cost (unknown pricing)" : "Cost"}
+              value={formatUsageCost(ledger.cost_usd)}
+            />
+          </div>
+        ) : (
+          <div className="pt-1 text-[11px] text-muted-foreground">
+            No session usage data yet.
+          </div>
+        )}
       </div>
       {totals && (
         <div className="rounded-sm border border-border p-1.5">

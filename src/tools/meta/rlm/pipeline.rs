@@ -116,7 +116,8 @@ pub async fn run_rlm_pipeline(
         "RLM pipeline: starting planner phase"
     );
 
-    let sub_tasks: Vec<SubTask> = Planner::plan(settings, task, context).await?;
+    let sub_tasks: Vec<SubTask> =
+        Planner::plan(settings, task, context, caller.session_id.as_str()).await?;
 
     // ── Budget allocation ──────────────────────────────────────────
     let budget_used = token_budget_k.unwrap_or(0);
@@ -150,7 +151,10 @@ pub async fn run_rlm_pipeline(
         if heavy_differs {
             s.models.main = heavy_endpoint;
         }
-        ApiClient::new(s)
+        ApiClient::new(s).with_usage_context(
+            crate::usage::UsageContext::main(caller.session_id.as_str())
+                .with_purpose(crate::usage::UsagePurpose::Rlm),
+        )
     };
     // `small_client` is Some only when a Light-tier endpoint is actually
     // available (a profile with `tier: light`, or a legacy `models.small`).
@@ -159,7 +163,12 @@ pub async fn run_rlm_pipeline(
     let small_client = if light_is_distinct {
         let mut s = settings.clone();
         s.models.main = light_endpoint;
-        Some(ApiClient::new(s))
+        Some(
+            ApiClient::new(s).with_usage_context(
+                crate::usage::UsageContext::main(caller.session_id.as_str())
+                    .with_purpose(crate::usage::UsagePurpose::Rlm),
+            ),
+        )
     } else {
         tracing::warn!(target: "rlm", phase = "execute", "No light-tier model configured, using main model");
         None
@@ -587,6 +596,7 @@ pub async fn run_rlm_pipeline(
                 &replace_ids,
                 &failure_reasons,
                 &partial_results,
+                caller.session_id.as_str(),
             )
             .await
             {

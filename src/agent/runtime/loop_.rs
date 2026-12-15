@@ -479,7 +479,7 @@ async fn run_agent_loop_inner(args: RunLoopArgs<'_>) -> Result<String, RuntimeEr
         // `messages` (system prompt + optional summary + micro-compacted tail)
         // was assembled above; a compaction that triggered `continue` rebuilds
         // it on the next iteration, so no second fetch is needed here.
-        let result = if stream_style.prefer_non_stream {
+        let mut result = if stream_style.prefer_non_stream {
             match complete_non_stream(llm, &gated_events, &messages, tool_defs).await {
                 Ok(r) => r,
                 Err(e) => {
@@ -589,6 +589,8 @@ async fn run_agent_loop_inner(args: RunLoopArgs<'_>) -> Result<String, RuntimeEr
 
         llm_rounds += 1;
 
+        crate::usage::record_stream_result_once(config.usage_recorder.as_deref(), &mut result);
+
         if let Some(ref usage) = result.usage {
             // Calibration anchor: record the real prompt_tokens alongside the
             // total request chars we just sent, so the next round's
@@ -605,10 +607,7 @@ async fn run_agent_loop_inner(args: RunLoopArgs<'_>) -> Result<String, RuntimeEr
             state.last_measured_prompt_tokens = Some(usage.prompt_tokens);
             state.last_request_chars = Some(request_size_chars(&messages) + fixed_overhead_chars);
             let (prompt_total, total_tokens) = usage.normalized_totals();
-            let usage_cached = usage
-                .prompt_tokens_details
-                .as_ref()
-                .and_then(|d| d.cached_tokens);
+            let usage_cached = usage.cached_tokens();
             if let Some(counter) = hooks.token_counter {
                 counter.add(total_tokens);
                 counter.add_output(usage.completion_tokens);
@@ -1254,6 +1253,7 @@ async fn complete_non_stream(
         has_tool_calls,
         finish_reason: completion.finish_reason,
         usage: completion.usage,
+        usage_recorded: completion.usage_recorded,
     })
 }
 

@@ -761,7 +761,7 @@ mod tests {
     use crate::tui::client::SessionInfo;
     use axum::extract::State;
     use axum::http::StatusCode;
-    use axum::routing::post;
+    use axum::routing::{get, post};
     use axum::Router;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, RwLock};
@@ -809,12 +809,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn session_usage_event_updates_cumulative_state_without_restart() {
+        let mut app = build_app();
+        assert!(app.session_usage.is_none());
+        let usage = crate::usage::UsageAggregate {
+            calls: 2,
+            input_tokens: 120,
+            uncached_input_tokens: 120,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            output_tokens: 30,
+            total_tokens: 150,
+            cost_usd: Some(0.012),
+            unknown_cost_calls: 0,
+        };
+        app.handle_event(AppEvent::SessionUsageUpdated {
+            session_id: "test-esc".to_string(),
+            usage: usage.clone(),
+        })
+        .await;
+        assert_eq!(app.session_usage, Some(usage.clone()));
+
+        let mut other_session = usage.clone();
+        other_session.calls = 99;
+        app.handle_event(AppEvent::SessionUsageUpdated {
+            session_id: "other-session".to_string(),
+            usage: other_session,
+        })
+        .await;
+        assert_eq!(
+            app.session_usage,
+            Some(usage),
+            "a summary for another session must be ignored"
+        );
+    }
+
+    #[tokio::test]
     async fn loading_selected_session_restarts_session_scoped_readers() {
         async fn no_active_run() -> StatusCode {
             StatusCode::NOT_FOUND
         }
+        async fn session_usage_summary() -> axum::Json<serde_json::Value> {
+            axum::Json(serde_json::json!({
+                "totals": {
+                    "calls": 2,
+                    "input_tokens": 20,
+                    "uncached_input_tokens": 20,
+                    "cache_read_tokens": 0,
+                    "cache_write_tokens": 0,
+                    "output_tokens": 10,
+                    "total_tokens": 30,
+                    "cost_usd": 0.1,
+                    "unknown_cost_calls": 0
+                },
+                "groups": []
+            }))
+        }
 
-        let router = Router::new().route("/api/v1/sessions/:id/cancel", post(no_active_run));
+        let router = Router::new()
+            .route("/api/v1/sessions/:id/cancel", post(no_active_run))
+            .route("/api/v1/usage/summary", get(session_usage_summary));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind idle session-switch server");
@@ -838,11 +892,23 @@ mod tests {
             message_count: 1,
             summary: None,
         }]);
+        // Totals from the previous session must not leak into the new one.
+        app.session_usage = Some(crate::usage::UsageAggregate {
+            calls: 9,
+            input_tokens: 900,
+            uncached_input_tokens: 900,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            output_tokens: 90,
+            total_tokens: 990,
+            cost_usd: Some(0.5),
+            unknown_cost_calls: 0,
+        });
 
         app.handle_key_event(KeyCode::Enter.into());
 
         tokio::time::timeout(Duration::from_secs(1), async {
-            while app.session_id != "loaded-session" {
+            while app.session_id != "loaded-session" || app.session_usage.is_none() {
                 let event = app
                     .event_rx
                     .recv()
@@ -855,6 +921,12 @@ mod tests {
         .expect("idle session switch completes transactionally");
 
         assert_eq!(app.session_id, "loaded-session");
+        let usage = app
+            .session_usage
+            .as_ref()
+            .expect("newly selected session usage is fetched");
+        assert_eq!(usage.calls, 2, "previous session's usage must not leak");
+        assert_eq!(usage.total_tokens, 30);
         assert!(app.global_event_reader.is_some());
 
         if let Some(handle) = app.global_event_reader.take() {

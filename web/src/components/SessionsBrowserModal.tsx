@@ -3,6 +3,7 @@ import { Archive, ArchiveRestore, Trash2 } from "lucide-react";
 import type { DaemonClient } from "../api/client";
 import type { SessionInfo } from "../api/types";
 import { sessionMessagesToDisplay } from "../agent/sessionLoad";
+import { loadSessionUsage } from "../agent/sessionUsage";
 import { useSessionManager } from "../state/sessionManager";
 import { CommandModal } from "../features/panels/CommandModal";
 import { RailSection } from "../features/sessions/RailSection";
@@ -42,10 +43,16 @@ export function SessionsBrowserModal({
     );
     if (existing) {
       useSessionManager.getState().setActive(existing.id);
+      void loadSessionUsage(client, info.id).then((usage) => {
+        if (usage) existing.store.getState().setSessionUsage(usage);
+      });
       onClose();
       return;
     }
-    const full = await client.loadSession(info.id).catch(() => null);
+    const [full, usage] = await Promise.all([
+      client.loadSession(info.id).catch(() => null),
+      loadSessionUsage(client, info.id),
+    ]);
     if (!full) return; // daemon down → stay put, don't open an empty entry
     const m = useSessionManager.getState();
     const localId = m.createLocalSession(info.name ?? "Session", {
@@ -58,6 +65,7 @@ export function SessionsBrowserModal({
     for (const dm of sessionMessagesToDisplay(full.messages ?? [])) {
       store.getState().pushLoadedMessage(dm);
     }
+    if (usage) store.getState().setSessionUsage(usage);
     onClose();
   };
 

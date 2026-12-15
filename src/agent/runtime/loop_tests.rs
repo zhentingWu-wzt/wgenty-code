@@ -179,7 +179,10 @@ fn text_response(text: &str) -> ChatCompletion {
             total_tokens: 15,
             prompt_tokens_details: None,
             cache_creation_tokens: None,
+            prompt_cache_hit_tokens: None,
+            prompt_cache_miss_tokens: None,
         }),
+        usage_recorded: false,
     }
 }
 
@@ -188,6 +191,7 @@ fn length_response(text: &str) -> ChatCompletion {
         message: ChatMessage::assistant(text),
         finish_reason: "length".to_string(),
         usage: None,
+        usage_recorded: false,
     }
 }
 
@@ -209,6 +213,7 @@ fn tool_call_response(id: &str, name: &str, args: &str) -> ChatCompletion {
         },
         finish_reason: "tool_calls".to_string(),
         usage: None,
+        usage_recorded: false,
     }
 }
 
@@ -224,6 +229,7 @@ fn default_config() -> RuntimeConfig {
         agent_generation: 0,
         stream_max_retries: 0,
         stream_idle_timeout_secs: crate::config::DEFAULT_STREAM_IDLE_TIMEOUT_SECS,
+        usage_recorder: None,
     }
 }
 
@@ -809,6 +815,7 @@ async fn successful_compaction_updates_last_prompt_tokens() {
         message: ChatMessage::assistant("ok"),
         finish_reason: "stop".to_string(),
         usage: None,
+        usage_recorded: false,
     }]);
     let tools = MockToolPort::new();
     let events = VecSink::new();
@@ -906,7 +913,10 @@ async fn usage_update_reports_exact_prompt_tokens_per_call() {
                 total_tokens: 15,
                 prompt_tokens_details: None,
                 cache_creation_tokens: None,
+                prompt_cache_hit_tokens: None,
+                prompt_cache_miss_tokens: None,
             }),
+            usage_recorded: false,
         },
         ChatCompletion {
             message: ChatMessage::assistant("done"),
@@ -917,7 +927,10 @@ async fn usage_update_reports_exact_prompt_tokens_per_call() {
                 total_tokens: 30,
                 prompt_tokens_details: None,
                 cache_creation_tokens: None,
+                prompt_cache_hit_tokens: None,
+                prompt_cache_miss_tokens: None,
             }),
+            usage_recorded: false,
         },
     ]);
     let tools = MockToolPort::new().with_result("read_file", r#"{"success":true}"#);
@@ -956,6 +969,7 @@ async fn usage_update_estimates_when_usage_missing() {
         message: ChatMessage::assistant("ok"),
         finish_reason: "stop".to_string(),
         usage: None,
+        usage_recorded: false,
     }]);
     let tools = MockToolPort::new();
     let events = VecSink::new();
@@ -1423,4 +1437,189 @@ async fn stream_mid_failure_after_deltas_fails_round() {
     // The round failed after a delta was already emitted this round.
     assert!(snap.iter().any(|s| s == "delta:partial"));
     assert!(state.stream_deltas_emitted);
+}
+
+// ── Usage ledger recording (stream / non-stream fallback / dedup) ──────────
+
+fn usage_test_ledger(name: &str) -> (std::path::PathBuf, crate::usage::UsageLedger) {
+    let dir = std::env::temp_dir().join(format!(
+        "wgenty-loop-usage-{}-{}-{}",
+        name,
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("usage.db");
+    let ledger = crate::usage::UsageLedger::open(&path).unwrap();
+    (path, ledger)
+}
+
+fn usage_test_recorder(
+    ledger: crate::usage::UsageLedger,
+    session: &str,
+) -> crate::usage::SharedUsageRecorder {
+    Arc::new(crate::usage::UsageRecorder::from_settings_with_ledger(
+        &crate::config::Settings::default(),
+        crate::usage::UsageContext::main(session),
+        Some(ledger),
+    ))
+}
+
+fn usage_test_config(recorder: crate::usage::SharedUsageRecorder) -> RuntimeConfig {
+    RuntimeConfig {
+        usage_recorder: Some(recorder),
+        ..default_config()
+    }
+}
+
+#[tokio::test]
+async fn streaming_round_records_usage_exactly_once() {
+    let (path, ledger) = usage_test_ledger("stream-once");
+    let recorder = usage_test_recorder(ledger.clone(), "loop-stream");
+    let body = concat!(
+        "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n",
+        "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":3,\"total_tokens\":15}}\n",
+        "data: [DONE]\n",
+    );
+    let llm = StreamingStubLlm::once_stream(body, vec![]);
+    let tools = MockToolPort::new();
+    let events = VecSink::new();
+    let history = MutexHistoryStore::new(Arc::new(TokioMutex::new(vec![ChatMessage::user("hi")])));
+    let mut state = LoopTurnState::default();
+    run_agent_loop(RunLoopArgs {
+        llm: &llm,
+        tools: &tools,
+        events: &events,
+        history: &history,
+        config: &usage_test_config(recorder),
+        state: &mut state,
+        stream_style: streaming_subagent_style(),
+        hooks: LoopHooks::default(),
+        system_messages: &[],
+    })
+    .await
+    .unwrap();
+    ledger.drop_flush();
+    let summary = crate::usage::query_summary(
+        &path,
+        &crate::usage::UsageFilter::default(),
+        crate::usage::GroupBy::None,
+    )
+    .unwrap();
+    assert_eq!(summary.totals.calls, 1);
+    assert_eq!(summary.totals.total_tokens, 15);
+}
+
+#[tokio::test]
+async fn non_stream_fallback_records_usage_once_and_dedupes_pre_recorded() {
+    let (path, ledger) = usage_test_ledger("fallback-once");
+    let recorder = usage_test_recorder(ledger.clone(), "loop-fallback");
+    let usage = Usage {
+        prompt_tokens: 20,
+        completion_tokens: 4,
+        total_tokens: 24,
+        prompt_tokens_details: None,
+        cache_creation_tokens: None,
+        prompt_cache_hit_tokens: None,
+        prompt_cache_miss_tokens: None,
+    };
+    // First scripted non-stream response is NOT pre-recorded: loop records it.
+    let fresh = ChatCompletion {
+        message: ChatMessage::assistant("fallback"),
+        finish_reason: "stop".to_string(),
+        usage: Some(usage.clone()),
+        usage_recorded: false,
+    };
+    let llm = StreamingStubLlm::always_err(vec![fresh]);
+    let tools = MockToolPort::new();
+    let events = VecSink::new();
+    let history = MutexHistoryStore::new(Arc::new(TokioMutex::new(vec![ChatMessage::user("hi")])));
+    let mut state = LoopTurnState::default();
+    run_agent_loop(RunLoopArgs {
+        llm: &llm,
+        tools: &tools,
+        events: &events,
+        history: &history,
+        config: &usage_test_config(recorder.clone()),
+        state: &mut state,
+        stream_style: streaming_subagent_style(),
+        hooks: LoopHooks::default(),
+        system_messages: &[],
+    })
+    .await
+    .unwrap();
+
+    // Second turn: ApiClient already recorded non-stream usage and flagged it.
+    let pre_recorded = ChatCompletion {
+        message: ChatMessage::assistant("already counted"),
+        finish_reason: "stop".to_string(),
+        usage: Some(usage),
+        usage_recorded: true,
+    };
+    let llm = ScriptedLlm::new(vec![pre_recorded]);
+    let history = MutexHistoryStore::new(Arc::new(TokioMutex::new(vec![ChatMessage::user("hi")])));
+    let mut state = LoopTurnState::default();
+    run_agent_loop(RunLoopArgs {
+        llm: &llm,
+        tools: &tools,
+        events: &events,
+        history: &history,
+        config: &usage_test_config(recorder),
+        state: &mut state,
+        stream_style: StreamStyle::subagent(),
+        hooks: LoopHooks::default(),
+        system_messages: &[],
+    })
+    .await
+    .unwrap();
+
+    ledger.drop_flush();
+    let summary = crate::usage::query_summary(
+        &path,
+        &crate::usage::UsageFilter::default(),
+        crate::usage::GroupBy::None,
+    )
+    .unwrap();
+    assert_eq!(
+        summary.totals.calls, 1,
+        "pre-recorded completion must not be counted twice"
+    );
+    assert_eq!(summary.totals.total_tokens, 24);
+}
+
+#[tokio::test]
+async fn round_without_usage_records_nothing() {
+    let (path, ledger) = usage_test_ledger("no-usage");
+    let recorder = usage_test_recorder(ledger.clone(), "loop-no-usage");
+    let llm = ScriptedLlm::new(vec![ChatCompletion {
+        message: ChatMessage::assistant("ok"),
+        finish_reason: "stop".to_string(),
+        usage: None,
+        usage_recorded: false,
+    }]);
+    let tools = MockToolPort::new();
+    let events = VecSink::new();
+    let history = MutexHistoryStore::new(Arc::new(TokioMutex::new(vec![ChatMessage::user("hi")])));
+    let mut state = LoopTurnState::default();
+    run_agent_loop(RunLoopArgs {
+        llm: &llm,
+        tools: &tools,
+        events: &events,
+        history: &history,
+        config: &usage_test_config(recorder),
+        state: &mut state,
+        stream_style: StreamStyle::subagent(),
+        hooks: LoopHooks::default(),
+        system_messages: &[],
+    })
+    .await
+    .unwrap();
+    ledger.drop_flush();
+    let summary = crate::usage::query_summary(
+        &path,
+        &crate::usage::UsageFilter::default(),
+        crate::usage::GroupBy::None,
+    )
+    .unwrap();
+    assert_eq!(summary.totals.calls, 0);
 }

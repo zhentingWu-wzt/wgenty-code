@@ -35,12 +35,30 @@ const SAVED_INFO = {
   worktree: null,
 };
 
+const SESSION_USAGE = {
+  calls: 3,
+  input_tokens: 120,
+  uncached_input_tokens: 80,
+  cache_read_tokens: 40,
+  cache_write_tokens: 0,
+  output_tokens: 30,
+  total_tokens: 150,
+  cost_usd: 0.25,
+  unknown_cost_calls: 0,
+};
+
 const ARCHIVED_INFO = { ...SAVED_INFO, id: "d2", name: "old chat", status: "Archived" };
 
 function stubSessionsFetch() {
   return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (init?.method === "DELETE") return new Response(null, { status: 204 });
+    if (url.startsWith("/api/v1/usage/summary")) {
+      return new Response(
+        JSON.stringify({ totals: SESSION_USAGE, groups: [] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
     const payload =
       url === "/api/v1/sessions"
         ? [SAVED_INFO]
@@ -84,6 +102,8 @@ describe("SessionsBrowserModal", () => {
         .find((e) => e.call.id === "call_1");
       expect(exec?.call.id).toBe("call_1");
       expect(exec?.response.content).toBe("file contents");
+      // Restored sessions also fetch their cumulative ledger usage.
+      expect(entry!.store.getState().sessionUsage).toEqual(SESSION_USAGE);
     });
   });
 

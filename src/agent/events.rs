@@ -33,4 +33,6 @@ pub struct StreamResult {
     /// Token usage reported by the API, if available (streaming with
     /// `stream_options.include_usage` or Anthropic MessageDelta).
     pub usage: Option<Usage>,
+    /// True when Token usage was already recorded into the usage ledger.
+    pub usage_recorded: bool,
 }

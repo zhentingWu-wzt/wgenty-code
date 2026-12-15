@@ -39,6 +39,7 @@ pub mod teams;
 pub mod tools;
 pub mod transcript;
 pub mod tui;
+pub mod usage;
 pub mod utils;
 pub mod voice;
 

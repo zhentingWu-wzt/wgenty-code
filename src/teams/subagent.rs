@@ -264,7 +264,7 @@ Be thorough and systematic. Focus on finding and reporting issues."#.to_string()
 
         println!("🤖 Running agent: {} ({})", agent.name, session_id);
 
-        let result = self.execute_agent(agent, prompt).await?;
+        let result = self.execute_agent(agent, prompt, &session_id).await?;
 
         let mut sessions = self.sessions.write().await;
         if let Some(session) = sessions.get_mut(&session_id) {
@@ -283,9 +283,17 @@ Be thorough and systematic. Focus on finding and reporting issues."#.to_string()
         Err(anyhow::anyhow!("Session not found after execution"))
     }
 
-    async fn execute_agent(&self, agent: &AgentDefinition, prompt: &str) -> anyhow::Result<String> {
+    async fn execute_agent(
+        &self,
+        agent: &AgentDefinition,
+        prompt: &str,
+        session_id: &str,
+    ) -> anyhow::Result<String> {
         let state = self.state.read().await;
-        let api_client = crate::api::ApiClient::new(state.settings.clone());
+        let usage_context = crate::usage::UsageContext::main(session_id)
+            .for_subagent(None, Some(agent.name.as_str()));
+        let api_client =
+            crate::api::ApiClient::new(state.settings.clone()).with_usage_context(usage_context);
 
         let messages = vec![
             crate::api::ChatMessage {

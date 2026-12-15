@@ -271,6 +271,10 @@ pub async fn run_oneshot(
     }
 
     let session_id = Uuid::new_v4().to_string();
+    let project_root = crate::utils::current_project_root();
+    let main_usage_ctx = crate::usage::UsageContext::main(session_id.clone())
+        .with_project_path(project_root.to_string_lossy().to_string());
+    let client = client.with_usage_context(main_usage_ctx.clone());
 
     // One-time legacy session migration (idempotent via marker file).
     crate::context::migration::migrate_legacy_sessions();
@@ -320,13 +324,24 @@ pub async fn run_oneshot(
     }
 
     let history = MutexHistoryStore::new(Arc::new(Mutex::new(seed)));
-    let llm = ApiLlmPort::new(client);
+    let llm = ApiLlmPort::new(client.clone());
     // Same client for summarization (tools omitted in chat_completion call).
-    let llm_for_compact: Arc<dyn crate::agent::runtime::LlmPort> = Arc::new(llm.clone());
+    let compact_client = client.clone().with_usage_context(
+        main_usage_ctx
+            .clone()
+            .with_purpose(crate::usage::UsagePurpose::Compaction),
+    );
+    let llm_for_compact: Arc<dyn crate::agent::runtime::LlmPort> =
+        Arc::new(ApiLlmPort::new(compact_client));
     // Attach the LLM for tier-2 ambiguous-relation review at add-time.
     // The adapter bridges agent's LlmPort to context's MemoryReviewLlm.
+    let review_client = client.clone().with_usage_context(
+        main_usage_ctx
+            .clone()
+            .with_purpose(crate::usage::UsagePurpose::Memory),
+    );
     let review = Arc::new(crate::agent::runtime::adapters::MemoryReviewAdapter::new(
-        llm_for_compact.clone(),
+        Arc::new(ApiLlmPort::new(review_client)),
     ));
     memory_manager.set_review_llm(Some(review)).await;
     let registry = Arc::new(
@@ -471,6 +486,10 @@ pub async fn run_oneshot(
         agent_generation: 0,
         stream_max_retries: settings.agent.stream_max_retries,
         stream_idle_timeout_secs: settings.agent.effective_stream_idle_timeout_secs(),
+        usage_recorder: Some(Arc::new(crate::usage::UsageRecorder::from_settings(
+            &settings,
+            main_usage_ctx.clone(),
+        ))),
     };
 
     let mut stuck_detector = crate::utils::stuck_detector::StuckDetector::new();

@@ -45,6 +45,18 @@ function stubFetch(projects: unknown[] = PROJECTS) {
   });
 }
 
+const SHOW_MORE_USAGE = {
+  calls: 3,
+  input_tokens: 120,
+  uncached_input_tokens: 80,
+  cache_read_tokens: 40,
+  cache_write_tokens: 0,
+  output_tokens: 30,
+  total_tokens: 150,
+  cost_usd: 0.25,
+  unknown_cost_calls: 0,
+};
+
 function reset() {
   useSessionManager.setState({
     entries: {},
@@ -362,6 +374,9 @@ describe("ProjectTree", () => {
       if (url === "/api/v1/sessions/older-1" && method === "GET") {
         return json({ id: "older-1", name: "older chat", messages: [] });
       }
+      if (url.startsWith("/api/v1/usage/summary") && method === "GET") {
+        return json({ totals: SHOW_MORE_USAGE, groups: [] });
+      }
       return new Response("not found", { status: 404 });
     });
     vi.stubGlobal("fetch", spy);
@@ -385,6 +400,9 @@ describe("ProjectTree", () => {
     await waitFor(() => {
       expect(useSessionManager.getState().entries["older-1"]).toBeDefined();
       expect(useSessionManager.getState().activeId).toBe("older-1");
+      expect(
+        useSessionManager.getState().entries["older-1"].store.getState().sessionUsage,
+      ).toEqual(SHOW_MORE_USAGE);
     });
     expect(spy.mock.calls.some(([u]) => String(u) === "/api/v1/sessions/older-1")).toBe(true);
   });

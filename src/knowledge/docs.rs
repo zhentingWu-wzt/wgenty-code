@@ -164,7 +164,10 @@ impl MagicDocsService {
         context: &str,
     ) -> anyhow::Result<String> {
         let state = self.state.read().await;
-        let api_client = crate::api::ApiClient::new(state.settings.clone());
+        let api_client = crate::api::ApiClient::new(state.settings.clone()).with_usage_context(
+            crate::usage::UsageContext::unattributed()
+                .with_purpose(crate::usage::UsagePurpose::Knowledge),
+        );
 
         let instructions = doc_info.instructions.as_deref().unwrap_or(
             "Update this document with new learnings and insights from the conversation.",

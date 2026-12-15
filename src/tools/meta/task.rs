@@ -385,7 +385,6 @@ impl TaskTool {
                 message: error.to_string(),
                 code: Some("session_model_unavailable".to_string()),
             })?;
-        let api_client = ApiClient::new(settings.clone());
         let tool_registry = self.tool_registry.upgrade().ok_or_else(|| ToolError {
             message: "tool registry unavailable for fallback".to_string(),
             code: Some("fallback_no_registry".to_string()),
@@ -398,6 +397,15 @@ impl TaskTool {
         // and abort the work.
         let child_context = prepared.ghost;
         let child_agent_id_str = prepared.agent_id;
+        let mut fallback_usage_ctx =
+            crate::usage::UsageContext::main(context.agent.session_id.as_str());
+        if let Some(workdir) = context.workdir {
+            fallback_usage_ctx =
+                fallback_usage_ctx.with_project_path(workdir.to_string_lossy().to_string());
+        }
+        let fallback_usage_ctx = fallback_usage_ctx
+            .for_subagent(Some(child_context.agent_id.as_str()), Some("subagent"));
+        let api_client = ApiClient::new(settings.clone()).with_usage_context(fallback_usage_ctx);
 
         // Leaf tool set only: stripping spawn tools forces the fallback to
         // complete the delegated work itself (depth-limit takeover).
@@ -826,7 +834,11 @@ impl Tool for TaskTool {
             routing::ModelChoice::NeedsLlm { .. } if routing_cfg.llm_fallback => {
                 // Borderline + LLM fallback enabled: ask the small model for a
                 // sharper score. On any failure, fall back to Medium.
-                let classifier_client = ApiClient::new(settings.small_model_settings());
+                let classifier_client = ApiClient::new(settings.small_model_settings())
+                    .with_usage_context(
+                        crate::usage::UsageContext::main(session_id.clone())
+                            .with_purpose(crate::usage::UsagePurpose::Rlm),
+                    );
                 match crate::tools::meta::rlm::classifier::classify_complexity(
                     &classifier_client,
                     &full_prompt,
@@ -870,7 +882,15 @@ impl Tool for TaskTool {
         // transcript) reading the correct model from `settings.models.main`.
         let mut child_settings = settings.clone();
         child_settings.models.main = tier_endpoint;
-        let api_client = ApiClient::new(child_settings.clone());
+        let mut subagent_usage_ctx = crate::usage::UsageContext::main(session_id.clone());
+        if let Some(workdir) = context.workdir {
+            subagent_usage_ctx =
+                subagent_usage_ctx.with_project_path(workdir.to_string_lossy().to_string());
+        }
+        let subagent_usage_ctx =
+            subagent_usage_ctx.for_subagent(Some(child_id.as_str()), Some(_subagent_type));
+        let api_client =
+            ApiClient::new(child_settings.clone()).with_usage_context(subagent_usage_ctx);
 
         // ── Unified spawn: progress record + spawned child future ──────
         let timeout_secs = settings.agent.subagent.timeout_secs;

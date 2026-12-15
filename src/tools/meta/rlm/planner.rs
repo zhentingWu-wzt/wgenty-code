@@ -41,8 +41,12 @@ impl Planner {
         settings: &Settings,
         task: &str,
         context: &str,
+        session_id: &str,
     ) -> Result<Vec<SubTask>, String> {
-        let planner_client = ApiClient::new(settings.clone());
+        let planner_client = ApiClient::new(settings.clone()).with_usage_context(
+            crate::usage::UsageContext::main(session_id)
+                .with_purpose(crate::usage::UsagePurpose::Rlm),
+        );
 
         let planner_prompt = format!(
             r#"You are a task decomposition planner. Analyze the following complex task and break it down into independent sub-tasks.
@@ -182,8 +186,12 @@ Context: {context}
         replace_ids: &[usize],
         failure_reasons: &HashMap<usize, String>,
         partial_results: &HashMap<usize, String>,
+        session_id: &str,
     ) -> Result<Vec<ReplacementSubTask>, String> {
-        let replanner_client = ApiClient::new(settings.clone());
+        let replanner_client = ApiClient::new(settings.clone()).with_usage_context(
+            crate::usage::UsageContext::main(session_id)
+                .with_purpose(crate::usage::UsagePurpose::Rlm),
+        );
 
         let n = original_plan.len();
         let replace_set: HashSet<usize> = replace_ids.iter().copied().collect();

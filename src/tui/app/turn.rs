@@ -208,7 +208,12 @@ impl App {
             debug_dump_reminder,
         ) = {
             let s = self.settings_lock.read().expect("lock poisoned: settings");
-            let planner = s.planner_settings().map(crate::api::ApiClient::new);
+            let planner = s.planner_settings().map(|settings| {
+                crate::api::ApiClient::new(settings).with_usage_context(
+                    crate::usage::UsageContext::main(session_id.clone())
+                        .with_purpose(crate::usage::UsagePurpose::Planner),
+                )
+            });
             (
                 planner,
                 s.agent.effective_max_rounds(),
@@ -284,6 +289,7 @@ impl App {
                 }
                 std::sync::Arc::new(ctx)
             };
+            let session_id_for_usage = session_id.clone();
             let mut agent = AgentLoop::new(
                 client,
                 event_tx.clone(),
@@ -307,6 +313,13 @@ impl App {
                 debug_dump_reminder,
             );
             let result = agent.process_input(input_agent).await;
+            // Refresh the cumulative session summary from the local ledger.
+            if let Some(usage) = crate::usage::session_usage_totals(&session_id_for_usage) {
+                let _ = event_tx.send(AppEvent::SessionUsageUpdated {
+                    session_id: session_id_for_usage.clone(),
+                    usage,
+                });
+            }
             // Build TurnContext snapshot for the inspector.
             {
                 let sys_msgs_vec: Vec<ChatMessage> = pre_turn_layers
@@ -378,7 +391,12 @@ impl App {
             debug_dump_reminder,
         ) = {
             let s = self.settings_lock.read().expect("lock poisoned: settings");
-            let planner = s.planner_settings().map(crate::api::ApiClient::new);
+            let planner = s.planner_settings().map(|settings| {
+                crate::api::ApiClient::new(settings).with_usage_context(
+                    crate::usage::UsageContext::main(session_id.clone())
+                        .with_purpose(crate::usage::UsagePurpose::Planner),
+                )
+            });
             (
                 planner,
                 s.agent.effective_max_rounds(),
@@ -396,6 +414,7 @@ impl App {
         let memory_manager = self.memory_manager.clone();
         let agent_generation = self.agent_generation;
         let turn_id_for_loop = turn_id.clone();
+        let session_id_for_usage = session_id.clone();
 
         self.current_turn_handle = Some(tokio::spawn(async move {
             let prompt_context = std::sync::Arc::new((*prompt_context).clone());
@@ -422,6 +441,12 @@ impl App {
                 debug_dump_reminder,
             );
             let result = agent.process_continuation(delivery).await;
+            if let Some(usage) = crate::usage::session_usage_totals(&session_id_for_usage) {
+                let _ = event_tx.send(AppEvent::SessionUsageUpdated {
+                    session_id: session_id_for_usage.clone(),
+                    usage,
+                });
+            }
             if let Err(ref e) = result {
                 let reason = match e {
                     AgentError::StreamTimeout(_) => TurnAbortReason::TimedOut,
@@ -488,6 +513,7 @@ impl App {
         };
         let memory_manager = self.memory_manager.clone();
         let agent_generation = self.agent_generation;
+        let session_id_for_usage = session_id.clone();
         self.current_turn_handle = Some(tokio::spawn(async move {
             let mut agent = AgentLoop::new(
                 client,
@@ -512,6 +538,12 @@ impl App {
                 false,
             );
             let _ = agent.compact_only().await;
+            if let Some(usage) = crate::usage::session_usage_totals(&session_id_for_usage) {
+                let _ = event_tx.send(AppEvent::SessionUsageUpdated {
+                    session_id: session_id_for_usage.clone(),
+                    usage,
+                });
+            }
             let _ = event_tx.send(AppEvent::TurnComplete);
         }));
     }

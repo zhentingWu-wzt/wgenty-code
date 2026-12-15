@@ -13,6 +13,8 @@ pub struct ChatCompletion {
     pub message: ChatMessage,
     pub finish_reason: String,
     pub usage: Option<Usage>,
+    /// True when Token usage was already recorded into the usage ledger.
+    pub usage_recorded: bool,
 }
 
 /// Opens LLM chat streams (and optional non-stream chat) for the agent loop.

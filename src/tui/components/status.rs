@@ -26,6 +26,7 @@ pub fn render(
     input_tokens: usize,
     output_tokens: usize,
     mode_label: &str,
+    session_usage: Option<&crate::usage::UsageAggregate>,
     subagent_tree: Option<&SubagentTree>,
     sandbox_bypassed: bool,
 ) {
@@ -65,6 +66,10 @@ pub fn render(
     let turn_token_str = format_turn_tokens(input_tokens, output_tokens);
     if !turn_token_str.is_empty() {
         meta_parts.push(turn_token_str);
+    }
+
+    if let Some(summary) = format_session_usage(session_usage) {
+        meta_parts.push(summary);
     }
 
     if is_active && !mode_label.is_empty() {
@@ -226,4 +231,113 @@ fn format_turn_tokens(input: usize, output: usize) -> String {
         parts.push(format!("↓ {}", fmt_single(output)));
     }
     parts.join(" · ")
+}
+
+/// Format cumulative session usage for the status meta line. Hidden when no
+/// calls have been recorded yet. Unknown pricing shows `cost —` (never `$0`).
+pub fn format_session_usage(summary: Option<&crate::usage::UsageAggregate>) -> Option<String> {
+    let summary = summary?;
+    if summary.calls == 0 {
+        return None;
+    }
+    let tokens = if summary.total_tokens >= 1000 {
+        format!("{:.1}k tokens", summary.total_tokens as f64 / 1000.0)
+    } else {
+        format!("{} tokens", summary.total_tokens)
+    };
+    let cost = match summary.cost_usd {
+        Some(value) => format!("${:.6}", value),
+        None => "cost —".to_string(),
+    };
+    Some(format!("Σ {} · {}", tokens, cost))
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+
+    fn agg(
+        calls: u64,
+        total_tokens: u64,
+        cost: Option<f64>,
+        unknown: u64,
+    ) -> crate::usage::UsageAggregate {
+        crate::usage::UsageAggregate {
+            calls,
+            input_tokens: total_tokens,
+            uncached_input_tokens: total_tokens,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            output_tokens: 0,
+            total_tokens,
+            cost_usd: cost,
+            unknown_cost_calls: unknown,
+        }
+    }
+
+    #[test]
+    fn session_usage_formats_known_cost_and_hides_empty() {
+        assert_eq!(format_session_usage(None), None);
+        assert_eq!(format_session_usage(Some(&agg(0, 0, Some(0.0), 0))), None);
+        assert_eq!(
+            format_session_usage(Some(&agg(2, 1500, Some(0.012345), 0))).as_deref(),
+            Some("Σ 1.5k tokens · $0.012345")
+        );
+    }
+
+    #[test]
+    fn session_usage_unknown_cost_never_shows_zero_dollars() {
+        let formatted =
+            format_session_usage(Some(&agg(2, 450, None, 2))).expect("non-empty summary");
+        assert_eq!(formatted, "Σ 450 tokens · cost —");
+        assert!(!formatted.contains("$0"));
+    }
+
+    #[test]
+    fn session_usage_known_zero_cost_is_distinct_from_unknown() {
+        let formatted = format_session_usage(Some(&agg(1, 10, Some(0.0), 0))).unwrap();
+        assert_eq!(formatted, "Σ 10 tokens · $0.000000");
+    }
+
+    fn render_status_text(usage: Option<&crate::usage::UsageAggregate>) -> String {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+        let backend = TestBackend::new(200, 2);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                render(
+                    frame,
+                    frame.area(),
+                    &AgentPhase::Idle,
+                    0,
+                    Some(3),
+                    100,
+                    20,
+                    "NORMAL",
+                    usage,
+                    None,
+                    false,
+                );
+            })
+            .unwrap();
+        terminal.backend().to_string()
+    }
+
+    #[test]
+    fn status_bar_renders_session_cumulative_without_changing_turn_metrics() {
+        let text = render_status_text(Some(&agg(4, 450, Some(0.002), 0)));
+        // Existing per-turn tokens remain rendered unchanged.
+        assert!(text.contains("↑ 100 tokens"), "{text}");
+        assert!(text.contains("↓ 20 tokens"), "{text}");
+        // New cumulative session usage.
+        assert!(text.contains("Σ 450 tokens · $0.002000"), "{text}");
+    }
+
+    #[test]
+    fn status_bar_renders_unknown_session_cost_as_dash() {
+        let text = render_status_text(Some(&agg(4, 450, None, 4)));
+        assert!(text.contains("Σ 450 tokens · cost —"), "{text}");
+        assert!(!text.contains("$0"), "{text}");
+    }
 }

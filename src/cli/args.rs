@@ -128,6 +128,25 @@ impl Cli {
             Some(super::Commands::Subagent { action }) => {
                 super::subagent::run(&state, action).await?;
             }
+            Some(super::Commands::Usage {
+                session,
+                group_by,
+                provider,
+                model,
+                since,
+                until,
+                json,
+            }) => {
+                super::usage::run_usage(super::usage::UsageQueryArgs {
+                    session: session.clone(),
+                    group_by: group_by.clone(),
+                    provider: provider.clone(),
+                    model: model.clone(),
+                    since: since.clone(),
+                    until: until.clone(),
+                    json: *json,
+                })?;
+            }
             Some(super::Commands::OrgGraph { action }) => {
                 super::org_graph::run(&state, action).await?;
             }

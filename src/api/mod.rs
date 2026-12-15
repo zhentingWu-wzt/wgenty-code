@@ -197,6 +197,10 @@ pub struct ApiClient {
     /// is reused as that idle budget - i.e. "max seconds without progress".
     http_client_stream: Arc<Client>,
     provider: Arc<dyn Provider>,
+    /// Attribution bound to this client at construction time.
+    usage_context: Option<crate::usage::UsageContext>,
+    /// Optional explicit ledger (tests); otherwise the process-global ledger.
+    usage_ledger: Option<crate::usage::UsageLedger>,
 }
 
 impl ApiClient {
@@ -265,6 +269,48 @@ impl ApiClient {
             http_client,
             http_client_stream,
             provider,
+            usage_context: None,
+            usage_ledger: None,
+        }
+    }
+
+    /// Attach usage attribution metadata to this client.
+    pub fn with_usage_context(mut self, context: crate::usage::UsageContext) -> Self {
+        self.usage_context = Some(context);
+        self
+    }
+
+    /// Attach an explicit usage ledger (mainly for tests).
+    pub fn with_usage_ledger(mut self, ledger: crate::usage::UsageLedger) -> Self {
+        self.usage_ledger = Some(ledger);
+        self
+    }
+
+    pub fn usage_context(&self) -> Option<&crate::usage::UsageContext> {
+        self.usage_context.as_ref()
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    pub(crate) fn record_usage_if_any(&self, response: &mut ChatResponse) {
+        if response.usage_recorded {
+            return;
+        }
+        let Some(usage) = response.usage.clone() else {
+            return;
+        };
+        let provider = self.provider.name().to_string();
+        let model = self.settings.models.main.name.clone();
+        if crate::usage::record_chat_usage(
+            self,
+            self.usage_ledger.as_ref(),
+            &usage,
+            &provider,
+            &model,
+        ) {
+            response.usage_recorded = true;
         }
     }
 
@@ -466,11 +512,13 @@ impl ApiClient {
             .get_api_key()
             .ok_or_else(|| anyhow::anyhow!("API key not configured"))?;
 
-        if self.provider.is_openai_compat() {
-            self.chat_openai_compat(&api_key, messages, tools).await
+        let mut response = if self.provider.is_openai_compat() {
+            self.chat_openai_compat(&api_key, messages, tools).await?
         } else {
-            self.chat_anthropic(&api_key, messages, tools).await
-        }
+            self.chat_anthropic(&api_key, messages, tools).await?
+        };
+        self.record_usage_if_any(&mut response);
+        Ok(response)
     }
 
     async fn chat_openai_compat(

@@ -14,11 +14,23 @@ pub async fn chat_stream(
         .read()
         .expect("lock poisoned: settings")
         .clone();
+    let usage_ctx = crate::usage::UsageContext {
+        session_id: body.session_id.clone(),
+        purpose: body
+            .purpose
+            .as_deref()
+            .map(crate::usage::UsagePurpose::parse)
+            .unwrap_or_default(),
+        agent: None,
+        project_path: None,
+    };
+    let recorder = crate::usage::UsageRecorder::from_settings(&settings, usage_ctx.clone());
     let client = ApiClient::with_clients(
         settings,
         state.http_client.clone(),
         state.http_client_stream.clone(),
-    );
+    )
+    .with_usage_context(usage_ctx);
 
     // Build messages and tools
     let messages = body.messages;
@@ -64,6 +76,7 @@ pub async fn chat_stream(
         // in the middle, and String::lines() would discard the partial fragment.
         let mut stream = response.bytes_stream();
         let mut stream_error: Option<String> = None;
+        let mut usage_tracker = crate::usage::SseUsageTracker::new();
         let mut buffer = String::new();
         while let Some(chunk) = stream.next().await {
             match chunk {
@@ -79,6 +92,7 @@ pub async fn chat_stream(
                         // Upstream already formats SSE as "data: {...}" or "[DONE]";
                         // strip prefix so we don't double-wrap.
                         let payload = line.strip_prefix("data: ").unwrap_or(&line);
+                        usage_tracker.feed_line(payload);
                         let _ = tx.send(Ok(Event::default().data(payload)));
                     }
                 }
@@ -99,7 +113,18 @@ pub async fn chat_stream(
         let remainder = buffer.trim().to_string();
         if !remainder.is_empty() && stream_error.is_none() {
             let payload = remainder.strip_prefix("data: ").unwrap_or(&remainder);
+            usage_tracker.feed_line(payload);
             let _ = tx.send(Ok(Event::default().data(payload)));
+        }
+        // Record usage exactly once for a completed stream (never on error).
+        if stream_error.is_none() {
+            usage_tracker.record_once(&recorder);
+            // The TUI queries the shared ledger immediately after the stream
+            // ends. Flush the daemon's writer off the async worker so the
+            // just-recorded usage is committed before [DONE] reaches clients.
+            if let Some(ledger) = crate::usage::global_usage_ledger() {
+                let _ = tokio::task::spawn_blocking(move || ledger.flush()).await;
+            }
         }
 
         // Signal done or error (not normal end — lets the TS side detect incomplete streams)

@@ -200,6 +200,7 @@ impl App {
             input_tokens,
             output_tokens,
             mode,
+            self.session_usage.as_ref(),
             Some(&self.subagent_tree),
             self.sandbox_bypassed_session,
         );

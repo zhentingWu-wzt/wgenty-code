@@ -126,6 +126,8 @@ pub fn create_routers(state: Arc<DaemonState>, api_token: String) -> (Router, Ro
             "/api/v1/permission-mode",
             get(handlers::get_permission_mode).post(handlers::set_permission_mode),
         )
+        // Usage accounting summary (global + per-session)
+        .route("/api/v1/usage/summary", get(handlers::usage_summary))
         // Tasks
         .route("/api/v1/tasks", get(handlers::list_tasks))
         .route("/api/v1/tasks/progress", get(handlers::task_progress))

@@ -54,6 +54,12 @@ pub struct ChatStreamRequest {
     pub max_tokens: Option<usize>,
     #[serde(default)]
     pub plan_mode: Option<bool>,
+    /// Parent session attribution for usage accounting.
+    #[serde(default)]
+    pub session_id: Option<String>,
+    /// Call purpose (`main`, `compaction`, `planner`, ...).
+    #[serde(default)]
+    pub purpose: Option<String>,
 }
 
 // ── Tools ────────────────────────────────────────────────────────────────────
