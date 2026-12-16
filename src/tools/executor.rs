@@ -166,7 +166,7 @@ impl ToolExecutor {
                 "success": true,
                 "output_type": result.output_type,
                 "content": result.content,
-                "metadata": result.metadata
+                "metadata": result.model_metadata()
             })
             .to_string(),
             Err(e) => serde_json::json!({
@@ -260,7 +260,7 @@ impl ToolExecutor {
                 "success": true,
                 "output_type": r.output_type,
                 "content": r.content,
-                "metadata": r.metadata
+                "metadata": r.model_metadata()
             })
             .to_string(),
             Err(e) => serde_json::json!({

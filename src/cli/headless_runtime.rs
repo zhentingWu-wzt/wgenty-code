@@ -199,11 +199,12 @@ impl ToolPort for RegistryToolPort {
             .await
         {
             Ok(result) => {
+                let model_metadata = result.model_metadata();
                 let content = serde_json::json!({
                     "success": true,
                     "output_type": result.output_type,
                     "content": result.content,
-                    "metadata": result.metadata
+                    "metadata": model_metadata
                 })
                 .to_string();
                 ToolResponse {

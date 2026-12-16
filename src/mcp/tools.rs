@@ -72,7 +72,7 @@ impl ToolRegistry {
                 "success": true,
                 "output_type": result.output_type,
                 "content": result.content,
-                "metadata": result.metadata
+                "metadata": result.model_metadata()
             })),
             Err(error) => Ok(serde_json::json!({
                 "success": false,

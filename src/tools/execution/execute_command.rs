@@ -12,6 +12,23 @@ pub struct ExecuteCommandTool {
     sandbox: Option<std::sync::Arc<SandboxManager>>,
 }
 
+/// Combine stdout and stderr for successful commands so tools that report
+/// results on stderr (e.g. `python -m unittest`) are still visible to the
+/// model without a follow-up retry command.
+fn combine_output(stdout: String, stderr: String) -> String {
+    if stderr.trim().is_empty() {
+        return stdout;
+    }
+    if stdout.trim().is_empty() {
+        return stderr;
+    }
+    if stdout.ends_with('\n') {
+        format!("{}{}", stdout, stderr)
+    } else {
+        format!("{}\n{}", stdout, stderr)
+    }
+}
+
 impl ExecuteCommandTool {
     pub fn new() -> Self {
         Self { sandbox: None }
@@ -147,7 +164,7 @@ impl ExecuteCommandTool {
                         );
                         return Ok(ToolOutput {
                             output_type: "text".to_string(),
-                            content: output.stdout,
+                            content: combine_output(output.stdout, output.stderr),
                             metadata,
                         });
                     }
@@ -209,7 +226,7 @@ impl ExecuteCommandTool {
                 }
                 Ok(ToolOutput {
                     output_type: "text".to_string(),
-                    content: stdout,
+                    content: combine_output(stdout, stderr),
                     metadata,
                 })
             }
@@ -230,6 +247,13 @@ mod tests {
     use super::*;
     use crate::tools::context::{AgentExecutionContext, SessionId, ToolInvocationId};
     use serde_json::json;
+
+    #[test]
+    fn combine_output_includes_stderr_when_present() {
+        assert_eq!(combine_output("out\n".into(), "".into()), "out\n");
+        assert_eq!(combine_output("out".into(), "err".into()), "out\nerr");
+        assert_eq!(combine_output("".into(), "err".into()), "err");
+    }
 
     #[tokio::test]
     async fn normal_without_sandbox_manager_hard_fails() {

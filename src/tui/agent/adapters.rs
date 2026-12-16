@@ -261,13 +261,18 @@ impl DaemonToolPort {
     }
 
     fn format_resp(resp: &crate::tui::client::ExecuteToolResponse) -> String {
+        let model_metadata = resp
+            .metadata
+            .as_ref()
+            .map(crate::tools::sanitize_metadata_for_model)
+            .unwrap_or(serde_json::Value::Null);
         format!(
             r#"{{"success":{},"output_type":{},"content":{},"error":{},"metadata":{}}}"#,
             resp.success,
             serde_json::to_string(&resp.output_type).unwrap_or_default(),
             serde_json::to_string(&resp.content).unwrap_or_default(),
             serde_json::to_string(&resp.error).unwrap_or_default(),
-            serde_json::to_string(&resp.metadata).unwrap_or_default(),
+            serde_json::to_string(&model_metadata).unwrap_or_default(),
         )
     }
 

@@ -19,9 +19,55 @@ pub struct RunTestTool {
     sandbox: std::sync::Arc<SandboxManager>,
 }
 
+fn has_top_level_python(cwd: &Path) -> bool {
+    std::fs::read_dir(cwd)
+        .map(|entries| {
+            entries.flatten().any(|entry| {
+                let path = entry.path();
+                path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("py")
+            })
+        })
+        .unwrap_or(false)
+}
+
 impl RunTestTool {
     pub fn new(sandbox: std::sync::Arc<SandboxManager>) -> Self {
         Self { sandbox }
+    }
+
+    /// Prefer `python3` when available (modern systems often only ship
+    /// `python3`; using bare `python` fails with exit 127).
+    fn python_executable() -> &'static str {
+        let has_python3 = std::process::Command::new("python3")
+            .arg("--version")
+            .output()
+            .map(|out| out.status.success())
+            .unwrap_or(false);
+        if has_python3 {
+            "python3"
+        } else {
+            "python"
+        }
+    }
+
+    /// Build the Python unittest command. When a top-level `tests`/`test`
+    /// directory exists, pass it to discovery explicitly because unittest
+    /// discovery does not recurse into non-package directories by default.
+    fn python_unittest_command(cwd: &Path) -> Vec<String> {
+        let mut cmd = vec![
+            Self::python_executable().to_string(),
+            "-m".to_string(),
+            "unittest".to_string(),
+        ];
+        for dir in ["tests", "test"] {
+            if cwd.join(dir).is_dir() {
+                cmd.push("discover".to_string());
+                cmd.push("-s".to_string());
+                cmd.push(dir.to_string());
+                break;
+            }
+        }
+        cmd
     }
 
     /// Detect the test framework from the project root.
@@ -33,7 +79,6 @@ impl RunTestTool {
             ("python-pytest", "pyproject.toml", &["pytest"]),
             ("python-pytest", "setup.cfg", &["pytest"]),
             ("python-pytest", "setup.py", &["pytest"]),
-            ("python-unittest", ".", &["python", "-m", "unittest"]),
             ("node-jest", "jest.config.js", &["npx", "jest"]),
             ("node-jest", "jest.config.ts", &["npx", "jest"]),
             ("node-vitest", "vitest.config.js", &["npx", "vitest", "run"]),
@@ -45,6 +90,15 @@ impl RunTestTool {
             if cwd.join(marker).exists() {
                 return (name, cmd.iter().map(|s| s.to_string()).collect());
             }
+        }
+
+        // Python unittest fallback comes after JS/Node detection so projects
+        // with a package.json but no dedicated config still use npm test.
+        if cwd.join("tests").is_dir() || cwd.join("test").is_dir() || has_top_level_python(cwd) {
+            return (
+                "python-unittest",
+                Self::python_unittest_command(cwd),
+            );
         }
 
         // If package.json exists but no specific config, npm test is the fallback
@@ -82,13 +136,7 @@ impl RunTestTool {
                 "node-vitest" => vec!["npx".to_string(), "vitest".to_string(), "run".to_string()],
                 "node-npm" => vec!["npm".to_string(), "test".to_string()],
                 "python-pytest" => vec!["pytest".to_string()],
-                "python-unittest" => {
-                    vec![
-                        "python".to_string(),
-                        "-m".to_string(),
-                        "unittest".to_string(),
-                    ]
-                }
+                "python-unittest" => Self::python_unittest_command(&cwd),
                 "go" => vec!["go".to_string(), "test".to_string(), "./...".to_string()],
                 other => {
                     return Ok(ToolOutput {
@@ -374,6 +422,22 @@ mod tests {
         let (name, cmd) = tool.detect_framework(&cwd);
         assert_eq!(name, "rust-cargo");
         assert_eq!(cmd, vec!["cargo", "test"]);
+    }
+
+    #[test]
+    fn test_framework_detection_python_unittest_uses_discovery() {
+        let tool = RunTestTool::new(std::sync::Arc::new(SandboxManager::new()));
+        let dir = std::env::temp_dir().join(format!(
+            "wgenty-run-test-detect-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("tests")).unwrap();
+        let (name, cmd) = tool.detect_framework(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(name, "python-unittest");
+        assert!(matches!(cmd[0].as_str(), "python3" | "python"));
+        assert_eq!(&cmd[1..], &["-m", "unittest", "discover", "-s", "tests"]);
     }
 
     #[test]

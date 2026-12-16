@@ -101,6 +101,37 @@ impl ToolOutput {
             metadata: HashMap::new(),
         }
     }
+
+    /// Metadata serialized for the model-visible tool result.
+    ///
+    /// UI/event consumers still receive the full [`ToolOutput::metadata`], but
+    /// bulky edit payloads (full old/new file contents) are omitted here so
+    /// they are not echoed back into the conversation on every later round.
+    pub fn model_metadata(&self) -> serde_json::Value {
+        let full = serde_json::to_value(&self.metadata)
+            .unwrap_or_else(|_| serde_json::Value::Object(serde_json::Map::new()));
+        sanitize_metadata_for_model(&full)
+    }
+}
+
+/// Metadata keys that carry full file/diff payloads for UI rendering only.
+const MODEL_OMIT_METADATA_KEYS: &[&str] = &["diffs", "old_content", "new_content"];
+
+/// Remove UI-only bulky fields from metadata before exposing it in a
+/// model-visible tool result. Non-object metadata is returned unchanged.
+pub fn sanitize_metadata_for_model(metadata: &serde_json::Value) -> serde_json::Value {
+    match metadata {
+        serde_json::Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for (key, value) in map {
+                if !MODEL_OMIT_METADATA_KEYS.contains(&key.as_str()) {
+                    out.insert(key.clone(), value.clone());
+                }
+            }
+            serde_json::Value::Object(out)
+        }
+        other => other.clone(),
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
