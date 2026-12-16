@@ -30,25 +30,25 @@
 - Consumes: `LoopTurnState::{compacted_summary, compaction_boundary, micro_compact_frontier}` and raw `history: &[ChatMessage]`.
 - Produces: `CompactionState { version, summary: String, boundary: usize, micro_compact_frontier: usize }`, plus validation/restore/export helpers used by daemon metadata mapping.
 
-- [ ] **Step 1: Write failing tests in `src/agent/runtime/compaction.rs`**
+- [x] **Step 1: Write failing tests in `src/agent/runtime/compaction.rs`**
 
 Add tests covering: valid boundary/frontier round-trip; empty summary with non-zero boundary rejected; frontier below boundary rejected; indices past history rejected; unsupported version rejected; legacy `None` accepted as uncompressed.
 
-- [ ] **Step 2: Run focused test to verify failure**
+- [x] **Step 2: Run focused test to verify failure**
 
 Run: `cargo test --lib agent::runtime::compaction::tests::compaction_state -- --nocapture`
 Expected: FAIL because `CompactionState` and validation helpers do not exist.
 
-- [ ] **Step 3: Implement minimal pure state model**
+- [x] **Step 3: Implement minimal pure state model**
 
 Add `#[derive(Debug, Clone, PartialEq, Eq)] pub struct CompactionState` in `compaction.rs` with a current-version constant and `validate(&self, history_len: usize) -> bool`, `from_loop_state(...)`, and `restore_into_loop_state(...)` helpers. In `loop_.rs` derive or implement `PartialEq` for the persisted fields and expose export/restore methods without coupling runtime to daemon/session types. Re-export from `runtime/mod.rs`.
 
-- [ ] **Step 4: Run focused tests**
+- [x] **Step 4: Run focused tests**
 
 Run: `cargo test --lib agent::runtime::compaction::tests::compaction_state -- --nocapture`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/agent/runtime/compaction.rs src/agent/runtime/loop_.rs src/agent/runtime/mod.rs
