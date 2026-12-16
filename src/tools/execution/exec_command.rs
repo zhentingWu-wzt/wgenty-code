@@ -99,6 +99,7 @@ impl Tool for ExecCommandTool {
         let command = input["command"].as_str().ok_or_else(|| ToolError {
             message: "command is required".to_string(),
             code: Some("missing_parameter".to_string()),
+            exit_code: None,
         })?;
         let workdir = input["workdir"].as_str().map(std::path::PathBuf::from);
         let yield_time_ms = input["yield_time_ms"]
@@ -127,6 +128,7 @@ impl Tool for ExecCommandTool {
         let command = input["command"].as_str().ok_or_else(|| ToolError {
             message: "command is required".to_string(),
             code: Some("missing_parameter".to_string()),
+            exit_code: None,
         })?;
         let workdir = input["workdir"]
             .as_str()

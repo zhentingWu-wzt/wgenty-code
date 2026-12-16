@@ -92,6 +92,7 @@ impl Tool for RlmDelegateTool {
         Err(ToolError {
             message: "delegate requires trusted agent context".to_string(),
             code: Some("missing_agent_context".to_string()),
+            exit_code: None,
         })
     }
 
@@ -109,6 +110,7 @@ impl Tool for RlmDelegateTool {
         let tool_registry = self.tool_registry.upgrade().ok_or_else(|| ToolError {
             message: "Tool registry is no longer available".to_string(),
             code: Some("registry_dropped".to_string()),
+            exit_code: None,
         })?;
 
         // Register root node in progress store.
@@ -164,6 +166,7 @@ impl Tool for RlmDelegateTool {
         .map_err(|e| ToolError {
             message: e.clone(),
             code: Some("rlm_pipeline_error".to_string()),
+            exit_code: None,
         })?;
 
         Ok(ToolOutput {

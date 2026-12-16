@@ -179,6 +179,7 @@ impl Tool for CheckpointTool {
             Err(e) => Err(ToolError {
                 message: e,
                 code: None,
+                exit_code: None,
             }),
         }
     }
@@ -224,6 +225,7 @@ impl Tool for UndoTool {
             Err(e) => Err(ToolError {
                 message: e,
                 code: None,
+                exit_code: None,
             }),
         }
     }

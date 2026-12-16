@@ -103,11 +103,13 @@ impl TaskManagementTool {
         let subject = input["subject"].as_str().ok_or_else(|| ToolError {
             message: "subject is required".to_string(),
             code: Some("missing_subject".to_string()),
+            exit_code: None,
         })?;
 
         let description = input["description"].as_str().ok_or_else(|| ToolError {
             message: "description is required".to_string(),
             code: Some("missing_description".to_string()),
+            exit_code: None,
         })?;
 
         let priority = input["priority"]
@@ -117,6 +119,7 @@ impl TaskManagementTool {
             .map_err(|_| ToolError {
                 message: "Invalid priority. Must be low, medium, high, or critical".to_string(),
                 code: Some("invalid_priority".to_string()),
+                exit_code: None,
             })?;
 
         let tags: Vec<String> = input["tags"]
@@ -168,6 +171,7 @@ impl TaskManagementTool {
         let task = tasks.get_mut(task_id).ok_or_else(|| ToolError {
             message: format!("Task not found: {}", task_id),
             code: Some("task_not_found".to_string()),
+            exit_code: None,
         })?;
 
         if let Some(subject) = input["subject"].as_str() {
@@ -183,6 +187,7 @@ impl TaskManagementTool {
                 message: "Invalid status. Must be pending, in_progress, completed, or deleted"
                     .to_string(),
                 code: Some("invalid_status".to_string()),
+                exit_code: None,
             })?;
         }
 
@@ -192,6 +197,7 @@ impl TaskManagementTool {
                 .map_err(|_| ToolError {
                     message: "Invalid priority. Must be low, medium, high, or critical".to_string(),
                     code: Some("invalid_priority".to_string()),
+                    exit_code: None,
                 })?;
         }
 
@@ -238,6 +244,7 @@ impl TaskManagementTool {
                     details.join(", ")
                 ),
                 code: Some("task_blocked".to_string()),
+                exit_code: None,
             });
         }
         Ok(())
@@ -253,6 +260,7 @@ impl TaskManagementTool {
         validate_blockers_exist(blocked_by, all_tasks).map_err(|message| ToolError {
             message,
             code: Some("blocker_not_found".to_string()),
+            exit_code: None,
         })?;
         if would_create_cycle(task_id, blocked_by, all_tasks) {
             return Err(ToolError {
@@ -260,6 +268,7 @@ impl TaskManagementTool {
                     "Setting blockedBy on '{task_id}' would create a dependency cycle"
                 ),
                 code: Some("dependency_cycle".to_string()),
+                exit_code: None,
             });
         }
         Ok(())
@@ -357,6 +366,7 @@ impl Tool for TaskManagementTool {
         let operation = input["operation"].as_str().ok_or_else(|| ToolError {
             message: "operation is required".to_string(),
             code: Some("missing_parameter".to_string()),
+            exit_code: None,
         })?;
 
         debug_log(&format!(
@@ -378,6 +388,7 @@ impl Tool for TaskManagementTool {
             _ => Err(ToolError {
                 message: format!("Unknown task operation: {}", operation),
                 code: Some("invalid_operation".to_string()),
+                exit_code: None,
             }),
         }
     }
@@ -399,6 +410,7 @@ impl TaskManagementTool {
             store.save(&task).await.map_err(|e| ToolError {
                 message: format!("Failed to save task: {}", e),
                 code: Some("store_error".to_string()),
+                exit_code: None,
             })?;
         }
 
@@ -428,6 +440,7 @@ impl TaskManagementTool {
         let task_id = input["task_id"].as_str().ok_or_else(|| ToolError {
             message: "task_id is required for update".to_string(),
             code: Some("missing_task_id".to_string()),
+            exit_code: None,
         })?;
 
         // Validate status transition for dependency constraints
@@ -436,12 +449,14 @@ impl TaskManagementTool {
                 message: "Invalid status. Must be pending, in_progress, completed, or deleted"
                     .to_string(),
                 code: Some("invalid_status".to_string()),
+                exit_code: None,
             })?;
 
             let tasks = self.tasks.read().await;
             let task = tasks.get(task_id).ok_or_else(|| ToolError {
                 message: format!("Task not found: {}", task_id),
                 code: Some("task_not_found".to_string()),
+                exit_code: None,
             })?;
             self.can_transition_to(task, &new_status, &tasks)?;
         }
@@ -453,6 +468,7 @@ impl TaskManagementTool {
             store.save(&task).await.map_err(|e| ToolError {
                 message: format!("Failed to save task: {}", e),
                 code: Some("store_error".to_string()),
+                exit_code: None,
             })?;
         }
 
@@ -472,6 +488,7 @@ impl TaskManagementTool {
         let task_id = input["task_id"].as_str().ok_or_else(|| ToolError {
             message: "task_id is required for delete".to_string(),
             code: Some("missing_task_id".to_string()),
+            exit_code: None,
         })?;
 
         let mut tasks = self.tasks.write().await;
@@ -496,6 +513,7 @@ impl TaskManagementTool {
             Err(ToolError {
                 message: format!("Task not found: {}", task_id),
                 code: Some("task_not_found".to_string()),
+                exit_code: None,
             })
         }
     }
@@ -566,6 +584,7 @@ impl TaskManagementTool {
         let task_id = input["task_id"].as_str().ok_or_else(|| ToolError {
             message: "task_id is required for complete".to_string(),
             code: Some("missing_task_id".to_string()),
+            exit_code: None,
         })?;
 
         let mut tasks = self.tasks.write().await;
@@ -574,6 +593,7 @@ impl TaskManagementTool {
         let task = tasks.get(task_id).cloned().ok_or_else(|| ToolError {
             message: format!("Task not found: {}", task_id),
             code: Some("task_not_found".to_string()),
+            exit_code: None,
         })?;
 
         self.can_transition_to(&task, &TaskStatus::Completed, &tasks)?;
@@ -606,12 +626,14 @@ impl TaskManagementTool {
         let task_id = input["task_id"].as_str().ok_or_else(|| ToolError {
             message: "task_id is required for get".to_string(),
             code: Some("missing_task_id".to_string()),
+            exit_code: None,
         })?;
 
         let tasks = self.tasks.read().await;
         let task = tasks.get(task_id).ok_or_else(|| ToolError {
             message: format!("Task not found: {}", task_id),
             code: Some("task_not_found".to_string()),
+            exit_code: None,
         })?;
 
         Ok(ToolOutput {
@@ -632,6 +654,7 @@ impl TaskManagementTool {
         let task_id = input["task_id"].as_str().ok_or_else(|| ToolError {
             message: "task_id is required".to_string(),
             code: Some("missing_task_id".to_string()),
+            exit_code: None,
         })?;
 
         let blocked_by: Vec<String> = input["blockedBy"]
@@ -650,6 +673,7 @@ impl TaskManagementTool {
             return Err(ToolError {
                 message: format!("Task not found: {}", task_id),
                 code: Some("task_not_found".to_string()),
+                exit_code: None,
             });
         }
 

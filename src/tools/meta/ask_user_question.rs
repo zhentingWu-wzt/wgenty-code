@@ -91,6 +91,7 @@ impl Tool for AskUserQuestionTool {
         Err(ToolError {
             message: "ask_user_question requires interactive execution in the REPL".to_string(),
             code: Some("interactive_required".to_string()),
+            exit_code: None,
         })
     }
 }

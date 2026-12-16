@@ -59,6 +59,7 @@ impl RuntimeBinding {
                 result.map_err(|error| ToolError {
                     message: format!("{error:#}"),
                     code: Some("execution_session_runtime_failed".into()),
+                    exit_code: None,
                 })
             }
         }
@@ -69,6 +70,7 @@ pub(crate) fn missing_tool_context() -> ToolError {
     ToolError {
         message: "work-graph tools require a trusted tool context".into(),
         code: Some("missing_tool_context".into()),
+        exit_code: None,
     }
 }
 
@@ -101,6 +103,7 @@ impl BeginNodeTool {
             .ok_or_else(|| ToolError {
                 message: "missing or invalid 'goal' field".into(),
                 code: Some("invalid_input".into()),
+                exit_code: None,
             })?
             .to_string();
         let verify_commands = input
@@ -109,6 +112,7 @@ impl BeginNodeTool {
             .ok_or_else(|| ToolError {
                 message: "missing or invalid 'verify_commands' field".into(),
                 code: Some("invalid_input".into()),
+                exit_code: None,
             })?
             .iter()
             .filter_map(|v| v.as_str().map(String::from))
@@ -128,6 +132,7 @@ impl BeginNodeTool {
                 .map_err(|_| ToolError {
                     message: "invalid 'task_kind': expected 'implementation' or 'diagnosis'".into(),
                     code: Some("invalid_input".into()),
+                    exit_code: None,
                 })?,
         };
         let requires_human_review = input
@@ -136,6 +141,7 @@ impl BeginNodeTool {
                 value.as_bool().ok_or_else(|| ToolError {
                     message: "invalid 'requires_human_review': expected boolean".into(),
                     code: Some("invalid_input".into()),
+                    exit_code: None,
                 })
             })
             .transpose()?
@@ -145,6 +151,7 @@ impl BeginNodeTool {
             Some(value) => serde_json::from_value(value.clone()).map_err(|_| ToolError {
                 message: "invalid 'risk': expected 'low', 'medium', or 'high'".into(),
                 code: Some("invalid_input".into()),
+                exit_code: None,
             })?,
         };
         let has_test_infra = input
@@ -153,6 +160,7 @@ impl BeginNodeTool {
                 value.as_bool().ok_or_else(|| ToolError {
                     message: "invalid 'has_test_infra': expected boolean".into(),
                     code: Some("invalid_input".into()),
+                    exit_code: None,
                 })
             })
             .transpose()?
@@ -166,6 +174,7 @@ impl BeginNodeTool {
                     .ok_or_else(|| ToolError {
                         message: "invalid 'max_specialists': expected an integer in 0..=3".into(),
                         code: Some("invalid_input".into()),
+                        exit_code: None,
                     })
             })
             .transpose()?
@@ -189,6 +198,7 @@ impl BeginNodeTool {
             .map_err(|e| ToolError {
                 message: format!("{e:#}"),
                 code: Some("begin_node_failed".into()),
+                exit_code: None,
             })?;
 
         Ok(ToolOutput {
@@ -322,6 +332,7 @@ impl VerifyNodeTool {
         let outcome = runtime.verify_current_node().await.map_err(|e| ToolError {
             message: format!("{e:#}"),
             code: Some("verify_node_failed".into()),
+            exit_code: None,
         })?;
 
         if let NodeVerificationOutcome::WorkGraph(result) = outcome {
@@ -402,6 +413,7 @@ Failed."
             .map_err(|error| ToolError {
                 message: format!("{error:#}"),
                 code: Some("root_cause_dispatch_failed".into()),
+                exit_code: None,
             })? {
             RootCauseDispatchState::Pending { child_id } => {
                 output
@@ -421,6 +433,7 @@ Failed."
                             .map_err(|cleanup| ToolError {
                                 message: format!("{cleanup:#}"),
                                 code: Some("root_cause_dispatch_failed".into()),
+                                exit_code: None,
                             })?;
                         return Err(error);
                     }
@@ -466,6 +479,7 @@ impl RollbackNodeTool {
         let result: NodeRollbackResult = runtime.rollback_node().await.map_err(|e| ToolError {
             message: format!("{e:#}"),
             code: Some("rollback_node_failed".into()),
+            exit_code: None,
         })?;
 
         Ok(ToolOutput {

@@ -164,10 +164,12 @@ impl Tool for LspTool {
         let operation = input["operation"].as_str().ok_or_else(|| ToolError {
             message: "operation is required (definition or references)".to_string(),
             code: Some("missing_parameter".to_string()),
+            exit_code: None,
         })?;
         let symbol = input["symbol"].as_str().ok_or_else(|| ToolError {
             message: "symbol is required".to_string(),
             code: Some("missing_parameter".to_string()),
+            exit_code: None,
         })?;
         let base_path = input["path"].as_str().unwrap_or(".");
         let max_results = input["max_results"].as_u64().unwrap_or(20) as usize;
@@ -183,6 +185,7 @@ impl Tool for LspTool {
                     operation
                 ),
                 code: Some("invalid_operation".to_string()),
+                exit_code: None,
             }),
         }
     }
@@ -250,6 +253,7 @@ fn find_references(
     let word_re = Regex::new(&pattern_str).map_err(|e| ToolError {
         message: format!("Regex error: {}", e),
         code: Some("regex_error".to_string()),
+        exit_code: None,
     })?;
 
     // Exclude definition lines to avoid mixing defs and refs

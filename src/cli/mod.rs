@@ -11,6 +11,7 @@ pub mod daemon_admin;
 pub mod headless_runtime;
 pub mod org_graph;
 pub mod subagent;
+pub mod tool_metrics;
 pub mod usage;
 
 pub use args::Cli;
@@ -243,6 +244,34 @@ pub enum Commands {
     OrgGraph {
         #[command(subcommand)]
         action: OrgGraphCommands,
+    },
+
+    /// Query tool-call success / failure / latency metrics from the local ledger
+    ToolMetrics {
+        /// Filter to one session id
+        #[arg(long)]
+        session: Option<String>,
+        /// Filter to one tool name (e.g. file_edit)
+        #[arg(long)]
+        tool: Option<String>,
+        /// Filter to one source (builtin or an MCP server name)
+        #[arg(long)]
+        source: Option<String>,
+        /// Start time inclusive (RFC3339 or YYYY-MM-DD UTC)
+        #[arg(long)]
+        since: Option<String>,
+        /// End time inclusive (RFC3339 or YYYY-MM-DD UTC)
+        #[arg(long)]
+        until: Option<String>,
+        /// Only count failed and denied calls
+        #[arg(long)]
+        failures_only: bool,
+        /// Number of failure reasons to list
+        #[arg(long, default_value_t = 10)]
+        top: usize,
+        /// Emit JSON ({totals, tools, failure_reasons})
+        #[arg(long)]
+        json: bool,
     },
 }
 

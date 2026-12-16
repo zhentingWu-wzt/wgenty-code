@@ -1,0 +1,142 @@
+//! Tool-call monitoring: per-invocation outcome ledger with failure
+//! classification, latency and a shared query layer for CLI / daemon / Web UI.
+//!
+//! Mirrors [`crate::usage`]: an append-only SQLite ledger
+//! (`tool_metrics.db`) with a background writer thread and a process-global
+//! handle. Only metadata is recorded — never tool arguments, outputs or
+//! credentials — so the ledger is safe to keep across projects.
+
+pub mod ledger;
+pub mod query;
+
+pub use ledger::{ToolCallOutcome, ToolCallRecord, ToolMetricsLedger};
+pub use query::{
+    parse_time_bound, parse_time_filter, query_summary, FailureBucket, FailureCategory,
+    ToolCallFilter, ToolCallGroup, ToolMetricsError, ToolMetricsSummary,
+};
+
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock, RwLock};
+
+static GLOBAL_LEDGER: OnceLock<RwLock<Option<ToolMetricsLedger>>> = OnceLock::new();
+
+fn global_slot() -> &'static RwLock<Option<ToolMetricsLedger>> {
+    GLOBAL_LEDGER.get_or_init(|| RwLock::new(None))
+}
+
+/// Default `tool_metrics.db` path, next to `usage.db`
+/// (`$WGENTY_HOME/.wgenty-code/tool_metrics.db`).
+pub fn default_tool_metrics_db_path() -> PathBuf {
+    let home = std::env::var_os("WGENTY_HOME")
+        .map(PathBuf::from)
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| PathBuf::from("."));
+    home.join(".wgenty-code").join("tool_metrics.db")
+}
+
+/// Initialize the process-global ledger at the default path. Idempotent.
+pub fn init_global_tool_metrics_ledger() -> Option<ToolMetricsLedger> {
+    init_global_tool_metrics_ledger_at(default_tool_metrics_db_path())
+}
+
+/// Initialize the process-global ledger at an explicit path.
+pub fn init_global_tool_metrics_ledger_at(path: impl Into<PathBuf>) -> Option<ToolMetricsLedger> {
+    let path = path.into();
+    if let Some(existing) = global_tool_metrics_ledger() {
+        return Some(existing);
+    }
+    match ToolMetricsLedger::open(path) {
+        Ok(ledger) => {
+            *global_slot()
+                .write()
+                .expect("lock poisoned: global tool metrics ledger") = Some(ledger.clone());
+            Some(ledger)
+        }
+        Err(error) => {
+            tracing::warn!(error = %error, "failed to initialize tool metrics ledger; monitoring disabled");
+            None
+        }
+    }
+}
+
+/// Active global ledger, if initialized.
+pub fn global_tool_metrics_ledger() -> Option<ToolMetricsLedger> {
+    global_slot()
+        .read()
+        .expect("lock poisoned: global tool metrics ledger")
+        .clone()
+}
+
+/// Replace/clear the global ledger. Intended for tests.
+pub fn set_global_tool_metrics_ledger(ledger: Option<ToolMetricsLedger>) {
+    *global_slot()
+        .write()
+        .expect("lock poisoned: global tool metrics ledger") = ledger;
+}
+
+/// Path of the active ledger (global handle if initialized, else default).
+pub fn active_tool_metrics_db_path() -> PathBuf {
+    global_tool_metrics_ledger()
+        .map(|ledger| ledger.path().to_path_buf())
+        .unwrap_or_else(default_tool_metrics_db_path)
+}
+
+/// Record one call through the global ledger if initialized. Never fails.
+pub fn record_global(record: ToolCallRecord) {
+    if let Some(ledger) = global_tool_metrics_ledger() {
+        ledger.record(record);
+    }
+}
+
+/// Record a call that was refused before reaching the tool (policy, guardian,
+/// hook). `tool_name` may be empty for policy rejections that never named a
+/// tool; it is stored as `<unknown>` so it still shows up in the breakdown.
+pub fn record_denial(
+    tool_name: &str,
+    session_id: &str,
+    agent_id: Option<&str>,
+    reason: &str,
+    duration_ms: u64,
+) {
+    if !is_enabled() {
+        return;
+    }
+    let tool_name = if tool_name.trim().is_empty() {
+        "<unknown>"
+    } else {
+        tool_name
+    };
+    let category = FailureCategory::from_error_code(Some(reason));
+    let record = ToolCallRecord::denied(
+        now_ms(),
+        session_id,
+        tool_name,
+        "builtin",
+        category,
+        reason,
+        duration_ms,
+    )
+    .with_agent(agent_id, None);
+    record_global(record);
+}
+
+/// Flush the global ledger if initialized.
+pub fn flush_global() {
+    if let Some(ledger) = global_tool_metrics_ledger() {
+        ledger.flush();
+    }
+}
+
+/// Whether a global ledger is active (used by callers deciding whether to
+/// pay for duration measurement bookkeeping).
+pub fn is_enabled() -> bool {
+    global_tool_metrics_ledger().is_some()
+}
+
+/// Current wall-clock time in epoch milliseconds (ledger timestamp source).
+pub fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+/// `Arc` alias so callers can share a ledger without cloning the handle type.
+pub type SharedToolMetricsLedger = Arc<ToolMetricsLedger>;

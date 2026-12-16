@@ -100,6 +100,7 @@ agent context and rejects root, completed, or unauthorized callers."
         Err(ToolError {
             message: "specialist report submission requires a trusted tool context".into(),
             code: Some("missing_tool_context".into()),
+            exit_code: None,
         })
     }
 
@@ -112,6 +113,7 @@ agent context and rejects root, completed, or unauthorized callers."
             serde_json::from_value(input).map_err(|error| ToolError {
                 message: format!("invalid specialist report: {error}"),
                 code: Some("invalid_input".into()),
+                exit_code: None,
             })?;
         let runtime_store = Arc::clone(&self.runtime_store);
         let session_id = context.agent.session_id.clone();
@@ -132,12 +134,14 @@ agent context and rejects root, completed, or unauthorized callers."
                     .map_err(|error| ToolError {
                         message: format!("{error:#}"),
                         code: Some("specialist_report_rejected".into()),
+                        exit_code: None,
                     })
             })
             .await
             .map_err(|error| ToolError {
                 message: error.to_string(),
                 code: Some("specialist_identity_rejected".into()),
+                exit_code: None,
             })??;
 
         let mut metadata = std::collections::HashMap::new();

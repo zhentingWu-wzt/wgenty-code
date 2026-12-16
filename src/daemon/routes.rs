@@ -128,6 +128,10 @@ pub fn create_routers(state: Arc<DaemonState>, api_token: String) -> (Router, Ro
         )
         // Usage accounting summary (global + per-session)
         .route("/api/v1/usage/summary", get(handlers::usage_summary))
+        .route(
+            "/api/v1/tool-metrics/summary",
+            get(handlers::tool_metrics_summary),
+        )
         // Tasks
         .route("/api/v1/tasks", get(handlers::list_tasks))
         .route("/api/v1/tasks/progress", get(handlers::task_progress))

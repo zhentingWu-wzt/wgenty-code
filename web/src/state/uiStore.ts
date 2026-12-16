@@ -57,6 +57,8 @@ interface UiState {
   rightPanel: RightPanelId | null;
   /** 全局 token 用量统计页（独立于 session tab 的整页视图）。 */
   usagePageOpen: boolean;
+  /** 工具调用监控页（成功率 / 延迟 / 失败原因），与 usage 页互斥。 */
+  toolMetricsPageOpen: boolean;
   /** 聊天区右上角计划胶囊用户偏好（展开/折叠），由 TodoPill 切换。 */
   todoPillExpanded: boolean;
   /** 派生布局事实：胶囊展开且有计划内容时为 true，聊天 <main> 据此右让位。
@@ -69,6 +71,8 @@ interface UiState {
   setRightPanel: (p: RightPanelId | null) => void;
   setUsagePageOpen: (open: boolean) => void;
   toggleUsagePage: () => void;
+  setToolMetricsPageOpen: (open: boolean) => void;
+  toggleToolMetricsPage: () => void;
   /** 点已激活的图标 = 收起右栏；点其他图标 = 切换面板。 */
   toggleRightPanel: (p: RightPanelId) => void;
   setTodoPillExpanded: (expanded: boolean) => void;
@@ -109,6 +113,7 @@ export const useUiStore = create<UiState>((set) => ({
   leftWidth: 256,
   rightPanel: null,
   usagePageOpen: false,
+  toolMetricsPageOpen: false,
   todoPillExpanded: true,
   todoPillOverlay: false,
 
@@ -120,7 +125,11 @@ export const useUiStore = create<UiState>((set) => ({
   setLeftWidth: (w) => set({ leftWidth: Math.min(400, Math.max(180, Math.round(w))) }),
   setRightPanel: (rightPanel) => set({ rightPanel }),
   setUsagePageOpen: (usagePageOpen) => set({ usagePageOpen }),
-  toggleUsagePage: () => set((s) => ({ usagePageOpen: !s.usagePageOpen })),
+  toggleUsagePage: () =>
+    set((s) => ({ usagePageOpen: !s.usagePageOpen, toolMetricsPageOpen: false })),
+  setToolMetricsPageOpen: (toolMetricsPageOpen) => set({ toolMetricsPageOpen }),
+  toggleToolMetricsPage: () =>
+    set((s) => ({ toolMetricsPageOpen: !s.toolMetricsPageOpen, usagePageOpen: false })),
   toggleRightPanel: (p) => set((s) => ({ rightPanel: s.rightPanel === p ? null : p })),
   setTodoPillExpanded: (expanded) => set({ todoPillExpanded: expanded }),
   setTodoPillOverlay: (overlay) => set({ todoPillOverlay: overlay }),

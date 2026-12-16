@@ -150,6 +150,27 @@ impl Cli {
             Some(super::Commands::OrgGraph { action }) => {
                 super::org_graph::run(&state, action).await?;
             }
+            Some(super::Commands::ToolMetrics {
+                session,
+                tool,
+                source,
+                since,
+                until,
+                failures_only,
+                top,
+                json,
+            }) => {
+                super::tool_metrics::run_tool_metrics(super::tool_metrics::ToolMetricsQueryArgs {
+                    session: session.clone(),
+                    tool: tool.clone(),
+                    source: source.clone(),
+                    since: since.clone(),
+                    until: until.clone(),
+                    failures_only: *failures_only,
+                    top: *top,
+                    json: *json,
+                })?;
+            }
             None => {
                 self.run_repl(state, None).await?;
             }

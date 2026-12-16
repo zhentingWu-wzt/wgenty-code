@@ -49,6 +49,7 @@ mod permissions;
 mod sessions;
 mod system;
 mod tasks;
+mod tool_metrics;
 mod tools;
 mod usage;
 
@@ -61,6 +62,7 @@ pub use permissions::*;
 pub use sessions::*;
 pub use system::*;
 pub use tasks::*;
+pub use tool_metrics::*;
 pub use tools::*;
 pub use usage::*;
 

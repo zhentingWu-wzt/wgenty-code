@@ -156,10 +156,12 @@ impl CommandSessionManager {
         let stdout = child.stdout.take().ok_or_else(|| ToolError {
             message: "Failed to capture stdout".to_string(),
             code: Some("stdout_unavailable".to_string()),
+            exit_code: None,
         })?;
         let stderr = child.stderr.take().ok_or_else(|| ToolError {
             message: "Failed to capture stderr".to_string(),
             code: Some("stderr_unavailable".to_string()),
+            exit_code: None,
         })?;
 
         let state = Arc::new(SessionState {
@@ -200,6 +202,7 @@ impl CommandSessionManager {
         cmd.spawn().map_err(|e| ToolError {
             message: format!("Failed to spawn command: {}", e),
             code: Some("spawn_error".to_string()),
+            exit_code: None,
         })
     }
 
@@ -242,6 +245,7 @@ impl CommandSessionManager {
                 return Err(ToolError {
                     message: format!("Session {} is not writable", session_id),
                     code: Some("stdin_closed".to_string()),
+                    exit_code: None,
                 });
             };
 
@@ -251,10 +255,12 @@ impl CommandSessionManager {
                 .map_err(|e| ToolError {
                     message: format!("Failed to write stdin: {}", e),
                     code: Some("stdin_write_error".to_string()),
+                    exit_code: None,
                 })?;
             stdin.flush().await.map_err(|e| ToolError {
                 message: format!("Failed to flush stdin: {}", e),
                 code: Some("stdin_flush_error".to_string()),
+                exit_code: None,
             })?;
         }
 
@@ -268,6 +274,7 @@ impl CommandSessionManager {
             sessions.remove(&session_id).ok_or_else(|| ToolError {
                 message: format!("Session not found: {}", session_id),
                 code: Some("session_not_found".to_string()),
+                exit_code: None,
             })?
         };
 
@@ -275,6 +282,7 @@ impl CommandSessionManager {
         child.kill().await.map_err(|e| ToolError {
             message: format!("Failed to kill session {}: {}", session_id, e),
             code: Some("kill_error".to_string()),
+            exit_code: None,
         })?;
 
         Ok(ToolOutput {
@@ -398,6 +406,7 @@ impl CommandSessionManager {
             .ok_or_else(|| ToolError {
                 message: format!("Session not found: {}", session_id),
                 code: Some("session_not_found".to_string()),
+                exit_code: None,
             })
     }
 

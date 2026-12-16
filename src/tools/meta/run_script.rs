@@ -69,6 +69,7 @@ impl Tool for RunScriptTool {
         Err(ToolError {
             message: "run_script requires trusted agent context".to_string(),
             code: Some("missing_agent_context".to_string()),
+            exit_code: None,
         })
     }
 
@@ -81,6 +82,7 @@ impl Tool for RunScriptTool {
         let tool_registry = self.tool_registry.upgrade().ok_or_else(|| ToolError {
             message: "Tool registry unavailable".to_string(),
             code: Some("registry_dropped".to_string()),
+            exit_code: None,
         })?;
 
         // ── Build Rhai engine with sandboxed functions ──────────────────
@@ -335,11 +337,13 @@ impl Tool for RunScriptTool {
         let ast = engine.compile(script).map_err(|e| ToolError {
             message: format!("Rhai compile error: {}", e),
             code: Some("rhai_compile_error".to_string()),
+            exit_code: None,
         })?;
 
         let result: String = engine.eval_ast(&ast).map_err(|e| ToolError {
             message: format!("Rhai runtime error: {}", e),
             code: Some("rhai_runtime_error".to_string()),
+            exit_code: None,
         })?;
 
         let log_output = output.lock().expect("lock poisoned: script output").clone();

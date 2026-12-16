@@ -84,6 +84,7 @@ impl Tool for RequestApprovalTool {
             .ok_or_else(|| ToolError {
                 message: "to is required".into(),
                 code: Some("missing_to".into()),
+                exit_code: None,
             })?
             .to_string();
         let kind = input["kind"]
@@ -91,6 +92,7 @@ impl Tool for RequestApprovalTool {
             .ok_or_else(|| ToolError {
                 message: "kind is required".into(),
                 code: Some("missing_kind".into()),
+                exit_code: None,
             })?
             .to_string();
         let payload = input["payload"]
@@ -98,6 +100,7 @@ impl Tool for RequestApprovalTool {
             .ok_or_else(|| ToolError {
                 message: "payload is required".into(),
                 code: Some("missing_payload".into()),
+                exit_code: None,
             })?
             .to_string();
         let request_id = input["request_id"]
@@ -105,6 +108,7 @@ impl Tool for RequestApprovalTool {
             .ok_or_else(|| ToolError {
                 message: "request_id is required".into(),
                 code: Some("missing_request_id".into()),
+                exit_code: None,
             })?
             .to_string();
         let timeout_secs = input["timeout_secs"].as_u64().unwrap_or(60);
@@ -161,6 +165,7 @@ impl RequestApprovalTool {
         let path = Self::inbox_path(to).ok_or_else(|| ToolError {
             message: "cannot resolve cwd for mailbox".into(),
             code: Some("io_error".into()),
+            exit_code: None,
         })?;
         let mailbox = Mailbox::new(path);
         let msg = TeamMessage::ApprovalRequest {
@@ -179,6 +184,7 @@ impl RequestApprovalTool {
         mailbox.send(&msg).await.map_err(|e| ToolError {
             message: format!("failed to write mailbox: {e}"),
             code: Some("io_error".into()),
+            exit_code: None,
         })?;
 
         // Wait for the response (driven by MailboxInbox::drain resolving the oneshot).

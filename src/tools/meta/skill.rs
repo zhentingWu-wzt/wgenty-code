@@ -102,6 +102,7 @@ impl Tool for SkillTool {
         let registry = self.registry.as_ref().ok_or_else(|| ToolError {
             message: "External skill registry is not configured".to_string(),
             code: Some("skill_registry_unconfigured".to_string()),
+            exit_code: None,
         })?;
 
         let skill_name = input["skill"].as_str().unwrap_or("");
@@ -149,6 +150,7 @@ impl Tool for SkillTool {
         let mut context = self.loaded_context.lock().map_err(|_| ToolError {
             message: "Loaded skill context lock poisoned".to_string(),
             code: Some("skill_context_error".to_string()),
+            exit_code: None,
         })?;
 
         if !context.depth_allowed(depth) {
@@ -159,6 +161,7 @@ impl Tool for SkillTool {
                     crate::knowledge::MAX_NESTED_SKILL_DEPTH
                 ),
                 code: Some("skill_depth_exceeded".to_string()),
+                exit_code: None,
             });
         }
 
@@ -172,6 +175,7 @@ impl Tool for SkillTool {
             ToolError {
                 message: format!("Skill '{}' not found.{}", skill_name, suffix),
                 code: Some("skill_not_found".to_string()),
+                exit_code: None,
             }
         })?;
 
@@ -188,6 +192,7 @@ impl Tool for SkillTool {
                     return Err(ToolError {
                         message,
                         code: Some("skill_policy_denied".to_string()),
+                        exit_code: None,
                     });
                 }
                 PolicyDecision::Warn { message } => {

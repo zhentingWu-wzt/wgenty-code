@@ -79,6 +79,7 @@ impl Tool for ExecuteCommandTool {
         let command = input["command"].as_str().ok_or_else(|| ToolError {
             message: "command is required".to_string(),
             code: Some("missing_parameter".to_string()),
+            exit_code: None,
         })?;
         let user_timeout = input["timeout"].as_u64().unwrap_or(60);
         self.run(command, user_timeout, None, EffectiveMode::default())
@@ -93,6 +94,7 @@ impl Tool for ExecuteCommandTool {
         let command = input["command"].as_str().ok_or_else(|| ToolError {
             message: "command is required".to_string(),
             code: Some("missing_parameter".to_string()),
+            exit_code: None,
         })?;
         let user_timeout = input["timeout"].as_u64().unwrap_or(60);
         self.run(
@@ -135,26 +137,28 @@ impl ExecuteCommandTool {
                 match sb.execute(command, &policy.profile).await {
                     Ok(output) => {
                         if output.killed_by_sandbox {
-                            return Err(ToolError {
-                                message: format!(
+                            return Err(ToolError::with_exit_code(
+                                format!(
                                     "command killed by sandbox ({})\nstdout:\n{}\nstderr:\n{}",
                                     sb.status().backend_name,
                                     output.stdout,
                                     output.stderr
                                 ),
-                                code: Some("sandbox_killed".to_string()),
-                            });
+                                "sandbox_killed",
+                                output.exit_code,
+                            ));
                         }
                         if output.exit_code != 0 {
-                            return Err(ToolError {
-                                message: format!(
+                            return Err(ToolError::with_exit_code(
+                                format!(
                                     "exit code: {}\nstdout:\n{}\nstderr:\n{}",
                                     output.exit_code, output.stdout, output.stderr
                                 ),
-                                code: Some("non_zero_exit".to_string()),
-                            });
+                                "non_zero_exit",
+                                output.exit_code,
+                            ));
                         }
-                        let metadata = sandbox_metadata(
+                        let mut metadata = sandbox_metadata(
                             mode,
                             policy.level,
                             &sb.status().backend_name,
@@ -162,6 +166,8 @@ impl ExecuteCommandTool {
                             sb.status().is_hardware_enforced,
                             policy.fail_mode,
                         );
+                        metadata
+                            .insert("exit_code".to_string(), serde_json::json!(output.exit_code));
                         return Ok(ToolOutput {
                             output_type: "text".to_string(),
                             content: combine_output(output.stdout, output.stderr),
@@ -215,15 +221,19 @@ impl ExecuteCommandTool {
             Ok(Ok(result)) => {
                 let stdout = String::from_utf8_lossy(&result.stdout).to_string();
                 let stderr = String::from_utf8_lossy(&result.stderr).to_string();
+                let exit_code = result.status.code().unwrap_or(-1);
                 if !result.status.success() {
-                    return Err(ToolError {
-                        message: format!(
+                    return Err(ToolError::with_exit_code(
+                        format!(
                             "exit code: {}\nstdout:\n{}\nstderr:\n{}",
                             result.status, stdout, stderr
                         ),
-                        code: Some("non_zero_exit".to_string()),
-                    });
+                        "non_zero_exit",
+                        exit_code,
+                    ));
                 }
+                let mut metadata = metadata;
+                metadata.insert("exit_code".to_string(), serde_json::json!(exit_code));
                 Ok(ToolOutput {
                     output_type: "text".to_string(),
                     content: combine_output(stdout, stderr),
@@ -233,10 +243,12 @@ impl ExecuteCommandTool {
             Ok(Err(e)) => Err(ToolError {
                 message: format!("Failed to execute command: {}", e),
                 code: Some("execution_error".to_string()),
+                exit_code: None,
             }),
             Err(_) => Err(ToolError {
                 message: "Command timed out".to_string(),
                 code: Some("timeout".to_string()),
+                exit_code: None,
             }),
         }
     }

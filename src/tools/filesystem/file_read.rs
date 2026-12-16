@@ -77,6 +77,7 @@ impl Tool for FileReadTool {
         let file_path = input["path"].as_str().ok_or_else(|| ToolError {
             message: "path is required".to_string(),
             code: Some("missing_parameter".to_string()),
+            exit_code: None,
         })?;
 
         let path = Path::new(file_path);
@@ -89,11 +90,13 @@ impl Tool for FileReadTool {
                 ToolError {
                     message: format!("File does not exist: {}", file_path),
                     code: Some("file_not_found".to_string()),
+                    exit_code: None,
                 }
             } else {
                 ToolError {
                     message: format!("Failed to read file: {}", e),
                     code: Some("read_error".to_string()),
+                    exit_code: None,
                 }
             }
         })?;
@@ -102,12 +105,14 @@ impl Tool for FileReadTool {
             return Err(ToolError {
                 message: format!("Refusing to read binary file: {}", file_path),
                 code: Some("binary_file".to_string()),
+                exit_code: None,
             });
         }
 
         let content = String::from_utf8(bytes).map_err(|e| ToolError {
             message: format!("Failed to decode file as UTF-8: {}", e),
             code: Some("encoding_error".to_string()),
+            exit_code: None,
         })?;
 
         let start_line = input["start_line"]

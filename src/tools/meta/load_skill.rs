@@ -107,6 +107,7 @@ impl Tool for LoadSkillTool {
                         }
                     ),
                     code: Some("skill_not_found".to_string()),
+                    exit_code: None,
                 })
             }
         }

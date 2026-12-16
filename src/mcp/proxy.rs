@@ -123,6 +123,7 @@ impl Tool for McpToolProxy {
                     self.server_name, self.remote_name
                 ),
                 code: Some("mcp_tool_error".to_string()),
+                exit_code: None,
             })?;
 
         let content = flatten_mcp_content(&result);
@@ -133,6 +134,7 @@ impl Tool for McpToolProxy {
                     self.server_name, self.remote_name, content
                 ),
                 code: Some("mcp_tool_error".to_string()),
+                exit_code: None,
             });
         }
 

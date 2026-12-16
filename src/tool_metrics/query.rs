@@ -1,0 +1,767 @@
+//! Shared query/aggregation layer for tool-call metrics (CLI, daemon API, Web).
+
+use chrono::TimeZone;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+/// Closed classification of why a tool call did not succeed.
+///
+/// Deliberately small and stable so it can be charted over time. The raw
+/// `ToolError.code` is kept alongside for drill-down; this enum is what
+/// dashboards aggregate on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureCategory {
+    /// Missing or malformed tool arguments.
+    InvalidInput,
+    /// A file, path or resource the tool was asked to act on does not exist.
+    NotFound,
+    /// Requested edit did not match the current file content.
+    ContentMismatch,
+    /// Permission policy, guardian or a PreToolUse hook refused the call.
+    PermissionDenied,
+    /// Sandbox killed the command or sandbox infrastructure failed.
+    Sandbox,
+    /// Command completed with a non-zero exit code.
+    NonZeroExit,
+    /// Command or tool exceeded its time budget.
+    Timeout,
+    /// Local filesystem / network I/O failure.
+    IoError,
+    /// Remote MCP server or external service failed.
+    ExternalError,
+    /// Tool does not exist or is not available in this context.
+    ToolUnavailable,
+    /// Everything else (including tools that have not adopted codes yet).
+    Internal,
+}
+
+impl FailureCategory {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::InvalidInput => "invalid_input",
+            Self::NotFound => "not_found",
+            Self::ContentMismatch => "content_mismatch",
+            Self::PermissionDenied => "permission_denied",
+            Self::Sandbox => "sandbox",
+            Self::NonZeroExit => "non_zero_exit",
+            Self::Timeout => "timeout",
+            Self::IoError => "io_error",
+            Self::ExternalError => "external_error",
+            Self::ToolUnavailable => "tool_unavailable",
+            Self::Internal => "internal",
+        }
+    }
+
+    /// Parse the persisted wire form; unknown values map to [`Self::Internal`].
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "invalid_input" => Self::InvalidInput,
+            "not_found" => Self::NotFound,
+            "content_mismatch" => Self::ContentMismatch,
+            "permission_denied" => Self::PermissionDenied,
+            "sandbox" => Self::Sandbox,
+            "non_zero_exit" => Self::NonZeroExit,
+            "timeout" => Self::Timeout,
+            "io_error" => Self::IoError,
+            "external_error" => Self::ExternalError,
+            "tool_unavailable" => Self::ToolUnavailable,
+            _ => Self::Internal,
+        }
+    }
+
+    /// Map a raw `ToolError.code` (as emitted by tools today) to a category.
+    ///
+    /// Codes not listed here fall back to [`Self::Internal`] so new codes are
+    /// still recorded (with their raw code) rather than dropped.
+    pub fn from_error_code(code: Option<&str>) -> Self {
+        let Some(code) = code else {
+            return Self::Internal;
+        };
+        match code {
+            "missing_parameter"
+            | "invalid_parameter"
+            | "invalid_pattern"
+            | "invalid_patch"
+            | "invalid_operation"
+            | "invalid_input"
+            | "missing_content"
+            | "missing_to"
+            | "missing_operation"
+            | "missing_request_id"
+            | "missing_agent_context" => Self::InvalidInput,
+
+            "file_not_found" | "path_not_found" | "not_found" | "tool_not_found" => Self::NotFound,
+
+            "content_not_found" | "content_mismatch" | "no_match" | "file_exists" => {
+                Self::ContentMismatch
+            }
+
+            "permission_denied"
+            | "policy_error"
+            | "guardian_blocked"
+            | "hook_blocked"
+            | "interactive_required"
+            | "root_cause_pending" => Self::PermissionDenied,
+
+            "sandbox_killed" | "sandbox_error" | "sandbox_unavailable" | "sandbox_infra" => {
+                Self::Sandbox
+            }
+
+            "non_zero_exit" | "nonzero_exit" => Self::NonZeroExit,
+
+            "timeout" | "command_timeout" => Self::Timeout,
+
+            "read_error" | "write_error" | "io_error" => Self::IoError,
+
+            "mcp_error" | "mcp_timeout" | "mcp_unavailable" | "upstream_error" | "rate_limited" => {
+                Self::ExternalError
+            }
+
+            "tool_unavailable" | "disabled" | "unsupported" => Self::ToolUnavailable,
+
+            _ => Self::Internal,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ToolMetricsError {
+    #[error("invalid time filter: {0}")]
+    InvalidTime(String),
+    #[error("invalid outcome value: {0}")]
+    InvalidOutcome(String),
+    #[error("tool metrics database error: {0}")]
+    Database(#[from] rusqlite::Error),
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// Shared filter across all surfaces. `since`/`until` are inclusive epoch ms.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ToolCallFilter {
+    pub since: Option<i64>,
+    pub until: Option<i64>,
+    pub session_id: Option<String>,
+    pub tool_name: Option<String>,
+    pub tool_source: Option<String>,
+    /// Restrict to non-success rows (`failed` / `denied`) when `Some(true)`.
+    pub failures_only: Option<bool>,
+}
+
+/// Per-tool aggregate.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolCallGroup {
+    pub tool_name: String,
+    pub tool_source: String,
+    pub calls: u64,
+    pub successes: u64,
+    pub failures: u64,
+    pub denials: u64,
+    /// `successes / calls`; `None` when `calls == 0`.
+    pub success_rate: Option<f64>,
+    /// Mean latency in ms over all calls.
+    pub avg_duration_ms: f64,
+    pub p50_duration_ms: u64,
+    pub p95_duration_ms: u64,
+    pub max_duration_ms: u64,
+    /// Total output bytes produced by successful calls.
+    pub output_bytes: u64,
+}
+
+/// One bucket of the failure-reason breakdown.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FailureBucket {
+    pub category: FailureCategory,
+    /// Raw `ToolError.code` / denial reason; `None` when the tool set none.
+    pub error_code: Option<String>,
+    pub tool_name: Option<String>,
+    pub count: u64,
+}
+
+/// Overall totals.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolCallTotals {
+    pub calls: u64,
+    pub successes: u64,
+    pub failures: u64,
+    pub denials: u64,
+    pub success_rate: Option<f64>,
+    pub avg_duration_ms: f64,
+    pub p50_duration_ms: u64,
+    pub p95_duration_ms: u64,
+    pub max_duration_ms: u64,
+    pub output_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolMetricsSummary {
+    pub totals: ToolCallTotals,
+    /// One row per `(tool_name, tool_source)`, most-called first.
+    pub tools: Vec<ToolCallGroup>,
+    /// Failure and denial reasons, most frequent first, at most `top_n`.
+    pub failure_reasons: Vec<FailureBucket>,
+}
+
+/// Parse `since`/`until` input. Accepts RFC3339 or `YYYY-MM-DD` (UTC).
+pub fn parse_time_bound(value: &str, is_until: bool) -> Result<i64, ToolMetricsError> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Err(ToolMetricsError::InvalidTime("empty time value".into()));
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(value) {
+        return Ok(dt.with_timezone(&chrono::Utc).timestamp_millis());
+    }
+    if let Ok(date) = chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d") {
+        let dt = if is_until {
+            date.and_hms_milli_opt(23, 59, 59, 999)
+        } else {
+            date.and_hms_milli_opt(0, 0, 0, 0)
+        }
+        .ok_or_else(|| ToolMetricsError::InvalidTime(value.to_string()))?;
+        let dt = chrono::Utc.from_utc_datetime(&dt);
+        return Ok(dt.timestamp_millis());
+    }
+    Err(ToolMetricsError::InvalidTime(value.to_string()))
+}
+
+/// Build time bounds from optional CLI/API strings.
+pub fn parse_time_filter(
+    since: Option<&str>,
+    until: Option<&str>,
+) -> Result<(Option<i64>, Option<i64>), ToolMetricsError> {
+    let since = since.map(|v| parse_time_bound(v, false)).transpose()?;
+    let until = until.map(|v| parse_time_bound(v, true)).transpose()?;
+    if let (Some(s), Some(u)) = (since, until) {
+        if u < s {
+            return Err(ToolMetricsError::InvalidTime(
+                "until is earlier than since".into(),
+            ));
+        }
+    }
+    Ok((since, until))
+}
+
+fn build_where(filter: &ToolCallFilter) -> (String, Vec<rusqlite::types::Value>) {
+    use rusqlite::types::Value;
+    let mut clauses = Vec::new();
+    let mut params: Vec<Value> = Vec::new();
+    if let Some(since) = filter.since {
+        clauses.push("occurred_at_ms >= ?".to_string());
+        params.push(Value::Integer(since));
+    }
+    if let Some(until) = filter.until {
+        clauses.push("occurred_at_ms <= ?".to_string());
+        params.push(Value::Integer(until));
+    }
+    if let Some(session) = filter.session_id.as_ref().filter(|v| !v.trim().is_empty()) {
+        clauses.push("session_id = ?".to_string());
+        params.push(Value::Text(session.clone()));
+    }
+    if let Some(tool) = filter.tool_name.as_ref().filter(|v| !v.trim().is_empty()) {
+        clauses.push("tool_name = ?".to_string());
+        params.push(Value::Text(tool.clone()));
+    }
+    if let Some(source) = filter.tool_source.as_ref().filter(|v| !v.trim().is_empty()) {
+        clauses.push("tool_source = ?".to_string());
+        params.push(Value::Text(source.clone()));
+    }
+    if filter.failures_only == Some(true) {
+        clauses.push("outcome != 'success'".to_string());
+    }
+    let where_sql = if clauses.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", clauses.join(" AND "))
+    };
+    (where_sql, params)
+}
+
+/// Nearest-rank percentile over an ordered list of durations.
+fn percentile(sorted: &[i64], pct: f64) -> u64 {
+    if sorted.is_empty() {
+        return 0;
+    }
+    let rank = ((pct / 100.0) * sorted.len() as f64).ceil() as usize;
+    let idx = rank.saturating_sub(1).min(sorted.len() - 1);
+    sorted[idx].max(0) as u64
+}
+
+struct LatencyAcc {
+    values: Vec<i64>,
+    sum: i64,
+}
+
+/// Running per-group counters plus the latency distribution.
+struct GroupAcc {
+    calls: u64,
+    successes: u64,
+    failures: u64,
+    denials: u64,
+    latency: LatencyAcc,
+    output_bytes: u64,
+}
+
+impl GroupAcc {
+    fn new() -> Self {
+        Self {
+            calls: 0,
+            successes: 0,
+            failures: 0,
+            denials: 0,
+            latency: LatencyAcc::new(),
+            output_bytes: 0,
+        }
+    }
+}
+
+impl LatencyAcc {
+    fn new() -> Self {
+        Self {
+            values: Vec::new(),
+            sum: 0,
+        }
+    }
+    fn push(&mut self, v: i64) {
+        self.values.push(v);
+        self.sum += v;
+    }
+    fn avg(&self) -> f64 {
+        if self.values.is_empty() {
+            0.0
+        } else {
+            self.sum as f64 / self.values.len() as f64
+        }
+    }
+    fn p(&self, pct: f64) -> u64 {
+        let mut sorted = self.values.clone();
+        sorted.sort_unstable();
+        percentile(&sorted, pct)
+    }
+    fn max(&self) -> u64 {
+        self.values.iter().copied().max().unwrap_or(0).max(0) as u64
+    }
+}
+
+fn success_rate(successes: u64, calls: u64) -> Option<f64> {
+    (calls > 0).then(|| successes as f64 / calls as f64)
+}
+
+/// Run the aggregation against the SQLite database at `path`.
+///
+/// A missing database file is treated as an empty ledger.
+pub fn query_summary(
+    path: &Path,
+    filter: &ToolCallFilter,
+    top_n: usize,
+) -> Result<ToolMetricsSummary, ToolMetricsError> {
+    if !path.exists() {
+        return Ok(ToolMetricsSummary {
+            totals: ToolCallTotals {
+                calls: 0,
+                successes: 0,
+                failures: 0,
+                denials: 0,
+                success_rate: None,
+                avg_duration_ms: 0.0,
+                p50_duration_ms: 0,
+                p95_duration_ms: 0,
+                max_duration_ms: 0,
+                output_bytes: 0,
+            },
+            tools: Vec::new(),
+            failure_reasons: Vec::new(),
+        });
+    }
+    let conn = rusqlite::Connection::open(path)?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    query_summary_conn(&conn, filter, top_n)
+}
+
+pub fn query_summary_conn(
+    conn: &rusqlite::Connection,
+    filter: &ToolCallFilter,
+    top_n: usize,
+) -> Result<ToolMetricsSummary, ToolMetricsError> {
+    let (where_sql, params) = build_where(filter);
+
+    // Load every matching row's (tool, source, outcome, duration, bytes) once
+    // and aggregate in Rust: percentile ranks need the full distribution and
+    // the ledger is small enough (metadata rows only) for this to be cheap.
+    let sql = format!(
+        "SELECT tool_name, tool_source, outcome, duration_ms, output_bytes FROM tool_calls{}",
+        where_sql
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(params.iter()), |row| {
+        let tool: String = row.get(0)?;
+        let source: String = row.get(1)?;
+        let outcome: String = row.get(2)?;
+        let duration: i64 = row.get(3)?;
+        let bytes: i64 = row.get(4)?;
+        Ok((tool, source, outcome, duration, bytes))
+    })?;
+
+    use std::collections::HashMap;
+    let mut groups: HashMap<(String, String), GroupAcc> = HashMap::new();
+    let mut totals = GroupAcc::new();
+
+    for row in rows {
+        let (tool, source, outcome, duration, bytes) = row?;
+        let duration = duration.max(0);
+        let bytes = bytes.max(0) as u64;
+        let entry = groups.entry((tool, source)).or_insert_with(GroupAcc::new);
+        entry.calls += 1;
+        totals.calls += 1;
+        match outcome.as_str() {
+            "success" => {
+                entry.successes += 1;
+                totals.successes += 1;
+                entry.output_bytes += bytes;
+                totals.output_bytes += bytes;
+            }
+            "failed" => {
+                entry.failures += 1;
+                totals.failures += 1;
+            }
+            "denied" => {
+                entry.denials += 1;
+                totals.denials += 1;
+            }
+            other => return Err(ToolMetricsError::InvalidOutcome(other.to_string())),
+        }
+        entry.latency.push(duration);
+        totals.latency.push(duration);
+    }
+
+    let mut tools: Vec<ToolCallGroup> = groups
+        .into_iter()
+        .map(|((tool_name, tool_source), acc)| ToolCallGroup {
+            tool_name,
+            tool_source,
+            calls: acc.calls,
+            successes: acc.successes,
+            failures: acc.failures,
+            denials: acc.denials,
+            success_rate: success_rate(acc.successes, acc.calls),
+            avg_duration_ms: acc.latency.avg(),
+            p50_duration_ms: acc.latency.p(50.0),
+            p95_duration_ms: acc.latency.p(95.0),
+            max_duration_ms: acc.latency.max(),
+            output_bytes: acc.output_bytes,
+        })
+        .collect();
+    tools.sort_by(|a, b| {
+        b.calls
+            .cmp(&a.calls)
+            .then_with(|| a.tool_name.cmp(&b.tool_name))
+    });
+
+    let failure_reasons = query_failure_reasons_conn(conn, filter, top_n)?;
+
+    Ok(ToolMetricsSummary {
+        totals: ToolCallTotals {
+            calls: totals.calls,
+            successes: totals.successes,
+            failures: totals.failures,
+            denials: totals.denials,
+            success_rate: success_rate(totals.successes, totals.calls),
+            avg_duration_ms: totals.latency.avg(),
+            p50_duration_ms: totals.latency.p(50.0),
+            p95_duration_ms: totals.latency.p(95.0),
+            max_duration_ms: totals.latency.max(),
+            output_bytes: totals.output_bytes,
+        },
+        tools,
+        failure_reasons,
+    })
+}
+
+/// Top-N non-success reasons grouped by `(category, error_code, tool_name)`.
+pub fn query_failure_reasons_conn(
+    conn: &rusqlite::Connection,
+    filter: &ToolCallFilter,
+    top_n: usize,
+) -> Result<Vec<FailureBucket>, ToolMetricsError> {
+    // Reuse the filter but force failures-only for this breakdown.
+    let mut f = filter.clone();
+    f.failures_only = Some(true);
+    let (where_sql, mut params) = build_where(&f);
+    let sql = format!(
+        "SELECT category, error_code, tool_name, count(*) AS n
+         FROM tool_calls{}
+         GROUP BY category, error_code, tool_name
+         ORDER BY n DESC, category ASC, error_code ASC
+         LIMIT ?",
+        where_sql
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let limit = top_n.max(1) as i64;
+    params.push(rusqlite::types::Value::Integer(limit));
+    let rows = stmt.query_map(rusqlite::params_from_iter(params.iter()), |row| {
+        let category: Option<String> = row.get(0)?;
+        let code: Option<String> = row.get(1)?;
+        let tool: String = row.get(2)?;
+        let n: i64 = row.get(3)?;
+        Ok((category, code, tool, n))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (category, code, tool, n) = row?;
+        out.push(FailureBucket {
+            category: category
+                .map(|c| FailureCategory::parse(&c))
+                .unwrap_or(FailureCategory::Internal),
+            error_code: code,
+            tool_name: Some(tool),
+            count: n.max(0) as u64,
+        });
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tool_metrics::ledger::{ToolCallOutcome, ToolCallRecord, ToolMetricsLedger};
+
+    fn temp_db(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "wgenty-tool-metrics-query-{}-{}-{}",
+            name,
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("tool_metrics.db")
+    }
+
+    fn ok(tool: &str, ms: u64, bytes: u64, ts: i64) -> ToolCallRecord {
+        let mut r = ToolCallRecord::success(ts, "s1", tool, "builtin", ms, bytes);
+        r.exit_code = Some(0);
+        r
+    }
+
+    fn fail(tool: &str, code: &str, ms: u64, ts: i64) -> ToolCallRecord {
+        ToolCallRecord::failure(
+            ts,
+            "s1",
+            tool,
+            "builtin",
+            FailureCategory::from_error_code(Some(code)),
+            Some(code.to_string()),
+            ms,
+        )
+    }
+
+    #[test]
+    fn empty_ledger_returns_zero_summary() {
+        let path = temp_db("empty");
+        let s = query_summary(&path, &ToolCallFilter::default(), 10).unwrap();
+        assert_eq!(s.totals.calls, 0);
+        assert_eq!(s.totals.success_rate, None);
+        assert!(s.tools.is_empty());
+        assert!(s.failure_reasons.is_empty());
+    }
+
+    #[test]
+    fn aggregates_per_tool_latency_percentiles_and_failure_reasons() {
+        let path = temp_db("agg");
+        let ledger = ToolMetricsLedger::open(&path).unwrap();
+        // grep: 8 successes (10..80ms) + 2 failures
+        for i in 1..=8u64 {
+            ledger.record(ok("grep", i * 10, 100, 1000 + i as i64));
+        }
+        ledger.record(fail("grep", "invalid_pattern", 5, 1100));
+        ledger.record(fail("grep", "invalid_pattern", 6, 1101));
+        // file_edit: 1 success, 3 failures (content_not_found x2, read_error x1)
+        ledger.record(ok("file_edit", 20, 50, 1200));
+        ledger.record(fail("file_edit", "content_not_found", 15, 1201));
+        ledger.record(fail("file_edit", "content_not_found", 15, 1202));
+        ledger.record(fail("file_edit", "read_error", 15, 1203));
+        // execute_command: denied by guardian
+        ledger.record(ToolCallRecord::denied(
+            1300,
+            "s1",
+            "execute_command",
+            "builtin",
+            FailureCategory::PermissionDenied,
+            "guardian_blocked",
+            0,
+        ));
+        ledger.drop_flush();
+
+        let s = query_summary(&path, &ToolCallFilter::default(), 10).unwrap();
+        assert_eq!(s.totals.calls, 15);
+        assert_eq!(s.totals.successes, 9);
+        assert_eq!(s.totals.failures, 5);
+        assert_eq!(s.totals.denials, 1);
+        assert!((s.totals.success_rate.unwrap() - 9.0 / 15.0).abs() < 1e-9);
+
+        let grep = s.tools.iter().find(|t| t.tool_name == "grep").unwrap();
+        assert_eq!(grep.calls, 10);
+        assert_eq!(grep.successes, 8);
+        // Durations sorted: 5, 6, 10, 20, 30, 40, 50, 60, 70, 80 → P50 is
+        // the 5th value (30), P95 the 10th (80).
+        assert_eq!(grep.p50_duration_ms, 30);
+        assert_eq!(grep.p95_duration_ms, 80);
+        assert_eq!(grep.output_bytes, 800);
+
+        let edit = s.tools.iter().find(|t| t.tool_name == "file_edit").unwrap();
+        assert_eq!(edit.calls, 4);
+        assert_eq!(edit.failures, 3);
+
+        // sorted by calls desc
+        assert_eq!(s.tools[0].tool_name, "grep");
+
+        // top failure reason overall is content_not_found (3) — tie with invalid_pattern (2)? no: 3 > 2
+        assert_eq!(
+            s.failure_reasons[0].error_code.as_deref(),
+            Some("content_not_found")
+        );
+        assert_eq!(
+            s.failure_reasons[0].category,
+            FailureCategory::ContentMismatch
+        );
+        assert_eq!(s.failure_reasons[0].count, 2);
+        let read_err = s
+            .failure_reasons
+            .iter()
+            .find(|b| b.error_code.as_deref() == Some("read_error"))
+            .unwrap();
+        assert_eq!(read_err.category, FailureCategory::IoError);
+        let denied = s
+            .failure_reasons
+            .iter()
+            .find(|b| b.error_code.as_deref() == Some("guardian_blocked"))
+            .unwrap();
+        assert_eq!(denied.category, FailureCategory::PermissionDenied);
+    }
+
+    #[test]
+    fn filters_by_tool_session_time_and_failures_only() {
+        let path = temp_db("filters");
+        let ledger = ToolMetricsLedger::open(&path).unwrap();
+        ledger.record(ok("grep", 10, 1, 1000));
+        let mut r = fail("grep", "invalid_pattern", 2, 2000);
+        r.session_id = "s2".to_string();
+        ledger.record(r);
+        ledger.record(ok("glob", 10, 1, 3000));
+        ledger.drop_flush();
+
+        let by_tool = query_summary(
+            &path,
+            &ToolCallFilter {
+                tool_name: Some("grep".into()),
+                ..Default::default()
+            },
+            10,
+        )
+        .unwrap();
+        assert_eq!(by_tool.totals.calls, 2);
+
+        let by_session = query_summary(
+            &path,
+            &ToolCallFilter {
+                session_id: Some("s2".into()),
+                ..Default::default()
+            },
+            10,
+        )
+        .unwrap();
+        assert_eq!(by_session.totals.calls, 1);
+        assert_eq!(by_session.totals.failures, 1);
+
+        let window = query_summary(
+            &path,
+            &ToolCallFilter {
+                since: Some(2500),
+                ..Default::default()
+            },
+            10,
+        )
+        .unwrap();
+        assert_eq!(window.totals.calls, 1);
+        assert_eq!(window.tools[0].tool_name, "glob");
+
+        let fails = query_summary(
+            &path,
+            &ToolCallFilter {
+                failures_only: Some(true),
+                ..Default::default()
+            },
+            10,
+        )
+        .unwrap();
+        assert_eq!(fails.totals.calls, 1);
+        assert_eq!(fails.totals.successes, 0);
+    }
+
+    #[test]
+    fn top_n_limits_failure_buckets() {
+        let path = temp_db("topn");
+        let ledger = ToolMetricsLedger::open(&path).unwrap();
+        for code in ["a", "b", "c", "d"] {
+            ledger.record(fail("t", code, 1, 1000));
+        }
+        ledger.drop_flush();
+        let s = query_summary(&path, &ToolCallFilter::default(), 2).unwrap();
+        assert_eq!(s.failure_reasons.len(), 2);
+    }
+
+    #[test]
+    fn error_code_mapping_and_time_parsing() {
+        assert_eq!(
+            FailureCategory::from_error_code(Some("content_not_found")),
+            FailureCategory::ContentMismatch
+        );
+        assert_eq!(
+            FailureCategory::from_error_code(Some("non_zero_exit")),
+            FailureCategory::NonZeroExit
+        );
+        assert_eq!(
+            FailureCategory::from_error_code(Some("timeout")),
+            FailureCategory::Timeout
+        );
+        assert_eq!(
+            FailureCategory::from_error_code(Some("weird_new_code")),
+            FailureCategory::Internal
+        );
+        assert_eq!(
+            FailureCategory::from_error_code(None),
+            FailureCategory::Internal
+        );
+        for c in [
+            FailureCategory::InvalidInput,
+            FailureCategory::NotFound,
+            FailureCategory::ContentMismatch,
+            FailureCategory::PermissionDenied,
+            FailureCategory::Sandbox,
+            FailureCategory::NonZeroExit,
+            FailureCategory::Timeout,
+            FailureCategory::IoError,
+            FailureCategory::ExternalError,
+            FailureCategory::ToolUnavailable,
+            FailureCategory::Internal,
+        ] {
+            assert_eq!(FailureCategory::parse(c.as_str()), c);
+        }
+        let start = parse_time_bound("2026-12-15", false).unwrap();
+        let end = parse_time_bound("2026-12-15", true).unwrap();
+        assert_eq!(end - start, 86_400_000 - 1);
+        assert!(parse_time_filter(Some("2026-12-16"), Some("2026-12-15")).is_err());
+        assert!(matches!(
+            parse_time_bound("nope", false),
+            Err(ToolMetricsError::InvalidTime(_))
+        ));
+        assert_eq!(ToolCallOutcome::Success.as_str(), "success");
+    }
+
+    #[test]
+    fn percentile_nearest_rank_edges() {
+        assert_eq!(percentile(&[], 50.0), 0);
+        assert_eq!(percentile(&[7], 95.0), 7);
+        assert_eq!(percentile(&[1, 2, 3, 4], 50.0), 2);
+        assert_eq!(percentile(&[1, 2, 3, 4], 95.0), 4);
+    }
+}

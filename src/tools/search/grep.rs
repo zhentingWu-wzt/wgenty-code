@@ -15,10 +15,12 @@ impl GrepTool {
         let path = input["path"].as_str().ok_or_else(|| ToolError {
             message: "path is required".to_string(),
             code: Some("missing_parameter".to_string()),
+            exit_code: None,
         })?;
         let pattern = input["pattern"].as_str().ok_or_else(|| ToolError {
             message: "pattern is required".to_string(),
             code: Some("missing_parameter".to_string()),
+            exit_code: None,
         })?;
 
         let include = parse_patterns(&input["include"]);
@@ -35,12 +37,14 @@ impl GrepTool {
             return Err(ToolError {
                 message: format!("Path does not exist: {}", path),
                 code: Some("path_not_found".to_string()),
+                exit_code: None,
             });
         }
 
         let regex = Regex::new(pattern).map_err(|e| ToolError {
             message: format!("Invalid regex pattern: {}", e),
             code: Some("invalid_pattern".to_string()),
+            exit_code: None,
         })?;
 
         let mut matches: Vec<String> = Vec::new();

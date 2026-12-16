@@ -36,6 +36,7 @@ pub mod services;
 pub mod state;
 pub mod tasks;
 pub mod teams;
+pub mod tool_metrics;
 pub mod tools;
 pub mod transcript;
 pub mod tui;

@@ -100,6 +100,7 @@ impl Tool for GitOperationsTool {
         let operation = input["operation"].as_str().ok_or_else(|| ToolError {
             message: "operation is required".to_string(),
             code: Some("missing_parameter".to_string()),
+            exit_code: None,
         })?;
 
         let path = input["path"].as_str().unwrap_or(".");
@@ -131,6 +132,7 @@ impl Tool for GitOperationsTool {
             _ => Err(ToolError {
                 message: format!("Unknown git operation: {}", operation),
                 code: Some("invalid_operation".to_string()),
+                exit_code: None,
             }),
         }
     }
@@ -165,6 +167,7 @@ impl GitOperationsTool {
         let output = cmd.output().await.map_err(|e| ToolError {
             message: format!("Failed to execute git command: {}", e),
             code: Some("git_error".to_string()),
+            exit_code: None,
         })?;
 
         let stdout = String::from_utf8_lossy(&output.stdout).to_string();
@@ -189,6 +192,7 @@ impl GitOperationsTool {
             Err(ToolError {
                 message: format_git_auth_required_error(&stdout, &stderr, &output.status),
                 code: Some("git_auth_required".to_string()),
+                exit_code: None,
             })
         } else {
             // 非零退出码: 返回 Err，message 透传退出码 + stdout + stderr，
@@ -199,6 +203,7 @@ impl GitOperationsTool {
                     output.status, stdout, stderr
                 ),
                 code: Some("git_command_failed".to_string()),
+                exit_code: None,
             })
         }
     }
@@ -240,6 +245,7 @@ impl GitOperationsTool {
         let message = input["message"].as_str().ok_or_else(|| ToolError {
             message: "Commit message is required".to_string(),
             code: Some("missing_message".to_string()),
+            exit_code: None,
         })?;
 
         let mut cmd_args = vec!["commit".to_string(), "-m".to_string(), message.to_string()];
@@ -338,6 +344,7 @@ impl GitOperationsTool {
         let branch = input["branch"].as_str().ok_or_else(|| ToolError {
             message: "Branch name is required for checkout".to_string(),
             code: Some("missing_branch".to_string()),
+            exit_code: None,
         })?;
 
         let mut cmd_args = vec!["checkout".to_string(), branch.to_string()];
@@ -358,10 +365,12 @@ impl GitOperationsTool {
         let path = input["path"].as_str().ok_or_else(|| ToolError {
             message: "path is required for worktree_add".to_string(),
             code: Some("missing_parameter".to_string()),
+            exit_code: None,
         })?;
         let branch = input["branch"].as_str().ok_or_else(|| ToolError {
             message: "branch is required for worktree_add".to_string(),
             code: Some("missing_parameter".to_string()),
+            exit_code: None,
         })?;
 
         let mut cmd_args = vec!["worktree".to_string(), "add".to_string()];
@@ -393,6 +402,7 @@ impl GitOperationsTool {
         let path = input["path"].as_str().ok_or_else(|| ToolError {
             message: "path is required for worktree_remove".to_string(),
             code: Some("missing_parameter".to_string()),
+            exit_code: None,
         })?;
 
         let mut cmd_args = vec!["worktree".to_string(), "remove".to_string()];

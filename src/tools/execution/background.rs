@@ -518,6 +518,7 @@ impl BackgroundTool {
             return Err(ToolError {
                 message: "command is required".to_string(),
                 code: Some("missing_parameter".to_string()),
+                exit_code: None,
             });
         }
         let timeout = input["timeout_secs"]

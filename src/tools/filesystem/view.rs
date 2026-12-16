@@ -98,6 +98,7 @@ impl Tool for ViewTool {
             return Err(ToolError {
                 message: format!("Path does not exist: {}", path),
                 code: Some("path_not_found".to_string()),
+                exit_code: None,
             });
         }
 

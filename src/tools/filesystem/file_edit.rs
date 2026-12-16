@@ -68,16 +68,19 @@ impl Tool for FileEditTool {
         let file_path = input["path"].as_str().ok_or_else(|| ToolError {
             message: "path is required".to_string(),
             code: Some("missing_parameter".to_string()),
+            exit_code: None,
         })?;
 
         let old_content = input["old_content"].as_str().ok_or_else(|| ToolError {
             message: "old_content is required".to_string(),
             code: Some("missing_parameter".to_string()),
+            exit_code: None,
         })?;
 
         let new_content = input["new_content"].as_str().ok_or_else(|| ToolError {
             message: "new_content is required".to_string(),
             code: Some("missing_parameter".to_string()),
+            exit_code: None,
         })?;
 
         let path = Path::new(file_path);
@@ -86,12 +89,14 @@ impl Tool for FileEditTool {
             return Err(ToolError {
                 message: format!("File does not exist: {}", file_path),
                 code: Some("file_not_found".to_string()),
+                exit_code: None,
             });
         }
 
         let old_file_content = std::fs::read_to_string(path).map_err(|e| ToolError {
             message: format!("Failed to read file: {}", e),
             code: Some("read_error".to_string()),
+            exit_code: None,
         })?;
 
         if !old_file_content.contains(old_content) {
@@ -120,6 +125,7 @@ impl Tool for FileEditTool {
                     old_content.lines().next().unwrap_or(""),
                 ),
                 code: Some("content_not_found".to_string()),
+                exit_code: None,
             });
         }
 
@@ -129,6 +135,7 @@ impl Tool for FileEditTool {
         let write_result = std::fs::write(path, &new_file_content).map_err(|e| ToolError {
             message: format!("Failed to write file: {}", e),
             code: Some("write_error".to_string()),
+            exit_code: None,
         });
 
         let mut metadata = std::collections::HashMap::new();

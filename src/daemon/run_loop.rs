@@ -644,6 +644,17 @@ impl RootToolPort {
         }
     }
 
+    /// Record a pre-execution refusal in the tool-metrics ledger.
+    fn record_denial(&self, tool_name: &str, reason: &str) {
+        crate::tool_metrics::record_denial(
+            tool_name,
+            self.session_id.as_str(),
+            Some(self.agent.agent_id.as_str()),
+            reason,
+            0,
+        );
+    }
+
     /// Publish a SessionEvent to the hub (permission/ask notifications).
     fn publish_event(&self, kind: SessionEventKind, data: serde_json::Value) {
         let event = SessionEvent {
@@ -706,6 +717,7 @@ impl RootToolPort {
         );
 
         if !self.bridge.request_indefinite(approval).await {
+            self.record_denial(&perm.tool_name, "permission_denied");
             return Err(Self::fail(
                 "permission_denied",
                 format!(
@@ -730,6 +742,7 @@ impl RootToolPort {
         let cmd = crate::runtime::guardian::shell_text_for_tool(&req.name, &req.arguments)?;
         let risk = crate::runtime::guardian::classify_risk(cmd);
         if risk >= crate::runtime::guardian::RiskLevel::Critical {
+            self.record_denial(&req.name, "guardian_blocked");
             let content = format!(
                 r#"{{"success":false,"error":"GUARDIAN BLOCK: critical-risk command rejected. {}"}}"#,
                 cmd
@@ -772,6 +785,7 @@ impl ToolPort for RootToolPort {
                 }
             }
             Err(e) => {
+                self.record_denial(&req.name, e.code.as_deref().unwrap_or("policy_error"));
                 return Self::fail(e.code.as_deref().unwrap_or("policy_error"), e.message);
             }
         }

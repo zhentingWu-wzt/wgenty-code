@@ -849,3 +849,72 @@ export interface UsageSummaryQuery {
   since?: string;
   until?: string;
 }
+
+/** Tool-call monitoring: per-invocation outcome / latency aggregates. */
+
+export type ToolCallOutcome = "success" | "failed" | "denied";
+
+export type FailureCategory =
+  | "invalid_input"
+  | "not_found"
+  | "content_mismatch"
+  | "permission_denied"
+  | "sandbox"
+  | "non_zero_exit"
+  | "timeout"
+  | "io_error"
+  | "external_error"
+  | "tool_unavailable"
+  | "internal";
+
+export interface ToolCallGroup {
+  tool_name: string;
+  tool_source: string;
+  calls: number;
+  successes: number;
+  failures: number;
+  denials: number;
+  /** successes / calls; null when calls === 0. */
+  success_rate: number | null;
+  avg_duration_ms: number;
+  p50_duration_ms: number;
+  p95_duration_ms: number;
+  max_duration_ms: number;
+  output_bytes: number;
+}
+
+export interface FailureBucket {
+  category: FailureCategory;
+  error_code: string | null;
+  tool_name: string | null;
+  count: number;
+}
+
+export interface ToolCallTotals {
+  calls: number;
+  successes: number;
+  failures: number;
+  denials: number;
+  success_rate: number | null;
+  avg_duration_ms: number;
+  p50_duration_ms: number;
+  p95_duration_ms: number;
+  max_duration_ms: number;
+  output_bytes: number;
+}
+
+export interface ToolMetricsSummary {
+  totals: ToolCallTotals;
+  tools: ToolCallGroup[];
+  failure_reasons: FailureBucket[];
+}
+
+export interface ToolMetricsSummaryQuery {
+  session_id?: string;
+  tool?: string;
+  source?: string;
+  since?: string;
+  until?: string;
+  failures_only?: boolean;
+  top?: number;
+}
