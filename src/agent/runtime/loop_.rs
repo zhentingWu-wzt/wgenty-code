@@ -137,8 +137,8 @@ pub struct LoopTurnState {
     /// Tool results before it are compacted to markers in the API view; `[frontier..]`
     /// stays verbatim. Only advances when the calibrated estimate crosses the
     /// micro-compaction watermark — between triggers the view is append-only so
-    /// the request prefix remains prompt-cache stable. Runtime-only: not
-    /// persisted; restored sessions start verbatim (0).
+    /// the request prefix remains prompt-cache stable. This is part of the
+    /// persisted compaction view state so later runs keep the compacted view.
     pub micro_compact_frontier: usize,
     /// Consecutive tool rounds with irrecoverable JSON arg failures.
     pub consecutive_parse_errors: usize,
@@ -184,11 +184,12 @@ impl LoopTurnState {
 
     /// Restore the compaction view state from a persisted snapshot.
     ///
-    /// `None` (legacy session without stored compaction state) is accepted and
-    /// leaves the state uncompressed. An invalid snapshot — unsupported
-    /// version, indices past `history_len`, frontier below the boundary, or a
-    /// summary/boundary mismatch — is ignored, leaving the state uncompressed,
-    /// and returns `false` so the caller can log a diagnostic.
+    /// `None` (a legacy session without stored compaction state) is accepted
+    /// and leaves a fresh/default state uncompressed; this method does not
+    /// clear pre-existing fields on a non-default target. An invalid snapshot
+    /// — unsupported version, indices past `history_len`, frontier below the
+    /// boundary, or a summary/boundary mismatch — is ignored without mutating
+    /// `self` and returns `false` so the caller can log a diagnostic.
     pub fn restore_compaction_state(
         &mut self,
         state: Option<&super::compaction::CompactionState>,

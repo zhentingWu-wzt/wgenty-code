@@ -1,7 +1,8 @@
 //! Pure conversation-compaction helpers (s06).
 //!
-//! These functions operate only on `ChatMessage` slices — no TUI, daemon, or
-//! network dependencies — so every agent path can share the same policy.
+//! These helpers operate on `ChatMessage` slices plus the plain, validated
+//! [`LoopTurnState`] compaction view snapshot. They have no TUI, daemon, or
+//! network dependencies so every agent path can share the same policy.
 
 use crate::api::ChatMessage;
 use std::collections::{HashMap, HashSet};
@@ -401,10 +402,9 @@ impl CompactionState {
         if self.micro_compact_frontier < self.boundary {
             return false;
         }
-        let has_summary = !self.summary.trim().is_empty();
         match self.boundary {
-            0 => !has_summary,
-            _ => has_summary,
+            0 => self.summary.is_empty(),
+            _ => !self.summary.trim().is_empty(),
         }
     }
 
@@ -414,10 +414,11 @@ impl CompactionState {
     /// boundary, zero frontier, empty summary) — i.e. there is nothing to
     /// persist.
     pub fn from_loop_state(state: &LoopTurnState) -> Option<Self> {
-        if state.compaction_boundary == 0
-            && state.micro_compact_frontier == 0
-            && state.compacted_summary.is_empty()
-        {
+        let has_summary = !state.compacted_summary.trim().is_empty();
+        let has_state = state.compaction_boundary != 0
+            || state.micro_compact_frontier != 0
+            || has_summary;
+        if !has_state {
             return None;
         }
         Some(Self {
@@ -1067,10 +1068,37 @@ mod tests {
                 !state_with("summary that should not exist", 0, 0).validate(raw.len()),
                 "a zero boundary must not carry a summary"
             );
+            assert!(
+                !state_with("   ", 0, 0).validate(raw.len()),
+                "a zero boundary must not carry a whitespace summary"
+            );
             // Zero boundary + zero frontier carries no summary → valid (no-op view).
             assert!(state_with("", 0, 0).validate(raw.len()));
             // Zero boundary with a micro-compaction frontier is legal.
             assert!(state_with("", 0, 4).validate(raw.len()));
+
+            let mut target = LoopTurnState::default();
+            assert!(!state_with("   ", 0, 0).restore_into_loop_state(&mut target, raw.len()));
+            assert_eq!(target, LoopTurnState::default());
+
+            let only_micro = LoopTurnState {
+                micro_compact_frontier: 4,
+                ..LoopTurnState::default()
+            };
+            let exported = only_micro
+                .export_compaction_state()
+                .expect("micro-compaction state should be persisted");
+            assert!(exported.validate(raw.len()));
+            let mut restored = LoopTurnState::default();
+            assert!(restored.restore_compaction_state(Some(&exported), raw.len()));
+            assert_eq!(restored.compaction_boundary, 0);
+            assert_eq!(restored.micro_compact_frontier, 4);
+
+            let whitespace_summary = LoopTurnState {
+                compacted_summary: "   ".to_string(),
+                ..LoopTurnState::default()
+            };
+            assert_eq!(whitespace_summary.export_compaction_state(), None);
         }
 
         #[test]
@@ -1088,6 +1116,7 @@ mod tests {
             assert!(!state_with("summary", 2, 5).validate(raw.len()));
             // Exactly at the history length is legal (whole prefix compacted).
             assert!(state_with("summary", 4, 4).validate(raw.len()));
+            assert!(state_with("", 0, 0).validate(0));
         }
 
         #[test]
