@@ -117,7 +117,11 @@ impl EventSink for LengthGateSink<'_> {
 }
 
 /// Mutable flags for one turn of the shared loop.
-#[derive(Debug, Default)]
+///
+/// `PartialEq`/`Eq` are derived so the whole turn state can be compared in
+/// tests and so the compaction view fields can be round-tripped through
+/// `super::compaction::CompactionState` without daemon/session coupling.
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct LoopTurnState {
     pub compact_requested: bool,
     pub compaction_failed: bool,
@@ -164,6 +168,37 @@ pub struct LoopTurnState {
     /// for this round) from a mid-stream failure after deltas (falling back
     /// would duplicate the partial text, so the round stays failed).
     pub stream_deltas_emitted: bool,
+}
+
+impl LoopTurnState {
+    /// Export the compaction view state for persistence.
+    ///
+    /// Returns `None` when this turn state carries no compaction at all, so
+    /// callers can skip writing metadata for uncompressed sessions. The result
+    /// is a plain, versioned snapshot — mapping it onto a session metadata
+    /// representation is the caller's job (the runtime stays free of
+    /// daemon/session dependencies).
+    pub fn export_compaction_state(&self) -> Option<super::compaction::CompactionState> {
+        super::compaction::CompactionState::from_loop_state(self)
+    }
+
+    /// Restore the compaction view state from a persisted snapshot.
+    ///
+    /// `None` (legacy session without stored compaction state) is accepted and
+    /// leaves the state uncompressed. An invalid snapshot — unsupported
+    /// version, indices past `history_len`, frontier below the boundary, or a
+    /// summary/boundary mismatch — is ignored, leaving the state uncompressed,
+    /// and returns `false` so the caller can log a diagnostic.
+    pub fn restore_compaction_state(
+        &mut self,
+        state: Option<&super::compaction::CompactionState>,
+        history_len: usize,
+    ) -> bool {
+        match state {
+            None => true,
+            Some(state) => state.restore_into_loop_state(self, history_len),
+        }
+    }
 }
 
 /// Optional capabilities wired by each frontend.

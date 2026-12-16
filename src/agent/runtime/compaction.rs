@@ -6,6 +6,8 @@
 use crate::api::ChatMessage;
 use std::collections::{HashMap, HashSet};
 
+use super::loop_::LoopTurnState;
+
 /// Number of most-recent tool results kept verbatim by micro-compaction.
 pub const MICRO_COMPACT_KEEP_TOOL_RESULTS: usize = 3;
 
@@ -349,6 +351,96 @@ pub fn build_request_tail(
     let mut out = compact_frontier_segment(&raw[boundary..frontier]);
     out.extend_from_slice(&raw[frontier..]);
     out
+}
+
+/// Current on-disk/in-memory version of [`CompactionState`].
+///
+/// Bump when the meaning of the persisted fields changes; readers must reject
+/// or ignore any state whose `version` is not this value.
+pub const COMPACTION_STATE_VERSION: u32 = 1;
+
+/// Versioned, validated snapshot of the compaction *view* state.
+///
+/// The snapshot is pure data: it carries only the summary plus the two raw
+/// history indices the request view depends on (`boundary` and
+/// `micro_compact_frontier`). It deliberately holds no daemon/session/serde
+/// types so both the TUI and the daemon can map it onto their own metadata
+/// representation.
+///
+/// Invariants enforced by [`CompactionState::validate`]:
+/// - `version == COMPACTION_STATE_VERSION`
+/// - `boundary <= history_len` and `micro_compact_frontier <= history_len`
+/// - `micro_compact_frontier >= boundary`
+/// - a non-zero `boundary` carries a non-empty `summary`
+/// - a zero `boundary` carries no summary
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactionState {
+    /// Schema version of this snapshot (see [`COMPACTION_STATE_VERSION`]).
+    pub version: u32,
+    /// Summary replacing `history[..boundary]` in the API view. Empty when
+    /// nothing has been summarized.
+    pub summary: String,
+    /// End of the summarized prefix in the raw history. `0` = uncompressed.
+    pub boundary: usize,
+    /// Sticky micro-compaction frontier (absolute index into the raw history).
+    pub micro_compact_frontier: usize,
+}
+
+impl CompactionState {
+    /// Check the snapshot against the raw history it will be applied to.
+    ///
+    /// Returns `false` for any malformed or out-of-range state; callers must
+    /// then ignore the snapshot and fall back to an uncompressed view.
+    pub fn validate(&self, history_len: usize) -> bool {
+        if self.version != COMPACTION_STATE_VERSION {
+            return false;
+        }
+        if self.boundary > history_len || self.micro_compact_frontier > history_len {
+            return false;
+        }
+        if self.micro_compact_frontier < self.boundary {
+            return false;
+        }
+        let has_summary = !self.summary.trim().is_empty();
+        match self.boundary {
+            0 => !has_summary,
+            _ => has_summary,
+        }
+    }
+
+    /// Export the compaction view state of `state`.
+    ///
+    /// Returns `None` when the loop state carries no compaction at all (zero
+    /// boundary, zero frontier, empty summary) — i.e. there is nothing to
+    /// persist.
+    pub fn from_loop_state(state: &LoopTurnState) -> Option<Self> {
+        if state.compaction_boundary == 0
+            && state.micro_compact_frontier == 0
+            && state.compacted_summary.is_empty()
+        {
+            return None;
+        }
+        Some(Self {
+            version: COMPACTION_STATE_VERSION,
+            summary: state.compacted_summary.clone(),
+            boundary: state.compaction_boundary,
+            micro_compact_frontier: state.micro_compact_frontier,
+        })
+    }
+
+    /// Apply this snapshot to `target`, but only when it is valid for a raw
+    /// history of `history_len` messages.
+    ///
+    /// Returns `false` (leaving `target` untouched) for invalid state.
+    pub fn restore_into_loop_state(&self, target: &mut LoopTurnState, history_len: usize) -> bool {
+        if !self.validate(history_len) {
+            return false;
+        }
+        target.compacted_summary = self.summary.clone();
+        target.compaction_boundary = self.boundary;
+        target.micro_compact_frontier = self.micro_compact_frontier;
+        true
+    }
 }
 
 #[cfg(test)]
@@ -899,6 +991,142 @@ mod tests {
             assert_eq!(
                 x.content, y.content,
                 "existing view rows must not change when messages are appended"
+            );
+        }
+    }
+
+    // ── CompactionState: versioned, validated compaction view state ──
+
+    mod compaction_state {
+        use crate::agent::runtime::compaction::{CompactionState, COMPACTION_STATE_VERSION};
+        use crate::agent::runtime::loop_::LoopTurnState;
+        use crate::api::ChatMessage;
+
+        /// Raw history of `len` messages (contents are irrelevant for the
+        /// index-validation rules).
+        fn history(len: usize) -> Vec<ChatMessage> {
+            (0..len)
+                .map(|i| ChatMessage::user(format!("message {i}")))
+                .collect()
+        }
+
+        fn state_with(summary: &str, boundary: usize, frontier: usize) -> CompactionState {
+            CompactionState {
+                version: COMPACTION_STATE_VERSION,
+                summary: summary.to_string(),
+                boundary,
+                micro_compact_frontier: frontier,
+            }
+        }
+
+        #[test]
+        fn compaction_state_round_trips_valid_boundary_and_frontier() {
+            let raw = history(8);
+            let source = LoopTurnState {
+                compacted_summary: "summary of the first 3 messages".to_string(),
+                compaction_boundary: 3,
+                micro_compact_frontier: 5,
+                ..LoopTurnState::default()
+            };
+            let exported = source
+                .export_compaction_state()
+                .expect("a compacted loop state exports a CompactionState");
+            assert_eq!(exported.version, COMPACTION_STATE_VERSION);
+            assert_eq!(exported.summary, "summary of the first 3 messages");
+            assert!(exported.validate(raw.len()));
+
+            // Restore into a fresh loop state (the daemon mapping path).
+            let mut restored = LoopTurnState::default();
+            assert!(restored.restore_compaction_state(Some(&exported), raw.len()));
+            assert_eq!(
+                restored.compacted_summary,
+                "summary of the first 3 messages"
+            );
+            assert_eq!(restored.compaction_boundary, 3);
+            assert_eq!(restored.micro_compact_frontier, 5);
+
+            // Export → restore is lossless for the persisted fields.
+            assert_eq!(source, restored);
+        }
+
+        #[test]
+        fn compaction_state_rejects_empty_summary_with_nonzero_boundary() {
+            let raw = history(8);
+            assert!(!state_with("", 3, 3).validate(raw.len()));
+            assert!(!state_with("   ", 3, 5).validate(raw.len()));
+            // In-place restore must refuse without touching the loop state.
+            let mut target = LoopTurnState::default();
+            assert!(!state_with("", 3, 3).restore_into_loop_state(&mut target, raw.len()));
+            assert_eq!(target, LoopTurnState::default());
+        }
+
+        #[test]
+        fn compaction_state_rejects_summary_with_zero_boundary() {
+            let raw = history(8);
+            assert!(
+                !state_with("summary that should not exist", 0, 0).validate(raw.len()),
+                "a zero boundary must not carry a summary"
+            );
+            // Zero boundary + zero frontier carries no summary → valid (no-op view).
+            assert!(state_with("", 0, 0).validate(raw.len()));
+            // Zero boundary with a micro-compaction frontier is legal.
+            assert!(state_with("", 0, 4).validate(raw.len()));
+        }
+
+        #[test]
+        fn compaction_state_rejects_frontier_below_boundary() {
+            let raw = history(8);
+            assert!(!state_with("summary", 4, 3).validate(raw.len()));
+            // frontier == boundary is the normal "nothing micro-compacted" case.
+            assert!(state_with("summary", 4, 4).validate(raw.len()));
+        }
+
+        #[test]
+        fn compaction_state_rejects_indices_past_history() {
+            let raw = history(4);
+            assert!(!state_with("summary", 5, 5).validate(raw.len()));
+            assert!(!state_with("summary", 2, 5).validate(raw.len()));
+            // Exactly at the history length is legal (whole prefix compacted).
+            assert!(state_with("summary", 4, 4).validate(raw.len()));
+        }
+
+        #[test]
+        fn compaction_state_rejects_unsupported_version() {
+            let raw = history(8);
+            let mut stale = state_with("summary", 2, 2);
+            stale.version = COMPACTION_STATE_VERSION + 1;
+            assert!(!stale.validate(raw.len()));
+            stale.version = 0;
+            assert!(!stale.validate(raw.len()));
+
+            // An unsupported version must not be applied to the loop state.
+            stale.summary = "stale summary".to_string();
+            stale.version = COMPACTION_STATE_VERSION + 1;
+            let mut target = LoopTurnState::default();
+            assert!(!target.restore_compaction_state(Some(&stale), raw.len()));
+            assert_eq!(target, LoopTurnState::default());
+        }
+
+        #[test]
+        fn compaction_state_accepts_legacy_none_as_uncompressed() {
+            let raw = history(6);
+            let mut state = LoopTurnState::default();
+            assert!(
+                state.restore_compaction_state(None, raw.len()),
+                "a session without stored compaction state is legacy and valid"
+            );
+            assert_eq!(state.compacted_summary, "");
+            assert_eq!(state.compaction_boundary, 0);
+            assert_eq!(state.micro_compact_frontier, 0);
+            assert_eq!(state.export_compaction_state(), None);
+        }
+
+        #[test]
+        fn compaction_state_export_is_none_for_uncompressed_loop_state() {
+            assert_eq!(LoopTurnState::default().export_compaction_state(), None);
+            assert_eq!(
+                CompactionState::from_loop_state(&LoopTurnState::default()),
+                None
             );
         }
     }
