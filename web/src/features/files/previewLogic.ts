@@ -49,6 +49,8 @@ export const EXT_TO_LANG: Record<string, string> = {
   md: "markdown",
   markdown: "markdown",
   css: "css",
+  html: "html",
+  htm: "html",
 };
 
 /** shiki language for a path, or null when the file renders as plaintext
@@ -61,6 +63,12 @@ export function langForPath(path: string): string | null {
 export function isMarkdownPath(path: string): boolean {
   const ext = extensionOf(path);
   return ext === "md" || ext === "markdown";
+}
+
+/** HTML files get a sandboxed iframe render + 渲染/源码 toolbar toggle. */
+export function isHtmlPath(path: string): boolean {
+  const ext = extensionOf(path);
+  return ext === "html" || ext === "htm";
 }
 
 /** Daemon image whitelist (png/jpg/gif/webp/svg) all arrive as `image/*` —

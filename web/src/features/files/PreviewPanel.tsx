@@ -30,6 +30,7 @@ import { Markdown } from "../chat/ChatView";
 import { Button } from "../../components/ui/button";
 import {
   HIGHLIGHT_BYTE_LIMIT,
+  isHtmlPath,
   isImageMime,
   isMarkdownPath,
   isPdfMime,
@@ -56,6 +57,9 @@ export function PreviewPanel({ meta, client }: PreviewPanelProps) {
     state.key === requestKey ? state : { status: "loading", key: requestKey };
   // 渲染/源码 toggle for .md files (code view shows the highlighted source).
   const [mdSource, setMdSource] = useState(false);
+  // 源码/渲染 toggle for .html files — default is the highlighted source;
+  // the render runs sandboxed (see the iframe below).
+  const [htmlRender, setHtmlRender] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -136,6 +140,7 @@ export function PreviewPanel({ meta, client }: PreviewPanelProps) {
   }
 
   const isMd = isMarkdownPath(meta.relPath);
+  const isHtml = isHtmlPath(meta.relPath);
 
   const renderBody = () => {
     if (visibleState.status === "loading") return <Loading />;
@@ -206,6 +211,21 @@ export function PreviewPanel({ meta, client }: PreviewPanelProps) {
         </div>
       );
     }
+    if (isHtml && htmlRender) {
+      return (
+        // Workspace files are untrusted: the iframe runs sandboxed (no
+        // allow-same-origin), so embedded scripts execute in an opaque origin
+        // and cannot reach the app. Relative URLs inside srcDoc do not
+        // resolve — a full-page preview with linked assets would need a
+        // daemon-served base URL instead.
+        <iframe
+          sandbox="allow-scripts"
+          srcDoc={text}
+          title={meta.relPath}
+          className="min-h-0 w-full flex-1 border-0 bg-white"
+        />
+      );
+    }
     return <CodeView html={highlightedHtml} text={text} lineCount={lineCount} />;
   };
 
@@ -237,6 +257,18 @@ export function PreviewPanel({ meta, client }: PreviewPanelProps) {
           >
             {mdSource ? <Eye size={12} /> : <Code2 size={12} />}
             {mdSource ? "渲染" : "源码"}
+          </Button>
+        )}
+        {isHtml && !isMd && (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="ml-auto h-6 shrink-0 gap-1 px-2 text-[11px]"
+            onClick={() => setHtmlRender((v) => !v)}
+            title={htmlRender ? "切换到源码视图" : "切换到渲染视图"}
+          >
+            {htmlRender ? <Code2 size={12} /> : <Eye size={12} />}
+            {htmlRender ? "源码" : "渲染"}
           </Button>
         )}
       </header>

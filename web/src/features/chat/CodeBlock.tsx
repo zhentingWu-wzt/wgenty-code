@@ -43,6 +43,7 @@ export function getHighlighter(): Promise<HighlighterCore> {
         import("shiki/dist/langs/yaml.mjs"),
         import("shiki/dist/langs/markdown.mjs"),
         import("shiki/dist/langs/css.mjs"),
+        import("shiki/dist/langs/html.mjs"),
       ],
       engine: createJavaScriptRegexEngine(),
     });
@@ -65,6 +66,7 @@ const LANGS = [
   "yaml",
   "markdown",
   "css",
+  "html",
 ] as const;
 
 // Alias registry: common alternative fence labels -> registered language.

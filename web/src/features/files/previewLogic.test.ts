@@ -4,6 +4,7 @@ import {
   HIGHLIGHT_BYTE_LIMIT,
   extensionOf,
   isImageMime,
+  isHtmlPath,
   isMarkdownPath,
   isPdfMime,
   langForPath,
@@ -33,6 +34,8 @@ describe("langForPath", () => {
     expect(langForPath("app.tsx")).toBe("typescript");
     expect(langForPath("scripts/run.sh")).toBe("bash");
     expect(langForPath("Cargo.toml")).toBe("toml");
+    expect(langForPath("index.html")).toBe("html");
+    expect(langForPath("page.HTM")).toBe("html");
   });
 
   it("returns null for unknown/unregistered languages (plaintext fallback)", () => {
@@ -71,6 +74,12 @@ describe("markdown detection and byte accounting", () => {
     expect(isMarkdownPath("docs/README.md")).toBe(true);
     expect(isMarkdownPath("notes.markdown")).toBe(true);
     expect(isMarkdownPath("src/lib.rs")).toBe(false);
+  });
+
+  it("detects html by extension", () => {
+    expect(isHtmlPath("web/index.html")).toBe(true);
+    expect(isHtmlPath("legacy/page.HTM")).toBe(true);
+    expect(isHtmlPath("src/lib.rs")).toBe(false);
   });
 
   it("counts UTF-8 bytes of newline-joined lines, not UTF-16 units", () => {

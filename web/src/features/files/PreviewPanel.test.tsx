@@ -91,6 +91,30 @@ describe("PreviewPanel", () => {
     await waitFor(() => expect(container.querySelector("h1")).not.toBeNull());
   });
 
+  it("shows html source by default and toggles to a sandboxed iframe render", async () => {
+    const { container } = render(
+      <PreviewPanel
+        client={clientWith(async () => text(["<h1>Hi</h1>"], 12))}
+        meta={previewMeta("page.html")}
+      />,
+    );
+    // Default view is the source: the raw markup appears as text (shiki may
+    // split it into spans, so assert on container text rather than one node).
+    await waitFor(() => expect(container.textContent).toContain("<h1>Hi</h1>"));
+    expect(container.querySelector("iframe")).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: /渲染/ }));
+    const iframe = container.querySelector("iframe");
+    expect(iframe).not.toBeNull();
+    // The render is sandboxed with scripts allowed but no same-origin access.
+    expect(iframe).toHaveAttribute("sandbox", "allow-scripts");
+    expect(iframe).toHaveAttribute("srcdoc", "<h1>Hi</h1>");
+
+    await userEvent.click(screen.getByRole("button", { name: /源码/ }));
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(container.textContent).toContain("<h1>Hi</h1>");
+  });
+
   it("falls back to a notice for non-whitelisted binaries", async () => {
     render(
       <PreviewPanel
