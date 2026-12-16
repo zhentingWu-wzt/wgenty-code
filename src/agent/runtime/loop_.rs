@@ -987,7 +987,7 @@ async fn run_agent_loop_inner(args: RunLoopArgs<'_>) -> Result<String, RuntimeEr
             } else {
                 state.rounds_since_plan.saturating_add(1)
             };
-            if state.rounds_since_plan >= 3 {
+            if state.rounds_since_plan == 3 {
                 append_to_last_tool(
                     history,
                     "\n<reminder>Update your plan with update_plan.</reminder>",

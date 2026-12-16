@@ -114,8 +114,18 @@ impl ToolOutput {
     }
 }
 
-/// Metadata keys that carry full file/diff payloads for UI rendering only.
-const MODEL_OMIT_METADATA_KEYS: &[&str] = &["diffs", "old_content", "new_content"];
+/// Metadata keys that carry bulky or host-internal payloads for UI/event
+/// consumers only; omit them from model-visible tool results.
+const MODEL_OMIT_METADATA_KEYS: &[&str] = &[
+    "diffs",
+    "old_content",
+    "new_content",
+    "permission_mode",
+];
+
+/// Metadata key prefixes omitted from model-visible tool results (sandbox
+/// backend details are useful for the UI but not for the model).
+const MODEL_OMIT_METADATA_PREFIXES: &[&str] = &["sandbox_"];
 
 /// Remove UI-only bulky fields from metadata before exposing it in a
 /// model-visible tool result. Non-object metadata is returned unchanged.
@@ -124,13 +134,37 @@ pub fn sanitize_metadata_for_model(metadata: &serde_json::Value) -> serde_json::
         serde_json::Value::Object(map) => {
             let mut out = serde_json::Map::new();
             for (key, value) in map {
-                if !MODEL_OMIT_METADATA_KEYS.contains(&key.as_str()) {
+                let omitted = MODEL_OMIT_METADATA_KEYS.contains(&key.as_str())
+                    || MODEL_OMIT_METADATA_PREFIXES
+                        .iter()
+                        .any(|prefix| key.starts_with(prefix));
+                if !omitted {
                     out.insert(key.clone(), value.clone());
                 }
             }
             serde_json::Value::Object(out)
         }
         other => other.clone(),
+    }
+}
+
+#[cfg(test)]
+mod model_metadata_tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_metadata_omits_ui_and_sandbox_fields() {
+        let input = serde_json::json!({
+            "files_changed": ["a.py"],
+            "diffs": {"a.py": {"old_content": "x", "new_content": "y"}},
+            "old_content": "x",
+            "new_content": "y",
+            "permission_mode": "yolo",
+            "sandbox_backend": "seatbelt",
+            "sandbox_bypassed": true,
+        });
+        let out = sanitize_metadata_for_model(&input);
+        assert_eq!(out, serde_json::json!({"files_changed": ["a.py"]}));
     }
 }
 
