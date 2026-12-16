@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { createSessionStore } from "./sessionStore";
+import { createSessionStore, tasksFromReceipts } from "./sessionStore";
+import type { BackgroundTaskResultEntry, DisplayMessage } from "./sessionStore";
 
 /** Wait one animation frame (rAF fallback: a macrotask). */
 const nextFrame = () =>
@@ -155,5 +156,201 @@ describe("createSessionStore", () => {
 
     s.getState().setTurnContext(turnContext({ ...base, calls: 4, total_tokens: 40 }));
     expect(s.getState().sessionUsage?.calls).toBe(4);
+  });
+
+  // ── Background task tracking ─────────────────────────────────────────────
+
+  it("background tool: pushToolStart opens a `starting` placeholder bound to the card", () => {
+    const s = createSessionStore();
+    const msgId = s.getState().pushToolStart("background", { command: "sleep 1" });
+    expect(s.getState().backgroundTasks).toHaveLength(1);
+    const t = s.getState().backgroundTasks[0];
+    expect(t.status).toBe("starting");
+    expect(t.task_id).toBe("");
+    expect(t.command).toBe("sleep 1");
+    expect(t.msgId).toBe(msgId);
+  });
+
+  it("non-background tools never open a background task", () => {
+    const s = createSessionStore();
+    s.getState().pushToolStart("exec_command", { command: "ls" });
+    expect(s.getState().backgroundTasks).toHaveLength(0);
+  });
+
+  it("bindBackgroundTask attaches the daemon task_id to the placeholder and flips it to running", () => {
+    const s = createSessionStore();
+    const msgId = s.getState().pushToolStart("background", { command: "sleep 1" });
+    s.getState().bindBackgroundTask("bg_7", { command: "sleep 1", msgId });
+    const tasks = s.getState().backgroundTasks;
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]).toMatchObject({ task_id: "bg_7", status: "running", msgId });
+  });
+
+  it("bindBackgroundTask is idempotent (replayed tool_result does not duplicate)", () => {
+    const s = createSessionStore();
+    s.getState().pushToolStart("background", { command: "a" });
+    s.getState().bindBackgroundTask("bg_1", { command: "a" });
+    s.getState().bindBackgroundTask("bg_1", { command: "a" });
+    expect(s.getState().backgroundTasks).toHaveLength(1);
+  });
+
+  it("bindBackgroundTask with no placeholder appends a fresh running task", () => {
+    const s = createSessionStore();
+    s.getState().bindBackgroundTask("bg_9", { command: "echo hi" });
+    expect(s.getState().backgroundTasks[0]).toMatchObject({
+      task_id: "bg_9",
+      status: "running",
+      command: "echo hi",
+    });
+  });
+
+  it("dropBackgroundTaskPlaceholder removes only the unbound placeholder for that card", () => {
+    const s = createSessionStore();
+    const failed = s.getState().pushToolStart("background", { command: "bad" });
+    const ok = s.getState().pushToolStart("background", { command: "good" });
+    s.getState().bindBackgroundTask("bg_1", { command: "good", msgId: ok });
+    s.getState().dropBackgroundTaskPlaceholder(failed);
+    // A second call for the already-bound card is a no-op.
+    s.getState().dropBackgroundTaskPlaceholder(ok);
+    expect(s.getState().backgroundTasks.map((t) => t.task_id)).toEqual(["bg_1"]);
+  });
+
+  it("completeBackgroundTask fills exit/duration and keeps the observed start + card link", () => {
+    const s = createSessionStore();
+    const msgId = s.getState().pushToolStart("background", { command: "sleep 1" });
+    s.getState().bindBackgroundTask("bg_1", { command: "sleep 1", msgId });
+    const startedAt = s.getState().backgroundTasks[0].startedAt;
+    const result: BackgroundTaskResultEntry = {
+      task_id: "bg_1",
+      command: "sleep 1",
+      exit_code: 0,
+      success: true,
+      stdout: "ok",
+      duration_ms: 1010,
+    };
+    s.getState().completeBackgroundTask(result, "receipt-1");
+    const t = s.getState().backgroundTasks[0];
+    expect(t.status).toBe("completed");
+    expect(t.exit_code).toBe(0);
+    expect(t.success).toBe(true);
+    expect(t.stdout).toBe("ok");
+    expect(t.durationMs).toBe(1010);
+    expect(t.startedAt).toBe(startedAt); // live start wins over backdating
+    expect(t.msgId).toBe(msgId);
+    expect(t.receiptMsgId).toBe("receipt-1");
+  });
+
+  it("completeBackgroundTask for an unknown task appends it as completed (backdated)", () => {
+    const s = createSessionStore();
+    const before = Date.now();
+    s.getState().completeBackgroundTask({
+      task_id: "bg_x",
+      command: "true",
+      exit_code: 0,
+      success: true,
+      duration_ms: 5000,
+    });
+    const t = s.getState().backgroundTasks[0];
+    expect(t.status).toBe("completed");
+    expect(t.startedAt).toBeLessThanOrEqual(before);
+    expect(t.startedAt).toBeGreaterThanOrEqual(before - 5000);
+  });
+
+  it("pushLoadedMessage completes tracked tasks from the receipt and appends unknown ones", () => {
+    const s = createSessionStore();
+    const msgId = s.getState().pushToolStart("background", { command: "true" });
+    s.getState().bindBackgroundTask("bg_1", { command: "true", msgId });
+    const startedAt = s.getState().backgroundTasks[0].startedAt;
+    const receipt: DisplayMessage = {
+      id: "r1",
+      role: "user",
+      content: "",
+      backgroundReceipt: {
+        messageId: "r1",
+        results: [
+          { task_id: "bg_1", command: "true", exit_code: 0, success: true, duration_ms: 20 },
+          { task_id: "bg_2", command: "false", exit_code: 1, success: false, duration_ms: 30 },
+        ],
+      },
+    };
+    s.getState().pushLoadedMessage(receipt);
+    const tasks = s.getState().backgroundTasks;
+    expect(tasks).toHaveLength(2);
+    // A receipt IS the completion record: the live-tracked bg_1 flips to
+    // completed while keeping its observed start and card link.
+    expect(tasks.find((t) => t.task_id === "bg_1")).toMatchObject({
+      status: "completed",
+      startedAt,
+      msgId,
+      exit_code: 0,
+      receiptMsgId: "r1",
+    });
+    // Unknown bg_2 is appended as completed.
+    expect(tasks.find((t) => t.task_id === "bg_2")).toMatchObject({
+      status: "completed",
+      exit_code: 1,
+      success: false,
+    });
+  });
+
+  it("replaceMessages rebuilds the task list from the receipts it contains", () => {
+    const s = createSessionStore();
+    s.getState().bindBackgroundTask("bg_stale", { command: "old" });
+    const messages: DisplayMessage[] = [
+      { id: "a", role: "user", content: "hi" },
+      {
+        id: "r",
+        role: "user",
+        content: "",
+        backgroundReceipt: {
+          messageId: "r",
+          results: [{ task_id: "bg_3", command: "true", exit_code: 0, success: true }],
+        },
+      },
+    ];
+    s.getState().replaceMessages(messages);
+    const ids = s.getState().backgroundTasks.map((t) => t.task_id);
+    expect(ids).toEqual(["bg_3"]); // stale live entry dropped
+  });
+
+  it("clear drops background tasks", () => {
+    const s = createSessionStore();
+    s.getState().bindBackgroundTask("bg_1", { command: "x" });
+    s.getState().clear();
+    expect(s.getState().backgroundTasks).toHaveLength(0);
+  });
+});
+
+describe("tasksFromReceipts", () => {
+  it("dedupes repeated task ids across batches and keeps receipt message ids", () => {
+    const messages: DisplayMessage[] = [
+      {
+        id: "r1",
+        role: "user",
+        content: "",
+        backgroundReceipt: {
+          messageId: "r1",
+          results: [{ task_id: "bg_1", command: "a", exit_code: 0, success: true }],
+        },
+      },
+      {
+        id: "r2",
+        role: "user",
+        content: "",
+        backgroundReceipt: {
+          messageId: "r2",
+          results: [
+            { task_id: "bg_1", command: "a", exit_code: 0, success: true }, // duplicate
+            { task_id: "bg_2", command: "b", exit_code: 1, success: false, duration_ms: 7 },
+          ],
+        },
+      },
+    ];
+    const tasks = tasksFromReceipts(messages);
+    expect(tasks.map((t) => t.task_id)).toEqual(["bg_1", "bg_2"]);
+    expect(tasks[0].receiptMsgId).toBe("r1");
+    expect(tasks[1].receiptMsgId).toBe("r2");
+    expect(tasks[1].durationMs).toBe(7);
+    expect(tasks.every((t) => t.status === "completed")).toBe(true);
   });
 });

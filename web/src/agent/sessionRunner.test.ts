@@ -1,13 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSessionManager } from "../state/sessionManager";
-import { awaitTurnOverWs, runSessionTurn, stopSessionTurn } from "./sessionRunner";
+import {
+  awaitTurnOverWs,
+  compactSessionTurn,
+  runSessionTurn,
+  stopSessionTurn,
+} from "./sessionRunner";
 import type { DaemonClient } from "../api/client";
 import type { SessionEvent } from "../api/types";
 import { toast } from "sonner";
 
 // Toast assertions (truncation hint): the real toaster is DOM noise in jsdom.
 vi.mock("sonner", () => ({
-  toast: { error: vi.fn(), warning: vi.fn() },
+  toast: { error: vi.fn(), warning: vi.fn(), success: vi.fn(), info: vi.fn() },
 }));
 
 // ── Fake ws push channel ─────────────────────────────────────────────────────
@@ -240,6 +245,56 @@ describe("runSessionTurn (server-side observer)", () => {
     const tool = store.messages.find((m) => m.role === "tool")!;
     expect(tool.toolExec?.call.function.name).toBe("file_read");
     expect(tool.toolExec?.response.content).toBe("ok");
+  });
+
+  it("background tool_start/tool_result tracks a running task bound to the card", async () => {
+    const client = fakeClient({
+      events: [
+        makeEvent(1, "tool_start", { name: "background", args: { command: "sleep 30" } }),
+        makeEvent(2, "tool_result", {
+          name: "background",
+          args: { command: "sleep 30" },
+          content: JSON.stringify({
+            success: true,
+            task_id: "bg_42",
+            message: "Background task 'bg_42' started.",
+          }),
+        }),
+        makeEvent(3, "turn_done", { finish_reason: "stop" }),
+      ],
+    });
+    const id = useSessionManager.getState().createLocalSession("s1");
+    await runSessionTurn(client as unknown as DaemonClient, id, "run it in the background");
+
+    const store = useSessionManager.getState().entries[id].store.getState();
+    expect(store.backgroundTasks).toHaveLength(1);
+    const task = store.backgroundTasks[0];
+    expect(task).toMatchObject({ task_id: "bg_42", status: "running", command: "sleep 30" });
+    // The task is linked to the tool card in the timeline.
+    const card = store.messages.find((m) => m.id === task.msgId);
+    expect(card?.role).toBe("tool");
+    expect(card?.toolName).toBe("background");
+  });
+
+  it("a failed background start (no task_id) leaves no tracked task", async () => {
+    const client = fakeClient({
+      events: [
+        makeEvent(1, "tool_start", { name: "background", args: { command: "rm -rf /" } }),
+        makeEvent(2, "tool_result", {
+          name: "background",
+          args: { command: "rm -rf /" },
+          content: JSON.stringify({ error: "command denied by policy" }),
+        }),
+        makeEvent(3, "turn_done", { finish_reason: "stop" }),
+      ],
+    });
+    const id = useSessionManager.getState().createLocalSession("s1");
+    await runSessionTurn(client as unknown as DaemonClient, id, "nope");
+
+    const store = useSessionManager.getState().entries[id].store.getState();
+    // The unbound `starting` placeholder never became a real task; it must
+    // not linger as a phantom entry in the panel.
+    expect(store.backgroundTasks).toHaveLength(0);
   });
 
   it("turn_done with finish_reason tool_calls is a round boundary, not turn end", async () => {
@@ -713,6 +768,114 @@ describe("runSessionTurn (server-side observer)", () => {
     const id = useSessionManager.getState().createLocalSession("s5");
     await runSessionTurn(client as unknown as DaemonClient, id, "x");
     expect(useSessionManager.getState().entries[id].store.getState().sessionCacheTotals).toBeNull();
+  });
+});
+
+// ── compactSessionTurn (user-initiated /compact) ─────────────────────────────
+
+describe("compactSessionTurn", () => {
+  beforeEach(() => {
+    reset();
+    vi.clearAllMocks();
+  });
+
+  /** Fake client with compact/loadSession mocks (the other methods are
+   *  unused by the compact runner). */
+  function compactClient(opts: {
+    compacted?: boolean;
+    summaryChars?: number;
+    messages?: Array<{ role: string; content: string }>;
+    compactRejects?: Error;
+  }): Pick<DaemonClient, "compactSession" | "loadSession"> {
+    return {
+      compactSession: opts.compactRejects
+        ? (vi.fn().mockRejectedValue(opts.compactRejects) as never)
+        : (vi.fn().mockResolvedValue({
+            run_id: "cr1",
+            session_id: "daemon-s1",
+            compacted: opts.compacted ?? true,
+            summary_chars: opts.summaryChars ?? 120,
+          }) as never),
+      loadSession: vi.fn().mockResolvedValue({
+        id: "daemon-s1",
+        messages: opts.messages ?? [{ role: "user", content: "summary of everything" }],
+      }) as never,
+    };
+  }
+
+  it("POSTs /compact, shows the compacting phase, and replaces messages from the daemon", async () => {
+    const client = compactClient({
+      compacted: true,
+      summaryChars: 200,
+      messages: [{ role: "user", content: "Conversation history was just compacted…" }],
+    });
+    const id = useSessionManager.getState().createLocalSession("s1");
+    const entry = useSessionManager.getState().entries[id];
+    entry.daemonId = "daemon-s1";
+    entry.store.getState().pushUserMessage("old long message");
+    const phases: Array<string | null> = [];
+    const unsub = entry.store.subscribe((s, prev) => {
+      const phase = s.agentPhase?.phase ?? null;
+      if (phase !== (prev.agentPhase?.phase ?? null)) phases.push(phase);
+    });
+
+    await compactSessionTurn(client as unknown as DaemonClient, id);
+    unsub();
+
+    expect(client.compactSession).toHaveBeenCalledWith("daemon-s1");
+    expect(client.loadSession).toHaveBeenCalledWith("daemon-s1");
+    expect(phases).toEqual(["compacting", null]);
+    const store = entry.store.getState();
+    expect(store.isRunning).toBe(false);
+    // The local list is REPLACED with the daemon's compacted history — the
+    // old message is gone from the model's view, so it must go here too.
+    expect(store.messages.map((m) => m.content)).toEqual([
+      "Conversation history was just compacted…",
+    ]);
+    expect(useSessionManager.getState().entries[id].status).toBe("idle");
+  });
+
+  it("surfaces the daemon's no-op answer without touching the message list", async () => {
+    const client = compactClient({ compacted: false });
+    const id = useSessionManager.getState().createLocalSession("s1");
+    const entry = useSessionManager.getState().entries[id];
+    entry.daemonId = "daemon-s1";
+    entry.store.getState().pushUserMessage("kept");
+
+    await compactSessionTurn(client as unknown as DaemonClient, id);
+
+    // Even a no-op compaction reloads from the daemon — display follows the
+    // stored history either way.
+    expect(entry.store.getState().messages.map((m) => m.content)).toEqual([
+      "summary of everything",
+    ]);
+    expect(entry.store.getState().lastError).toBeNull();
+    expect(useSessionManager.getState().entries[id].status).toBe("idle");
+  });
+
+  it("records a transport error and returns to idle when POST /compact fails", async () => {
+    const client = compactClient({ compactRejects: new Error("409 busy") });
+    const id = useSessionManager.getState().createLocalSession("s1");
+    const entry = useSessionManager.getState().entries[id];
+    entry.daemonId = "daemon-s1";
+    entry.store.getState().pushUserMessage("kept");
+
+    await compactSessionTurn(client as unknown as DaemonClient, id);
+
+    const store = entry.store.getState();
+    expect(store.lastError?.message).toContain("409 busy");
+    // History untouched on failure.
+    expect(store.messages.map((m) => m.content)).toEqual(["kept"]);
+    expect(store.isRunning).toBe(false);
+    // Error path marks the manager status so the failure stays visible.
+    expect(useSessionManager.getState().entries[id].status).toBe("error");
+  });
+
+  it("is a no-op without a daemon-bound session", async () => {
+    const client = compactClient({});
+    const id = useSessionManager.getState().createLocalSession("s1");
+    await compactSessionTurn(client as unknown as DaemonClient, id);
+    expect(client.compactSession).not.toHaveBeenCalled();
   });
 });
 

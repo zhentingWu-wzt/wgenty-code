@@ -44,6 +44,7 @@ fn result_for(session_id: &str) -> BackgroundResult {
         stderr: String::new(),
         exit_code: Some(0),
         success: true,
+        duration_ms: None,
         sandbox_bypassed: false,
         permission_mode: None,
         sandbox_level: None,

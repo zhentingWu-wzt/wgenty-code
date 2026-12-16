@@ -3,8 +3,14 @@ import { Toaster, toast } from "sonner";
 import { DaemonClient } from "./api/client";
 import { wsChannel } from "./api/wsChannel";
 import { getPlatform } from "./platform";
-import { runSessionTurn, steerQueuedInput, stopSessionTurn } from "./agent/sessionRunner";
+import {
+  compactSessionTurn,
+  runSessionTurn,
+  steerQueuedInput,
+  stopSessionTurn,
+} from "./agent/sessionRunner";
 import { useContinuationObserver } from "./hooks/useContinuationObserver";
+import { useBackgroundResults } from "./hooks/useBackgroundResults";
 import { useSessionManager } from "./state/sessionManager";
 import { SessionStoreContext } from "./state/sessionContext";
 import { ConfirmProvider } from "./components/ui/ConfirmModal";
@@ -94,7 +100,11 @@ export function App() {
   useEffect(() => {
     if (usagePageOpen) {
       if (window.location.hash !== "#/usage") {
-        window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}#/usage`);
+        window.history.replaceState(
+          null,
+          "",
+          `${window.location.pathname}${window.location.search}#/usage`,
+        );
       }
     } else if (window.location.hash === "#/usage") {
       window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
@@ -280,6 +290,11 @@ export function App() {
   // otherwise web only renders turns it started itself.
   useContinuationObserver(client);
 
+  // Mirror background-task completions (global `background_result` events)
+  // into the owning session's task list so cards flip to done with their real
+  // exit code / duration, and the Background Tasks panel stays current.
+  useBackgroundResults(client);
+
   // Model events update only their routed entry. A global switch can also
   // change the context window, so refresh that app-level config value.
   useEffect(() => {
@@ -342,7 +357,8 @@ export function App() {
   );
 
   // Slash commands: `/model` opens a modal; `/sessions` `/memory` `/undo`
-  // toggle the corresponding right-rail panel.
+  // toggle the corresponding right-rail panel; `/compact` runs a
+  // compaction-only daemon turn (web twin of the TUI's /compact).
   const [openCommand, setOpenCommand] = useState<SlashCommand | null>(null);
   const closeCommand = () => setOpenCommand(null);
   const handleCommand = (cmd: SlashCommand) => {
@@ -359,6 +375,9 @@ export function App() {
         break;
       case "/undo":
         ui.toggleRightPanel("checkpoints");
+        break;
+      case "/compact":
+        if (activeId) void compactSessionTurn(client, activeId);
         break;
       case "/reload-skills":
         client
@@ -394,42 +413,44 @@ export function App() {
             <div className="flex min-w-0 flex-1 flex-col">
               <SessionTabBar />
               <div className="relative min-h-0 flex-1">
-              <TodoPillShift>
-              <main className="h-full overflow-y-auto">
-                {usagePageOpen ? (
-                  <UsageStatsView client={client} onClose={() => setUsagePageOpen(false)} />
-                ) : showWelcome ? (
-                  <WelcomeView client={client} />
-                ) : subagentTabMeta ? (
-                  <SubagentDetailPanel
-                    key={subagentTabMeta.nodeId}
-                    client={client}
-                    nodeId={subagentTabMeta.nodeId}
-                    rootSessionId={subagentTabMeta.rootSessionId}
-                    label={subagentTabMeta.label}
-                  />
-                ) : previewTabMeta ? (
-                  // key = absPath so switching preview files remounts the
-                  // panel (fetch/blob-URL state resets per file).
-                  <PreviewPanel
-                    key={previewTabMeta.absPath}
-                    client={client}
-                    meta={previewTabMeta}
-                  />
-                ) : diffTabMeta ? (
-                  <DiffView key={diffTabMeta.absPath} client={client} meta={diffTabMeta} />
-                ) : (
-                  <ChatView />
-                )}
-              </main>
-              </TodoPillShift>
-              {/* 计划进度胶囊：聊天视口右上角常驻（有计划时才渲染），
+                <TodoPillShift>
+                  <main className="h-full overflow-y-auto">
+                    {usagePageOpen ? (
+                      <UsageStatsView client={client} onClose={() => setUsagePageOpen(false)} />
+                    ) : showWelcome ? (
+                      <WelcomeView client={client} />
+                    ) : subagentTabMeta ? (
+                      <SubagentDetailPanel
+                        key={subagentTabMeta.nodeId}
+                        client={client}
+                        nodeId={subagentTabMeta.nodeId}
+                        rootSessionId={subagentTabMeta.rootSessionId}
+                        label={subagentTabMeta.label}
+                      />
+                    ) : previewTabMeta ? (
+                      // key = absPath so switching preview files remounts the
+                      // panel (fetch/blob-URL state resets per file).
+                      <PreviewPanel
+                        key={previewTabMeta.absPath}
+                        client={client}
+                        meta={previewTabMeta}
+                      />
+                    ) : diffTabMeta ? (
+                      <DiffView key={diffTabMeta.absPath} client={client} meta={diffTabMeta} />
+                    ) : (
+                      <ChatView />
+                    )}
+                  </main>
+                </TodoPillShift>
+                {/* 计划进度胶囊：聊天视口右上角常驻（有计划时才渲染），
                   无需打开右侧栏即可看到当轮计划完成度。外层 relative
                   包裹层锚定 <main>（不含 SessionTabBar），悬浮在消息流
                   之上但不遮内容流；展开时由 TodoPillShift 让 <main> 右让位。 */}
-              {!usagePageOpen && !showWelcome && !subagentTabMeta && !previewTabMeta && !diffTabMeta && (
-                <TodoPill client={client} sessionId={activeId ?? undefined} />
-              )}
+                {!usagePageOpen &&
+                  !showWelcome &&
+                  !subagentTabMeta &&
+                  !previewTabMeta &&
+                  !diffTabMeta && <TodoPill client={client} sessionId={activeId ?? undefined} />}
               </div>
               {/* 权限/问答卡片内嵌在聊天区与输入框之间（非 fixed 悬浮）：
                   出现时 flex 列让聊天区收缩让位，底部消息可滚动查看，

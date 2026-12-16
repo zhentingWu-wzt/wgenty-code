@@ -78,6 +78,37 @@ export interface BackgroundTaskResultEntry {
   success?: boolean;
   stdout?: string;
   stderr?: string;
+  /** Wall-clock run time reported by the daemon (ms). Absent on receipts
+   *  persisted before the field existed; the UI falls back to an estimate. */
+  duration_ms?: number | null;
+  /** Set when the daemon reports the command ran outside the OS sandbox. */
+  sandbox_bypassed?: boolean;
+}
+
+/** Lifecycle state of one tracked background command. `running` entries are
+ *  created from the `background` tool's `tool_start`; the daemon's completion
+ *  receipt (a `background_task_results` user message) flips them to
+ *  `completed`. On reload the receipt alone yields a completed entry. */
+export interface BackgroundTask {
+  /** Daemon task id (`bg_N`). Empty (`""`) for a start placeholder whose
+   *  tool_result has not yet arrived; bound by `bindBackgroundTask`. */
+  task_id: string;
+  command: string;
+  status: "starting" | "running" | "completed";
+  /** Wall-clock start (ms epoch); running entries tick the elapsed from here. */
+  startedAt: number;
+  /** Daemon-reported run time (ms) — set on completion when available. */
+  durationMs?: number | null;
+  exit_code?: number | null;
+  success?: boolean;
+  stdout?: string;
+  stderr?: string;
+  sandbox_bypassed?: boolean;
+  /** Display message id of the tool card in the chat timeline (running
+   *  placeholder → completed card), so the panel can scroll to it. */
+  msgId?: string;
+  /** Display message id of the receipt message (completion), if replayed. */
+  receiptMsgId?: string;
 }
 
 /** Classification of a runtime-injected user message (see
@@ -217,6 +248,10 @@ export interface SessionState {
   agentPhase: AgentPhaseInfo | null;
   /** Wall-clock ms when the current turn started (StatusBar elapsed timer). */
   turnStartedAt: number | null;
+  /** Background commands tracked for this session (running + completed),
+   *  keyed by task_id. Drives the terminal-style task cards and the
+   *  background tasks panel. */
+  backgroundTasks: BackgroundTask[];
 
   /** FIFO queue of messages waiting to run after the current turn completes.
    *  Mirrors the TUI's `pending_inputs`: while a turn runs, new sends are
@@ -228,6 +263,9 @@ export interface SessionState {
   setModelName: (n: string | null) => void;
   /** Push a pre-built display message (used when loading a session's history). */
   pushLoadedMessage: (m: DisplayMessage) => void;
+  /** Swap the whole display list for `messages` (post-compaction reload:
+   *  the daemon rewrote the stored history, merging would lie about context). */
+  replaceMessages: (messages: DisplayMessage[]) => void;
   pushUserMessage: (text: string) => void;
   /** Remove the most recent user message (roll back an optimistic send). */
   popUserMessage: () => void;
@@ -255,6 +293,24 @@ export interface SessionState {
   setAgentPhase: (p: AgentPhaseInfo | null) => void;
   /** Turn start timestamp setter (paired with agentPhase). */
   setTurnStartedAt: (t: number | null) => void;
+  /** Register a running background task (from the `background` tool's
+   *  tool_start). No-op when the task_id is already tracked. */
+  startBackgroundTask: (task: Omit<BackgroundTask, "status">) => void;
+  /** Bind the most recent `starting` placeholder to the daemon's task_id
+   *  (parsed from the `background` tool's tool_result). Falls back to
+   *  appending a fresh running entry when no placeholder exists. */
+  bindBackgroundTask: (taskId: string, info: { command: string; msgId?: string }) => void;
+  /** Remove a `starting` placeholder whose tool_result carried no task_id
+   *  (the spawn was rejected / errored) — otherwise it lingers as a phantom
+   *  "running" row in the tasks panel. No-op once the id is bound. */
+  dropBackgroundTaskPlaceholder: (msgId: string) => void;
+  /** Mark a background task completed with the daemon's result payload.
+   *  Unknown task_ids are appended as completed (receipt without a seen
+   *  start — e.g. a task started by another client or before reload). */
+  completeBackgroundTask: (result: BackgroundTaskResultEntry, receiptMsgId?: string) => void;
+  /** Rebind a task's chat-timeline message id (the card re-renders through
+   *  this store, so the panel can scroll to the latest card). */
+  linkBackgroundTaskMessage: (taskId: string, msgId: string) => void;
   /** Append a message to the per-session queue (sent while a turn runs). */
   enqueueInput: (text: string) => void;
   /** Pop the next queued message (FIFO). Returns undefined when empty. */
@@ -359,6 +415,7 @@ export function createSessionStore() {
       sessionUsage: null,
       agentPhase: null,
       turnStartedAt: null,
+      backgroundTasks: [],
 
       pendingInputs: [],
       setConnection: (s) => set({ connection: s }),
@@ -385,7 +442,26 @@ export function createSessionStore() {
 
       pushLoadedMessage: (m) => {
         flushDeltas();
-        set((s) => ({ messages: [...s.messages, m] }));
+        set((s) => {
+          if (!m.backgroundReceipt) return { messages: [...s.messages, m] };
+          // A receipt IS the completion record: every task it lists is done.
+          // Tasks tracked live keep their observed start/card link and gain
+          // the result fields; unknown ones are appended as completed.
+          const receiptId = m.backgroundReceipt.messageId;
+          let tasks = s.backgroundTasks;
+          for (const r of m.backgroundReceipt.results) {
+            tasks = applyCompletion(tasks, r, receiptId);
+          }
+          return { messages: [...s.messages, m], backgroundTasks: tasks };
+        });
+      },
+
+      replaceMessages: (messages) => {
+        flushDeltas();
+        // Post-compaction reload: the list is replaced wholesale, so rebuild
+        // the task list from the receipts it contains (drop stale entries —
+        // the daemon rewrote history, anything not in it is gone).
+        set({ messages, backgroundTasks: tasksFromReceipts(messages) });
       },
 
       beginAssistantRound: (round) => {
@@ -415,6 +491,20 @@ export function createSessionStore() {
             { id, role: "tool", content: "", streaming: true, toolName: name, toolArgs: args },
           ],
         }));
+        // The `background` tool returns a task_id immediately while the
+        // command keeps running daemon-side. Open a `starting` placeholder
+        // now (bound to the real id by the tool_result) so the card can show
+        // a live timer from the very first moment and the tasks panel lists
+        // the task before its id is even known.
+        if (name === "background") {
+          const command = typeof args.command === "string" ? args.command : "";
+          set((s) => ({
+            backgroundTasks: [
+              ...s.backgroundTasks,
+              { task_id: "", command, status: "starting", startedAt: Date.now(), msgId: id },
+            ],
+          }));
+        }
         return id;
       },
 
@@ -487,6 +577,57 @@ export function createSessionStore() {
       },
       setTurnStartedAt: (t) => set({ turnStartedAt: t }),
       setRunning: (b) => set({ isRunning: b }),
+
+      startBackgroundTask: (task) =>
+        set((s) => {
+          if (s.backgroundTasks.some((t) => t.task_id === task.task_id)) return {};
+          return { backgroundTasks: [...s.backgroundTasks, { ...task, status: "running" }] };
+        }),
+
+      bindBackgroundTask: (taskId, info) =>
+        set((s) => {
+          // Idempotent: a replayed tool_result must not duplicate the task.
+          if (s.backgroundTasks.some((t) => t.task_id === taskId)) return {};
+          const idx = s.backgroundTasks.findIndex((t) => t.status === "starting");
+          const next = [...s.backgroundTasks];
+          if (idx >= 0) {
+            next[idx] = {
+              ...next[idx],
+              task_id: taskId,
+              command: info.command || next[idx].command,
+              status: "running",
+              msgId: info.msgId ?? next[idx].msgId,
+            };
+          } else {
+            next.push({
+              task_id: taskId,
+              command: info.command,
+              status: "running",
+              startedAt: Date.now(),
+              msgId: info.msgId,
+            });
+          }
+          return { backgroundTasks: next };
+        }),
+
+      dropBackgroundTaskPlaceholder: (msgId) =>
+        set((s) => ({
+          backgroundTasks: s.backgroundTasks.filter(
+            (t) => !(t.status === "starting" && t.msgId === msgId),
+          ),
+        })),
+
+      completeBackgroundTask: (result, receiptMsgId) =>
+        set((s) => ({
+          backgroundTasks: applyCompletion(s.backgroundTasks, result, receiptMsgId),
+        })),
+
+      linkBackgroundTaskMessage: (taskId, msgId) =>
+        set((s) => ({
+          backgroundTasks: s.backgroundTasks.map((t) =>
+            t.task_id === taskId ? { ...t, msgId } : t,
+          ),
+        })),
 
       enqueueInput: (text) => set((s) => ({ pendingInputs: [...s.pendingInputs, text] })),
       shiftPendingInput: () => {
@@ -588,6 +729,7 @@ export function createSessionStore() {
           agentPhase: null,
           turnStartedAt: null,
           sessionUsage: null,
+          backgroundTasks: [],
         });
       },
     };
@@ -595,3 +737,64 @@ export function createSessionStore() {
 }
 
 export type SessionStore = ReturnType<typeof createSessionStore>;
+
+/**
+ * Rebuild completed background tasks from receipt messages (replay path:
+ * history load / post-compaction reload). The daemon persists each
+ * completion batch as a `background_task_results` user message, which
+ * sessionLoad already parses into `backgroundReceipt` — this turns those
+ * into store entries so the tasks panel and cards survive a reload.
+ * Duplicate task_ids (re-delivered batches, already deduped by sessionLoad)
+ * are collapsed to the first occurrence.
+ */
+export function tasksFromReceipts(messages: DisplayMessage[]): BackgroundTask[] {
+  const out: BackgroundTask[] = [];
+  for (const m of messages) {
+    if (!m.backgroundReceipt) continue;
+    for (const r of m.backgroundReceipt.results) {
+      // First occurrence wins for a repeated task id (re-delivered batch).
+      if (out.some((t) => t.task_id === r.task_id)) continue;
+      out.push(applyCompletion([], r, m.backgroundReceipt.messageId)[0]);
+    }
+  }
+  return out;
+}
+
+/**
+ * Fold one completion result into the task list. A task already tracked
+ * (by id) is updated in place — keeping its observed start time and card
+ * link — while an unknown id is appended as completed with its start
+ * backdated by the reported duration. Pure; used by the live completion
+ * event, receipt replay on history load, and the post-compaction rebuild.
+ */
+function applyCompletion(
+  tasks: BackgroundTask[],
+  r: BackgroundTaskResultEntry,
+  receiptMsgId?: string,
+): BackgroundTask[] {
+  const duration = typeof r.duration_ms === "number" ? r.duration_ms : null;
+  const idx = tasks.findIndex((t) => t.task_id === r.task_id);
+  const existing = idx >= 0 ? tasks[idx] : undefined;
+  const completed: BackgroundTask = {
+    task_id: r.task_id,
+    command: r.command,
+    status: "completed",
+    // Keep the observed start when known; otherwise backdate by the
+    // reported duration so "started at" stays truthful.
+    startedAt: existing ? existing.startedAt : Date.now() - (duration ?? 0),
+    durationMs: duration,
+    exit_code: r.exit_code ?? null,
+    success: r.success,
+    stdout: r.stdout,
+    stderr: r.stderr,
+    sandbox_bypassed: r.sandbox_bypassed,
+    ...(existing?.msgId ? { msgId: existing.msgId } : {}),
+    ...(existing?.receiptMsgId || receiptMsgId
+      ? { receiptMsgId: existing?.receiptMsgId ?? receiptMsgId }
+      : {}),
+  };
+  if (!existing) return [...tasks, completed];
+  const next = [...tasks];
+  next[idx] = completed;
+  return next;
+}

@@ -109,6 +109,9 @@ function parseBackgroundReceipt(raw: unknown): BackgroundTaskResultEntry[] | nul
       success: typeof r["success"] === "boolean" ? r["success"] : undefined,
       stdout: typeof r["stdout"] === "string" ? r["stdout"] : undefined,
       stderr: typeof r["stderr"] === "string" ? r["stderr"] : undefined,
+      duration_ms: typeof r["duration_ms"] === "number" ? r["duration_ms"] : null,
+      sandbox_bypassed:
+        typeof r["sandbox_bypassed"] === "boolean" ? r["sandbox_bypassed"] : undefined,
     });
   }
   return results;

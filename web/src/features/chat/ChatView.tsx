@@ -9,6 +9,7 @@ import { cn } from "../../lib/utils";
 import { Button } from "../../components/ui/button";
 import { RunningToolCard, ToolCallCard } from "./ToolCallCard";
 import { BackgroundReceiptCard } from "./BackgroundReceiptCard";
+import { BackgroundTaskCard } from "./BackgroundTaskCard";
 import { RuntimeNoticeCard } from "./RuntimeNoticeCard";
 import { deriveToolRuns, type ToolRunItem } from "./toolRuns";
 import { describeTool } from "./toolDescribe";
@@ -96,6 +97,9 @@ export function Markdown({ children }: { children: string }) {
  * standalone tool messages from saved history that carry no parsed result.
  */
 function ToolEntry({ m }: { m: DisplayMessage }) {
+  // The `background` tool is tracked by the store (live timer + completion
+  // mirror); render its terminal-style card instead of the generic one.
+  if (m.toolName === "background") return <BackgroundTrackedEntry msgId={m.id} fallback={m} />;
   if (m.streaming) return <RunningToolCard name={m.toolName ?? "tool"} args={m.toolArgs} />;
   if (m.toolExec) return <ToolCallCard exec={m.toolExec} />;
   if (m.content) {
@@ -106,6 +110,38 @@ function ToolEntry({ m }: { m: DisplayMessage }) {
     );
   }
   return null;
+}
+
+/**
+ * Background-tool entry bound to the store's task record. The placeholder
+ * opened at tool_start carries the message id, so the lookup is by `msgId`
+ * (the task_id is unknown until the tool_result). Falls back to the generic
+ * cards when no record exists — e.g. a `background` call replayed from a
+ * history that predates task tracking, or whose start we never saw.
+ */
+function BackgroundTrackedEntry({ msgId, fallback }: { msgId: string; fallback: DisplayMessage }) {
+  const task = useSessionStore((s) => s.backgroundTasks.find((t) => t.msgId === msgId));
+  if (task) return <BackgroundTaskCard task={task} />;
+  // Untracked (history that predates tracking, or a start we never saw):
+  // degrade to the generic tool cards so nothing disappears.
+  if (fallback.toolExec) return <ToolCallCard exec={fallback.toolExec} />;
+  if (fallback.streaming) return <RunningToolCard name="background" args={fallback.toolArgs} />;
+  return null;
+}
+
+/**
+ * Completion receipt (daemon-injected user message). When every task in the
+ * batch already has its own tracked card in the timeline, the receipt would
+ * only repeat it — hide it. Otherwise (untracked tasks, or the generic
+ * receipt is the only record) render the collapsed receipt card as before.
+ */
+function ReceiptEntry({ m }: { m: DisplayMessage }) {
+  const receipt = m.backgroundReceipt!;
+  const allTracked = useSessionStore((s) =>
+    receipt.results.every((r) => s.backgroundTasks.some((t) => t.task_id === r.task_id)),
+  );
+  if (allTracked) return null;
+  return <BackgroundReceiptCard results={receipt.results} messageId={receipt.messageId} />;
 }
 
 /**
@@ -200,7 +236,7 @@ const MessageRow = memo(function MessageRow({
         )}
       >
         {m.backgroundReceipt ? (
-          <BackgroundReceiptCard results={m.backgroundReceipt.results} />
+          <ReceiptEntry m={m} />
         ) : m.runtimeNotice ? (
           <>
             <RuntimeNoticeCard notice={m.runtimeNotice} />

@@ -16,6 +16,7 @@ import type { DaemonClient } from "../api/client";
 import { DaemonError } from "../api/client";
 import { wsChannel } from "../api/wsChannel";
 import { toast } from "sonner";
+import { sessionMessagesToDisplay } from "./sessionLoad";
 import { sessionTitleFromMessage, useSessionManager } from "../state/sessionManager";
 import type { SessionStore } from "../state/sessionStore";
 import type { SessionEvent, SessionEventKind, SessionRunStatus } from "../api/types";
@@ -424,6 +425,66 @@ export async function stopSessionTurn(client: DaemonClient, sessionId: string): 
 }
 
 /**
+ * User-initiated context compaction (the web twin of the TUI's /compact).
+ *
+ * The daemon summarizes the conversation with the session's model, rewrites
+ * the stored history to the summary + in-flight tail, and answers once done
+ * (synchronous POST /compact). While it runs the session shows the same
+ * "compacting" phase a mid-turn auto-compaction uses (phase_changed events
+ * ride the session's normal ws stream), and after it finishes the local
+ * message list is replaced from the daemon's compacted history — the old
+ * transcript is intentionally gone from the model's view, so the display
+ * must follow instead of merging.
+ */
+export async function compactSessionTurn(client: DaemonClient, sessionId: string): Promise<void> {
+  const m = useSessionManager.getState();
+  const entry = m.entries[sessionId];
+  if (!entry) return;
+  const store = entry.store;
+  const daemonId = entry.daemonId;
+  if (!daemonId) {
+    toast.error(`${entry.name}: start a conversation first`);
+    return;
+  }
+  if (store.getState().isRunning) return; // guarded upstream too; belt and braces
+
+  store.getState().setError(null);
+  store.getState().setRunning(true);
+  store.getState().setAgentPhase({ phase: "compacting" });
+  store.getState().setTurnStartedAt(Date.now());
+  m.setStatus(sessionId, "running");
+
+  try {
+    const resp = await client.compactSession(daemonId);
+    if (resp.compacted) {
+      toast.success(`${entry.name}: context compacted (~${resp.summary_chars} char summary)`);
+    } else {
+      toast.info(`${entry.name}: nothing to compact`);
+    }
+    // Re-load the compacted history from the daemon (authoritative) and
+    // replace the local display list — compaction removes summarized
+    // messages from the model's view, so merging would lie about context.
+    const full = await client.loadSession(daemonId);
+    store.getState().replaceMessages(sessionMessagesToDisplay(full.messages ?? []));
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    store.getState().setError({ message: `compact failed: ${msg}`, kind: "transport" });
+    useSessionManager.getState().setStatus(sessionId, "error");
+    toast.error(`${entry.name}: compact failed — ${msg.slice(0, 120)}`);
+  } finally {
+    store.getState().setRunning(false);
+    store.getState().setAgentPhase(null);
+    store.getState().setTurnStartedAt(null);
+    // Fresh manager state (setStatus above re-rendered entries); the same
+    // guard as runSessionTurn: a hard error keeps the error status visible.
+    const cur = useSessionManager.getState().entries[sessionId];
+    if (cur && cur.store.getState().lastError === null) {
+      useSessionManager.getState().setStatus(sessionId, "idle");
+    }
+  }
+}
+
+/**
  * "Send now" (steer) the queued message at `index` into the ACTIVE run.
  *
  * Local pending inputs are NOT yet on the daemon (they are sent only when
@@ -590,6 +651,18 @@ function openBubbleForText(ctx: RenderCtx, store: SessionStore): void {
  * delta → streaming; turn_done(tool_calls) → preparing_tools;
  * tool_start → executing{name}; tool_result → thinking (next round);
  * turn_error → error. */
+/** Extract the task_id from the `background` tool's JSON result
+ *  (`{"success":true,"task_id":"bg_1","message":…}`). Returns null for a
+ *  non-JSON or failed-start payload (nothing to track then). */
+function parseBackgroundTaskId(content: string): string | null {
+  try {
+    const parsed = JSON.parse(content) as { task_id?: unknown; success?: unknown };
+    return typeof parsed.task_id === "string" && parsed.task_id.length > 0 ? parsed.task_id : null;
+  } catch {
+    return null;
+  }
+}
+
 function handleEvent(
   ev: SessionEvent,
   store: SessionStore,
@@ -652,6 +725,22 @@ function handleEvent(
         },
       };
       if (pending?.msgId) store.getState().completeTool(pending.msgId, exec);
+      // The `background` tool answers with the daemon's task_id; bind the
+      // `starting` placeholder opened at tool_start so the task card and
+      // panel can track the command until its completion receipt lands.
+      const pendingName = pending?.name ?? name;
+      if (pendingName === "background") {
+        const taskId = parseBackgroundTaskId(content);
+        if (taskId) {
+          store.getState().bindBackgroundTask(taskId, {
+            command: String((pending?.args ?? args).command ?? ""),
+            msgId: pending?.msgId,
+          });
+        } else if (pending?.msgId) {
+          // Spawn rejected / errored: no task was ever created daemon-side.
+          store.getState().dropBackgroundTaskPlaceholder(pending.msgId);
+        }
+      }
       break;
     }
     case "turn_done": {

@@ -1,6 +1,10 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { Terminal } from "lucide-react";
 import { useSessionManager } from "../state/sessionManager";
+import { useUiStore } from "../state/uiStore";
+import type { BackgroundTask } from "../state/sessionStore";
 import { deriveTurnVisual, formatDuration, phaseLabel, SPINNER, SPINNER_MS } from "./statusPhase";
+import { formatMs } from "../features/chat/BackgroundTaskCard";
 
 /**
  * Turn-status strip — the phase segment ONLY (spinner + label + elapsed,
@@ -38,6 +42,11 @@ export function TurnStatus() {
     activeStore?.subscribe ?? noopSubscribe,
     () => activeStore?.getState().lastError !== null,
   );
+  const backgroundTasks = useSyncExternalStore(
+    activeStore?.subscribe ?? noopSubscribe,
+    () => activeStore?.getState().backgroundTasks ?? EMPTY_TASKS,
+  );
+  const runningTasks = backgroundTasks.filter((t) => t.status !== "completed");
 
   // Priority: awaiting decision > error > busy (per-phase hue) > idle.
   const awaitingDecision = activeStatus === "awaiting_approval";
@@ -63,6 +72,27 @@ export function TurnStatus() {
     return () => clearInterval(id);
   }, [busy, turnStartedAt]);
 
+  // Longest-running live background task drives the "(12s)" hint next to the
+  // badge. Its own 1s clock keeps advancing after the turn ends (background
+  // commands outlive the turn that started them).
+  const oldestLive = runningTasks.reduce<number | null>(
+    (min, t) => (min === null || t.startedAt < min ? t.startedAt : min),
+    null,
+  );
+  const [bgNow, setBgNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (oldestLive === null) return;
+    // Prime asynchronously (never synchronously in the effect body) so a
+    // newly-started task does not show a stale clock for the first second.
+    const prime = setTimeout(() => setBgNow(Date.now()), 0);
+    const id = setInterval(() => setBgNow(Date.now()), 1000);
+    return () => {
+      clearTimeout(prime);
+      clearInterval(id);
+    };
+  }, [oldestLive]);
+  const toggleRightPanel = useUiStore((s) => s.toggleRightPanel);
+
   return (
     <div
       className="flex h-6 shrink-0 items-center gap-2 border-t border-border bg-background px-3 text-[11px] text-muted-foreground"
@@ -86,8 +116,23 @@ export function TurnStatus() {
       ) : (
         <span className={visual.text}>● Ready</span>
       )}
+      {runningTasks.length > 0 && oldestLive !== null && (
+        <button
+          type="button"
+          onClick={() => toggleRightPanel("background")}
+          title="查看后台任务"
+          data-testid="turn-status-background"
+          className="ml-auto flex items-center gap-1 rounded-sm px-1.5 py-0.5 font-mono text-[10px] text-primary transition-colors hover:bg-accent"
+        >
+          <Terminal size={11} />
+          <span>
+            {runningTasks.length} background · {formatMs(Math.max(0, bgNow - oldestLive))}
+          </span>
+        </button>
+      )}
     </div>
   );
 }
 
 const noopSubscribe = () => () => {};
+const EMPTY_TASKS: BackgroundTask[] = [];

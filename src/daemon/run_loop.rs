@@ -866,8 +866,9 @@ impl InteractionPort for RootToolPort {
 // ── Run registry + run/cancel endpoints (Task 4) ─────────────────────────────
 
 use crate::agent::runtime::{
-    run_agent_loop, ApiLlmPort, LoopHooks, LoopTurnState, MutexHistoryStore, RunLoopArgs,
-    RuntimeConfig, StreamStyle,
+    assemble_post_compaction_history, run_agent_loop, split_for_compaction, ApiCompactor,
+    ApiLlmPort, Compactor, LoopHooks, LoopTurnState, MutexHistoryStore, RunLoopArgs, RuntimeConfig,
+    StreamStyle,
 };
 use crate::api::{ApiClient, ChatMessage};
 use crate::context::memory_session::SessionMessage;
@@ -877,6 +878,7 @@ use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
     response::sse::{Event, KeepAlive, Sse},
+    response::IntoResponse,
     Json,
 };
 use std::collections::HashMap;
@@ -1880,6 +1882,190 @@ pub(crate) async fn post_cancel(
     } else {
         StatusCode::NOT_FOUND
     }
+}
+
+/// POST /api/v1/sessions/:id/compact — user-initiated context compaction.
+///
+/// Runs the same summarization pass as auto-compaction (transcript archive +
+/// LLM summary, `UsagePurpose::Compaction`) without generating a model
+/// response, then persists the compacted view: the summary replaces the
+/// summarized prefix in the session's stored history (the in-flight tail —
+/// last assistant exchange — is kept verbatim), mirroring the TUI's
+/// `/compact` (`AgentLoop::compact_only`). Subsequent runs seed from the
+/// compacted history, so the web client's context window actually shrinks.
+///
+/// Shares the run-claim registry with `POST /run`: 409 when a turn is active
+/// (a compaction racing a live turn would corrupt mid-round history writes).
+/// Progress publishes on the session's normal SSE stream with a dedicated
+/// run id (`phase_changed: compacting` … `turn_done`), so attached observers
+/// follow along without a new event kind. Synchronous (202-style): the LLM
+/// summarization runs inside the request; 200 returns `compacted` +
+/// `summary_chars`, 500 carries an `error` field with history kept intact.
+pub(crate) async fn post_compact(
+    State(state): State<Arc<DaemonState>>,
+    Path(id): Path<String>,
+) -> Result<axum::response::Response, (StatusCode, String)> {
+    if state.resolve_session(&id).await.is_none() {
+        return Err((StatusCode::NOT_FOUND, format!("no such session: {id}")));
+    }
+
+    let run_id = Uuid::new_v4().to_string();
+    let cancel = CancellationToken::new();
+    let run = SessionRun {
+        run_id: run_id.clone(),
+        cancel: cancel.clone(),
+        started_at: Instant::now(),
+    };
+    // Unlike /run there is no queue: compacting while a turn runs would race
+    // mid-round history writes, so a busy session is a hard 409.
+    state.session_runs.claim(&id, run)?;
+
+    let outcome = run_compaction_turn(&state, &id, &run_id, cancel).await;
+    state.session_runs.finish(&id, &run_id);
+
+    let (compacted, summary_chars, error) = match outcome {
+        Ok(o) => (o.compacted, o.summary_chars, None),
+        Err(message) => (false, 0, Some(message)),
+    };
+    let mut body = serde_json::json!({
+        "run_id": run_id,
+        "session_id": id,
+        "compacted": compacted,
+        "summary_chars": summary_chars,
+    });
+    let status = match error {
+        Some(message) => {
+            if let serde_json::Value::Object(ref mut map) = body {
+                map.insert("error".to_string(), serde_json::json!(message));
+            }
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+        None => StatusCode::OK,
+    };
+    Ok((status, Json(body)).into_response())
+}
+
+/// Whether [`run_compaction_turn`] rewrote the stored history, and the size
+/// of the summary it produced (`0` when compaction was a no-op).
+struct CompactionOutcome {
+    compacted: bool,
+    summary_chars: usize,
+}
+
+/// Body of the compaction-only turn spawned by [`post_compact`]. Publishes
+/// compacting/terminal events on the session's event stream and persists the
+/// compacted history on success. `Err` only means the history could not be
+/// read or saved — the stored session stays intact either way.
+async fn run_compaction_turn(
+    state: &Arc<DaemonState>,
+    session_id: &str,
+    run_id: &str,
+    cancel: CancellationToken,
+) -> Result<CompactionOutcome, String> {
+    let Some((sessions, session)) = state.resolve_session(session_id).await else {
+        return Err(format!(
+            "session vanished before compaction start: {session_id}"
+        ));
+    };
+    let history: Vec<ChatMessage> =
+        match serde_json::to_value(&session.messages).and_then(serde_json::from_value) {
+            Ok(h) => h,
+            Err(e) => return Err(format!("history conversion failed: {e}")),
+        };
+    if history.is_empty() {
+        return Ok(CompactionOutcome {
+            compacted: false,
+            summary_chars: 0,
+        });
+    }
+
+    let sink = DaemonEventSink::new(
+        session_id.to_string(),
+        run_id.to_string(),
+        state.session_event_hub.clone(),
+        state.session_seq_counter(session_id),
+        state.session_buffer(session_id),
+    );
+    sink.publish(
+        SessionEventKind::PhaseChanged,
+        serde_json::json!({ "phase": "compacting" }),
+    );
+
+    // Session-resolved settings + LLM port (same wiring as run_session_turn)
+    // so the summary uses the session's model and records usage as Compaction.
+    let settings = state
+        .resolve_session_model(session_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    let root = state.effective_session_root(session_id).await;
+    let usage_ctx = crate::usage::UsageContext::main(session_id.to_string())
+        .with_project_path(root.to_string_lossy().to_string())
+        .with_purpose(crate::usage::UsagePurpose::Compaction);
+    let client = ApiClient::with_clients(
+        settings,
+        state.http_client.clone(),
+        state.http_client_stream.clone(),
+    )
+    .with_usage_context(usage_ctx);
+    let llm = ApiLlmPort::new(client);
+    let memory_manager = state.memory_router.for_project(&root).await;
+    let compactor = ApiCompactor::new(Arc::new(llm), Some(memory_manager));
+
+    // The shared loop stores in a MutexHistoryStore; compaction only reads it.
+    let store = MutexHistoryStore::new(Arc::new(tokio::sync::Mutex::new(history.clone())));
+    let compact_future = compactor.compact(&store);
+    tokio::pin!(compact_future);
+    let cancelled = cancel.cancelled();
+    tokio::pin!(cancelled);
+    let summary = tokio::select! {
+        biased;
+        _ = &mut cancelled => None,
+        result = &mut compact_future => result,
+    };
+    let Some(summary) = summary.filter(|s| !s.trim().is_empty()) else {
+        // History stays intact on failure/cancel; un-stick phase observers and
+        // report through the normal event stream.
+        sink.publish(
+            SessionEventKind::PhaseChanged,
+            serde_json::json!({ "phase": "thinking" }),
+        );
+        sink.publish(
+            SessionEventKind::TurnError,
+            serde_json::json!({ "message": "compaction failed; history kept intact" }),
+        );
+        return Ok(CompactionOutcome {
+            compacted: false,
+            summary_chars: 0,
+        });
+    };
+
+    // Persist the compacted view: summarized prefix -> summary (the same
+    // assembly the auto-compact path uses), in-flight tail kept verbatim.
+    // System messages are dropped — the daemon assembles them per run.
+    let (_, tail) = split_for_compaction(&history);
+    let mut compacted_history = assemble_post_compaction_history(&[], &summary, &tail);
+    compacted_history.retain(|m| m.role != "system");
+    if !save_session_history(&sessions, session_id, &compacted_history).await {
+        return Err("compacted history save failed".to_string());
+    }
+    let boundary = history.len() - tail.len();
+    sink.publish(
+        SessionEventKind::PhaseChanged,
+        serde_json::json!({ "phase": "thinking" }),
+    );
+    sink.publish(
+        SessionEventKind::TurnDone,
+        serde_json::json!({
+            "finish_reason": "stop",
+            "compacted": true,
+            "summary_chars": summary.chars().count(),
+            "compressed_len": boundary,
+        }),
+    );
+    Ok(CompactionOutcome {
+        compacted: true,
+        summary_chars: summary.chars().count(),
+    })
 }
 
 /// GET /api/v1/sessions/:id/run — active-run reconciliation snapshot.
@@ -3746,6 +3932,7 @@ mod tests {
             stderr: String::new(),
             exit_code: Some(0),
             success: true,
+            duration_ms: None,
             sandbox_bypassed: false,
             permission_mode: None,
             sandbox_level: None,
@@ -4051,6 +4238,43 @@ mod tests {
             .enqueue_message("session-b", "ok".to_string(), false)
             .await
             .is_ok());
+    }
+
+    // ── POST /sessions/:id/compact (user-initiated compaction) ───────────
+
+    #[tokio::test]
+    async fn compact_turn_on_empty_session_is_a_no_op() {
+        let state = continuation_test_state().await;
+
+        let outcome =
+            run_compaction_turn(&state, "session-a", "compact-run", CancellationToken::new())
+                .await
+                .expect("empty session compaction is not an error");
+        assert!(!outcome.compacted, "nothing to summarize");
+        assert_eq!(outcome.summary_chars, 0);
+        // The run slot was released by the caller contract; assert the helper
+        // left nothing behind so a follow-up run can claim immediately.
+        assert!(!state.session_runs.is_active("session-a"));
+    }
+
+    #[tokio::test]
+    async fn compact_endpoint_rejects_a_busy_session() {
+        // Direct registry-level check of the /compact busy contract: the
+        // handler 409s (claim error) instead of queueing like /run.
+        let state = continuation_test_state().await;
+        state
+            .session_runs
+            .claim("session-a", test_run("user-run"))
+            .expect("claim user run");
+        assert!(state
+            .session_runs
+            .claim("session-a", test_run("compact-run"))
+            .is_err());
+        assert_eq!(
+            state.session_runs.active_run_id("session-a").as_deref(),
+            Some("user-run"),
+            "the compact claim attempt must not displace the active run"
+        );
     }
 
     // ── Steered ("send now") queued messages ──────────────────────────────

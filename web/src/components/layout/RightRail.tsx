@@ -8,6 +8,7 @@ import {
   Plug,
   Settings,
   Sparkles,
+  Terminal,
   Undo2,
   type LucideIcon,
 } from "lucide-react";
@@ -24,11 +25,13 @@ import { SubagentTreePanel } from "../../features/panels/SubagentTreePanel";
 import { InspectorPanel } from "../../features/panels/InspectorPanel";
 import { FilesPanel } from "../../features/files/FilesPanel";
 import { SourceControlPanel } from "../../features/scm/SourceControlPanel";
+import { BackgroundTasksPanel } from "../../features/panels/BackgroundTasksPanel";
 
 const ITEMS: { id: RightPanelId; icon: LucideIcon; label: string }[] = [
   { id: "sessions", icon: History, label: "Sessions" },
   { id: "files", icon: FolderTree, label: "Files" },
   { id: "scm", icon: GitBranch, label: "Source Control" },
+  { id: "background", icon: Terminal, label: "Background Tasks" },
   { id: "skills", icon: Sparkles, label: "Skills" },
   { id: "memory", icon: Brain, label: "Memory" },
   { id: "checkpoints", icon: Undo2, label: "Checkpoints" },
@@ -42,6 +45,7 @@ const PANEL_TITLE: Record<RightPanelId, string> = {
   sessions: "Sessions",
   files: "Files",
   scm: "Source Control",
+  background: "Background Tasks",
   skills: "Skills",
   memory: "Memory",
   checkpoints: "Checkpoints",
@@ -75,6 +79,7 @@ export function RightRail({ client }: { client: DaemonClient }) {
             {rightPanel === "sessions" && <SessionsPanel client={client} />}
             {rightPanel === "files" && <FilesPanel client={client} />}
             {rightPanel === "scm" && <SourceControlPanel client={client} />}
+            {rightPanel === "background" && <BackgroundTasksPanel />}
             {rightPanel === "skills" && <SkillsPanel client={client} />}
             {rightPanel === "memory" && <MemoryPanel client={client} />}
             {rightPanel === "checkpoints" && <CheckpointsPanel client={client} />}

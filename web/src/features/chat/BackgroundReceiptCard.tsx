@@ -11,10 +11,17 @@ import { cn } from "../../lib/utils";
  * The raw JSON is never rendered — this replaces the pre-fix bare-JSON user
  * bubble on the replay path.
  */
-export function BackgroundReceiptCard({ results }: { results: BackgroundTaskResultEntry[] }) {
+export function BackgroundReceiptCard({
+  results,
+  messageId,
+}: {
+  results: BackgroundTaskResultEntry[];
+  /** Receipt message id — addressable from the tasks panel's jump action. */
+  messageId?: string;
+}) {
   const allOk = results.every((r) => r.success !== false);
   return (
-    <div className="flex flex-col gap-1">
+    <div className="flex flex-col gap-1" data-receipt-id={messageId}>
       <div
         className={cn(
           "flex items-center gap-2 rounded-md border border-border border-l-[3px] px-2.5 py-1.5 text-[12px]",

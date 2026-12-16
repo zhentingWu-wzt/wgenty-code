@@ -28,6 +28,11 @@ pub struct BackgroundResult {
     pub stderr: String,
     pub exit_code: Option<i32>,
     pub success: bool,
+    /// Wall-clock duration of the command in milliseconds. `None` for
+    /// results produced before this field existed (older retained payloads
+    /// replayed from history) or for subagent results pushed without timing.
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
     /// True when the command ran outside the OS sandbox (degrade / disabled).
     #[serde(default)]
     pub sandbox_bypassed: bool,
@@ -193,6 +198,7 @@ impl BackgroundManager {
         tokio::spawn(async move {
             let timeout = std::time::Duration::from_secs(timeout_secs.max(300));
             let cmd_inner = command_clone.clone();
+            let started_at = std::time::Instant::now();
 
             let run = async {
                 // Prefer sandboxed execute when enabled and manager present.
@@ -208,27 +214,25 @@ impl BackgroundManager {
                                     &mode_str,
                                     &level_str,
                                     session_id_clone.clone(),
+                                    started_at.elapsed().as_millis() as u64,
                                 );
                             }
                             Err(e) => {
                                 if !should_degrade_to_direct(fail_mode) {
-                                    return BackgroundResult {
-                                        task_id: task_id_clone.clone(),
-                                        session_id: session_id_clone.clone(),
-                                        result_type: "command".to_string(),
-                                        command: cmd_inner.clone(),
-                                        stdout: String::new(),
-                                        stderr: format!(
+                                    return failed_result(
+                                        &task_id_clone,
+                                        &cmd_inner,
+                                        format!(
                                             "sandbox unavailable ({}): {}",
                                             sb.status().backend_name,
                                             e
                                         ),
-                                        exit_code: None,
-                                        success: false,
-                                        sandbox_bypassed: false,
-                                        permission_mode: Some(mode_str.clone()),
-                                        sandbox_level: Some(level_str.clone()),
-                                    };
+                                        false,
+                                        &mode_str,
+                                        &level_str,
+                                        session_id_clone.clone(),
+                                        started_at.elapsed().as_millis() as u64,
+                                    );
                                 }
                                 tracing::warn!(
                                     command = %cmd_inner,
@@ -256,23 +260,21 @@ impl BackgroundManager {
                         stderr: String::from_utf8_lossy(&out.stderr).to_string(),
                         exit_code: out.status.code(),
                         success: out.status.success(),
+                        duration_ms: Some(started_at.elapsed().as_millis() as u64),
                         sandbox_bypassed: true,
                         permission_mode: Some(mode_str.clone()),
                         sandbox_level: Some(level_str.clone()),
                     },
-                    Err(e) => BackgroundResult {
-                        task_id: task_id_clone.clone(),
-                        session_id: session_id_clone.clone(),
-                        result_type: "command".to_string(),
-                        command: cmd_inner,
-                        stdout: String::new(),
-                        stderr: format!("Failed to execute: {}", e),
-                        exit_code: None,
-                        success: false,
-                        sandbox_bypassed: true,
-                        permission_mode: Some(mode_str.clone()),
-                        sandbox_level: Some(level_str.clone()),
-                    },
+                    Err(e) => failed_result(
+                        &task_id_clone,
+                        &cmd_inner,
+                        format!("Failed to execute: {}", e),
+                        true,
+                        &mode_str,
+                        &level_str,
+                        session_id_clone.clone(),
+                        started_at.elapsed().as_millis() as u64,
+                    ),
                 }
             };
 
@@ -281,19 +283,16 @@ impl BackgroundManager {
 
             let final_result = match tokio::time::timeout(timeout, run).await {
                 Ok(r) => r,
-                Err(_) => BackgroundResult {
-                    task_id: task_id_clone,
-                    session_id: session_id_clone,
-                    result_type: "command".to_string(),
-                    command: command_clone,
-                    stdout: String::new(),
-                    stderr: "Command timed out".to_string(),
-                    exit_code: None,
-                    success: false,
-                    sandbox_bypassed: start_bypassed,
-                    permission_mode: Some(mode_str),
-                    sandbox_level: Some(level_str),
-                },
+                Err(_) => failed_result(
+                    &task_id_clone,
+                    &command_clone,
+                    "Command timed out".to_string(),
+                    start_bypassed,
+                    &mode_str,
+                    &level_str,
+                    session_id_clone,
+                    started_at.elapsed().as_millis() as u64,
+                ),
             };
 
             Self::deliver_result(&results, &result_hook, final_result).await;
@@ -321,6 +320,7 @@ impl BackgroundManager {
                 stderr: String::new(),
                 exit_code: if success { Some(0) } else { Some(1) },
                 success,
+                duration_ms: None,
                 sandbox_bypassed: false,
                 permission_mode: None,
                 sandbox_level: None,
@@ -371,6 +371,7 @@ impl BackgroundManager {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn background_from_sandbox(
     task_id: &str,
     command: &str,
@@ -379,6 +380,7 @@ fn background_from_sandbox(
     mode: &str,
     level: &str,
     session_id: Option<String>,
+    duration_ms: u64,
 ) -> BackgroundResult {
     let success = out.exit_code == 0 && !out.killed_by_sandbox;
     let stderr = if out.killed_by_sandbox {
@@ -395,7 +397,38 @@ fn background_from_sandbox(
         stderr,
         exit_code: Some(out.exit_code),
         success,
+        duration_ms: Some(duration_ms),
         sandbox_bypassed: bypassed,
+        permission_mode: Some(mode.to_string()),
+        sandbox_level: Some(level.to_string()),
+    }
+}
+
+/// A failed / non-executed background command: no stdout, no exit code, and
+/// the failure reason on stderr. Shared by the sandbox-unavailable (HardFail),
+/// spawn-failure and timeout paths so their shape stays identical.
+#[allow(clippy::too_many_arguments)]
+fn failed_result(
+    task_id: &str,
+    command: &str,
+    stderr: String,
+    sandbox_bypassed: bool,
+    mode: &str,
+    level: &str,
+    session_id: Option<String>,
+    duration_ms: u64,
+) -> BackgroundResult {
+    BackgroundResult {
+        task_id: task_id.to_string(),
+        session_id,
+        result_type: "command".to_string(),
+        command: command.to_string(),
+        stdout: String::new(),
+        stderr,
+        exit_code: None,
+        success: false,
+        duration_ms: Some(duration_ms),
+        sandbox_bypassed,
         permission_mode: Some(mode.to_string()),
         sandbox_level: Some(level.to_string()),
     }
@@ -634,6 +667,33 @@ mod tests {
 
         let result = wait_for_result(&manager).await;
         assert_eq!(result.session_id.as_deref(), Some("session-a"));
+    }
+
+    /// Completed command results carry a wall-clock duration so frontends can
+    /// show "ran for N s" on the receipt (subagent pushes stay untimed).
+    #[tokio::test]
+    async fn completed_result_carries_wall_clock_duration() {
+        let manager = Arc::new(BackgroundManager::new());
+        let tool = BackgroundTool::new(manager.clone());
+        let root = AgentExecutionContext::root(SessionId::new("session-timed"));
+        let context = ToolContext {
+            agent: &root,
+            invocation_id: ToolInvocationId::new("inv"),
+            origin_turn_id: None,
+            workdir: None,
+            effective_mode: EffectiveMode::Yolo,
+            checkpoint: None,
+        };
+
+        tool.execute_with_context(&context, json!({"command": "sleep 0.2"}))
+            .await
+            .expect("background command should start");
+
+        let result = wait_for_result(&manager).await;
+        // `sleep 0.2` must take at least 200ms; allow generous headroom for
+        // process spawn on slow CI but never accept an untimed (None) result.
+        let duration = result.duration_ms.expect("command result should be timed");
+        assert!(duration >= 150, "duration too short: {duration}ms");
     }
 
     /// Context-free calls deliberately leave completed results unscoped.
