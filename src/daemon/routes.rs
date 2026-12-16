@@ -243,6 +243,7 @@ pub fn create_routers(state: Arc<DaemonState>, api_token: String) -> (Router, Ro
             post(run_loop::post_subagent_retry),
         )
         .route("/api/v1/sessions/:id/cancel", post(run_loop::post_cancel))
+        .route("/api/v1/sessions/:id/compact", post(run_loop::post_compact))
         // Queued user messages (submitted while the run slot was busy)
         .route(
             "/api/v1/sessions/:id/queue",

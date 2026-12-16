@@ -39,6 +39,7 @@ import type {
   PruneResult,
   ProjectInfo,
   QueuedMessage,
+  CompactResponse,
   RunResponse,
   SessionRunStatus,
   SessionInfo,
@@ -246,9 +247,7 @@ export class DaemonClient {
     if (query.since) params.set("since", query.since);
     if (query.until) params.set("until", query.until);
     const qs = params.toString();
-    return jsonOrThrow(
-      await this.authedFetch(`${this.base}/usage/summary${qs ? `?${qs}` : ""}`),
-    );
+    return jsonOrThrow(await this.authedFetch(`${this.base}/usage/summary${qs ? `?${qs}` : ""}`));
   }
 
   /**
@@ -737,9 +736,7 @@ export class DaemonClient {
    *  groups (active + archived) within the workspace boundary. Empty groups
    *  array when the project has no comet dirs. */
   async listChangeArtifacts(): Promise<ChangeArtifactsResponse> {
-    return jsonOrThrow(
-      await this.authedFetch(`${this.base}/changes/artifacts`),
-    );
+    return jsonOrThrow(await this.authedFetch(`${this.base}/changes/artifacts`));
   }
 
   /** `GET /fs/entries?path=<dir>` — mixed listing (dirs first, then files,
@@ -962,6 +959,20 @@ export class DaemonClient {
   async cancelRun(sessionId: string): Promise<void> {
     await jsonOrThrow(
       await this.authedFetch(`${this.base}/sessions/${encodeURIComponent(sessionId)}/cancel`, {
+        method: "POST",
+      }),
+    );
+  }
+
+  /** POST /sessions/:id/compact — user-initiated context compaction (the
+   *  web twin of the TUI's /compact). Synchronous: the daemon summarizes the
+   *  conversation with the session's model, rewrites the stored history to
+   *  the summary + in-flight tail, and answers once done. `compacted` is
+   *  false when there was nothing to compact (or the summary failed) —
+   *  history stays intact either way. 409 while a turn is active. */
+  async compactSession(sessionId: string): Promise<CompactResponse> {
+    return jsonOrThrow(
+      await this.authedFetch(`${this.base}/sessions/${encodeURIComponent(sessionId)}/compact`, {
         method: "POST",
       }),
     );

@@ -3,12 +3,13 @@ import { filterSlashCommands, matchSlashCommand } from "./slashCommands";
 
 describe("filterSlashCommands", () => {
   it("lists all commands on bare slash", () => {
-    expect(filterSlashCommands("/")).toHaveLength(5);
+    expect(filterSlashCommands("/")).toHaveLength(6);
   });
 
   it("filters by prefix, case-insensitive", () => {
     expect(filterSlashCommands("/se").map((c) => c.name)).toEqual(["/sessions"]);
     expect(filterSlashCommands("/M").map((c) => c.name)).toEqual(["/model", "/memory"]);
+    expect(filterSlashCommands("/co").map((c) => c.name)).toEqual(["/compact"]);
   });
 
   it("returns nothing for non-slash input or after a space", () => {

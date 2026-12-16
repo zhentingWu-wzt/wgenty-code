@@ -674,6 +674,19 @@ export interface RunResponse {
   message_id?: string;
 }
 
+/** Response to POST /sessions/:id/compact — user-initiated context
+ *  compaction (web twin of the TUI's /compact). `compacted` is false when
+ *  there was nothing to summarize (empty session or the summary call
+ *  failed); the stored history is intact either way. */
+export interface CompactResponse {
+  run_id: string;
+  session_id: string;
+  compacted: boolean;
+  summary_chars: number;
+  /** Present only on a 500: history could not be read/saved. */
+  error?: string;
+}
+
 /** Response to GET /sessions/:id/run — active-run reconciliation snapshot
  *  (consumed after a `sync_lost` to decide whether the awaited turn is still
  *  live). `run_id` null = session idle; `queued` counts FIFO messages that

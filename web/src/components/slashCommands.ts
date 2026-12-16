@@ -20,6 +20,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "/sessions", description: "Open sessions panel" },
   { name: "/memory", description: "Open memory panel" },
   { name: "/undo", description: "Open checkpoints panel" },
+  { name: "/compact", description: "Compact conversation history" },
   { name: "/reload-skills", description: "Rescan skill directories without restarting" },
 ];
 
