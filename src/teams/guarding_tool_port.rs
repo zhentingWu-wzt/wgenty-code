@@ -114,11 +114,18 @@ impl<'a> GuardingToolPort<'a> {
         self
     }
 
-    fn record_denial(&self, reason: &str) {
+    fn record_denial(&self, tool_name: &str, reason: &str) {
         if let Ok(mut log) = self.permission.denial_log.lock() {
             log.push(reason.to_string());
         }
         self.record_event("permission_denied", reason);
+        crate::tool_metrics::record_denial(
+            tool_name,
+            self.context.session_id.as_str(),
+            Some(self.context.agent_id.as_str()),
+            reason,
+            0,
+        );
     }
 
     fn record_event(&self, kind: &str, detail: impl Into<String>) {
@@ -164,7 +171,7 @@ impl<'a> GuardingToolPort<'a> {
 
         match self.permission.ask_strategy {
             SubagentAskStrategy::Deny => {
-                self.record_denial("permission_denied");
+                self.record_denial(&perm.tool_name, "permission_denied");
                 return Err(Self::fail(
                     "permission_denied",
                     format!(
@@ -177,7 +184,7 @@ impl<'a> GuardingToolPort<'a> {
         }
 
         let Some(bridge) = self.permission.bridge.as_ref() else {
-            self.record_denial("approval_unavailable");
+            self.record_denial(&perm.tool_name, "approval_unavailable");
             return Err(Self::fail(
                 "approval_unavailable",
                 format!(
@@ -245,7 +252,7 @@ impl<'a> GuardingToolPort<'a> {
         }
 
         let _ = self.permission.timeout_decision;
-        self.record_denial("permission_denied");
+        self.record_denial(&perm.tool_name, "permission_denied");
         Err(Self::fail(
             "permission_denied",
             format!(
@@ -272,7 +279,7 @@ impl<'a> GuardingToolPort<'a> {
 impl ToolPort for GuardingToolPort<'_> {
     async fn execute(&self, req: ToolRequest) -> ToolResponse {
         if !self.allowed.contains(&req.name) {
-            self.record_denial("tool_not_allowed");
+            self.record_denial(&req.name, "tool_not_allowed");
             return Self::fail(
                 "tool_not_allowed",
                 format!(
@@ -293,7 +300,7 @@ impl ToolPort for GuardingToolPort<'_> {
             ) {
                 Ok(d) => d,
                 Err(e) => {
-                    self.record_denial(e.code.as_deref().unwrap_or("policy_error"));
+                    self.record_denial(&req.name, e.code.as_deref().unwrap_or("policy_error"));
                     return Self::fail(e.code.as_deref().unwrap_or("policy_error"), e.message);
                 }
             }
@@ -309,7 +316,7 @@ impl ToolPort for GuardingToolPort<'_> {
         }
 
         if let Some(resp) = self.guardian_block(&req.name, &req.arguments) {
-            self.record_denial("guardian_blocked");
+            self.record_denial(&req.name, "guardian_blocked");
             return resp;
         }
 

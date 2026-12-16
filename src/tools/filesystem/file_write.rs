@@ -64,11 +64,13 @@ impl Tool for FileWriteTool {
         let file_path = input["path"].as_str().ok_or_else(|| ToolError {
             message: "path is required".to_string(),
             code: Some("missing_parameter".to_string()),
+            exit_code: None,
         })?;
 
         let content = input["content"].as_str().ok_or_else(|| ToolError {
             message: "content is required".to_string(),
             code: Some("missing_parameter".to_string()),
+            exit_code: None,
         })?;
 
         let path = Path::new(file_path);
@@ -84,6 +86,7 @@ impl Tool for FileWriteTool {
                 .map_err(|e| ToolError {
                     message: format!("Failed to create directory: {}", e),
                     code: Some("directory_error".to_string()),
+                    exit_code: None,
                 })?;
         }
 
@@ -101,12 +104,14 @@ impl Tool for FileWriteTool {
             .map_err(|e| ToolError {
                 message: format!("Failed to write temp file: {}", e),
                 code: Some("write_error".to_string()),
+                exit_code: None,
             })?;
         tokio::fs::rename(&tmp_path, path)
             .await
             .map_err(|e| ToolError {
                 message: format!("Failed to rename temp file: {}", e),
                 code: Some("write_error".to_string()),
+                exit_code: None,
             })?;
 
         let mut metadata = std::collections::HashMap::new();

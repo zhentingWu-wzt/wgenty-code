@@ -68,6 +68,7 @@ impl Tool for ListFilesTool {
         let path = input["path"].as_str().ok_or_else(|| ToolError {
             message: "path is required".to_string(),
             code: Some("missing_parameter".to_string()),
+            exit_code: None,
         })?;
 
         let recursive = input["recursive"].as_bool().unwrap_or(false);
@@ -78,6 +79,7 @@ impl Tool for ListFilesTool {
             return Err(ToolError {
                 message: format!("Path does not exist: {}", path),
                 code: Some("path_not_found".to_string()),
+                exit_code: None,
             });
         }
 
@@ -85,6 +87,7 @@ impl Tool for ListFilesTool {
             return Err(ToolError {
                 message: format!("Path is not a directory: {}", path),
                 code: Some("not_directory".to_string()),
+                exit_code: None,
             });
         }
 
@@ -103,10 +106,12 @@ impl Tool for ListFilesTool {
             for entry in std::fs::read_dir(list_path).map_err(|e| ToolError {
                 message: format!("Failed to read directory: {}", e),
                 code: Some("read_error".to_string()),
+                exit_code: None,
             })? {
                 let entry = entry.map_err(|e| ToolError {
                     message: format!("Failed to read entry: {}", e),
                     code: Some("read_error".to_string()),
+                    exit_code: None,
                 })?;
 
                 let entry_path = entry.path();

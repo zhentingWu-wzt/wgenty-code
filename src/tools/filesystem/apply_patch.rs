@@ -69,6 +69,7 @@ impl Tool for ApplyPatchTool {
         let patch = input["patch"].as_str().ok_or_else(|| ToolError {
             message: "patch is required".to_string(),
             code: Some("missing_parameter".to_string()),
+            exit_code: None,
         })?;
 
         let workdir = input["workdir"]
@@ -146,12 +147,14 @@ fn parse_patch(patch: &str, workdir: &Path) -> Result<Vec<PatchOperation>, ToolE
         return Err(ToolError {
             message: "Patch must start with *** Begin Patch".to_string(),
             code: Some("invalid_patch".to_string()),
+            exit_code: None,
         });
     }
     if lines.last().copied() != Some("*** End Patch") {
         return Err(ToolError {
             message: "Patch must end with *** End Patch".to_string(),
             code: Some("invalid_patch".to_string()),
+            exit_code: None,
         });
     }
 
@@ -170,6 +173,7 @@ fn parse_patch(patch: &str, workdir: &Path) -> Result<Vec<PatchOperation>, ToolE
                     return Err(ToolError {
                         message: format!("Add file line must start with '+': {}", lines[i]),
                         code: Some("invalid_patch".to_string()),
+                        exit_code: None,
                     });
                 }
                 i += 1;
@@ -215,6 +219,7 @@ fn parse_patch(patch: &str, workdir: &Path) -> Result<Vec<PatchOperation>, ToolE
                             return Err(ToolError {
                                 message: format!("Invalid hunk line: {}", current),
                                 code: Some("invalid_patch".to_string()),
+                                exit_code: None,
                             });
                         }
                         i += 1;
@@ -224,6 +229,7 @@ fn parse_patch(patch: &str, workdir: &Path) -> Result<Vec<PatchOperation>, ToolE
                     return Err(ToolError {
                         message: format!("Expected hunk header, found: {}", lines[i]),
                         code: Some("invalid_patch".to_string()),
+                        exit_code: None,
                     });
                 }
             }
@@ -238,6 +244,7 @@ fn parse_patch(patch: &str, workdir: &Path) -> Result<Vec<PatchOperation>, ToolE
         return Err(ToolError {
             message: format!("Unknown patch directive: {}", line),
             code: Some("invalid_patch".to_string()),
+            exit_code: None,
         });
     }
 
@@ -254,6 +261,7 @@ fn apply_operations(operations: &[PatchOperation]) -> Result<(), ToolError> {
                     return Err(ToolError {
                         message: format!("File already exists: {}", path.display()),
                         code: Some("file_exists".to_string()),
+                        exit_code: None,
                     });
                 }
                 writes.push((path.clone(), Some(content.clone())));
@@ -263,6 +271,7 @@ fn apply_operations(operations: &[PatchOperation]) -> Result<(), ToolError> {
                     return Err(ToolError {
                         message: format!("File does not exist: {}", path.display()),
                         code: Some("file_not_found".to_string()),
+                        exit_code: None,
                     });
                 }
                 writes.push((path.clone(), None));
@@ -271,6 +280,7 @@ fn apply_operations(operations: &[PatchOperation]) -> Result<(), ToolError> {
                 let content = std::fs::read_to_string(path).map_err(|e| ToolError {
                     message: format!("Failed to read file {}: {}", path.display(), e),
                     code: Some("read_error".to_string()),
+                    exit_code: None,
                 })?;
                 let updated = apply_hunks(&content, hunks, path)?;
                 writes.push((path.clone(), Some(updated)));
@@ -289,17 +299,20 @@ fn apply_operations(operations: &[PatchOperation]) -> Result<(), ToolError> {
                             e
                         ),
                         code: Some("write_error".to_string()),
+                        exit_code: None,
                     })?;
                 }
                 std::fs::write(&path, content).map_err(|e| ToolError {
                     message: format!("Failed to write file {}: {}", path.display(), e),
                     code: Some("write_error".to_string()),
+                    exit_code: None,
                 })?;
             }
             None => {
                 std::fs::remove_file(&path).map_err(|e| ToolError {
                     message: format!("Failed to delete file {}: {}", path.display(), e),
                     code: Some("write_error".to_string()),
+                    exit_code: None,
                 })?;
             }
         }
@@ -355,6 +368,7 @@ fn apply_hunks(original: &str, hunks: &[UpdateHunk], path: &Path) -> Result<Stri
                         old_text
                     ),
                     code: Some("context_not_found".to_string()),
+                    exit_code: None,
                 });
             }
         };

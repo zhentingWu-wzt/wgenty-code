@@ -76,6 +76,7 @@ fn invalid_input(message: String) -> ToolError {
     ToolError {
         message,
         code: Some("invalid_input".into()),
+        exit_code: None,
     }
 }
 
@@ -83,6 +84,7 @@ fn decompose_rejected(message: String) -> ToolError {
     ToolError {
         message,
         code: Some("decompose_rejected".into()),
+        exit_code: None,
     }
 }
 
@@ -208,6 +210,7 @@ fn decompose_for_runtime(
     let mut coord = coordinator.write().map_err(|error| ToolError {
         message: format!("coordinator write lock: {error}"),
         code: Some("decompose_failed".into()),
+        exit_code: None,
     })?;
 
     // (1) The parent must run inside a selected, code-composed Work-Graph.
@@ -244,6 +247,7 @@ fn decompose_for_runtime(
         .map_err(|error| ToolError {
             message: format!("{error:#}"),
             code: Some("decompose_failed".into()),
+            exit_code: None,
         })?
         .cloned()
         .unwrap_or_else(|| Budget {
@@ -324,6 +328,7 @@ fn decompose_for_runtime(
         .map_err(|error| ToolError {
             message: format!("{error:#}"),
             code: Some("decompose_failed".into()),
+            exit_code: None,
         })?;
     coord
         .work_state_mut()
@@ -363,6 +368,7 @@ fn decompose_for_runtime(
         .map_err(|error| ToolError {
             message: format!("persist decomposed work state: {error:#}"),
             code: Some("decompose_failed".into()),
+            exit_code: None,
         })?;
 
     Ok(ToolOutput {

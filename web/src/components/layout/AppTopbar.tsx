@@ -1,4 +1,4 @@
-import { BarChart3, Monitor, Moon, PanelLeft, PanelRight, Sun } from "lucide-react";
+import { Activity, BarChart3, Monitor, Moon, PanelLeft, PanelRight, Sun } from "lucide-react";
 import { useUiStore } from "../../state/uiStore";
 import type { ThemeMode } from "../../lib/theme";
 import { Button } from "../ui/button";
@@ -19,6 +19,8 @@ export function AppTopbar() {
   const setRightPanel = useUiStore((s) => s.setRightPanel);
   const usagePageOpen = useUiStore((s) => s.usagePageOpen);
   const toggleUsagePage = useUiStore((s) => s.toggleUsagePage);
+  const toolMetricsPageOpen = useUiStore((s) => s.toolMetricsPageOpen);
+  const toggleToolMetricsPage = useUiStore((s) => s.toggleToolMetricsPage);
 
   return (
     <header className="flex h-10 shrink-0 items-center gap-1 border-b border-border bg-background px-2">
@@ -27,6 +29,15 @@ export function AppTopbar() {
       </Button>
       <span className="ml-1 text-[13px] font-semibold">wgenty-code</span>
       <div className="flex-1" />
+      <Button
+        variant="ghost"
+        size="icon"
+        onClick={toggleToolMetricsPage}
+        title="Tool-call monitoring"
+        aria-pressed={toolMetricsPageOpen}
+      >
+        <Activity size={15} />
+      </Button>
       <Button
         variant="ghost"
         size="icon"

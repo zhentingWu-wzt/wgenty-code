@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added (Tools / Observability)
+
+- **工具调用监控（tool-call metrics）**：新增本地 SQLite 账本
+  `~/.wgenty-code/tool_metrics.db`，对每次工具调用记录成败、失败原因分类、
+  延迟（P50/P95/Max）、输出字节数与命令退出码，仅元数据不落 args/output。
+  埋桩位于 `ToolRegistry::execute_with_context`（覆盖全部 4 个 ToolPort、
+  daemon REST 与 MCP proxy）；权限策略 / guardian / PreToolUse hook 的拦截
+  单独记为 `denied`。`ToolError` 新增 `exit_code` 字段，`execute_command`
+  成功/失败路径均回传真实退出码。
+  - 失败分类：封闭 `FailureCategory` 枚举（invalid_input / not_found /
+    content_mismatch / permission_denied / sandbox / non_zero_exit / timeout /
+    io_error / external_error / tool_unavailable / internal），由 raw
+    `ToolError.code` 映射；存量高频工具（file_edit、execute_command、grep、
+    glob）的错误码全部补齐并归类。
+  - CLI：`wgenty-code tool-metrics` 支持 `--tool/--source/--session/--since/
+    --until/--failures-only/--top/--json`，渲染每工具成功率与延迟表 +
+    失败原因 Top-N。
+  - daemon API：`GET /api/v1/tool-metrics/summary`。
+  - Web UI：顶栏新增监控入口（Activity 图标），`#/tool-metrics` 深链，
+    展示概览指标卡、每工具成功率/延迟表与失败原因 Top-N，支持时间范围与
+    failures-only 过滤。
+
 ### Fixed (MCP)
 
 - **`GET /api/v1/mcp/servers` 改读热更新 settings**：此前列表 handler 读取

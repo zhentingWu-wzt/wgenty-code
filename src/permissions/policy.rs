@@ -287,6 +287,7 @@ impl ToolPermissionPolicy {
         let command = args["command"].as_str().ok_or_else(|| ToolError {
             message: format!("command is required for {}", tool_name),
             code: Some("missing_parameter".to_string()),
+            exit_code: None,
         })?;
 
         // Fork-bomb detection (no proper command name, must be fragment-matched)

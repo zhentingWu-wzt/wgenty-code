@@ -40,6 +40,7 @@ impl Tool for KillSessionTool {
         let session_id = input["session_id"].as_u64().ok_or_else(|| ToolError {
             message: "session_id is required".to_string(),
             code: Some("missing_parameter".to_string()),
+            exit_code: None,
         })?;
 
         self.sessions.kill_session(session_id).await

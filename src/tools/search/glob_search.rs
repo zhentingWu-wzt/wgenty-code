@@ -56,6 +56,7 @@ impl Tool for GlobTool {
         let pattern = input["pattern"].as_str().ok_or_else(|| ToolError {
             message: "pattern is required".to_string(),
             code: Some("missing_parameter".to_string()),
+            exit_code: None,
         })?;
         let max_results = input["max_results"]
             .as_u64()
@@ -68,6 +69,7 @@ impl Tool for GlobTool {
             return Err(ToolError {
                 message: format!("Path does not exist: {}", path),
                 code: Some("path_not_found".to_string()),
+                exit_code: None,
             });
         }
 
@@ -78,6 +80,7 @@ impl Tool for GlobTool {
             .map_err(|e| ToolError {
                 message: format!("Invalid glob pattern: {}", e),
                 code: Some("invalid_pattern".to_string()),
+                exit_code: None,
             })?
             .compile_matcher();
 

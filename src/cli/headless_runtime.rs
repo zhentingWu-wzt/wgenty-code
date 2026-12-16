@@ -168,6 +168,13 @@ impl ToolPort for RegistryToolPort {
             {
                 let risk = crate::runtime::guardian::classify_risk(cmd);
                 if risk >= crate::runtime::guardian::RiskLevel::Critical {
+                    crate::tool_metrics::record_denial(
+                        &req.name,
+                        self.agent.session_id.as_str(),
+                        Some(self.agent.agent_id.as_str()),
+                        "guardian_blocked",
+                        0,
+                    );
                     let content = format!(
                         r#"{{"success":false,"error":"GUARDIAN BLOCK: critical-risk command rejected. {}"}}"#,
                         cmd

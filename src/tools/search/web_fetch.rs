@@ -560,6 +560,7 @@ impl WebFetchTool {
         let url = input["url"].as_str().ok_or_else(|| ToolError {
             message: "url is required".to_string(),
             code: Some("missing_parameter".to_string()),
+            exit_code: None,
         })?;
 
         let user_prompt = input["prompt"]

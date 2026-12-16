@@ -60,6 +60,8 @@ import type {
   ChangeArtifactsResponse,
   UsageSummary,
   UsageSummaryQuery,
+  ToolMetricsSummary,
+  ToolMetricsSummaryQuery,
 } from "./types";
 
 /** Error thrown when the daemon returns a non-2xx response. */
@@ -248,6 +250,22 @@ export class DaemonClient {
     const qs = params.toString();
     return jsonOrThrow(
       await this.authedFetch(`${this.base}/usage/summary${qs ? `?${qs}` : ""}`),
+    );
+  }
+
+  /** GET /api/v1/tool-metrics/summary — tool-call outcome/latency aggregates. */
+  async getToolMetricsSummary(query: ToolMetricsSummaryQuery = {}): Promise<ToolMetricsSummary> {
+    const params = new URLSearchParams();
+    if (query.session_id) params.set("session_id", query.session_id);
+    if (query.tool) params.set("tool", query.tool);
+    if (query.source) params.set("source", query.source);
+    if (query.since) params.set("since", query.since);
+    if (query.until) params.set("until", query.until);
+    if (query.failures_only) params.set("failures_only", "true");
+    if (query.top) params.set("top", String(query.top));
+    const qs = params.toString();
+    return jsonOrThrow(
+      await this.authedFetch(`${this.base}/tool-metrics/summary${qs ? `?${qs}` : ""}`),
     );
   }
 

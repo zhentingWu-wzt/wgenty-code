@@ -54,6 +54,7 @@ impl MemoryAddTool {
                     s
                 ),
                 code: Some("invalid_memory_type".to_string()),
+                exit_code: None,
             }),
         }
     }
@@ -65,6 +66,7 @@ impl MemoryAddTool {
             _ => Err(ToolError {
                 message: format!("Invalid scope '{}'. Must be 'project' or 'global'", s),
                 code: Some("invalid_scope".to_string()),
+                exit_code: None,
             }),
         }
     }
@@ -157,6 +159,7 @@ impl MemoryAddTool {
         let content = input["content"].as_str().ok_or_else(|| ToolError {
             message: "content is required".to_string(),
             code: Some("missing_content".to_string()),
+            exit_code: None,
         })?;
 
         let memory_type = match input["memory_type"].as_str() {
@@ -196,6 +199,7 @@ impl MemoryAddTool {
             .map_err(|e| ToolError {
                 message: format!("Failed to add memory: {}", e),
                 code: Some("memory_error".to_string()),
+                exit_code: None,
             })?;
 
         Ok(ToolOutput {

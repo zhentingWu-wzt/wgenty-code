@@ -45,6 +45,7 @@ pub fn sandbox_infra_tool_error(backend: &str, err: impl std::fmt::Display) -> T
     ToolError {
         message: format!("sandbox unavailable ({}): {}", backend, err),
         code: Some("sandbox_spawn_failed".to_string()),
+        exit_code: None,
     }
 }
 

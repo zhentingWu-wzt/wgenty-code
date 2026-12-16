@@ -38,6 +38,7 @@ import { usePolling } from "./hooks/usePolling";
 import { startUiSync } from "./state/uiSync";
 import { useUiStore } from "./state/uiStore";
 import { UsageStatsView } from "./features/usage/UsageStatsView";
+import { ToolMetricsView } from "./features/tool-metrics/ToolMetricsView";
 
 /** How many most-recent daemon sessions to restore into the left rail on
  *  startup (newest first) **per project** — every project re-appears with its
@@ -82,24 +83,35 @@ export function App() {
     activeTabId && activeTabId.startsWith("subagent:") ? subagentTabs[activeTabId] : undefined;
   const usagePageOpen = useUiStore((s) => s.usagePageOpen);
   const setUsagePageOpen = useUiStore((s) => s.setUsagePageOpen);
+  const toolMetricsPageOpen = useUiStore((s) => s.toolMetricsPageOpen);
+  const setToolMetricsPageOpen = useUiStore((s) => s.setToolMetricsPageOpen);
 
-  // Hash route `#/usage` deep-links to the global usage page (and back works).
+  // Hash routes `#/usage` and `#/tool-metrics` deep-link to the global pages
+  // (and back works). The two pages are mutually exclusive.
   useEffect(() => {
-    const syncFromHash = () => setUsagePageOpen(window.location.hash === "#/usage");
+    const syncFromHash = () => {
+      setUsagePageOpen(window.location.hash === "#/usage");
+      setToolMetricsPageOpen(window.location.hash === "#/tool-metrics");
+    };
     syncFromHash();
     window.addEventListener("hashchange", syncFromHash);
     return () => window.removeEventListener("hashchange", syncFromHash);
-  }, [setUsagePageOpen]);
+  }, [setUsagePageOpen, setToolMetricsPageOpen]);
 
   useEffect(() => {
-    if (usagePageOpen) {
-      if (window.location.hash !== "#/usage") {
-        window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}#/usage`);
+    const targetHash = toolMetricsPageOpen ? "#/tool-metrics" : usagePageOpen ? "#/usage" : null;
+    if (targetHash) {
+      if (window.location.hash !== targetHash) {
+        window.history.replaceState(
+          null,
+          "",
+          `${window.location.pathname}${window.location.search}${targetHash}`,
+        );
       }
-    } else if (window.location.hash === "#/usage") {
+    } else if (window.location.hash === "#/usage" || window.location.hash === "#/tool-metrics") {
       window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
     }
-  }, [usagePageOpen]);
+  }, [usagePageOpen, toolMetricsPageOpen]);
 
   const previewTabs = useUiStore((s) => s.previewTabs);
   const previewTabMeta =
@@ -396,7 +408,9 @@ export function App() {
               <div className="relative min-h-0 flex-1">
               <TodoPillShift>
               <main className="h-full overflow-y-auto">
-                {usagePageOpen ? (
+                {toolMetricsPageOpen ? (
+                  <ToolMetricsView client={client} onClose={() => setToolMetricsPageOpen(false)} />
+                ) : usagePageOpen ? (
                   <UsageStatsView client={client} onClose={() => setUsagePageOpen(false)} />
                 ) : showWelcome ? (
                   <WelcomeView client={client} />
@@ -427,17 +441,17 @@ export function App() {
                   无需打开右侧栏即可看到当轮计划完成度。外层 relative
                   包裹层锚定 <main>（不含 SessionTabBar），悬浮在消息流
                   之上但不遮内容流；展开时由 TodoPillShift 让 <main> 右让位。 */}
-              {!usagePageOpen && !showWelcome && !subagentTabMeta && !previewTabMeta && !diffTabMeta && (
+              {!usagePageOpen && !toolMetricsPageOpen && !showWelcome && !subagentTabMeta && !previewTabMeta && !diffTabMeta && (
                 <TodoPill client={client} sessionId={activeId ?? undefined} />
               )}
               </div>
               {/* 权限/问答卡片内嵌在聊天区与输入框之间（非 fixed 悬浮）：
                   出现时 flex 列让聊天区收缩让位，底部消息可滚动查看，
                   不遮挡任何内容。仅活跃会话有待处理项时占位。 */}
-              {!usagePageOpen && !showWelcome && <PermissionModal client={client} />}
-              {!usagePageOpen && !showWelcome && <QuestionModal client={client} />}
+              {!usagePageOpen && !toolMetricsPageOpen && !showWelcome && <PermissionModal client={client} />}
+              {!usagePageOpen && !toolMetricsPageOpen && !showWelcome && <QuestionModal client={client} />}
               {/* 轮次状态条仅显示 turn phase；会话级模型/模式 chips 紧贴输入框上方。 */}
-              {!usagePageOpen && !showWelcome && (
+              {!usagePageOpen && !toolMetricsPageOpen && !showWelcome && (
                 <>
                   <TurnStatus />
                   <ModelModeChips client={client} />

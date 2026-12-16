@@ -77,17 +77,20 @@ impl Tool for DismissCodegraphGuidanceTool {
             .ok_or_else(|| ToolError {
                 message: "could not resolve working directory".to_string(),
                 code: Some("no_cwd".to_string()),
+                exit_code: None,
             })?;
 
         // Disk form so runtime-resolved absolute working_dir is not persisted.
         let mut settings = crate::config::Settings::load_from_disk().map_err(|e| ToolError {
             message: format!("failed to load settings: {e}"),
             code: Some("settings_load".to_string()),
+            exit_code: None,
         })?;
         let canon = add_dismissed_path(&mut settings.integrations.codegraph.dismissed_paths, &path);
         settings.save().map_err(|e| ToolError {
             message: format!("failed to save settings: {e}"),
             code: Some("settings_save".to_string()),
+            exit_code: None,
         })?;
         Ok(ToolOutput::text(format!(
             "CodeGraph guidance dismissed for {}",

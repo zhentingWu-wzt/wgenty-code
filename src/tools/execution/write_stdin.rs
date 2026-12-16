@@ -53,6 +53,7 @@ impl Tool for WriteStdinTool {
         let session_id = input["session_id"].as_u64().ok_or_else(|| ToolError {
             message: "session_id is required".to_string(),
             code: Some("missing_parameter".to_string()),
+            exit_code: None,
         })?;
         let chars = input["chars"].as_str().unwrap_or("");
         let yield_time_ms = input["yield_time_ms"]

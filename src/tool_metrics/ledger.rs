@@ -1,0 +1,480 @@
+//! Append-only SQLite ledger of tool-call outcomes with a background writer.
+//!
+//! Each row is one tool invocation: who called which tool, whether it
+//! succeeded, why it failed (a closed [`FailureCategory`] plus the raw
+//! `ToolError.code`), and how long it took. Arguments and outputs are never
+//! persisted.
+
+use crate::tool_metrics::query::FailureCategory;
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+const SCHEMA_VERSION: i64 = 1;
+const BUSY_TIMEOUT_MS: u64 = 5000;
+
+#[derive(Debug, thiserror::Error)]
+pub enum LedgerError {
+    #[error("tool metrics database error: {0}")]
+    Database(#[from] rusqlite::Error),
+    #[error("tool metrics io error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// Coarse outcome of one tool invocation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolCallOutcome {
+    /// Tool returned `Ok(output)`.
+    Success,
+    /// Tool returned `Err(ToolError)`.
+    Failed,
+    /// Call never reached the tool: permission policy, guardian or a
+    /// PreToolUse hook refused it.
+    Denied,
+}
+
+impl ToolCallOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Success => "success",
+            Self::Failed => "failed",
+            Self::Denied => "denied",
+        }
+    }
+}
+
+/// One recorded tool invocation (metadata only).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ToolCallRecord {
+    pub occurred_at_ms: i64,
+    pub session_id: String,
+    /// Agent identity within the session (`None` for the root agent).
+    pub agent_id: Option<String>,
+    /// `root` or a named subagent role (`explore`, `plan`, …).
+    pub agent_role: Option<String>,
+    pub tool_name: String,
+    /// `builtin` or the MCP server name for proxied tools.
+    pub tool_source: String,
+    pub outcome: ToolCallOutcome,
+    /// `Success` → `None`; otherwise the closed classification.
+    pub category: Option<FailureCategory>,
+    /// Raw `ToolError.code` (or denial reason) as emitted by the tool.
+    pub error_code: Option<String>,
+    pub duration_ms: u64,
+    /// Byte length of the tool output content (`0` for failures).
+    pub output_bytes: u64,
+    /// Process exit code when the tool ran a command.
+    pub exit_code: Option<i32>,
+    pub project_path: Option<String>,
+}
+
+impl ToolCallRecord {
+    /// Build a success record from the measured call.
+    pub fn success(
+        occurred_at_ms: i64,
+        session_id: impl Into<String>,
+        tool_name: impl Into<String>,
+        tool_source: impl Into<String>,
+        duration_ms: u64,
+        output_bytes: u64,
+    ) -> Self {
+        Self {
+            occurred_at_ms,
+            session_id: session_id.into(),
+            agent_id: None,
+            agent_role: None,
+            tool_name: tool_name.into(),
+            tool_source: tool_source.into(),
+            outcome: ToolCallOutcome::Success,
+            category: None,
+            error_code: None,
+            duration_ms,
+            output_bytes,
+            exit_code: None,
+            project_path: None,
+        }
+    }
+
+    /// Build a failure record with its classification.
+    pub fn failure(
+        occurred_at_ms: i64,
+        session_id: impl Into<String>,
+        tool_name: impl Into<String>,
+        tool_source: impl Into<String>,
+        category: FailureCategory,
+        error_code: Option<String>,
+        duration_ms: u64,
+    ) -> Self {
+        Self {
+            occurred_at_ms,
+            session_id: session_id.into(),
+            agent_id: None,
+            agent_role: None,
+            tool_name: tool_name.into(),
+            tool_source: tool_source.into(),
+            outcome: ToolCallOutcome::Failed,
+            category: Some(category),
+            error_code,
+            duration_ms,
+            output_bytes: 0,
+            exit_code: None,
+            project_path: None,
+        }
+    }
+
+    /// Build a denial record (policy / guardian / hook refused before run).
+    pub fn denied(
+        occurred_at_ms: i64,
+        session_id: impl Into<String>,
+        tool_name: impl Into<String>,
+        tool_source: impl Into<String>,
+        category: FailureCategory,
+        reason: impl Into<String>,
+        duration_ms: u64,
+    ) -> Self {
+        Self {
+            occurred_at_ms,
+            session_id: session_id.into(),
+            agent_id: None,
+            agent_role: None,
+            tool_name: tool_name.into(),
+            tool_source: tool_source.into(),
+            outcome: ToolCallOutcome::Denied,
+            category: Some(category),
+            error_code: Some(reason.into()),
+            duration_ms,
+            output_bytes: 0,
+            exit_code: None,
+            project_path: None,
+        }
+    }
+
+    pub fn with_agent(mut self, agent_id: Option<impl Into<String>>, role: Option<String>) -> Self {
+        self.agent_id = agent_id.map(Into::into);
+        self.agent_role = role;
+        self
+    }
+
+    pub fn with_exit_code(mut self, exit_code: Option<i32>) -> Self {
+        self.exit_code = exit_code;
+        self
+    }
+
+    pub fn with_project_path(mut self, path: Option<impl Into<String>>) -> Self {
+        self.project_path = path.map(Into::into);
+        self
+    }
+}
+
+/// Open a SQLite connection and run idempotent migrations.
+pub fn open_tool_metrics_db(path: &Path) -> Result<Connection, LedgerError> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let conn = Connection::open(path)?;
+    conn.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS))?;
+    migrate(&conn)?;
+    Ok(conn)
+}
+
+fn migrate(conn: &Connection) -> Result<(), rusqlite::Error> {
+    let _: String = conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
+    let current: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if current >= SCHEMA_VERSION {
+        return Ok(());
+    }
+    conn.execute_batch(
+        "
+        BEGIN IMMEDIATE;
+        CREATE TABLE IF NOT EXISTS tool_calls (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            occurred_at_ms INTEGER NOT NULL,
+            session_id TEXT NOT NULL,
+            agent_id TEXT,
+            agent_role TEXT,
+            tool_name TEXT NOT NULL,
+            tool_source TEXT NOT NULL,
+            outcome TEXT NOT NULL,
+            category TEXT,
+            error_code TEXT,
+            duration_ms INTEGER NOT NULL,
+            output_bytes INTEGER NOT NULL,
+            exit_code INTEGER,
+            project_path TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_tool_calls_time ON tool_calls(occurred_at_ms);
+        CREATE INDEX IF NOT EXISTS idx_tool_calls_tool_time ON tool_calls(tool_name, occurred_at_ms);
+        CREATE INDEX IF NOT EXISTS idx_tool_calls_session_time ON tool_calls(session_id, occurred_at_ms);
+        CREATE INDEX IF NOT EXISTS idx_tool_calls_outcome ON tool_calls(outcome, occurred_at_ms);
+        PRAGMA user_version = 1;
+        COMMIT;
+        ",
+    )?;
+    Ok(())
+}
+
+fn insert_record(conn: &Connection, record: &ToolCallRecord) -> Result<(), rusqlite::Error> {
+    conn.execute(
+        "INSERT INTO tool_calls (
+            occurred_at_ms, session_id, agent_id, agent_role, tool_name, tool_source,
+            outcome, category, error_code, duration_ms, output_bytes, exit_code, project_path
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        params![
+            record.occurred_at_ms,
+            record.session_id,
+            record.agent_id,
+            record.agent_role,
+            record.tool_name,
+            record.tool_source,
+            record.outcome.as_str(),
+            record.category.map(|c| c.as_str()),
+            record.error_code,
+            record.duration_ms as i64,
+            record.output_bytes as i64,
+            record.exit_code,
+            record.project_path,
+        ],
+    )?;
+    Ok(())
+}
+
+fn write_record(conn: &mut Connection, record: &ToolCallRecord) -> Result<(), rusqlite::Error> {
+    let tx = conn.transaction()?;
+    insert_record(&tx, record)?;
+    tx.commit()
+}
+
+enum LedgerMsg {
+    Record(Box<ToolCallRecord>),
+    Flush(std::sync::mpsc::Sender<()>),
+    Shutdown,
+}
+
+struct LedgerInner {
+    db_path: PathBuf,
+    sender: Mutex<Option<Sender<LedgerMsg>>>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+/// Cloneable handle to the background writer thread.
+#[derive(Clone)]
+pub struct ToolMetricsLedger {
+    inner: Arc<LedgerInner>,
+}
+
+impl ToolMetricsLedger {
+    /// Open (creating/migrating if needed) and start the writer thread.
+    pub fn open(path: impl Into<PathBuf>) -> Result<Self, LedgerError> {
+        let db_path = path.into();
+        let conn = open_tool_metrics_db(&db_path)?;
+        let (tx, rx) = mpsc::channel::<LedgerMsg>();
+        let writer_path = db_path.clone();
+        let handle = thread::Builder::new()
+            .name("wgenty-tool-metrics".to_string())
+            .spawn(move || {
+                let mut conn = conn;
+                while let Ok(msg) = rx.recv() {
+                    match msg {
+                        LedgerMsg::Record(record) => {
+                            if let Err(error) = write_record(&mut conn, &record) {
+                                tracing::warn!(
+                                    error = %error,
+                                    path = %writer_path.display(),
+                                    "tool metrics write failed; continuing without failing request"
+                                );
+                            }
+                        }
+                        LedgerMsg::Flush(ack) => {
+                            let _ = ack.send(());
+                        }
+                        LedgerMsg::Shutdown => break,
+                    }
+                }
+            })?;
+        Ok(Self {
+            inner: Arc::new(LedgerInner {
+                db_path,
+                sender: Mutex::new(Some(tx)),
+                thread: Mutex::new(Some(handle)),
+            }),
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.inner.db_path
+    }
+
+    /// Queue one record. Failures are logged only and never propagate to the
+    /// tool-call path.
+    pub fn record(&self, record: ToolCallRecord) {
+        let sender = self
+            .inner
+            .sender
+            .lock()
+            .expect("lock poisoned: tool metrics sender")
+            .clone();
+        if let Some(tx) = sender {
+            if tx.send(LedgerMsg::Record(Box::new(record.clone()))).is_ok() {
+                return;
+            }
+        }
+        // Writer thread gone: best-effort synchronous fallback.
+        match open_tool_metrics_db(&self.inner.db_path)
+            .and_then(|mut conn| write_record(&mut conn, &record).map_err(LedgerError::from))
+        {
+            Ok(()) => {}
+            Err(error) => {
+                tracing::warn!(error = %error, "tool metrics fallback write failed; ignoring");
+            }
+        }
+    }
+
+    /// Wait until all previously queued records have been processed.
+    pub fn flush(&self) {
+        let sender = self
+            .inner
+            .sender
+            .lock()
+            .expect("lock poisoned: tool metrics sender")
+            .clone();
+        if let Some(tx) = sender {
+            let (ack_tx, ack_rx) = mpsc::channel();
+            if tx.send(LedgerMsg::Flush(ack_tx)).is_ok() {
+                let _ = ack_rx.recv_timeout(Duration::from_secs(5));
+            }
+        }
+    }
+
+    /// Flush and stop the writer thread.
+    pub fn shutdown(&self) {
+        let sender = self
+            .inner
+            .sender
+            .lock()
+            .expect("lock poisoned: tool metrics sender")
+            .take();
+        if let Some(tx) = sender {
+            let _ = tx.send(LedgerMsg::Shutdown);
+        }
+        if let Some(handle) = self
+            .inner
+            .thread
+            .lock()
+            .expect("lock poisoned: tool metrics thread")
+            .take()
+        {
+            let _ = handle.join();
+        }
+    }
+
+    /// Alias kept for tests: flush and shut down.
+    pub fn drop_flush(&self) {
+        self.flush();
+        self.shutdown();
+    }
+}
+
+impl Drop for LedgerInner {
+    fn drop(&mut self) {
+        let sender = self.sender.lock().ok().and_then(|mut s| s.take());
+        if let Some(tx) = sender {
+            let _ = tx.send(LedgerMsg::Shutdown);
+        }
+        if let Some(handle) = self.thread.lock().ok().and_then(|mut h| h.take()) {
+            let _ = handle.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_db(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "wgenty-tool-metrics-{}-{}-{}",
+            name,
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("tool_metrics.db")
+    }
+
+    #[test]
+    fn open_creates_schema_and_round_trips_a_record() {
+        let path = temp_db("roundtrip");
+        let ledger = ToolMetricsLedger::open(&path).unwrap();
+        let mut record = ToolCallRecord::failure(
+            1_700_000_000_000,
+            "s1",
+            "file_edit",
+            "builtin",
+            FailureCategory::NotFound,
+            Some("content_not_found".to_string()),
+            12,
+        );
+        record.agent_id = Some("a1".to_string());
+        record.agent_role = Some("root".to_string());
+        record.exit_code = Some(1);
+        record.project_path = Some("/tmp/proj".to_string());
+        ledger.record(record.clone());
+        ledger.drop_flush();
+
+        let conn = open_tool_metrics_db(&path).unwrap();
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM tool_calls", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+        let (outcome, category, code, exit): (String, Option<String>, Option<String>, Option<i32>) =
+            conn.query_row(
+                "SELECT outcome, category, error_code, exit_code FROM tool_calls",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(outcome, "failed");
+        assert_eq!(category.as_deref(), Some("not_found"));
+        assert_eq!(code.as_deref(), Some("content_not_found"));
+        assert_eq!(exit, Some(1));
+    }
+
+    #[test]
+    fn record_after_shutdown_falls_back_to_sync_write() {
+        let path = temp_db("fallback");
+        let ledger = ToolMetricsLedger::open(&path).unwrap();
+        ledger.shutdown();
+        ledger.record(ToolCallRecord::success(1, "s1", "grep", "builtin", 3, 100));
+        let conn = open_tool_metrics_db(&path).unwrap();
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM tool_calls", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn constructors_set_outcome_and_category() {
+        let ok = ToolCallRecord::success(1, "s", "t", "builtin", 1, 10);
+        assert_eq!(ok.outcome, ToolCallOutcome::Success);
+        assert!(ok.category.is_none());
+        let denied = ToolCallRecord::denied(
+            1,
+            "s",
+            "t",
+            "builtin",
+            FailureCategory::PermissionDenied,
+            "policy",
+            0,
+        );
+        assert_eq!(denied.outcome, ToolCallOutcome::Denied);
+        assert_eq!(denied.category, Some(FailureCategory::PermissionDenied));
+        assert_eq!(denied.error_code.as_deref(), Some("policy"));
+    }
+}

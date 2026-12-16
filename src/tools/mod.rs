@@ -116,12 +116,8 @@ impl ToolOutput {
 
 /// Metadata keys that carry bulky or host-internal payloads for UI/event
 /// consumers only; omit them from model-visible tool results.
-const MODEL_OMIT_METADATA_KEYS: &[&str] = &[
-    "diffs",
-    "old_content",
-    "new_content",
-    "permission_mode",
-];
+const MODEL_OMIT_METADATA_KEYS: &[&str] =
+    &["diffs", "old_content", "new_content", "permission_mode"];
 
 /// Metadata key prefixes omitted from model-visible tool results (sandbox
 /// backend details are useful for the UI but not for the model).
@@ -172,10 +168,41 @@ mod model_metadata_tests {
 pub struct ToolError {
     pub message: String,
     pub code: Option<String>,
+    /// Process exit code when the failure is a command that ran and exited
+    /// non-zero (or was killed by the sandbox). Recorded in tool metrics.
+    pub exit_code: Option<i32>,
+}
+
+impl ToolError {
+    /// Build a coded tool error with no process exit code.
+    pub fn coded(message: impl Into<String>, code: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            code: Some(code.into()),
+            exit_code: None,
+        }
+    }
+
+    /// Build a tool error for a process that exited with `exit_code`.
+    pub fn with_exit_code(
+        message: impl Into<String>,
+        code: impl Into<String>,
+        exit_code: i32,
+    ) -> Self {
+        Self {
+            message: message.into(),
+            code: Some(code.into()),
+            exit_code: Some(exit_code),
+        }
+    }
 }
 
 pub struct ToolRegistry {
     tools: RwLock<HashMap<String, Arc<dyn Tool>>>,
+    /// Tool name → source label (`builtin` or MCP server name). Populated at
+    /// registration so metrics can attribute calls without re-deriving from
+    /// naming conventions (remote names are only prefixed on collision).
+    tool_sources: RwLock<HashMap<String, String>>,
     root_cause_guard: RwLock<Option<Arc<crate::exec_session::ExecutionSessionRuntimeStore>>>,
     pub checkpoint_manager: Arc<CheckpointManager>,
     pub checkpoint_store: Arc<CheckpointStore>,
@@ -201,6 +228,7 @@ impl ToolRegistry {
             std::sync::Arc::new(checkpoint::CheckpointManager::new(store.clone()));
         let registry = Self {
             tools: RwLock::new(HashMap::new()),
+            tool_sources: RwLock::new(HashMap::new()),
             root_cause_guard: RwLock::new(None),
             checkpoint_manager: checkpoint_manager.clone(),
             checkpoint_store: store,
@@ -328,12 +356,14 @@ impl ToolRegistry {
             .ok_or_else(|| ToolError {
                 message: "static root-cause route is not enabled".into(),
                 code: Some("root_cause_dispatch_failed".into()),
+                exit_code: None,
             })?;
         let Some(request) = store
             .prepare_recovered_root_cause_dispatch(&context.agent.session_id)
             .map_err(|error| ToolError {
                 message: format!("{error:#}"),
                 code: Some("root_cause_dispatch_failed".into()),
+                exit_code: None,
             })?
         else {
             return Ok(None);
@@ -355,6 +385,7 @@ impl ToolRegistry {
                     .map_err(|cleanup| ToolError {
                         message: format!("{cleanup:#}"),
                         code: Some("root_cause_dispatch_failed".into()),
+                        exit_code: None,
                     })?;
                 Err(error)
             }
@@ -416,6 +447,10 @@ impl ToolRegistry {
             .write()
             .expect("lock poisoned: tools")
             .remove(name);
+        self.tool_sources
+            .write()
+            .expect("lock poisoned: tool sources")
+            .remove(name);
     }
 
     /// Register a remote tool, preserving its standard name when available and
@@ -425,11 +460,19 @@ impl ToolRegistry {
         let original_name = tool.name().to_string();
         let mut tools = self.tools.write().expect("lock poisoned: tools");
         if !tools.contains_key(&original_name) {
+            self.tool_sources
+                .write()
+                .expect("lock poisoned: tool sources")
+                .insert(original_name.clone(), server_name.to_string());
             tools.insert(original_name.clone(), Arc::from(tool));
             return original_name;
         }
 
         let exposed_name = format!("{server_name}__{original_name}");
+        self.tool_sources
+            .write()
+            .expect("lock poisoned: tool sources")
+            .insert(exposed_name.clone(), server_name.to_string());
         tools.insert(exposed_name.clone(), Arc::from(tool));
         exposed_name
     }
@@ -483,6 +526,7 @@ impl ToolRegistry {
             None => Err(ToolError {
                 message: format!("Tool not found: {}", name),
                 code: Some("tool_not_found".to_string()),
+                exit_code: None,
             }),
         }
     }
@@ -510,6 +554,9 @@ impl ToolRegistry {
     /// they never participated in checkpointing in the first place. Blocking
     /// them froze the waiting agent completely: it could not run tests or
     /// builds to verify the fix the specialist would later assess.
+    /// When the tool-metrics ledger is active, every call through this path is
+    /// timed and recorded (outcome, failure category, latency, output size).
+    /// Arguments and outputs are never persisted.
     fn is_allowed_during_root_cause_wait(tool: &dyn Tool) -> bool {
         tool.is_read_only()
             || matches!(
@@ -524,6 +571,66 @@ impl ToolRegistry {
     }
 
     pub async fn execute_with_context(
+        &self,
+        context: &ToolContext<'_>,
+        name: &str,
+        input: serde_json::Value,
+    ) -> Result<ToolOutput, ToolError> {
+        if !crate::tool_metrics::is_enabled() {
+            return self.execute_with_context_inner(context, name, input).await;
+        }
+        let started = std::time::Instant::now();
+        let result = self.execute_with_context_inner(context, name, input).await;
+        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let source = self.tool_source_of(name);
+        let role = (context.agent.depth > 0).then(|| "subagent".to_string());
+        let record = match &result {
+            Ok(output) => {
+                let mut record = crate::tool_metrics::ToolCallRecord::success(
+                    crate::tool_metrics::now_ms(),
+                    context.agent.session_id.as_str(),
+                    name,
+                    source,
+                    duration_ms,
+                    output.content.len() as u64,
+                );
+                record.exit_code = output
+                    .metadata
+                    .get("exit_code")
+                    .and_then(serde_json::Value::as_i64)
+                    .and_then(|v| i32::try_from(v).ok());
+                record
+            }
+            Err(error) => crate::tool_metrics::ToolCallRecord::failure(
+                crate::tool_metrics::now_ms(),
+                context.agent.session_id.as_str(),
+                name,
+                source,
+                crate::tool_metrics::FailureCategory::from_error_code(error.code.as_deref()),
+                error.code.clone(),
+                duration_ms,
+            )
+            .with_exit_code(error.exit_code),
+        };
+        let record = record
+            .with_agent(Some(context.agent.agent_id.as_str()), role)
+            .with_project_path(context.workdir.and_then(|p| p.to_str()));
+        crate::tool_metrics::record_global(record);
+        result
+    }
+
+    /// Source label for metrics: the MCP server name for remote tools,
+    /// `builtin` otherwise.
+    fn tool_source_of(&self, name: &str) -> String {
+        self.tool_sources
+            .read()
+            .expect("lock poisoned: tool sources")
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| "builtin".to_string())
+    }
+
+    async fn execute_with_context_inner(
         &self,
         context: &ToolContext<'_>,
         name: &str,
@@ -555,6 +662,7 @@ impl ToolRegistry {
                             "the static Work-Graph is waiting for its root-cause specialist report"
                                 .into(),
                         code: Some("root_cause_pending".into()),
+                        exit_code: None,
                     });
                 }
                 maybe_capture_pre_edit(context, name, &input);
@@ -563,6 +671,7 @@ impl ToolRegistry {
             None => Err(ToolError {
                 message: format!("Tool not found: {}", name),
                 code: Some("tool_not_found".to_string()),
+                exit_code: None,
             }),
         }
     }
@@ -582,10 +691,12 @@ impl crate::exec_session::node_tools::RootCauseDispatcher for RegistryRootCauseD
         let registry = self.registry.upgrade().ok_or_else(|| ToolError {
             message: "tool registry is no longer available for root-cause dispatch".into(),
             code: Some("root_cause_dispatch_failed".into()),
+            exit_code: None,
         })?;
         let task = registry.get("task").ok_or_else(|| ToolError {
             message: "registered task tool is unavailable for root-cause dispatch".into(),
             code: Some("root_cause_dispatch_failed".into()),
+            exit_code: None,
         })?;
         // This is the sole code-owned edge that may cross the root mutation
         // guard while a RootCause route is reserved. Calling the registered
@@ -609,11 +720,13 @@ impl crate::exec_session::node_tools::RootCauseDispatcher for RegistryRootCauseD
             .ok_or_else(|| ToolError {
                 message: "root-cause task did not return a trusted child id".into(),
                 code: Some("root_cause_dispatch_failed".into()),
+                exit_code: None,
             })?;
         if output.metadata.get("root_cause_route_bound") != Some(&serde_json::json!(true)) {
             return Err(ToolError {
                 message: "root-cause child was not bound before it started".into(),
                 code: Some("root_cause_dispatch_failed".into()),
+                exit_code: None,
             });
         }
         Ok(crate::exec_session::node_tools::RootCauseDispatch {
@@ -754,6 +867,7 @@ mod external_tool_tests {
             Err(ToolError {
                 message: "task requires a trusted context".into(),
                 code: Some("missing_agent_context".into()),
+                exit_code: None,
             })
         }
 

@@ -368,12 +368,14 @@ impl TaskTool {
                         message: "fallback unavailable: root caller cannot self-execute"
                             .to_string(),
                         code: Some("fallback_root_blocked".to_string()),
+                        exit_code: None,
                     });
                 }
                 Err(FallbackBlocked::AlreadyUsed) => {
                     return Err(ToolError {
                         message: "fallback already used for this child".to_string(),
                         code: Some("fallback_already_used".to_string()),
+                        exit_code: None,
                     });
                 }
             };
@@ -384,10 +386,12 @@ impl TaskTool {
             .map_err(|error| ToolError {
                 message: error.to_string(),
                 code: Some("session_model_unavailable".to_string()),
+                exit_code: None,
             })?;
         let tool_registry = self.tool_registry.upgrade().ok_or_else(|| ToolError {
             message: "tool registry unavailable for fallback".to_string(),
             code: Some("fallback_no_registry".to_string()),
+            exit_code: None,
         })?;
 
         // Ghost leaf context (`parent_id = None`) so SubagentSynthesis treats
@@ -492,6 +496,7 @@ impl TaskTool {
                         e.full_message()
                     ),
                     code: Some("fallback_execution_failed".to_string()),
+                    exit_code: None,
                 })
             }
         }
@@ -583,6 +588,7 @@ impl Tool for TaskTool {
         Err(ToolError {
             message: "task requires trusted agent context".to_string(),
             code: Some("missing_agent_context".to_string()),
+            exit_code: None,
         })
     }
 
@@ -607,6 +613,7 @@ impl Tool for TaskTool {
             .ok_or_else(|| ToolError {
                 message: format!("no NodeContract registered for {:?} node type", node_type),
                 code: Some("unknown_node_type".to_string()),
+                exit_code: None,
             })?;
         let description = input["description"].as_str().unwrap_or("Subagent task");
         let prompt = input["prompt"].as_str().unwrap_or("");
@@ -620,6 +627,7 @@ impl Tool for TaskTool {
             .map_err(|error| ToolError {
                 message: error.to_string(),
                 code: Some("session_model_unavailable".to_string()),
+                exit_code: None,
             })?;
 
         // Token budget: 4-level fallback per spec §3.3a.
@@ -702,6 +710,7 @@ impl Tool for TaskTool {
         let tool_registry = self.tool_registry.upgrade().ok_or_else(|| ToolError {
             message: "Tool registry is no longer available".to_string(),
             code: Some("registry_dropped".to_string()),
+            exit_code: None,
         })?;
 
         // Filter tools for the *spawned child* (not the caller). Depth comes
@@ -759,6 +768,7 @@ impl Tool for TaskTool {
             let turn_id = context.origin_turn_id.ok_or_else(|| ToolError {
                 message: "root task invocation is missing its trusted turn id".to_string(),
                 code: Some("missing_turn_context".to_string()),
+                exit_code: None,
             })?;
             self.coordinator
                 .current_or_create_root_group(context.agent, turn_id)
@@ -985,6 +995,7 @@ impl Tool for TaskTool {
                     .map_err(|error| ToolError {
                         message: format!("root-cause runtime handle lock: {error}"),
                         code: Some("root_cause_dispatch_failed".into()),
+                        exit_code: None,
                     })?
                     .clone();
                 if let Some(runtime) = runtime {
@@ -1001,6 +1012,7 @@ impl Tool for TaskTool {
                             return Err(ToolError {
                                 message: format!("bind static root-cause child: {error:#}"),
                                 code: Some("root_cause_dispatch_failed".into()),
+                                exit_code: None,
                             });
                         }
                     }
@@ -1016,6 +1028,7 @@ impl Tool for TaskTool {
                 .map_err(|error| ToolError {
                     message: format!("root-cause runtime handle lock: {error}"),
                     code: Some("root_cause_dispatch_failed".into()),
+                    exit_code: None,
                 })?
                 .clone()
         } else {
@@ -1370,10 +1383,12 @@ fn map_coordinator_error(e: CoordinatorError) -> ToolError {
                 limit
             ),
             code: Some("depth_limit_reached".to_string()),
+            exit_code: None,
         },
         CoordinatorError::NotVisible => ToolError {
             message: "agent is not visible from the current execution scope".to_string(),
             code: Some("not_visible".to_string()),
+            exit_code: None,
         },
         CoordinatorError::ContractViolation {
             node_type,
@@ -1385,10 +1400,12 @@ fn map_coordinator_error(e: CoordinatorError) -> ToolError {
                 node_type, dimension, reason
             ),
             code: Some("contract_violation".to_string()),
+            exit_code: None,
         },
         other => ToolError {
             message: other.to_string(),
             code: Some("coordinator_error".to_string()),
+            exit_code: None,
         },
     }
 }

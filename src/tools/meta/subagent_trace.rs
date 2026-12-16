@@ -67,6 +67,7 @@ impl Tool for SubagentTraceTool {
         Err(ToolError {
             message: "subagent_trace requires trusted agent context".to_string(),
             code: Some("missing_agent_context".to_string()),
+            exit_code: None,
         })
     }
 
@@ -79,6 +80,7 @@ impl Tool for SubagentTraceTool {
             message: "Subagent transcript store is not available (persistence disabled)."
                 .to_string(),
             code: Some("store_unavailable".to_string()),
+            exit_code: None,
         })?;
 
         let reporter = SubagentTraceReporter::new(store.clone());
@@ -98,6 +100,7 @@ impl Tool for SubagentTraceTool {
                     .map_err(|e| ToolError {
                         message: e,
                         code: Some("trace_export_failed".to_string()),
+                        exit_code: None,
                     })?;
                 Ok(ToolOutput {
                     output_type: "json".to_string(),
@@ -117,6 +120,7 @@ impl Tool for SubagentTraceTool {
                     .map_err(|e| ToolError {
                         message: e,
                         code: Some("trace_error_timeline_failed".to_string()),
+                        exit_code: None,
                     })?;
                 Ok(ToolOutput {
                     output_type: "text".to_string(),
@@ -133,6 +137,7 @@ impl Tool for SubagentTraceTool {
                     .map_err(|e| ToolError {
                         message: e,
                         code: Some("trace_html_report_failed".to_string()),
+                        exit_code: None,
                     })?;
                 Ok(ToolOutput {
                     output_type: "html".to_string(),
@@ -150,6 +155,7 @@ impl Tool for SubagentTraceTool {
                     .map_err(|e| ToolError {
                         message: e,
                         code: Some("trace_render_failed".to_string()),
+                        exit_code: None,
                     })?;
                 Ok(ToolOutput {
                     output_type: "text".to_string(),

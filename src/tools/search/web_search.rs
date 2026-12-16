@@ -569,6 +569,7 @@ impl Tool for WebSearchTool {
         let query = input["query"].as_str().ok_or_else(|| ToolError {
             message: "query is required".to_string(),
             code: Some("missing_parameter".to_string()),
+            exit_code: None,
         })?;
 
         // Enforce max_uses limit (Wgenty Code pattern: max 8 web_search calls)
@@ -592,6 +593,7 @@ impl Tool for WebSearchTool {
             return Err(ToolError {
                 message: "query cannot be empty".to_string(),
                 code: Some("invalid_parameter".to_string()),
+                exit_code: None,
             });
         }
 

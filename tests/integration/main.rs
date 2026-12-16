@@ -32,6 +32,7 @@ mod subagent_cli_test;
 mod subagent_evaluation;
 mod subagent_fallback_test;
 mod system_reminder;
+mod tool_metrics_e2e;
 mod tools_test;
 mod unified_subagent_lifecycle;
 mod workflow_comet_test;

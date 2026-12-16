@@ -28,6 +28,7 @@ async fn main() -> anyhow::Result<()> {
     // work; pure query/config commands stay side-effect free.
     use wgenty_code::cli::Commands;
     let usage_cmd = matches!(cli.command, Some(Commands::Usage { .. }));
+    let tool_metrics_cmd = matches!(cli.command, Some(Commands::ToolMetrics { .. }));
     let non_agent_cmd = matches!(
         cli.command,
         Some(Commands::Config { .. })
@@ -37,6 +38,9 @@ async fn main() -> anyhow::Result<()> {
     );
     if !cli.version && !cli.info && !usage_cmd && !non_agent_cmd {
         wgenty_code::usage::init_global_usage_ledger();
+    }
+    if !cli.version && !cli.info && !tool_metrics_cmd && !non_agent_cmd {
+        wgenty_code::tool_metrics::init_global_tool_metrics_ledger();
     }
     let state = AppState::new(settings);
     startup_timing::mark("app state created");

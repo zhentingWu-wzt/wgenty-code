@@ -92,12 +92,14 @@ impl Tool for TeamMessageTool {
         let operation = input["operation"].as_str().ok_or_else(|| ToolError {
             message: "operation is required".into(),
             code: Some("missing_operation".into()),
+            exit_code: None,
         })?;
         let from = input["from"]
             .as_str()
             .ok_or_else(|| ToolError {
                 message: "from is required".into(),
                 code: Some("missing_from".into()),
+                exit_code: None,
             })?
             .to_string();
 
@@ -108,6 +110,7 @@ impl Tool for TeamMessageTool {
                     .ok_or_else(|| ToolError {
                         message: "to is required for send".into(),
                         code: Some("missing_to".into()),
+                        exit_code: None,
                     })?
                     .to_string();
                 let content = input["content"]
@@ -115,6 +118,7 @@ impl Tool for TeamMessageTool {
                     .ok_or_else(|| ToolError {
                         message: "content is required for send".into(),
                         code: Some("missing_content".into()),
+                        exit_code: None,
                     })?
                     .to_string();
                 let msg = TeamMessage::Message {
@@ -132,6 +136,7 @@ impl Tool for TeamMessageTool {
                     .ok_or_else(|| ToolError {
                         message: "content is required for broadcast".into(),
                         code: Some("missing_content".into()),
+                        exit_code: None,
                     })?
                     .to_string();
                 let recipients: Vec<String> = input["recipients"]
@@ -164,6 +169,7 @@ impl Tool for TeamMessageTool {
                     .ok_or_else(|| ToolError {
                         message: "to is required for shutdown_request".into(),
                         code: Some("missing_to".into()),
+                        exit_code: None,
                     })?
                     .to_string();
                 let request_id = input["request_id"]
@@ -171,6 +177,7 @@ impl Tool for TeamMessageTool {
                     .ok_or_else(|| ToolError {
                         message: "request_id is required for shutdown_request".into(),
                         code: Some("missing_request_id".into()),
+                        exit_code: None,
                     })?
                     .to_string();
                 let msg = TeamMessage::ShutdownRequest {
@@ -185,6 +192,7 @@ impl Tool for TeamMessageTool {
             other => Err(ToolError {
                 message: format!("unknown operation: {other}"),
                 code: Some("invalid_operation".into()),
+                exit_code: None,
             }),
         }
     }
@@ -194,11 +202,13 @@ async fn deliver(recipient: &str, msg: &TeamMessage) -> Result<(), ToolError> {
     let path = TeamMessageTool::inbox_path(recipient).ok_or_else(|| ToolError {
         message: "cannot resolve cwd for mailbox".into(),
         code: Some("io_error".into()),
+        exit_code: None,
     })?;
     let mailbox = Mailbox::new(path);
     mailbox.send(msg).await.map_err(|e| ToolError {
         message: format!("failed to write mailbox: {e}"),
         code: Some("io_error".into()),
+        exit_code: None,
     })
 }
 

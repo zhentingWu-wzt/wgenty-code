@@ -63,6 +63,7 @@ impl Tool for UpdatePlanTool {
         Err(ToolError {
             message: "update_plan requires interactive execution in the TUI".to_string(),
             code: Some("interactive_required".to_string()),
+            exit_code: None,
         })
     }
 }

@@ -691,6 +691,7 @@ impl VerifyGateBinding {
                 let context = context.ok_or_else(|| ToolError {
                     message: "work-graph tools require a trusted tool context".into(),
                     code: Some("missing_tool_context".into()),
+                    exit_code: None,
                 })?;
                 store
                     .ensure_turn(&context.agent.session_id)
@@ -698,6 +699,7 @@ impl VerifyGateBinding {
                     .map_err(|error| ToolError {
                         message: format!("{error:#}"),
                         code: Some("execution_session_runtime_failed".into()),
+                        exit_code: None,
                     })
             }
         }
@@ -733,6 +735,7 @@ impl VerifyAndCompleteTool {
             .map_err(|e| ToolError {
                 message: format!("{e:#}"),
                 code: Some("verify_failed".to_string()),
+                exit_code: None,
             })?;
         let content = format_verify_result(&result);
         let mut metadata = std::collections::HashMap::new();
@@ -809,12 +812,14 @@ fn parse_string_array(input: &serde_json::Value, field: &str) -> Result<Vec<Stri
         .ok_or_else(|| ToolError {
             message: format!("{field} is required"),
             code: Some("missing_parameter".to_string()),
+            exit_code: None,
         })?
         .iter()
         .map(|v| {
             v.as_str().map(String::from).ok_or_else(|| ToolError {
                 message: format!("{field} must be an array of strings"),
                 code: Some("invalid_parameter".to_string()),
+                exit_code: None,
             })
         })
         .collect()

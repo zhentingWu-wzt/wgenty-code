@@ -229,7 +229,23 @@ impl ToolExecutor {
         for outcome in &pre_outcomes {
             if !outcome.continue_execution {
                 let reason = outcome.reason.as_deref().unwrap_or("unknown reason");
-                let msg = format!("Tool '{}' blocked by hook: {}", tool_name, reason);
+                crate::tool_metrics::record_denial(
+                    tool_name,
+                    session_id,
+                    Some(context.agent.agent_id.as_str()),
+                    "hook_blocked",
+                    0,
+                );
+                // Structured failure so daemon callers parse `success:false`
+                // instead of treating the hook message as tool output.
+                let msg = serde_json::json!({
+                    "success": false,
+                    "error": {
+                        "message": format!("Tool '{}' blocked by hook: {}", tool_name, reason),
+                        "code": "hook_blocked"
+                    }
+                })
+                .to_string();
                 // Fire Notification hook asynchronously (do not await)
                 let hook_manager = Arc::clone(&self.hook_manager);
                 let notif_ctx = HookManager::notification_context(Some(&msg), Some(session_id))
