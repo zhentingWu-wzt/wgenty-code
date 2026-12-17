@@ -80,7 +80,7 @@ mod tests {
     #[test]
     fn test_timeout_run_shell_command_with_default_timeout() {
         // No timeout in args → defaults to 60 → max(60+30, 120) = 120
-        // subagent_timeout_secs is irrelevant for start_shell_session, use 1800
+        // subagent_timeout_secs is irrelevant for run_shell_command, use 1800
         let args = json!({"command": "echo hello"});
         assert_eq!(
             resolve_tool_timeout("run_shell_command", &args, 1800),

@@ -256,9 +256,9 @@ impl ToolRegistry {
         registry.register(Box::new(
             execution::run_shell_command::RunShellCommandTool::with_sandbox(sandbox.clone()),
         ));
-        registry.register(Box::new(execution::start_shell_session::StartShellSessionTool::new(
-            command_sessions.clone(),
-        )));
+        registry.register(Box::new(
+            execution::start_shell_session::StartShellSessionTool::new(command_sessions.clone()),
+        ));
         registry.register(Box::new(execution::write_stdin::WriteStdinTool::new(
             command_sessions.clone(),
         )));
@@ -777,8 +777,8 @@ impl Default for ToolRegistry {
 pub use checkpoint::{CheckpointManager, CheckpointTool, UndoTool};
 pub use checkpoint_store::CheckpointStore;
 pub use execution::{
-    BackgroundManager, BackgroundResult, BackgroundTool, CommandSessionManager, StartShellSessionTool,
-    RunShellCommandTool, GitOperationsTool, KillSessionTool, RunTestTool, WriteStdinTool,
+    BackgroundManager, BackgroundResult, BackgroundTool, CommandSessionManager, GitOperationsTool,
+    KillSessionTool, RunShellCommandTool, RunTestTool, StartShellSessionTool, WriteStdinTool,
 };
 pub use executor::ToolExecutor;
 pub use filesystem::{
