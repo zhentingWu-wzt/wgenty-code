@@ -1664,6 +1664,134 @@ async fn context_limit_without_compactor_can_micro_compact() {
     assert!(state.micro_compact_frontier > 0);
 }
 
+#[tokio::test]
+async fn failed_summary_keeps_raw_history_intact() {
+    struct FailingCompactor;
+    #[async_trait]
+    impl Compactor for FailingCompactor {
+        async fn compact(&self, _history: &dyn HistoryStore) -> Option<String> {
+            None
+        }
+    }
+
+    let llm = ScriptedOutcomeLlm {
+        outcomes: Arc::new(TokioMutex::new(vec![ok_completion("ok")])),
+        seen: Arc::new(Mutex::new(Vec::new())),
+    };
+    let tools = MockToolPort::new();
+    let events = VecSink::new();
+    let history = MutexHistoryStore::new(Arc::new(TokioMutex::new(vec![
+        ChatMessage::user("x".repeat(500)),
+        ChatMessage::assistant("prior"),
+    ])));
+    let mut state = LoopTurnState {
+        compact_requested: true,
+        ..LoopTurnState::default()
+    };
+    let out = run_agent_loop(RunLoopArgs {
+        llm: &llm,
+        tools: &tools,
+        events: &events,
+        history: &history,
+        config: &default_config(),
+        state: &mut state,
+        stream_style: StreamStyle::subagent(),
+        hooks: LoopHooks {
+            compactor: Some(&FailingCompactor),
+            ..LoopHooks::default()
+        },
+        system_messages: &[],
+    })
+    .await
+    .expect("failed compaction must fall through to the request");
+    assert_eq!(out, "ok");
+    let raw = history.get().await;
+    assert_eq!(
+        raw.len(),
+        3,
+        "failed compaction must not rewrite prior messages; only the new assistant reply is appended"
+    );
+    assert_eq!(raw[0].content.as_deref(), Some("x".repeat(500).as_str()));
+    assert_eq!(raw[1].content.as_deref(), Some("prior"));
+    assert!(!raw.iter().any(|m| m.role == "system"));
+    assert!(state.compaction_failed);
+}
+
+#[tokio::test]
+async fn cancelled_context_limit_recovery_does_not_issue_retry() {
+    let llm = ScriptedOutcomeLlm {
+        outcomes: Arc::new(TokioMutex::new(vec![
+            context_limit_err(),
+            ok_completion("NEVER"),
+        ])),
+        seen: Arc::new(Mutex::new(Vec::new())),
+    };
+    struct BlockingCompactor {
+        started: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    }
+    #[async_trait]
+    impl Compactor for BlockingCompactor {
+        async fn compact(&self, _history: &dyn HistoryStore) -> Option<String> {
+            self.started.notify_one();
+            self.release.notified().await;
+            Some("summary".to_string())
+        }
+    }
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let compactor = BlockingCompactor {
+        started: Arc::clone(&started),
+        release: Arc::clone(&release),
+    };
+    let tools = MockToolPort::new();
+    let events = VecSink::new();
+    let history = MutexHistoryStore::new(Arc::new(TokioMutex::new(vec![
+        ChatMessage::user("x".repeat(500)),
+        ChatMessage::assistant("prior"),
+    ])));
+    let mut state = LoopTurnState::default();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let config = default_config();
+    let loop_future = run_agent_loop(RunLoopArgs {
+        llm: &llm,
+        tools: &tools,
+        events: &events,
+        history: &history,
+        config: &config,
+        state: &mut state,
+        stream_style: StreamStyle::subagent(),
+        hooks: LoopHooks {
+            compactor: Some(&compactor),
+            ..LoopHooks::default()
+        },
+        system_messages: &[],
+    });
+    tokio::pin!(loop_future);
+    tokio::pin!(started);
+    // Drive the loop until the token-limit recovery enters the compactor.
+    tokio::select! {
+        biased;
+        _ = &mut loop_future => panic!("loop must block inside recovery compaction"),
+        _ = started.notified() => {}
+    }
+    let seen_after_first_failure = llm.seen.lock().unwrap().len();
+    assert_eq!(seen_after_first_failure, 1);
+    cancel.cancel();
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => {}
+        _ = &mut loop_future => panic!("cancellation must abort the blocked recovery"),
+    }
+    release.notify_one();
+    tokio::task::yield_now().await;
+    assert_eq!(
+        llm.seen.lock().unwrap().len(),
+        1,
+        "cancelled recovery must not issue a retry request"
+    );
+}
+
 // ── Usage ledger recording (stream / non-stream fallback / dedup) ──────────
 
 fn usage_test_ledger(name: &str) -> (std::path::PathBuf, crate::usage::UsageLedger) {
