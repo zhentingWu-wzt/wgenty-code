@@ -2,11 +2,11 @@
 
 ## 1. 工具重命名（核心）
 
-- [ ] 1.1 重命名 `src/tools/execution/execute_command.rs` → `run_shell_command`（工具名、文件、结构体、注册点），`exec_command.rs` → `start_shell_session`
-- [ ] 1.2 更新所有 Rust 引用：`src/tools/mod.rs`、`src/tools/executor.rs`、`src/teams/guarding_tool_port.rs`、`src/runtime/guardian.rs`、`src/agent/runtime/timeout.rs`、`src/tui/util.rs`、`src/tui/app/types.rs`、`src/tui/components/tool_runs.rs`、`src/config/agent.rs`、`src/wasm/client.rs`、`src/daemon/run_loop.rs`、`src/daemon/handlers/*`、`src/teams/*`、`src/permissions/policy.rs`、`src/utils/lenient_json.rs`
-- [ ] 1.3 更新 `src/prompts/base.md` 工具表与引用处
-- [ ] 1.4 更新 web 前端：`web/src/features/chat/toolDescribe.ts` 新增新名 case（保留旧名展示兼容），`toolRuns` / `sessionStore` 测试同步
-- [ ] 1.5 `cargo build` + `cargo test` 全量通过；web `npm test`（如涉及）通过
+- [x] 1.1 重命名 `src/tools/execution/execute_command.rs` → `run_shell_command`（工具名、文件、结构体、注册点），`exec_command.rs` → `start_shell_session`
+- [x] 1.2 更新所有 Rust 引用：`src/tools/mod.rs`、`src/tools/executor.rs`、`src/teams/guarding_tool_port.rs`、`src/runtime/guardian.rs`、`src/agent/runtime/timeout.rs`、`src/tui/util.rs`、`src/tui/app/types.rs`、`src/tui/components/tool_runs.rs`、`src/config/agent.rs`、`src/wasm/client.rs`、`src/daemon/run_loop.rs`、`src/daemon/handlers/*`、`src/teams/*`、`src/permissions/policy.rs`、`src/utils/lenient_json.rs`
+- [x] 1.3 更新 `src/prompts/base.md` 工具表与引用处
+- [x] 1.4 更新 web 前端：`web/src/features/chat/toolDescribe.ts` 新增新名 case（保留旧名展示兼容），`toolRuns` / `sessionStore` 测试同步
+- [x] 1.5 `cargo build` + `cargo test` 全量通过；web `npm test`（如涉及）通过
 
 ## 2. apply_patch 失败上下文回显
 
