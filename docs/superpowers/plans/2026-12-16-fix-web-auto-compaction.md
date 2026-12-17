@@ -67,25 +67,25 @@ git commit -m "feat(runtime): add validated compaction view state"
 - Consumes: `CompactionState` and validation helpers from Task 1.
 - Produces: metadata decode/encode helpers; history save helper accepting optional state snapshot and clearing metadata when state is absent/invalid.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
 
 Add tests for metadata JSON round-trip, legacy session without key, malformed/unsupported metadata ignored, and `update_session` clearing stale auto-compaction metadata when messages are overwritten. Add daemon save-bridge tests asserting history and state are written in one `update_session_record` update and stale saves cannot overwrite newer state.
 
-- [ ] **Step 2: Run focused tests to verify failure**
+- [x] **Step 2: Run focused tests to verify failure**
 
 Run: `cargo test --lib daemon::run_loop::tests::compaction_metadata -- --nocapture`
 Expected: FAIL because metadata helpers/save state are absent.
 
-- [ ] **Step 3: Implement metadata and atomic save**
+- [x] **Step 3: Implement metadata and atomic save**
 
 Use a single namespaced metadata key containing versioned JSON. Decode invalid metadata to `None` with a warn log. Change daemon save path to accept a compaction-state snapshot alongside history and write both inside the same `update_session_record` closure; clear the key when snapshot is `None`. In `update_session` remove the key when `body.messages` is supplied. In manual `run_compaction_turn`, clear the key after replacing history.
 
-- [ ] **Step 4: Run focused tests**
+- [x] **Step 4: Run focused tests**
 
 Run: `cargo test --lib daemon::run_loop::tests::compaction_metadata -- --nocapture`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/context/memory_session.rs src/daemon/handlers/sessions.rs src/daemon/run_loop.rs
@@ -103,25 +103,25 @@ git commit -m "fix(daemon): persist compaction view state atomically"
 - Consumes: Task 1 state helpers and Task 2 metadata/save helpers.
 - Produces: ordinary `run_session_turn` passes `Some(&compactor)` in `LoopHooks`, restores validated state, and shares a state snapshot with save bridge/final save.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
 
 Add a daemon test proving ordinary run passes an `ApiCompactor`/calls compaction before model request, preserves raw history, and a second run restores the summary/boundary. Add a loop test proving restored state affects the next request view and external history replacement is ignored.
 
-- [ ] **Step 2: Run focused test to verify failure**
+- [x] **Step 2: Run focused test to verify failure**
 
 Run: `cargo test --lib daemon::run_loop::tests::auto_compaction -- --nocapture`
 Expected: FAIL because ordinary run has no compactor and no restored state.
 
-- [ ] **Step 3: Implement ordinary-run wiring**
+- [x] **Step 3: Implement ordinary-run wiring**
 
 Construct `ApiCompactor` with session-resolved LLM and project memory manager; initialize `LoopTurnState` from validated metadata; wire a shared state snapshot into the save bridge and final save; include the compactor in `LoopHooks`. Keep `run_compaction_turn` manual semantics separate.
 
-- [ ] **Step 4: Run focused tests**
+- [x] **Step 4: Run focused tests**
 
 Run: `cargo test --lib daemon::run_loop::tests::auto_compaction -- --nocapture && cargo test --lib agent::runtime::loop_tests::restored`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/daemon/run_loop.rs src/agent/runtime/loop_.rs src/agent/runtime/loop_tests.rs
@@ -140,25 +140,25 @@ git commit -m "fix(daemon): wire auto-compaction into web runs"
 - Consumes: `ApiCompactor`/`Compactor`, existing `fallback_micro_compact` and the active request-view builder.
 - Produces: error classifier for explicit token/context limit messages and a bounded per-round recovery path that rebuilds the view.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
 
 Add tests for exact LiteLLM/Kimi sample `400 ... exceeded model token limit`, common context-length variants, and negative cases (`400 invalid api key`, `400 invalid parameter`, timeout). In loop tests cover: token-limit with compactor summarizes then retries once; summary unavailable/fails falls back to micro-compact; retry token-limit returns error without another compaction; unchanged view does not retry.
 
-- [ ] **Step 2: Run focused tests to verify failure**
+- [x] **Step 2: Run focused tests to verify failure**
 
 Run: `cargo test --lib is_context_limit_error -- --nocapture`
 Expected: FAIL because classifier and recovery branch do not exist.
 
-- [ ] **Step 3: Implement bounded recovery**
+- [x] **Step 3: Implement bounded recovery**
 
 Add `is_context_limit_error(&str) -> bool` using explicit phrases, never bare `400`. In both non-stream and streaming branches, route token-limit errors through one bounded helper that first invokes the active compactor (updating summary/boundary/view), then micro-compaction if needed; only continue when the view actually shrinks and recovery budget remains. Preserve original error if recovery cannot help.
 
-- [ ] **Step 4: Run focused tests**
+- [x] **Step 4: Run focused tests**
 
 Run: `cargo test --lib is_context_limit_error -- --nocapture && cargo test --lib agent::runtime::loop_tests::token_limit -- --nocapture`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/agent/runtime/compactor.rs src/agent/runtime/loop_.rs src/agent/runtime/mod.rs src/agent/runtime/loop_tests.rs
@@ -170,21 +170,21 @@ git commit -m "fix(runtime): recover from context token limit errors"
 **Files:**
 - No product files expected unless verification finds a defect.
 
-- [ ] **Step 1: Run focused regression suites**
+- [x] **Step 1: Run focused regression suites**
 
 Run: `cargo test --lib agent::runtime`, `cargo test --lib daemon::run_loop`, `cargo test --lib context::memory_session`.
 Expected: all PASS.
 
-- [ ] **Step 2: Run formatting and lint**
+- [x] **Step 2: Run formatting and lint**
 
 Run: `cargo fmt --check && cargo clippy --all-targets -- -D warnings`.
 Expected: PASS; fix only concrete warnings caused by this change.
 
-- [ ] **Step 3: Run full Rust tests**
+- [x] **Step 3: Run full Rust tests**
 
 Run: `cargo test --all-targets`.
 Expected: PASS.
 
-- [ ] **Step 4: Review delta specs and record verification**
+- [x] **Step 4: Review delta specs and record verification**
 
 Check each changed spec scenario against tests and record results in the Comet verification report before requesting review.
