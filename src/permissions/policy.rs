@@ -64,7 +64,7 @@ impl ToolPermissionPolicy {
                 self.validate_write_paths(tool_name, args, session_rules)
             }
             "run_shell_command" | "start_shell_session" | "background" => {
-                self.validate_command(tool_name, args, session_rules)
+                self.validate_command(tool, tool_name, args, session_rules)
             }
             "write_stdin" => self.validate_stdin_input(tool_name, args, session_rules),
             "git_operations" => self.validate_git_operation(tool_name, args, session_rules),
@@ -280,12 +280,13 @@ impl ToolPermissionPolicy {
 
     fn validate_command(
         &self,
+        tool: &dyn Tool,
         tool_name: &str,
         args: &serde_json::Value,
         session_rules: &HashSet<String>,
     ) -> Result<PolicyDecision, ToolError> {
         let command = args["command"].as_str().ok_or_else(|| ToolError {
-            message: format!("command is required for {}", tool_name),
+            message: missing_param_message(tool, "command"),
             code: Some("missing_parameter".to_string()),
             exit_code: None,
         })?;
@@ -826,6 +827,25 @@ fn classify_segments(segments: &[&str], command: &str) -> Option<(String, String
     }
 
     None
+}
+
+/// Build a self-contained missing-parameter denial: parameter name plus the
+/// type and description taken from the tool's own schema, so the caller can
+/// fix the call in one turn instead of guessing.
+fn missing_param_message(tool: &dyn Tool, param: &str) -> String {
+    let schema = tool.input_schema();
+    let prop = &schema["properties"][param];
+    let ty = prop["type"].as_str().unwrap_or("unknown");
+    let desc = prop["description"].as_str().unwrap_or("");
+    if desc.is_empty() {
+        format!(
+            "missing_parameter: {param} — required parameter missing. Expected: \"{param}\" ({ty})"
+        )
+    } else {
+        format!(
+            "missing_parameter: {param} — required parameter missing. Expected: \"{param}\" ({ty}): {desc}"
+        )
+    }
 }
 
 #[cfg(test)]
@@ -1473,5 +1493,109 @@ mod tests {
                 policy.validate_tool_call(&tool, name, &serde_json::json!({}), &empty_rules());
             assert!(matches!(decision, Ok(PolicyDecision::Allow)), "{name}");
         }
+    }
+
+    // ── missing_parameter denial self-contained schema hint ───────
+
+    #[test]
+    fn missing_command_param_message_includes_schema_hint() {
+        let tool = crate::tools::execution::run_shell_command::RunShellCommandTool::new();
+        let policy = policy_for_test();
+        let err = policy
+            .validate_tool_call(
+                &tool,
+                "run_shell_command",
+                &serde_json::json!({}),
+                &empty_rules(),
+            )
+            .unwrap_err();
+        // The denial classification must stay stable for metrics.
+        assert_eq!(err.code.as_deref(), Some("missing_parameter"));
+        assert!(err.message.contains("\"command\""), "got: {}", err.message);
+        assert!(err.message.contains("(string)"), "got: {}", err.message);
+        assert!(
+            err.message.contains("Command to execute"),
+            "got: {}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn missing_command_param_message_matches_documented_format() {
+        let tool = crate::tools::execution::run_shell_command::RunShellCommandTool::new();
+        let policy = policy_for_test();
+        let err = policy
+            .validate_tool_call(
+                &tool,
+                "run_shell_command",
+                &serde_json::json!({}),
+                &empty_rules(),
+            )
+            .unwrap_err();
+        assert_eq!(
+            err.message,
+            "missing_parameter: command — required parameter missing. Expected: \"command\" (string): Command to execute"
+        );
+    }
+
+    #[test]
+    fn missing_command_uses_each_tools_own_schema_description() {
+        let policy = policy_for_test();
+
+        let background = crate::tools::execution::background::BackgroundTool::new(
+            std::sync::Arc::new(crate::tools::execution::BackgroundManager::new()),
+        );
+        let err = policy
+            .validate_tool_call(
+                &background,
+                "background",
+                &serde_json::json!({}),
+                &empty_rules(),
+            )
+            .unwrap_err();
+        assert_eq!(err.code.as_deref(), Some("missing_parameter"));
+        assert!(err.message.contains("(string)"), "got: {}", err.message);
+        assert!(
+            err.message
+                .contains("The shell command to run in the background"),
+            "got: {}",
+            err.message
+        );
+
+        let sessions = std::sync::Arc::new(crate::tools::execution::CommandSessionManager::new());
+        let start = crate::tools::execution::StartShellSessionTool::new(sessions);
+        let err = policy
+            .validate_tool_call(
+                &start,
+                "start_shell_session",
+                &serde_json::json!({}),
+                &empty_rules(),
+            )
+            .unwrap_err();
+        assert_eq!(err.code.as_deref(), Some("missing_parameter"));
+        assert!(
+            err.message.contains("Shell command to execute"),
+            "got: {}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn missing_command_falls_back_to_unknown_type_without_schema() {
+        let policy = policy_for_test();
+        let tool = NamedWriteTool("run_shell_command");
+        let err = policy
+            .validate_tool_call(
+                &tool,
+                "run_shell_command",
+                &serde_json::json!({}),
+                &empty_rules(),
+            )
+            .unwrap_err();
+        assert_eq!(err.code.as_deref(), Some("missing_parameter"));
+        assert_eq!(
+            err.message,
+            "missing_parameter: command — required parameter missing. Expected: \"command\" (unknown)"
+        );
     }
 }
