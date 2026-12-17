@@ -137,6 +137,16 @@ pub enum ToolMetricsError {
     Io(#[from] std::io::Error),
 }
 
+/// Let the read path reuse the migrating opener in the ledger module.
+impl From<crate::tool_metrics::ledger::LedgerError> for ToolMetricsError {
+    fn from(error: crate::tool_metrics::ledger::LedgerError) -> Self {
+        match error {
+            crate::tool_metrics::ledger::LedgerError::Database(error) => Self::Database(error),
+            crate::tool_metrics::ledger::LedgerError::Io(error) => Self::Io(error),
+        }
+    }
+}
+
 /// Shared filter across all surfaces. `since`/`until` are inclusive epoch ms.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ToolCallFilter {
@@ -384,7 +394,13 @@ fn success_rate(successes: u64, calls: u64) -> Option<f64> {
 
 /// Run the aggregation against the SQLite database at `path`.
 ///
-/// A missing database file is treated as an empty ledger.
+/// A missing database file is treated as an empty ledger. An existing file is
+/// opened through [`open_tool_metrics_db`], which runs idempotent migrations —
+/// the read path must not assume the file is already at the current schema
+/// version (`wgenty-code tool-metrics` never initializes the write-side
+/// ledger, so an untouched v1 database is exactly what it sees).
+///
+/// [`open_tool_metrics_db`]: crate::tool_metrics::ledger::open_tool_metrics_db
 pub fn query_summary(
     path: &Path,
     filter: &ToolCallFilter,
@@ -416,8 +432,7 @@ pub fn query_summary(
             },
         });
     }
-    let conn = rusqlite::Connection::open(path)?;
-    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    let conn = crate::tool_metrics::ledger::open_tool_metrics_db(path)?;
     query_summary_conn(&conn, filter, top_n)
 }
 
@@ -434,7 +449,8 @@ pub fn query_summary_conn(
     // only) for this to be cheap.
     let sql = format!(
         "SELECT tool_name, tool_source, outcome, category, duration_ms, output_bytes, command_head
-         FROM tool_calls{}",
+         FROM tool_calls{}
+         ORDER BY occurred_at_ms ASC, id ASC",
         where_sql
     );
     let mut stmt = conn.prepare(&sql)?;
@@ -546,8 +562,9 @@ pub fn query_summary_conn(
 
     let failure_reasons = query_failure_reasons_conn(conn, filter, top_n)?;
 
-    // Slowest timeouts first; ties keep insertion (chronological) order.
-    timeout_rows.sort_by(|a, b| b.1.cmp(&a.1));
+    // Slowest timeouts first; ties keep the chronological order established by
+    // the `ORDER BY occurred_at_ms, id` above (stable sort).
+    timeout_rows.sort_by_key(|entry| std::cmp::Reverse(entry.1));
     let timeouts = TimeoutStats {
         count: timeout_rows.len() as u64,
         top: timeout_rows
@@ -767,6 +784,61 @@ mod tests {
             .find(|g| g.tool_name == "background")
             .unwrap();
         assert_eq!(bg.command_heads, vec![("<unknown>".to_string(), 3)]);
+    }
+
+    /// Regression (C2): a pre-existing v1 database (no `command_head` column)
+    /// must still be queryable through the read path alone — `wgenty-code
+    /// tool-metrics` skips ledger initialization, so `query_summary` is the
+    /// only code that touches the file. Legacy rows surface as `<unknown>`.
+    #[test]
+    fn query_summary_reads_a_v1_database_by_migrating_in_place() {
+        let path = temp_db("v1-read-path");
+        // Build a v1 ledger by hand: schema v1 has no `command_head`.
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE tool_calls (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    occurred_at_ms INTEGER NOT NULL,
+                    session_id TEXT NOT NULL,
+                    agent_id TEXT, agent_role TEXT,
+                    tool_name TEXT NOT NULL, tool_source TEXT NOT NULL,
+                    outcome TEXT NOT NULL, category TEXT, error_code TEXT,
+                    duration_ms INTEGER NOT NULL, output_bytes INTEGER NOT NULL,
+                    exit_code INTEGER, project_path TEXT
+                );
+                INSERT INTO tool_calls (
+                    occurred_at_ms, session_id, tool_name, tool_source, outcome,
+                    duration_ms, output_bytes
+                ) VALUES (1000, 's1', 'run_shell_command', 'builtin', 'success', 120, 64);
+                PRAGMA user_version = 1;",
+            )
+            .unwrap();
+        }
+
+        let s = query_summary(&path, &ToolCallFilter::default(), 10)
+            .expect("v1 database must stay queryable");
+        assert_eq!(s.totals.calls, 1);
+        assert_eq!(s.totals.successes, 1);
+        let shell = s
+            .tools
+            .iter()
+            .find(|g| g.tool_name == "run_shell_command")
+            .expect("legacy row is aggregated");
+        assert_eq!(
+            shell.command_heads,
+            vec![("<unknown>".to_string(), 1)],
+            "rows recorded before the column existed bucket as <unknown>"
+        );
+
+        // The read path migrated the file in place, so re-reading is stable.
+        let s2 = query_summary(&path, &ToolCallFilter::default(), 10).unwrap();
+        assert_eq!(s2.totals.calls, 1);
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 2);
     }
 
     #[test]

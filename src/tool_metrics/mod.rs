@@ -188,6 +188,22 @@ mod tests {
         assert_eq!(sanitize_command_head("python3 -m pytest"), "python3");
     }
 
+    /// Restores the process-global ledger when a test ends, even on panic, so
+    /// a failed assertion cannot leak a dangling temp-dir ledger into the
+    /// other serial tests.
+    struct GlobalLedgerGuard(Option<ToolMetricsLedger>);
+
+    impl Drop for GlobalLedgerGuard {
+        fn drop(&mut self) {
+            set_global_tool_metrics_ledger(self.0.take());
+        }
+    }
+
+    /// Serialized: this test swaps the process-global ledger, and
+    /// `tools::external_tool_tests::execute_with_context_records_only_the_command_head`
+    /// does the same. Without the shared serial key they interleave and each
+    /// sees the other's ledger (flaky `QueryReturnedNoRows`).
+    #[serial_test::serial]
     #[test]
     fn record_denial_persists_project_path() {
         let dir = std::env::temp_dir().join(format!(
@@ -198,7 +214,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("tool_metrics.db");
         let ledger = ToolMetricsLedger::open(&path).unwrap();
-        let previous = global_tool_metrics_ledger();
+        let _guard = GlobalLedgerGuard(global_tool_metrics_ledger());
         set_global_tool_metrics_ledger(Some(ledger.clone()));
 
         record_denial(
@@ -210,7 +226,7 @@ mod tests {
             Some("/tmp/proj"),
         );
         ledger.flush();
-        set_global_tool_metrics_ledger(previous);
+        set_global_tool_metrics_ledger(None);
 
         let conn = ledger::open_tool_metrics_db(&path).unwrap();
         let (tool, project): (String, Option<String>) = conn

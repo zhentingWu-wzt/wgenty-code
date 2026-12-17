@@ -75,6 +75,14 @@ pub struct ToolCallRecord {
     ///
     /// Only the leading token is kept (`cargo`, `./scripts/deploy.sh`), never
     /// arguments; a token outside the allowlist is stored as `<other>`.
+    ///
+    /// Known trade-offs, all deliberate:
+    /// - A token may be a full **absolute path** (`/Users/alice/proj/run.sh`),
+    ///   so a user name or directory name can land in the ledger. Only
+    ///   arguments and environment values are guaranteed to be excluded.
+    /// - Commands that start with a quote (`"cargo" test`) or use a non-ASCII
+    ///   executable name (`café …`) fall outside the allowlist and collapse
+    ///   into `<other>` in the command-head breakdown.
     pub command_head: Option<String>,
 }
 
@@ -198,13 +206,56 @@ pub fn open_tool_metrics_db(path: &Path) -> Result<Connection, LedgerError> {
     Ok(conn)
 }
 
+/// Ensure the database uses WAL so a reader (CLI query) never blocks the
+/// background writer, and vice versa.
+///
+/// `PRAGMA journal_mode = WAL` needs an exclusive lock and SQLite returns
+/// `SQLITE_BUSY` immediately for it — the `busy_timeout` handler does *not*
+/// apply to the journal-mode switch. When two processes open the same file at
+/// the same time (daemon + CLI after an upgrade) one of them would fail here,
+/// so the switch is retried with a short backoff until it succeeds, the file is
+/// already WAL, or the timeout elapses.
+fn ensure_wal_journal(conn: &Connection) -> Result<(), rusqlite::Error> {
+    let deadline = std::time::Instant::now() + Duration::from_millis(BUSY_TIMEOUT_MS);
+    let mut backoff = Duration::from_millis(2);
+    loop {
+        let mode: String = conn.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
+        if mode.eq_ignore_ascii_case("wal") {
+            return Ok(());
+        }
+        match conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get::<_, String>(0)) {
+            Ok(_) => return Ok(()),
+            Err(error) => {
+                let busy = matches!(
+                    error,
+                    rusqlite::Error::SqliteFailure(e, _)
+                        if e.code == rusqlite::ErrorCode::DatabaseBusy
+                            || e.code == rusqlite::ErrorCode::DatabaseLocked
+                );
+                if !busy || std::time::Instant::now() >= deadline {
+                    return Err(error);
+                }
+                std::thread::sleep(backoff);
+                backoff = (backoff * 2).min(Duration::from_millis(100));
+            }
+        }
+    }
+}
+
 fn migrate(conn: &Connection) -> Result<(), rusqlite::Error> {
-    let _: String = conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
-    let current: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    // `journal_mode` cannot be changed inside a transaction.
+    ensure_wal_journal(conn)?;
+
+    // The whole migration runs inside one `BEGIN IMMEDIATE` write transaction
+    // so the version read, the DDL and the version stamp are atomic. Readers
+    // (or a second opener racing us) cannot observe — or produce — a half
+    // migrated file, and concurrent openers serialize instead of one of them
+    // failing with `duplicate column name: command_head`.
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let current: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if current < 1 {
-        conn.execute_batch(
+        tx.execute_batch(
             "
-            BEGIN IMMEDIATE;
             CREATE TABLE IF NOT EXISTS tool_calls (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 occurred_at_ms INTEGER NOT NULL,
@@ -225,29 +276,21 @@ fn migrate(conn: &Connection) -> Result<(), rusqlite::Error> {
             CREATE INDEX IF NOT EXISTS idx_tool_calls_tool_time ON tool_calls(tool_name, occurred_at_ms);
             CREATE INDEX IF NOT EXISTS idx_tool_calls_session_time ON tool_calls(session_id, occurred_at_ms);
             CREATE INDEX IF NOT EXISTS idx_tool_calls_outcome ON tool_calls(outcome, occurred_at_ms);
-            PRAGMA user_version = 1;
-            COMMIT;
             ",
         )?;
     }
 
-    // v1 -> v2: add `command_head`. Guarded by a column-existence check rather
-    // than only the version stamp so a partially migrated database (column
-    // added, version not stamped) converges instead of erroring on a duplicate
-    // ADD COLUMN.
-    let has_command_head = column_exists(conn, "tool_calls", "command_head")?;
-    if !has_command_head {
-        conn.execute_batch(
-            "
-            BEGIN IMMEDIATE;
-            ALTER TABLE tool_calls ADD COLUMN command_head TEXT;
-            PRAGMA user_version = 2;
-            COMMIT;
-            ",
-        )?;
-    } else if current < SCHEMA_VERSION {
-        conn.execute_batch(&format!("PRAGMA user_version = {};", SCHEMA_VERSION))?;
+    // v1 -> v2: add `command_head`. Guarded by a column-existence check (now
+    // inside the write transaction) rather than only the version stamp, so a
+    // partially migrated database (column already added, version not stamped)
+    // converges instead of erroring on a duplicate ADD COLUMN.
+    if !column_exists(&tx, "tool_calls", "command_head")? {
+        tx.execute_batch("ALTER TABLE tool_calls ADD COLUMN command_head TEXT;")?;
     }
+    if current < SCHEMA_VERSION {
+        tx.execute_batch("PRAGMA user_version = 2;")?;
+    }
+    tx.commit()?;
     Ok(())
 }
 
@@ -547,6 +590,64 @@ mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(version2, 2);
+    }
+
+    /// Regression (I1): two processes/threads opening the same v1 database
+    /// concurrently must both succeed. The column-existence check therefore has
+    /// to happen *inside* the `BEGIN IMMEDIATE` transaction, otherwise the
+    /// second opener races and dies with `duplicate column name`.
+    #[test]
+    fn concurrent_open_of_v1_database_migrates_without_error() {
+        for attempt in 0..24 {
+            let path = temp_db(&format!("migrate-race-{attempt}"));
+            {
+                let conn = rusqlite::Connection::open(&path).unwrap();
+                conn.execute_batch(
+                    "CREATE TABLE tool_calls (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        occurred_at_ms INTEGER NOT NULL,
+                        session_id TEXT NOT NULL,
+                        agent_id TEXT, agent_role TEXT,
+                        tool_name TEXT NOT NULL, tool_source TEXT NOT NULL,
+                        outcome TEXT NOT NULL, category TEXT, error_code TEXT,
+                        duration_ms INTEGER NOT NULL, output_bytes INTEGER NOT NULL,
+                        exit_code INTEGER, project_path TEXT
+                    );
+                    PRAGMA user_version = 1;",
+                )
+                .unwrap();
+            }
+            let barrier = Arc::new(std::sync::Barrier::new(4));
+            let results: Vec<_> = (0..4)
+                .map(|_| {
+                    let path = path.clone();
+                    let barrier = Arc::clone(&barrier);
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        open_tool_metrics_db(&path)
+                    })
+                })
+                .collect();
+            for result in results {
+                let conn = result
+                    .join()
+                    .expect("opener thread must not panic")
+                    .expect("concurrent open of a v1 database must succeed");
+                let cols: Vec<String> = conn
+                    .prepare("PRAGMA table_info(tool_calls)")
+                    .unwrap()
+                    .query_map([], |r| r.get::<_, String>(1))
+                    .unwrap()
+                    .collect::<Result<_, _>>()
+                    .unwrap();
+                assert!(cols.iter().any(|c| c == "command_head"));
+            }
+            let conn = open_tool_metrics_db(&path).unwrap();
+            let version: i64 = conn
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(version, 2);
+        }
     }
 
     #[test]
