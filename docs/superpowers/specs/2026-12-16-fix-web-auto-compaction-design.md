@@ -2,6 +2,8 @@
 comet_change: fix-web-auto-compaction
 role: technical-design
 canonical_spec: openspec
+archived-with: 2026-12-17-fix-web-auto-compaction
+status: final
 ---
 
 # Web 自动上下文压缩与恢复设计
