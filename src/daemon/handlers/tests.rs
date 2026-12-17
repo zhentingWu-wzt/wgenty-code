@@ -2045,7 +2045,17 @@ async fn global_event_test_state() -> DaemonState {
     let temp = tempfile::tempdir().expect("tempdir");
     let mut settings = crate::config::Settings::default();
     settings.storage.working_dir = temp.path().to_path_buf();
-    DaemonState::new(crate::state::AppState::new(settings)).await
+    let mut state = DaemonState::new(crate::state::AppState::new(settings)).await;
+    // Isolate from the developer's real ~/.wgenty-code/projects.json:
+    // handlers that resolve a session's owning project otherwise scan every
+    // registered project on disk, making fast-path assertions environment-
+    // dependent and slow.
+    let reg_store = tempfile::tempdir().expect("registry tempdir");
+    state.projects = crate::daemon::projects::ProjectRegistry::load(
+        temp.path().to_path_buf(),
+        reg_store.path().join("projects.json"),
+    );
+    state
 }
 
 #[tokio::test]
