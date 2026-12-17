@@ -397,7 +397,7 @@ git commit -m "feat(apply_patch): echo nearest file snippet on context_not_found
   - `fn missing_param_message(tool: &dyn Tool, tool_name: &str, param: &str) -> String`（policy.rs 私有）：产出 `missing_parameter: command — required parameter missing. Expected: "command" (string): Command to execute`。
   - `validate_tool_call` 行为变更：`run_shell_command`/`start_shell_session`/`background` 缺 `command` 时 `ToolError.message` 含参数名 + 类型 + 描述；`code` 仍为 `Some("missing_parameter")`（Task 4 的记录分类不受影响）。
 
-- [ ] **Step 1: 写失败测试（追加到 policy.rs 测试模块）**
+- [x] **Step 1: 写失败测试（追加到 policy.rs 测试模块）**
 
 现有测试在 `src/permissions/policy.rs` L859+ 使用 `policy.validate_tool_call(&tool, "file_read", &args, &empty_rules())` 模式，并有 mock tool。新增：
 
@@ -420,14 +420,14 @@ fn missing_command_param_message_includes_schema_hint() {
 
 （`test_settings()` / `empty_rules()` 复用测试模块现有 helper；若 mock tool 已有 schema 也可改用 mock，但真实工具更能防回归。）
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 ```bash
 cargo test --lib permissions::policy 2>&1 | tail -8
 ```
 预期：新测试 FAIL（消息为 `command is required for run_shell_command`，不含 schema 提示）。
 
-- [ ] **Step 3: 实现 schema 提示**
+- [x] **Step 3: 实现 schema 提示**
 
 `ToolPermissionPolicy::validate_command` 签名需拿到 `tool` 引用以读 schema。最小改动：`validate_tool_call`（L37）在 match 分支调用处把 `tool` 传入：
 
@@ -481,14 +481,14 @@ fn missing_param_message(tool: &dyn Tool, tool_name: &str, param: &str) -> Strin
 
 说明：`guarding_tool_port.rs`（L294 调用 `validate_tool_call_shared`）与 daemon `run_loop.rs`（L780）均走同一出口，自动受益，无需改动。`record_denial` 仍传 `e.code`（`missing_parameter`），分类不变。
 
-- [ ] **Step 4: 运行确认通过**
+- [x] **Step 4: 运行确认通过**
 
 ```bash
 cargo test --lib permissions::policy 2>&1 | tail -5
 ```
 预期：新测试 PASS，L859+ 既有测试不回归。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/permissions/policy.rs

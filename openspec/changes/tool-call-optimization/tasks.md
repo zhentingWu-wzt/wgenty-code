@@ -15,8 +15,8 @@
 
 ## 3. denial schema 提示
 
-- [ ] 3.1 `validate_tool_call_shared`（src/tools/executor.rs）校验失败消息追加缺失参数名 + schema 精简描述
-- [ ] 3.2 确认 `guarding_tool_port` denial 路径透传增强消息；补单测
+- [x] 3.1 `validate_tool_call_shared`（src/tools/executor.rs）校验失败消息追加缺失参数名 + schema 精简描述
+- [x] 3.2 确认 `guarding_tool_port` denial 路径透传增强消息；补单测
 
 ## 4. metrics 维度扩展
 
