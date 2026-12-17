@@ -12,7 +12,8 @@ pub mod query;
 pub use ledger::{ToolCallOutcome, ToolCallRecord, ToolMetricsLedger};
 pub use query::{
     parse_time_bound, parse_time_filter, query_summary, FailureBucket, FailureCategory,
-    ToolCallFilter, ToolCallGroup, ToolMetricsError, ToolMetricsSummary,
+    OversizedStats, TimeoutEntry, TimeoutStats, ToolCallFilter, ToolCallGroup, ToolMetricsError,
+    ToolMetricsSummary,
 };
 
 use std::path::PathBuf;
@@ -88,15 +89,41 @@ pub fn record_global(record: ToolCallRecord) {
     }
 }
 
+/// Sanitized first token of a shell command for the metrics ledger.
+///
+/// Only the leading token is kept, and only when every character is in the
+/// allowlist `[A-Za-z0-9-_./]`; anything else is recorded as `<other>`. This
+/// deliberately never records arguments or environment values, so a compound
+/// command such as `echo $SECRET` records just `echo`.
+pub fn sanitize_command_head(command: &str) -> String {
+    let Some(head) = command.split_whitespace().next() else {
+        return "<other>".to_string();
+    };
+    let allowed = !head.is_empty()
+        && head
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'));
+    if allowed {
+        head.to_string()
+    } else {
+        "<other>".to_string()
+    }
+}
+
 /// Record a call that was refused before reaching the tool (policy, guardian,
 /// hook). `tool_name` may be empty for policy rejections that never named a
 /// tool; it is stored as `<unknown>` so it still shows up in the breakdown.
+///
+/// `project_path` is the working root the denial applied to; callers pass the
+/// subagent `workdir` / session root when known so the ledger can attribute
+/// denials per project.
 pub fn record_denial(
     tool_name: &str,
     session_id: &str,
     agent_id: Option<&str>,
     reason: &str,
     duration_ms: u64,
+    project_path: Option<&str>,
 ) {
     if !is_enabled() {
         return;
@@ -116,7 +143,8 @@ pub fn record_denial(
         reason,
         duration_ms,
     )
-    .with_agent(agent_id, None);
+    .with_agent(agent_id, None)
+    .with_project_path(project_path);
     record_global(record);
 }
 
@@ -140,3 +168,57 @@ pub fn now_ms() -> i64 {
 
 /// `Arc` alias so callers can share a ledger without cloning the handle type.
 pub type SharedToolMetricsLedger = Arc<ToolMetricsLedger>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_command_head_allowlist() {
+        assert_eq!(sanitize_command_head("cargo test"), "cargo");
+        assert_eq!(sanitize_command_head("git status"), "git");
+        assert_eq!(
+            sanitize_command_head("./scripts/deploy.sh --prod"),
+            "./scripts/deploy.sh"
+        );
+        assert_eq!(sanitize_command_head(""), "<other>");
+        assert_eq!(sanitize_command_head("   "), "<other>");
+        assert_eq!(sanitize_command_head("echo $SECRET"), "echo");
+        assert_eq!(sanitize_command_head("$(rm -rf /)"), "<other>"); // 含非法字符
+        assert_eq!(sanitize_command_head("python3 -m pytest"), "python3");
+    }
+
+    #[test]
+    fn record_denial_persists_project_path() {
+        let dir = std::env::temp_dir().join(format!(
+            "wgenty-tool-metrics-denial-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tool_metrics.db");
+        let ledger = ToolMetricsLedger::open(&path).unwrap();
+        let previous = global_tool_metrics_ledger();
+        set_global_tool_metrics_ledger(Some(ledger.clone()));
+
+        record_denial(
+            "run_shell_command",
+            "s1",
+            Some("agent-1"),
+            "missing_parameter",
+            0,
+            Some("/tmp/proj"),
+        );
+        ledger.flush();
+        set_global_tool_metrics_ledger(previous);
+
+        let conn = ledger::open_tool_metrics_db(&path).unwrap();
+        let (tool, project): (String, Option<String>) = conn
+            .query_row("SELECT tool_name, project_path FROM tool_calls", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(tool, "run_shell_command");
+        assert_eq!(project.as_deref(), Some("/tmp/proj"));
+    }
+}

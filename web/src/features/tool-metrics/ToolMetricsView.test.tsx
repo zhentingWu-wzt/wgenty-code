@@ -38,6 +38,7 @@ function summary(): ToolMetricsSummary {
         p95_duration_ms: 900,
         max_duration_ms: 900,
         output_bytes: 1024,
+        command_heads: [],
       },
       {
         tool_name: "execute_command",
@@ -52,12 +53,24 @@ function summary(): ToolMetricsSummary {
         p95_duration_ms: 4200,
         max_duration_ms: 4200,
         output_bytes: 3072,
+        command_heads: [
+          ["cargo", 4],
+          ["npm", 2],
+        ],
       },
     ],
     failure_reasons: [
       { category: "content_mismatch", error_code: "content_not_found", tool_name: "file_edit", count: 2 },
       { category: "permission_denied", error_code: "guardian_blocked", tool_name: "execute_command", count: 1 },
     ],
+    timeouts: {
+      count: 1,
+      top: [{ tool_name: "run_shell_command", duration_ms: 120000 }],
+    },
+    oversized_outputs: {
+      count: 2,
+      by_tool: [["run_shell_command", 2]],
+    },
   };
 }
 
@@ -82,7 +95,25 @@ describe("ToolMetricsView", () => {
     expect(screen.getByText("60.0%")).toBeInTheDocument();
     expect(screen.getByText("content_not_found")).toBeInTheDocument();
     expect(screen.getByText("guardian_blocked")).toBeInTheDocument();
+    // New dimensions: timeouts, oversized outputs and command heads.
+    expect(screen.getByText(/Timeouts \(1\)/)).toBeInTheDocument();
+    expect(screen.getByText("120.0s")).toBeInTheDocument();
+    expect(screen.getByText(/Oversized outputs \(>1MB\) \(2\)/)).toBeInTheDocument();
+    expect(screen.getByText("cargo (4), npm (2)")).toBeInTheDocument();
     expect(getToolMetricsSummary).toHaveBeenLastCalledWith({});
+  });
+
+  it("hides the timeout and oversized sections when there are none", async () => {
+    const { client } = mockClient({
+      ...summary(),
+      timeouts: { count: 0, top: [] },
+      oversized_outputs: { count: 0, by_tool: [] },
+    });
+    render(<ToolMetricsView client={client} />);
+
+    expect(await screen.findByText("Totals")).toBeInTheDocument();
+    expect(screen.queryByText(/Timeouts/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Oversized outputs/)).not.toBeInTheDocument();
   });
 
   it("shows an empty state when no calls are recorded", async () => {
@@ -101,6 +132,8 @@ describe("ToolMetricsView", () => {
       }),
       tools: [],
       failure_reasons: [],
+      timeouts: { count: 0, top: [] },
+      oversized_outputs: { count: 0, by_tool: [] },
     });
     render(<ToolMetricsView client={client} />);
     expect(await screen.findByText(/No tool calls recorded/)).toBeInTheDocument();

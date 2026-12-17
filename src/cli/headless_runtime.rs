@@ -18,6 +18,7 @@ use crate::sandbox::EffectiveMode;
 use crate::tools::ToolRegistry;
 use async_trait::async_trait;
 use std::io::{self, Write};
+use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 use uuid::Uuid;
@@ -137,6 +138,8 @@ pub struct RegistryToolPort {
     registry: Arc<ToolRegistry>,
     agent: AgentExecutionContext,
     effective_mode: EffectiveMode,
+    /// Project root denials are attributed to in the tool-metrics ledger.
+    project_root: PathBuf,
 }
 
 impl RegistryToolPort {
@@ -145,6 +148,7 @@ impl RegistryToolPort {
             registry,
             agent: AgentExecutionContext::root(SessionId::new(session_id)),
             effective_mode: EffectiveMode::default(),
+            project_root: crate::utils::current_project_root(),
         }
     }
 
@@ -168,12 +172,14 @@ impl ToolPort for RegistryToolPort {
             {
                 let risk = crate::runtime::guardian::classify_risk(cmd);
                 if risk >= crate::runtime::guardian::RiskLevel::Critical {
+                    let root = self.project_root.to_string_lossy().to_string();
                     crate::tool_metrics::record_denial(
                         &req.name,
                         self.agent.session_id.as_str(),
                         Some(self.agent.agent_id.as_str()),
                         "guardian_blocked",
                         0,
+                        Some(root.as_str()),
                     );
                     let content = format!(
                         r#"{{"success":false,"error":"GUARDIAN BLOCK: critical-risk command rejected. {}"}}"#,

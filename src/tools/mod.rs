@@ -579,6 +579,17 @@ impl ToolRegistry {
         if !crate::tool_metrics::is_enabled() {
             return self.execute_with_context_inner(context, name, input).await;
         }
+        // Extract the command head before `input` is moved into the call.
+        // Only the leading token is kept, so arguments never reach the ledger.
+        let command_head = match name {
+            "run_shell_command" | "start_shell_session" | "background" => input
+                .get("command")
+                .and_then(serde_json::Value::as_str)
+                .map(crate::tool_metrics::sanitize_command_head),
+            // `run_test` takes no command text (it derives cargo/jest/pytest
+            // from the project), so it has no head to record.
+            _ => None,
+        };
         let started = std::time::Instant::now();
         let result = self.execute_with_context_inner(context, name, input).await;
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -614,7 +625,8 @@ impl ToolRegistry {
         };
         let record = record
             .with_agent(Some(context.agent.agent_id.as_str()), role)
-            .with_project_path(context.workdir.and_then(|p| p.to_str()));
+            .with_project_path(context.workdir.and_then(|p| p.to_str()))
+            .with_command_head(command_head);
         crate::tool_metrics::record_global(record);
         result
     }
@@ -1295,5 +1307,82 @@ mod external_tool_tests {
             0,
             "recovery must not rerun anchors"
         );
+    }
+
+    /// Records only the sanitized leading token of `command` for
+    /// command-class tools; arguments never reach the ledger.
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn execute_with_context_records_only_the_command_head() {
+        let dir = std::env::temp_dir().join(format!(
+            "wgenty-tools-mod-cmd-head-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let db = dir.join("tool_metrics.db");
+        let ledger = crate::tool_metrics::ToolMetricsLedger::open(&db).expect("ledger");
+        let previous = crate::tool_metrics::global_tool_metrics_ledger();
+        crate::tool_metrics::set_global_tool_metrics_ledger(Some(ledger.clone()));
+
+        let registry = ToolRegistry::new();
+        registry.register(Box::new(NamedTool("run_shell_command")));
+        registry.register(Box::new(NamedTool("grep")));
+        let root = crate::agent::AgentExecutionContext::root(crate::agent::SessionId::new("s"));
+        let context = ToolContext {
+            agent: &root,
+            invocation_id: crate::agent::ToolInvocationId::new("inv-cmd-head"),
+            origin_turn_id: None,
+            workdir: Some(dir.as_path()),
+            effective_mode: crate::sandbox::EffectiveMode::Normal,
+            checkpoint: None,
+        };
+
+        registry
+            .execute_with_context(
+                &context,
+                "run_shell_command",
+                serde_json::json!({ "command": "cargo test -- --secret-token" }),
+            )
+            .await
+            .expect("command tool succeeds");
+        registry
+            .execute_with_context(
+                &context,
+                "grep",
+                serde_json::json!({ "pattern": "needle", "path": "." }),
+            )
+            .await
+            .expect("grep succeeds");
+
+        ledger.flush();
+        crate::tool_metrics::set_global_tool_metrics_ledger(previous);
+
+        let conn = crate::tool_metrics::ledger::open_tool_metrics_db(&db).expect("reopen");
+        let head_for = |tool: &str| -> Option<String> {
+            conn.query_row(
+                "SELECT command_head FROM tool_calls WHERE tool_name = ?1",
+                [tool],
+                |r| r.get(0),
+            )
+            .expect("row present")
+        };
+        assert_eq!(head_for("run_shell_command").as_deref(), Some("cargo"));
+        assert_eq!(head_for("grep"), None, "non-command tools record no head");
+
+        // Nothing beyond the first token — arguments never reach the ledger.
+        let dump: Vec<String> = conn
+            .prepare("SELECT coalesce(command_head, '') || ' ' || coalesce(error_code, '') || ' ' || coalesce(category, '') FROM tool_calls")
+            .expect("prepare")
+            .query_map([], |r| r.get::<_, String>(0))
+            .expect("query")
+            .collect::<Result<_, _>>()
+            .expect("collect");
+        for row in &dump {
+            assert!(
+                !row.contains("secret-token") && !row.contains("needle"),
+                "tool arguments must never be persisted: {row}"
+            );
+        }
     }
 }

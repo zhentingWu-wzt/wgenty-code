@@ -115,6 +115,44 @@ pub fn render_text(summary: &ToolMetricsSummary) -> String {
             ));
         }
     }
+
+    if summary.timeouts.count > 0 {
+        out.push('\n');
+        out.push_str(&format!("timeouts: {}\n", summary.timeouts.count));
+        for e in &summary.timeouts.top {
+            out.push_str(&format!("  {:<28} {}\n", e.tool_name, ms(e.duration_ms)));
+        }
+    }
+
+    if summary.oversized_outputs.count > 0 {
+        out.push('\n');
+        out.push_str(&format!(
+            "oversized outputs (>1MB): {}\n",
+            summary.oversized_outputs.count
+        ));
+        for (tool, n) in &summary.oversized_outputs.by_tool {
+            out.push_str(&format!("  {:<28} {}\n", tool, n));
+        }
+    }
+
+    let with_heads: Vec<_> = summary
+        .tools
+        .iter()
+        .filter(|g| !g.command_heads.is_empty())
+        .collect();
+    if !with_heads.is_empty() {
+        out.push('\n');
+        out.push_str("command heads (top 5 per tool)\n");
+        for g in with_heads {
+            let heads = g
+                .command_heads
+                .iter()
+                .map(|(head, n)| format!("{} x{}", head, n))
+                .collect::<Vec<_>>()
+                .join(", ");
+            out.push_str(&format!("  {:<28} {}\n", g.tool_name, heads));
+        }
+    }
     out
 }
 
@@ -206,6 +244,36 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed["totals"]["calls"], 2);
         assert!(parsed["failure_reasons"].is_array());
+    }
+
+    #[test]
+    fn renders_timeouts_and_oversized_sections() {
+        let path = temp_db("timeouts");
+        let ledger = ToolMetricsLedger::open(&path).unwrap();
+        ledger.record(ToolCallRecord::failure(
+            1000,
+            "s1",
+            "run_shell_command",
+            "builtin",
+            FailureCategory::Timeout,
+            Some("timeout".into()),
+            120_000,
+        ));
+        ledger.record(ToolCallRecord::success(
+            1001,
+            "s1",
+            "run_shell_command",
+            "builtin",
+            300,
+            2 * 1024 * 1024,
+        ));
+        ledger.drop_flush();
+
+        let (summary, text) = run_with_path(&path, args(false)).unwrap();
+        assert_eq!(summary.timeouts.count, 1);
+        assert!(text.contains("timeouts: 1"));
+        assert!(text.contains("run_shell_command"));
+        assert!(text.contains("oversized outputs (>1MB): 1"));
     }
 
     #[test]

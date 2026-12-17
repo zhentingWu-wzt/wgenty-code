@@ -229,12 +229,16 @@ impl ToolExecutor {
         for outcome in &pre_outcomes {
             if !outcome.continue_execution {
                 let reason = outcome.reason.as_deref().unwrap_or("unknown reason");
+                // `execute_with_hooks` carries the trusted context, so the
+                // denial can be attributed to the same workdir as executed
+                // calls.
                 crate::tool_metrics::record_denial(
                     tool_name,
                     session_id,
                     Some(context.agent.agent_id.as_str()),
                     "hook_blocked",
                     0,
+                    context.workdir.and_then(|p| p.to_str()),
                 );
                 // Structured failure so daemon callers parse `success:false`
                 // instead of treating the hook message as tool output.

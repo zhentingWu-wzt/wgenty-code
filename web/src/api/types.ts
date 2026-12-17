@@ -881,6 +881,8 @@ export interface ToolCallGroup {
   p95_duration_ms: number;
   max_duration_ms: number;
   output_bytes: number;
+  /** Top command heads `[head, count]` for command-class tools. */
+  command_heads: [string, number][];
 }
 
 export interface FailureBucket {
@@ -903,10 +905,29 @@ export interface ToolCallTotals {
   output_bytes: number;
 }
 
+export interface TimeoutEntry {
+  tool_name: string;
+  duration_ms: number;
+}
+
+export interface TimeoutStats {
+  count: number;
+  /** Slowest timeouts first. */
+  top: TimeoutEntry[];
+}
+
+export interface OversizedStats {
+  count: number;
+  /** `[tool_name, count]`, most frequent first. */
+  by_tool: [string, number][];
+}
+
 export interface ToolMetricsSummary {
   totals: ToolCallTotals;
   tools: ToolCallGroup[];
   failure_reasons: FailureBucket[];
+  timeouts: TimeoutStats;
+  oversized_outputs: OversizedStats;
 }
 
 export interface ToolMetricsSummaryQuery {

@@ -655,12 +655,16 @@ impl RootToolPort {
 
     /// Record a pre-execution refusal in the tool-metrics ledger.
     fn record_denial(&self, tool_name: &str, reason: &str) {
+        // Denials are attributed to the session's effective root, matching
+        // what executed calls record via `ToolContext.workdir`.
+        let root = self.root.to_string_lossy().to_string();
         crate::tool_metrics::record_denial(
             tool_name,
             self.session_id.as_str(),
             Some(self.agent.agent_id.as_str()),
             reason,
             0,
+            Some(root.as_str()),
         );
     }
 
