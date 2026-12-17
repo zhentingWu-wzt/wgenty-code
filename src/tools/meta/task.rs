@@ -528,7 +528,8 @@ impl Tool for TaskTool {
          counting occurrences, finding simple text patterns) — use grep/glob \
          directly in parallel instead. \
          AVOID for: reading a single known file — use file_read directly. \
-         AVOID for: running a single known command — use start_shell_session directly."
+         AVOID for: running a single known command — use start_shell_session directly. \
+         Results are delivered automatically as a new turn on completion — do not poll, sleep-wait, or read task result files."
     }
 
     fn input_schema(&self) -> serde_json::Value {

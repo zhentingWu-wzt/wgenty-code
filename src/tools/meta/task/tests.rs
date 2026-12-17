@@ -3,6 +3,56 @@ use super::*;
 use crate::config::agent::SubagentLimits;
 use crate::org_graph::{NodeContract, NodeRegistry, NodeType};
 
+/// The `task` tool must explicitly forbid polling for subagent results.
+///
+/// Real sessions showed the parent agent dispatching `task` and then burning
+/// turns on `background`/`start_shell_session` + `sleep` loops to poll the
+/// result files. Completion is already delivered as a new turn, so the tool
+/// description has to say so in plain words.
+#[test]
+fn task_description_forbids_polling_for_results() {
+    let desc = task_tool_with_coordinator(4, 3).description().to_string();
+    let normalized = desc.to_lowercase();
+
+    assert!(
+        normalized.contains("do not poll"),
+        "task description must forbid polling; got: '{}'",
+        desc
+    );
+    assert!(
+        normalized.contains("sleep-wait") || normalized.contains("sleep wait"),
+        "task description must forbid sleep-waiting; got: '{}'",
+        desc
+    );
+    assert!(
+        normalized.contains("result file"),
+        "task description must forbid reading task result files; got: '{}'",
+        desc
+    );
+    assert!(
+        normalized.contains("new turn"),
+        "task description must state results arrive as a new turn; got: '{}'",
+        desc
+    );
+}
+
+#[test]
+fn background_description_forbids_use_as_subagent_poller() {
+    let desc =
+        crate::tools::execution::background::BackgroundTool::new(Arc::new(Default::default()))
+            .description()
+            .to_lowercase();
+
+    assert!(
+        desc.contains("do not use this tool to poll"),
+        "background description must forbid polling subagent results"
+    );
+    assert!(
+        desc.contains("automatically"),
+        "background description must say results are delivered automatically"
+    );
+}
+
 #[test]
 fn tasktool_resolver_overrides_global_settings() {
     let mut global = Settings::default();
