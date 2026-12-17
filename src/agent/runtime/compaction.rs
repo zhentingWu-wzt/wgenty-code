@@ -5,6 +5,7 @@
 //! network dependencies so every agent path can share the same policy.
 
 use crate::api::ChatMessage;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 use super::loop_::LoopTurnState;
@@ -374,7 +375,7 @@ pub const COMPACTION_STATE_VERSION: u32 = 1;
 /// - `micro_compact_frontier >= boundary`
 /// - a non-zero `boundary` carries a non-empty `summary`
 /// - a zero `boundary` carries no summary
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompactionState {
     /// Schema version of this snapshot (see [`COMPACTION_STATE_VERSION`]).
     pub version: u32,
@@ -415,9 +416,8 @@ impl CompactionState {
     /// persist.
     pub fn from_loop_state(state: &LoopTurnState) -> Option<Self> {
         let has_summary = !state.compacted_summary.trim().is_empty();
-        let has_state = state.compaction_boundary != 0
-            || state.micro_compact_frontier != 0
-            || has_summary;
+        let has_state =
+            state.compaction_boundary != 0 || state.micro_compact_frontier != 0 || has_summary;
         if !has_state {
             return None;
         }

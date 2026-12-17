@@ -517,6 +517,7 @@ pub async fn run_oneshot(
         stream_style: StreamStyle::default(),
         hooks: LoopHooks {
             compactor: Some(&compactor),
+            compaction_state: None,
             interaction: None,
             planner: None,
             stuck_detector: Some(&mut stuck_detector),

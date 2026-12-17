@@ -1590,6 +1590,7 @@ pub async fn run_subagent_loop_with_permissions(
         stream_style: assembly_stream_style(streaming_enabled),
         hooks: LoopHooks {
             compactor: Some(&compactor),
+            compaction_state: None,
             interaction: None,
             planner: None,
             stuck_detector: Some(&mut stuck),

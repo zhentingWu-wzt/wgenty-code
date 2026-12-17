@@ -175,6 +175,9 @@ pub async fn update_session(
     }
     if let Some(messages) = body.messages {
         session.messages = messages;
+        session
+            .metadata
+            .remove(crate::context::memory_session::AUTO_COMPACTION_METADATA_KEY);
     }
     if let Some(ui_messages) = body.ui_messages {
         session.ui_messages = ui_messages;

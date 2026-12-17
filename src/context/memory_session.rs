@@ -1,5 +1,6 @@
 //! Session Management - Session lifecycle management
 
+use crate::agent::runtime::CompactionState;
 use crate::api::ToolCall;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -7,6 +8,67 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::RwLock;
+
+/// Session metadata key for the persisted automatic-compaction request view.
+pub const AUTO_COMPACTION_METADATA_KEY: &str = "auto_compaction";
+
+/// Decode the persisted compaction view state, rejecting corrupt, unknown
+/// version, or invalid index snapshots without touching session history.
+pub fn auto_compaction_state(session: &Session) -> Option<CompactionState> {
+    let raw = session.metadata.get(AUTO_COMPACTION_METADATA_KEY)?;
+    let state: CompactionState = match serde_json::from_value(raw.clone()) {
+        Ok(state) => state,
+        Err(error) => {
+            tracing::warn!(
+                session_id = %session.id,
+                %error,
+                "ignoring malformed automatic compaction metadata"
+            );
+            return None;
+        }
+    };
+    if !state.validate(session.messages.len()) {
+        tracing::warn!(
+            session_id = %session.id,
+            version = state.version,
+            boundary = state.boundary,
+            frontier = state.micro_compact_frontier,
+            history_len = session.messages.len(),
+            "ignoring invalid automatic compaction metadata"
+        );
+        return None;
+    }
+    Some(state)
+}
+
+/// Encode a validated compaction view state into session metadata. An invalid
+/// or absent snapshot clears the key so stale view state cannot be reused.
+pub fn set_auto_compaction_metadata(
+    session: &mut Session,
+    state: Option<&CompactionState>,
+) -> bool {
+    let Some(state) = state.filter(|state| state.validate(session.messages.len())) else {
+        session.metadata.remove(AUTO_COMPACTION_METADATA_KEY);
+        return false;
+    };
+    match serde_json::to_value(state) {
+        Ok(value) => {
+            session
+                .metadata
+                .insert(AUTO_COMPACTION_METADATA_KEY.to_string(), value);
+            true
+        }
+        Err(error) => {
+            tracing::warn!(
+                session_id = %session.id,
+                %error,
+                "failed to encode automatic compaction metadata"
+            );
+            session.metadata.remove(AUTO_COMPACTION_METADATA_KEY);
+            false
+        }
+    }
+}
 
 /// Reject session ids that could escape the sessions directory: separators
 /// (`/`, `\`), traversal segments (`..`), dot-prefixed and empty ids. Every
@@ -798,6 +860,12 @@ impl SessionManager {
         Ok(updated.is_some())
     }
 
+    /// Read the automatic-compaction view state for a session.
+    pub async fn auto_compaction_state(&self, id: &str) -> Option<CompactionState> {
+        let session = self.load(id).await.ok().flatten()?;
+        auto_compaction_state(&session)
+    }
+
     pub async fn search(&self, query: &str) -> Vec<SessionInfo> {
         let query_lower = query.to_lowercase();
         let sessions = self.sessions.read().await;
@@ -1446,6 +1514,85 @@ mod tests {
         assert!(final_session.metadata.contains_key("auto-title"));
         assert!(final_session.model_override.is_some());
         assert_eq!(final_session.version, (2 * N) as u64);
+    }
+
+    mod compaction_metadata {
+        use super::*;
+        use crate::agent::runtime::{CompactionState, COMPACTION_STATE_VERSION};
+
+        #[tokio::test]
+        async fn compaction_metadata_round_trips_and_reloads() {
+            let tmp = tempfile::tempdir().unwrap();
+            let mgr = SessionManager::with_dir(tmp.path().to_path_buf());
+            let mut session = Session::with_id("compact-meta", None);
+            session.messages.push(SessionMessage {
+                role: "user".to_string(),
+                content: "hi".to_string(),
+                tool_call_id: None,
+                tool_calls: None,
+                timestamp: Utc::now(),
+                metadata: HashMap::new(),
+            });
+            let state = CompactionState {
+                version: COMPACTION_STATE_VERSION,
+                summary: "summary".to_string(),
+                boundary: 1,
+                micro_compact_frontier: 1,
+            };
+            assert!(set_auto_compaction_metadata(&mut session, Some(&state)));
+            assert_eq!(auto_compaction_state(&session), Some(state.clone()));
+            mgr.save(&session).await.unwrap();
+
+            let loaded = SessionManager::with_dir(tmp.path().to_path_buf())
+                .load("compact-meta")
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(auto_compaction_state(&loaded), Some(state));
+        }
+
+        #[test]
+        fn legacy_and_invalid_compaction_metadata_degrade_safely() {
+            let mut session = Session::with_id("legacy", None);
+            session.messages.push(SessionMessage {
+                role: "user".to_string(),
+                content: "hi".to_string(),
+                tool_call_id: None,
+                tool_calls: None,
+                timestamp: Utc::now(),
+                metadata: HashMap::new(),
+            });
+            assert_eq!(auto_compaction_state(&session), None);
+
+            session.metadata.insert(
+                AUTO_COMPACTION_METADATA_KEY.to_string(),
+                serde_json::json!({"version": 999, "summary": "s", "boundary": 1, "micro_compact_frontier": 1}),
+            );
+            assert_eq!(auto_compaction_state(&session), None);
+
+            session.metadata.insert(
+                AUTO_COMPACTION_METADATA_KEY.to_string(),
+                serde_json::json!({"version": COMPACTION_STATE_VERSION, "summary": "s", "boundary": 9, "micro_compact_frontier": 9}),
+            );
+            assert_eq!(auto_compaction_state(&session), None);
+
+            session.metadata.insert(
+                AUTO_COMPACTION_METADATA_KEY.to_string(),
+                serde_json::json!({"bad": true}),
+            );
+            assert_eq!(auto_compaction_state(&session), None);
+        }
+
+        #[test]
+        fn setting_none_clears_stale_metadata() {
+            let mut session = Session::with_id("clear-meta", None);
+            session.metadata.insert(
+                AUTO_COMPACTION_METADATA_KEY.to_string(),
+                serde_json::json!({"version": COMPACTION_STATE_VERSION, "summary": "", "boundary": 0, "micro_compact_frontier": 0}),
+            );
+            assert!(!set_auto_compaction_metadata(&mut session, None));
+            assert!(!session.metadata.contains_key(AUTO_COMPACTION_METADATA_KEY));
+        }
     }
 
     /// Whole-record writers (permission POST vs run save) previously raced as

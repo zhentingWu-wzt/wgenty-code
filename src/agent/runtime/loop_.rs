@@ -3,9 +3,11 @@
 use super::compaction::{
     advance_frontier, build_request_tail, estimate_prompt_tokens,
     estimate_prompt_tokens_calibrated, needs_compaction, request_size_chars, split_for_compaction,
-    Calibration, MICRO_COMPACT_KEEP_TOOL_RESULTS,
+    Calibration, CompactionState, MICRO_COMPACT_KEEP_TOOL_RESULTS,
 };
-use super::compactor::{fallback_micro_compact, is_payload_too_large_error};
+use super::compactor::{
+    fallback_micro_compact, is_context_limit_error, is_payload_too_large_error,
+};
 use super::config::RuntimeConfig;
 use super::error::RuntimeError;
 use super::events::{RuntimeEvent, SessionCacheTotals};
@@ -157,6 +159,11 @@ pub struct LoopTurnState {
     /// been attempted this turn, a second payload-too-large error aborts
     /// instead of retrying.
     pub micro_compact_attempted: bool,
+    /// Guard against repeated context-limit recovery within a single model
+    /// round. Reset after a successful model round, not after a failed
+    /// recovery retry, so a repeated limit error is returned instead of
+    /// retrying forever.
+    pub context_limit_recovery_attempted: bool,
     /// Auto-continuation rounds issued because the provider hit the
     /// output-token limit (`finish_reason` length/max_tokens). Capped by
     /// [`MAX_LENGTH_CONTINUATIONS`].
@@ -213,6 +220,11 @@ pub struct LoopHooks<'a> {
     pub synthesis: Option<&'a dyn SynthesisPort>,
     pub observer: Option<&'a dyn RoundObserver>,
     pub task_progress: Option<&'a dyn TaskProgressPort>,
+    /// Optional synchronous observer for automatic-compaction view state.
+    /// Frontends that persist request-view state use this to keep a save
+    /// snapshot current while the loop runs.
+    pub compaction_state:
+        Option<&'a (dyn Fn(Option<super::compaction::CompactionState>) + Send + Sync)>,
     /// Async inbox drain (s09 mailbox) injected at the top of each round.
     pub inbox: Option<&'a dyn InboxPort>,
     /// ExecutionSession turn-boundary hook (Task 7). When present, the loop
@@ -374,6 +386,9 @@ async fn run_agent_loop_inner(args: RunLoopArgs<'_>) -> Result<String, RuntimeEr
                 );
                 frontier = advanced;
                 state.micro_compact_frontier = frontier;
+                if let Some(observer) = hooks.compaction_state {
+                    observer(state.export_compaction_state());
+                }
                 messages = build_view(frontier);
             }
         }
@@ -470,6 +485,9 @@ async fn run_agent_loop_inner(args: RunLoopArgs<'_>) -> Result<String, RuntimeEr
                             ));
                             state.compaction_failed = true;
                         }
+                        if let Some(observer) = hooks.compaction_state {
+                            observer(state.export_compaction_state());
+                        }
                         events.emit(RuntimeEvent::SaveSession);
                         continue;
                     }
@@ -519,6 +537,24 @@ async fn run_agent_loop_inner(args: RunLoopArgs<'_>) -> Result<String, RuntimeEr
             match complete_non_stream(llm, &gated_events, &messages, tool_defs).await {
                 Ok(r) => r,
                 Err(e) => {
+                    if is_context_limit_error(&e.to_string())
+                        && recover_context_limit(
+                            hooks.compactor,
+                            history,
+                            state,
+                            &messages,
+                            system_messages,
+                            &gated_events,
+                            hooks.compaction_state,
+                        )
+                        .await
+                    {
+                        events.emit(RuntimeEvent::StreamError(
+                            "Model context limit exceeded; compacted context and retrying."
+                                .to_string(),
+                        ));
+                        continue;
+                    }
                     if is_payload_too_large_error(&e.to_string())
                         && !state.micro_compact_attempted
                         && fallback_micro_compact(history).await
@@ -562,6 +598,31 @@ async fn run_agent_loop_inner(args: RunLoopArgs<'_>) -> Result<String, RuntimeEr
             {
                 Ok(r) => r,
                 Err(e) => {
+                    if is_context_limit_error(&e.to_string()) {
+                        if recover_context_limit(
+                            hooks.compactor,
+                            history,
+                            state,
+                            &messages,
+                            system_messages,
+                            &gated_events,
+                            hooks.compaction_state,
+                        )
+                        .await
+                        {
+                            events.emit(RuntimeEvent::StreamError(
+                                "Model context limit exceeded; compacted context and retrying."
+                                    .to_string(),
+                            ));
+                            continue;
+                        }
+                        events.emit(RuntimeEvent::StreamError(e.to_string()));
+                        if let Some(obs) = hooks.observer {
+                            obs.on_failed(llm_rounds + 1, &e.to_string(), &messages);
+                        }
+                        events.emit(RuntimeEvent::SaveSession);
+                        return Err(e);
+                    }
                     if is_payload_too_large_error(&e.to_string())
                         && !state.micro_compact_attempted
                         && fallback_micro_compact(history).await
@@ -585,6 +646,31 @@ async fn run_agent_loop_inner(args: RunLoopArgs<'_>) -> Result<String, RuntimeEr
                         match complete_non_stream(llm, &gated_events, &messages, tool_defs).await {
                             Ok(r) => r,
                             Err(fb) => {
+                                if is_context_limit_error(&fb.to_string())
+                                    && recover_context_limit(
+                                        hooks.compactor,
+                                        history,
+                                        state,
+                                        &messages,
+                                        system_messages,
+                                        &gated_events,
+                                        hooks.compaction_state,
+                                    )
+                                    .await
+                                {
+                                    events.emit(RuntimeEvent::StreamError(
+                                        "Model context limit exceeded; compacted context and retrying."
+                                            .to_string(),
+                                    ));
+                                    continue;
+                                }
+                                if is_context_limit_error(&fb.to_string()) {
+                                    events.emit(RuntimeEvent::StreamError(format!(
+                                        "Non-stream fallback also failed: {fb}"
+                                    )));
+                                    events.emit(RuntimeEvent::SaveSession);
+                                    return Err(fb);
+                                }
                                 if is_payload_too_large_error(&fb.to_string())
                                     && !state.micro_compact_attempted
                                     && fallback_micro_compact(history).await
@@ -624,6 +710,10 @@ async fn run_agent_loop_inner(args: RunLoopArgs<'_>) -> Result<String, RuntimeEr
         };
 
         llm_rounds += 1;
+        // A successful model request starts a new round; the next round may
+        // recover once from a context-limit error. A recovery retry that
+        // fails again stays in the same round and is not allowed to loop.
+        state.context_limit_recovery_attempted = false;
 
         crate::usage::record_stream_result_once(config.usage_recorder.as_deref(), &mut result);
 
@@ -1291,6 +1381,123 @@ async fn complete_non_stream(
         usage: completion.usage,
         usage_recorded: completion.usage_recorded,
     })
+}
+
+/// Recover from an explicit model context-limit error once per model round.
+///
+/// Summary compaction is preferred because it changes the request view without
+/// mutating the raw history. If no compactor is available (or it fails), advance
+/// the sticky micro-compaction frontier and retry only when the view actually
+/// shrinks.
+async fn recover_context_limit(
+    compactor: Option<&dyn Compactor>,
+    history: &dyn HistoryStore,
+    state: &mut LoopTurnState,
+    current_view: &[ChatMessage],
+    system_messages: &[ChatMessage],
+    events: &dyn EventSink,
+    compaction_state: Option<&(dyn Fn(Option<CompactionState>) + Send + Sync)>,
+) -> bool {
+    if state.context_limit_recovery_attempted {
+        return false;
+    }
+    state.context_limit_recovery_attempted = true;
+    let before = request_size_chars(current_view);
+    let mut summary = state.compacted_summary.clone();
+    let mut boundary = state.compaction_boundary;
+    let mut frontier = state.micro_compact_frontier;
+
+    if let Some(compactor) = compactor {
+        events.emit(RuntimeEvent::CompactionStarted);
+        if let Some(new_summary) = compactor.compact(history).await {
+            if !new_summary.trim().is_empty() {
+                let fresh = history.get().await;
+                let candidate_boundary = split_for_compaction(&fresh).0.len();
+                let candidate_frontier = frontier.max(candidate_boundary).min(fresh.len());
+                if view_chars(
+                    &fresh,
+                    system_messages,
+                    &new_summary,
+                    candidate_boundary,
+                    candidate_frontier,
+                ) < before
+                {
+                    boundary = candidate_boundary;
+                    frontier = candidate_frontier;
+                    summary = new_summary;
+                    state.compacted_summary = summary;
+                    state.compaction_boundary = boundary;
+                    state.micro_compact_frontier = frontier;
+                    emit_compaction_view_change(compaction_state, state);
+                    events.emit(RuntimeEvent::ContextCompacted {
+                        summary_chars: state.compacted_summary.chars().count(),
+                        compressed_len: boundary,
+                    });
+                    events.emit(RuntimeEvent::SaveSession);
+                    return true;
+                }
+            }
+        }
+    }
+
+    let raw = history.get().await;
+    let boundary = boundary.min(raw.len());
+    let current_frontier = frontier.max(boundary).min(raw.len());
+    let advanced = advance_frontier(&raw, MICRO_COMPACT_KEEP_TOOL_RESULTS);
+    if advanced > current_frontier {
+        let candidate_frontier = advanced;
+        if view_chars(
+            &raw,
+            system_messages,
+            &summary,
+            boundary,
+            candidate_frontier,
+        ) < before
+        {
+            state.compacted_summary = summary;
+            state.compaction_boundary = boundary;
+            state.micro_compact_frontier = candidate_frontier;
+            emit_compaction_view_change(compaction_state, state);
+            events.emit(RuntimeEvent::SaveSession);
+            return true;
+        }
+    }
+
+    false
+}
+
+/// Size of the request view assembled from `raw` under the given compaction
+/// state. Used by context-limit recovery to verify that a recovery actually
+/// shrinks the next request before retrying.
+fn view_chars(
+    raw: &[ChatMessage],
+    system_messages: &[ChatMessage],
+    summary: &str,
+    boundary: usize,
+    frontier: usize,
+) -> usize {
+    let boundary = boundary.min(raw.len());
+    let frontier = frontier.max(boundary).min(raw.len());
+    let tail = build_request_tail(raw, boundary, frontier);
+    if summary.trim().is_empty() {
+        let mut m = Vec::with_capacity(system_messages.len() + tail.len());
+        m.extend_from_slice(system_messages);
+        m.extend(tail);
+        request_size_chars(&m)
+    } else {
+        let m =
+            super::compaction::assemble_post_compaction_history(system_messages, summary, &tail);
+        request_size_chars(&m)
+    }
+}
+
+fn emit_compaction_view_change(
+    compaction_state: Option<&(dyn Fn(Option<CompactionState>) + Send + Sync)>,
+    state: &LoopTurnState,
+) {
+    if let Some(observer) = compaction_state {
+        observer(state.export_compaction_state());
+    }
 }
 
 async fn dispatch_ask(

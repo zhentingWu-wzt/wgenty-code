@@ -38,6 +38,41 @@ struct ScriptedLlm {
     calls: Arc<Mutex<usize>>,
 }
 
+/// Records every request and returns scripted non-stream results/errors.
+struct ScriptedOutcomeLlm {
+    outcomes: Arc<TokioMutex<Vec<Result<ChatCompletion, RuntimeError>>>>,
+    seen: Arc<Mutex<Vec<Vec<ChatMessage>>>>,
+}
+
+#[async_trait]
+impl LlmPort for ScriptedOutcomeLlm {
+    async fn open_chat_stream(
+        &self,
+        _messages: Vec<ChatMessage>,
+        _tools: Option<Vec<ToolDefinition>>,
+        _max_tokens: Option<usize>,
+        _plan_mode: Option<bool>,
+    ) -> Result<BoxStream<'static, Result<Bytes, RuntimeError>>, RuntimeError> {
+        Err(RuntimeError::Stream(
+            "ScriptedOutcomeLlm is non-stream only".into(),
+        ))
+    }
+
+    async fn chat_completion(
+        &self,
+        messages: Vec<ChatMessage>,
+        _tools: Option<Vec<ToolDefinition>>,
+    ) -> Result<ChatCompletion, RuntimeError> {
+        self.seen.lock().unwrap().push(messages);
+        let mut outcomes = self.outcomes.lock().await;
+        if outcomes.is_empty() {
+            Err(RuntimeError::EmptyResponse)
+        } else {
+            outcomes.remove(0)
+        }
+    }
+}
+
 impl ScriptedLlm {
     fn new(responses: Vec<ChatCompletion>) -> Self {
         Self {
@@ -1437,6 +1472,196 @@ async fn stream_mid_failure_after_deltas_fails_round() {
     // The round failed after a delta was already emitted this round.
     assert!(snap.iter().any(|s| s == "delta:partial"));
     assert!(state.stream_deltas_emitted);
+}
+
+fn context_limit_err() -> Result<ChatCompletion, RuntimeError> {
+    Err(RuntimeError::Stream(
+        "400: litellm.BadRequestError: MoonshotException - Invalid request: Your request exceeded model token limit: 1048576 (requested: 2294624)".to_string(),
+    ))
+}
+
+fn ok_completion(text: &str) -> Result<ChatCompletion, RuntimeError> {
+    Ok(ChatCompletion {
+        message: ChatMessage::assistant(text),
+        finish_reason: "stop".to_string(),
+        usage: None,
+        usage_recorded: false,
+    })
+}
+
+#[tokio::test]
+async fn context_limit_error_compacts_and_retries_once() {
+    let huge = "x".repeat(500);
+    let llm = ScriptedOutcomeLlm {
+        outcomes: Arc::new(TokioMutex::new(vec![
+            context_limit_err(),
+            ok_completion("ok"),
+        ])),
+        seen: Arc::new(Mutex::new(Vec::new())),
+    };
+    let tools = MockToolPort::new();
+    let events = VecSink::new();
+    let history = MutexHistoryStore::new(Arc::new(TokioMutex::new(vec![
+        ChatMessage::user(&huge),
+        ChatMessage::assistant("a"),
+        ChatMessage::user("keep"),
+    ])));
+    let mut state = LoopTurnState::default();
+    let out = run_agent_loop(RunLoopArgs {
+        llm: &llm,
+        tools: &tools,
+        events: &events,
+        history: &history,
+        config: &default_config(),
+        state: &mut state,
+        stream_style: StreamStyle::subagent(),
+        hooks: LoopHooks {
+            compactor: Some(&ShrinkCompactor),
+            ..LoopHooks::default()
+        },
+        system_messages: &[],
+    })
+    .await
+    .expect("summary recovery should retry and succeed");
+    assert_eq!(out, "ok");
+    {
+        let seen = llm.seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(super::request_size_chars(&seen[1]) < super::request_size_chars(&seen[0]));
+    }
+    assert!(state.compaction_boundary > 0);
+    assert_eq!(state.compacted_summary, "short");
+    assert!(
+        history
+            .get()
+            .await
+            .iter()
+            .any(|m| m.content.as_deref() == Some(huge.as_str())),
+        "raw history must remain intact"
+    );
+}
+
+#[tokio::test]
+async fn repeated_context_limit_does_not_loop_forever() {
+    let llm = ScriptedOutcomeLlm {
+        outcomes: Arc::new(TokioMutex::new(vec![
+            context_limit_err(),
+            context_limit_err(),
+            ok_completion("NEVER"),
+        ])),
+        seen: Arc::new(Mutex::new(Vec::new())),
+    };
+    let tools = MockToolPort::new();
+    let events = VecSink::new();
+    let history = MutexHistoryStore::new(Arc::new(TokioMutex::new(vec![
+        ChatMessage::user("a".repeat(500)),
+        ChatMessage::assistant("a"),
+    ])));
+    let mut state = LoopTurnState::default();
+    let result = run_agent_loop(RunLoopArgs {
+        llm: &llm,
+        tools: &tools,
+        events: &events,
+        history: &history,
+        config: &default_config(),
+        state: &mut state,
+        stream_style: StreamStyle::subagent(),
+        hooks: LoopHooks {
+            compactor: Some(&ShrinkCompactor),
+            ..LoopHooks::default()
+        },
+        system_messages: &[],
+    })
+    .await;
+    assert!(result.is_err());
+    assert_eq!(
+        llm.seen.lock().unwrap().len(),
+        2,
+        "one summary recovery retry is the bound"
+    );
+}
+
+#[tokio::test]
+async fn non_context_400_never_triggers_compaction() {
+    let llm = ScriptedOutcomeLlm {
+        outcomes: Arc::new(TokioMutex::new(vec![Err(RuntimeError::Stream(
+            "400 invalid api key".to_string(),
+        ))])),
+        seen: Arc::new(Mutex::new(Vec::new())),
+    };
+    let tools = MockToolPort::new();
+    let events = VecSink::new();
+    let history = MutexHistoryStore::new(Arc::new(TokioMutex::new(vec![ChatMessage::user("hi")])));
+    let mut state = LoopTurnState::default();
+    let result = run_agent_loop(RunLoopArgs {
+        llm: &llm,
+        tools: &tools,
+        events: &events,
+        history: &history,
+        config: &default_config(),
+        state: &mut state,
+        stream_style: StreamStyle::subagent(),
+        hooks: LoopHooks {
+            compactor: Some(&ShrinkCompactor),
+            ..LoopHooks::default()
+        },
+        system_messages: &[],
+    })
+    .await;
+    assert!(result.is_err());
+    assert_eq!(llm.seen.lock().unwrap().len(), 1);
+    assert!(!events
+        .snapshot()
+        .iter()
+        .any(|e| e.contains("compaction started")));
+}
+
+#[tokio::test]
+async fn context_limit_without_compactor_can_micro_compact() {
+    struct FailingCompactor;
+    #[async_trait]
+    impl Compactor for FailingCompactor {
+        async fn compact(&self, _history: &dyn HistoryStore) -> Option<String> {
+            None
+        }
+    }
+    let llm = ScriptedOutcomeLlm {
+        outcomes: Arc::new(TokioMutex::new(vec![
+            context_limit_err(),
+            ok_completion("ok"),
+        ])),
+        seen: Arc::new(Mutex::new(Vec::new())),
+    };
+    let tools = MockToolPort::new();
+    let events = VecSink::new();
+    let mut history = vec![ChatMessage::user("start")];
+    for i in 0..6 {
+        let id = format!("c{i}");
+        history.push(ChatMessage::tool(&id, "z".repeat(500)));
+    }
+    let history = MutexHistoryStore::new(Arc::new(TokioMutex::new(history)));
+    let mut state = LoopTurnState::default();
+    let out = run_agent_loop(RunLoopArgs {
+        llm: &llm,
+        tools: &tools,
+        events: &events,
+        history: &history,
+        config: &default_config(),
+        state: &mut state,
+        stream_style: StreamStyle::subagent(),
+        hooks: LoopHooks {
+            compactor: Some(&FailingCompactor),
+            ..LoopHooks::default()
+        },
+        system_messages: &[],
+    })
+    .await
+    .expect("micro-compact fallback should shrink the view");
+    assert_eq!(out, "ok");
+    let seen = llm.seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(super::request_size_chars(&seen[1]) < super::request_size_chars(&seen[0]));
+    assert!(state.micro_compact_frontier > 0);
 }
 
 // ── Usage ledger recording (stream / non-stream fallback / dedup) ──────────

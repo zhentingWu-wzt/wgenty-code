@@ -177,6 +177,7 @@ struct SaveBridge {
     /// captured at run start so an unregistered-project mid-run still saves.
     sessions: MemorySessionManager,
     history: Arc<tokio::sync::Mutex<Vec<ChatMessage>>>,
+    compaction_state: Arc<std::sync::Mutex<Option<crate::agent::runtime::CompactionState>>>,
     save_gen: Arc<AtomicU64>,
     save_lock: Arc<tokio::sync::Mutex<()>>,
 }
@@ -209,12 +210,14 @@ impl DaemonEventSink {
         &mut self,
         sessions: MemorySessionManager,
         history: Arc<tokio::sync::Mutex<Vec<ChatMessage>>>,
+        compaction_state: Arc<std::sync::Mutex<Option<crate::agent::runtime::CompactionState>>>,
         save_gen: Arc<AtomicU64>,
         save_lock: Arc<tokio::sync::Mutex<()>>,
     ) {
         self.save_bridge = Some(SaveBridge {
             sessions,
             history,
+            compaction_state,
             save_gen,
             save_lock,
         });
@@ -375,15 +378,21 @@ impl EventSink for DaemonEventSink {
                     let gen = claim_save_generation(&bridge.save_gen);
                     let sessions = bridge.sessions.clone();
                     let history = Arc::clone(&bridge.history);
+                    let compaction_state = Arc::clone(&bridge.compaction_state);
                     let save_gen = Arc::clone(&bridge.save_gen);
                     let save_lock = Arc::clone(&bridge.save_lock);
                     let session_id = self.session_id.clone();
                     tokio::spawn(async move {
                         let snapshot = history.lock().await.clone();
+                        let state = compaction_state
+                            .lock()
+                            .expect("compaction state lock poisoned")
+                            .clone();
                         guarded_save(
                             &sessions,
                             &session_id,
                             &snapshot,
+                            state.as_ref(),
                             gen,
                             &save_gen,
                             &save_lock,
@@ -2059,7 +2068,7 @@ async fn run_compaction_turn(
     let (_, tail) = split_for_compaction(&history);
     let mut compacted_history = assemble_post_compaction_history(&[], &summary, &tail);
     compacted_history.retain(|m| m.role != "system");
-    if !save_session_history(&sessions, session_id, &compacted_history).await {
+    if !save_session_history(&sessions, session_id, &compacted_history, None).await {
         return Err("compacted history save failed".to_string());
     }
     let boundary = history.len() - tail.len();
@@ -2457,6 +2466,7 @@ async fn guarded_save(
     sessions: &MemorySessionManager,
     session_id: &str,
     snapshot: &[ChatMessage],
+    compaction_state: Option<&crate::agent::runtime::CompactionState>,
     gen: u64,
     save_gen: &AtomicU64,
     save_lock: &tokio::sync::Mutex<()>,
@@ -2467,7 +2477,7 @@ async fn guarded_save(
         // state — writing ours would be a stale overwrite.
         return false;
     }
-    save_session_history(sessions, session_id, snapshot).await
+    save_session_history(sessions, session_id, snapshot, compaction_state).await
 }
 
 /// Persist `history` as the session's full message list. Runs at turn start
@@ -2482,9 +2492,12 @@ async fn save_session_history(
     sessions: &MemorySessionManager,
     session_id: &str,
     history: &[ChatMessage],
+    compaction_state: Option<&crate::agent::runtime::CompactionState>,
 ) -> bool {
     let mut history = history.to_vec();
+    let before_sanitize_len = history.len();
     crate::api::types::sanitize_tool_call_pairing(&mut history);
+    let indices_shifted = history.len() != before_sanitize_len;
     // ChatMessage -> SessionMessage via serde round-trip (the same conversion
     // update_session relies on from the TUI's PUT body).
     let messages: Vec<SessionMessage> = match serde_json::to_value(&history)
@@ -2501,9 +2514,22 @@ async fn save_session_history(
     // so neither writer can drop the other's fields. Version bump +
     // updated_at refresh are part of the update contract (run saves keep
     // participating in the same version sequence as PUT overwrites).
+    // `sanitize_tool_call_pairing` can insert synthetic tool results. When it
+    // changes the message count, indices saved against the pre-sanitized
+    // history no longer identify the same prefix, so drop the view state
+    // rather than restore it onto shifted messages.
+    let compaction_state = if indices_shifted {
+        None
+    } else {
+        compaction_state.cloned()
+    };
     match sessions
-        .update_session_record(session_id, |session| {
+        .update_session_record(session_id, move |session| {
             session.messages = messages;
+            crate::context::memory_session::set_auto_compaction_metadata(
+                session,
+                compaction_state.as_ref(),
+            );
             // Fully materialised write — clear any lazy index marker (mirrors update_session).
             session.lazy_message_count = None;
         })
@@ -2613,6 +2639,7 @@ async fn run_session_turn(
                 return false;
             }
         };
+    let carried_compaction = crate::context::memory_session::auto_compaction_state(&session);
     seed.push(ChatMessage::user(&message));
     let seed_len_before_run = seed.len(); // for TurnContext new_messages slice
 
@@ -2620,7 +2647,7 @@ async fn run_session_turn(
     // background batch and any queued-message claim remain claimed (and
     // snapshot-visible) until this succeeds; failure requeues them for a
     // later continuation attempt.
-    if !save_session_history(&sessions, session_id, &seed).await {
+    if !save_session_history(&sessions, session_id, &seed, carried_compaction.as_ref()).await {
         state
             .requeue_background_result_claim(session_id, run_id)
             .await;
@@ -2671,6 +2698,8 @@ async fn run_session_turn(
     )
     .with_usage_context(main_usage_ctx.clone());
     let llm = ApiLlmPort::new(client);
+    let memory_manager = state.memory_router.for_project(&root).await;
+    let compactor = ApiCompactor::new(Arc::new(llm.clone()), Some(memory_manager));
     let tools = {
         let agent = match state.root_context(session_id).await {
             Ok(ctx) => ctx,
@@ -2827,6 +2856,15 @@ async fn run_session_turn(
     }
     let store = MutexHistoryStore::new(Arc::new(Mutex::new(seed)));
     let history_handle = store.handle();
+    let compaction_state_snapshot: Arc<
+        std::sync::Mutex<Option<crate::agent::runtime::CompactionState>>,
+    > = Arc::new(std::sync::Mutex::new(carried_compaction.clone()));
+    let update_compaction_state = {
+        let snapshot = Arc::clone(&compaction_state_snapshot);
+        move |state: Option<crate::agent::runtime::CompactionState>| {
+            *snapshot.lock().expect("compaction state lock poisoned") = state;
+        }
+    };
     // Mid-run persistence bridge (Task 5): from here on, every SaveSession
     // event the loop emits also triggers a spawned snapshot save. The save
     // generation counter + write lock are shared with the sink bridge so the
@@ -2837,13 +2875,20 @@ async fn run_session_turn(
     sink.set_save_bridge(
         sessions.clone(),
         Arc::clone(&history_handle),
+        Arc::clone(&compaction_state_snapshot),
         Arc::clone(&save_gen),
         Arc::clone(&save_lock),
     );
     // Per-project todo bridge: `PlanUpdate` events route to the session's
     // project todo state via `TodoRouter`, mirroring the save bridge pattern.
     sink.set_todo_bridge(Arc::clone(state));
+    let history_len = history_handle.lock().await.len();
     let mut turn_state = LoopTurnState::default();
+    let restored_compaction = compaction_state_snapshot
+        .lock()
+        .expect("compaction state lock poisoned")
+        .clone();
+    let _ = turn_state.restore_compaction_state(restored_compaction.as_ref(), history_len);
     let token_counter = crate::api::token_counter::TokenCounter::new();
     // "Send now" inbox: drains steered queued messages at each round boundary.
     let steer_inbox = SteerInbox {
@@ -2862,6 +2907,8 @@ async fn run_session_turn(
         state: &mut turn_state,
         stream_style: StreamStyle::default(),
         hooks: LoopHooks {
+            compactor: Some(&compactor),
+            compaction_state: Some(&update_compaction_state),
             interaction: Some(&tools),
             token_counter: Some(&token_counter),
             // "Send now": drain steered queued messages into this turn's
@@ -2890,11 +2937,16 @@ async fn run_session_turn(
     // Claims the newest generation, so any still-in-flight mid-run save
     // self-skips instead of overwriting this final state with a stale snapshot.
     let final_history = history_handle.lock().await.clone();
+    let final_compaction_state = compaction_state_snapshot
+        .lock()
+        .expect("compaction state lock poisoned")
+        .clone();
     let gen = claim_save_generation(&save_gen);
     let final_save_succeeded = guarded_save(
         &sessions,
         session_id,
         &final_history,
+        final_compaction_state.as_ref(),
         gen,
         &save_gen,
         &save_lock,
@@ -4742,6 +4794,7 @@ mod tests {
                 &sessions,
                 "missing-session",
                 &[ChatMessage::user("durable")],
+                None,
                 1,
                 &save_gen,
                 &save_lock,
@@ -4771,6 +4824,7 @@ mod tests {
             &sessions,
             "missing-session",
             &[ChatMessage::user("durable")],
+            None,
             1,
             &save_gen,
             &save_lock,
@@ -4830,7 +4884,7 @@ mod tests {
             ChatMessage::tool("call_1", r#"{"success":true}"#),
             ChatMessage::assistant("done"),
         ];
-        save_session_history(&sessions, &session.id, &history).await;
+        save_session_history(&sessions, &session.id, &history, None).await;
 
         let persisted = sessions.get(&session.id).await.expect("session persists");
         assert_eq!(persisted.messages.len(), 4);
@@ -4885,7 +4939,7 @@ mod tests {
                 },
             }]),
         ];
-        save_session_history(&sessions, &session.id, &history).await;
+        save_session_history(&sessions, &session.id, &history, None).await;
 
         let persisted = sessions.get(&session.id).await.expect("session persists");
         assert_eq!(persisted.messages.len(), 3, "synthetic tool result added");
@@ -4917,6 +4971,7 @@ mod tests {
             &sessions,
             &session.id,
             &[ChatMessage::user("stale")],
+            None,
             stale_gen,
             &save_gen,
             &save_lock,
@@ -4937,6 +4992,7 @@ mod tests {
             &sessions,
             &session.id,
             &[ChatMessage::user("new")],
+            None,
             new_gen,
             &save_gen,
             &save_lock,
@@ -4952,6 +5008,7 @@ mod tests {
             &sessions,
             &session.id,
             &[ChatMessage::user("stale")],
+            None,
             stale_gen,
             &save_gen,
             &save_lock,
@@ -4960,6 +5017,369 @@ mod tests {
         let persisted = sessions.get(&session.id).await.expect("session persists");
         assert_eq!(persisted.messages.len(), 1);
         assert_eq!(persisted.messages[0].content, "new");
+    }
+
+    #[tokio::test]
+    async fn save_session_history_persists_validated_compaction_state_once() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let sessions = MemorySessionManager::with_project_root(temp.path().to_path_buf());
+        let session = sessions
+            .create(Some("compaction-state"))
+            .await
+            .expect("create");
+        let history = vec![
+            ChatMessage::user("first"),
+            ChatMessage::assistant("a"),
+            ChatMessage::user("second"),
+        ];
+        let state = crate::agent::runtime::CompactionState {
+            version: crate::agent::runtime::COMPACTION_STATE_VERSION,
+            summary: "summary of first".to_string(),
+            boundary: 1,
+            micro_compact_frontier: 1,
+        };
+
+        assert!(save_session_history(&sessions, &session.id, &history, Some(&state)).await);
+        let persisted = sessions.get(&session.id).await.expect("session persists");
+        assert_eq!(persisted.messages.len(), 3);
+        assert_eq!(
+            crate::context::memory_session::auto_compaction_state(&persisted),
+            Some(state.clone()),
+            "history and compaction metadata must land together"
+        );
+        assert!(
+            persisted
+                .messages
+                .iter()
+                .all(|m| !m.content.contains("<previous_conversation_summary>")),
+            "raw history must not be rewritten by automatic compaction"
+        );
+
+        // A later save without compaction clears stale metadata in the same
+        // record update and preserves the full message list.
+        assert!(save_session_history(&sessions, &session.id, &history, None).await);
+        let persisted = sessions.get(&session.id).await.expect("session persists");
+        assert!(crate::context::memory_session::auto_compaction_state(&persisted).is_none());
+        assert_eq!(persisted.messages.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn guarded_save_keeps_new_compaction_state_when_stale_save_arrives() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let sessions = MemorySessionManager::with_project_root(temp.path().to_path_buf());
+        let session = sessions
+            .create(Some("compaction-gen"))
+            .await
+            .expect("create");
+        let save_gen = Arc::new(AtomicU64::new(0));
+        let save_lock = Arc::new(Mutex::new(()));
+        let stale_gen = claim_save_generation(&save_gen);
+        let new_gen = claim_save_generation(&save_gen);
+        let old_state = crate::agent::runtime::CompactionState {
+            version: crate::agent::runtime::COMPACTION_STATE_VERSION,
+            summary: "old".to_string(),
+            boundary: 1,
+            micro_compact_frontier: 1,
+        };
+        let new_state = crate::agent::runtime::CompactionState {
+            version: crate::agent::runtime::COMPACTION_STATE_VERSION,
+            summary: "new".to_string(),
+            boundary: 1,
+            micro_compact_frontier: 1,
+        };
+
+        let history = vec![
+            ChatMessage::user("new-first"),
+            ChatMessage::assistant("new-tail"),
+        ];
+        assert!(
+            guarded_save(
+                &sessions,
+                &session.id,
+                &history,
+                Some(&new_state),
+                new_gen,
+                &save_gen,
+                &save_lock,
+            )
+            .await
+        );
+        assert!(
+            !guarded_save(
+                &sessions,
+                &session.id,
+                &[ChatMessage::user("stale")],
+                Some(&old_state),
+                stale_gen,
+                &save_gen,
+                &save_lock,
+            )
+            .await
+        );
+        let persisted = sessions.get(&session.id).await.expect("session persists");
+        assert_eq!(persisted.messages.len(), 2);
+        assert_eq!(persisted.messages[0].content, "new-first");
+        assert_eq!(
+            crate::context::memory_session::auto_compaction_state(&persisted),
+            Some(new_state)
+        );
+    }
+
+    #[tokio::test]
+    async fn save_drops_compaction_state_when_sanitize_shifts_indices() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let sessions = MemorySessionManager::with_project_root(temp.path().to_path_buf());
+        let session = sessions
+            .create(Some("sanitize-shift"))
+            .await
+            .expect("create");
+        let stale_state = crate::agent::runtime::CompactionState {
+            version: crate::agent::runtime::COMPACTION_STATE_VERSION,
+            summary: "before sanitize added a tool result".to_string(),
+            boundary: 1,
+            micro_compact_frontier: 1,
+        };
+
+        // Dangling assistant tool_calls: sanitize inserts a synthetic tool
+        // result after the assistant, shifting every later index.
+        let history = vec![
+            ChatMessage::user("first"),
+            ChatMessage::assistant_with_tools(vec![crate::api::ToolCall {
+                id: "orphan".into(),
+                r#type: "function".into(),
+                function: crate::api::ToolCallFunction {
+                    name: "file_read".into(),
+                    arguments: r#"{"path":"a.txt"}"#.into(),
+                },
+            }]),
+            ChatMessage::user("tail"),
+        ];
+
+        assert!(save_session_history(&sessions, &session.id, &history, Some(&stale_state)).await);
+        let persisted = sessions.get(&session.id).await.expect("session persists");
+        assert_eq!(persisted.messages.len(), 4, "sanitize inserted a result");
+        assert!(
+            crate::context::memory_session::auto_compaction_state(&persisted).is_none(),
+            "shifted indices must not be restored onto sanitized history"
+        );
+    }
+
+    #[tokio::test]
+    async fn ordinary_run_auto_compacts_and_restores_view_across_turns() {
+        use axum::extract::State as AxumState;
+        use axum::routing::post;
+        use axum::Router;
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+        #[derive(Default)]
+        struct MockUpstream {
+            compaction_calls: AtomicUsize,
+            main_calls: AtomicUsize,
+            last_main_request: std::sync::Mutex<Option<serde_json::Value>>,
+        }
+
+        async fn chat_handler(
+            AxumState(upstream): AxumState<Arc<MockUpstream>>,
+            axum::Json(body): axum::Json<serde_json::Value>,
+        ) -> axum::response::Response {
+            use axum::response::IntoResponse;
+            let stream = body
+                .get("stream")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let is_compaction = body
+                .get("messages")
+                .and_then(|m| m.as_array())
+                .map(|arr| {
+                    arr.iter().any(|m| {
+                        m.get("content")
+                            .and_then(|c| c.as_str())
+                            .is_some_and(|c| c.contains("conversation summary assistant"))
+                    })
+                })
+                .unwrap_or(false);
+            if is_compaction || !stream {
+                if is_compaction {
+                    upstream
+                        .compaction_calls
+                        .fetch_add(1, AtomicOrdering::SeqCst);
+                }
+                let content = if is_compaction {
+                    r#"{"summary":"compacted web history","memories":[]}"#.to_string()
+                } else {
+                    upstream.main_calls.fetch_add(1, AtomicOrdering::SeqCst);
+                    "done".to_string()
+                };
+                return axum::Json(serde_json::json!({
+                    "id": "resp-1",
+                    "object": "chat.completion",
+                    "created": 0,
+                    "model": "test-model",
+                    "choices": [{
+                        "index": 0,
+                        "message": {"role": "assistant", "content": content},
+                        "finish_reason": "stop"
+                    }],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12}
+                }))
+                .into_response();
+            }
+            upstream.main_calls.fetch_add(1, AtomicOrdering::SeqCst);
+            *upstream.last_main_request.lock().unwrap() = Some(body);
+            let sse = concat!(
+                "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"test-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"done\"},\"finish_reason\":null}]}\n\n",
+                "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"test-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n",
+            );
+            ([("content-type", "text/event-stream")], sse.to_string()).into_response()
+        }
+
+        let upstream = Arc::new(MockUpstream::default());
+        let app = Router::new()
+            .route("/v1/chat/completions", post(chat_handler))
+            .with_state(Arc::clone(&upstream));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let _server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut settings = crate::config::Settings::default();
+        settings.storage.working_dir = temp.path().to_path_buf();
+        settings.models.main.name = "test-model".to_string();
+        settings.models.main.base_url = Some(format!("http://{address}/v1"));
+        settings.models.main.api_key = Some("test-key".to_string());
+        settings.models.main.provider = Some("openai".to_string());
+        // Large enough for the assembled system prompt + tool definitions,
+        // while the seeded history clearly exceeds the compaction threshold.
+        // After summarization the view is small enough that the next run
+        // should reuse it without re-compacting.
+        settings.models.main.context_window = Some(200_000);
+        settings.models.transport.max_tokens = 100;
+        settings.models.transport.streaming = true;
+        let state = Arc::new(DaemonState::new(crate::state::AppState::new(settings)).await);
+
+        let mut seed_messages = Vec::new();
+        for i in 0..100 {
+            seed_messages.push(crate::context::memory_session::SessionMessage {
+                role: "user".to_string(),
+                content: format!("long history message {i} {}", "x".repeat(12_000)),
+                tool_call_id: None,
+                tool_calls: None,
+                timestamp: chrono::Utc::now(),
+                metadata: std::collections::HashMap::new(),
+            });
+        }
+        state
+            .session_manager
+            .save(
+                &crate::context::memory_session::Session::with_id("web-long", None)
+                    .with_project(temp.path().to_path_buf()),
+            )
+            .await
+            .unwrap();
+        state
+            .session_manager
+            .update_session_record("web-long", |s| {
+                s.messages = seed_messages.clone();
+            })
+            .await
+            .unwrap();
+
+        let first_ok = run_session_turn(
+            &state,
+            "web-long",
+            "run-1",
+            "first web message".to_string(),
+            false,
+            CancellationToken::new(),
+        )
+        .await;
+        assert!(first_ok, "first ordinary web run must succeed");
+        assert!(
+            upstream.compaction_calls.load(AtomicOrdering::SeqCst) >= 1,
+            "ordinary web run must invoke the summary compactor"
+        );
+        let first_main = upstream
+            .last_main_request
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("first main request captured");
+        assert!(
+            first_main["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["content"]
+                    .as_str()
+                    .is_some_and(|c| c.contains("<previous_conversation_summary>"))),
+            "request after auto-compaction must include the summary block"
+        );
+        let persisted = state
+            .session_manager
+            .load("web-long")
+            .await
+            .unwrap()
+            .unwrap();
+        let compaction = crate::context::memory_session::auto_compaction_state(&persisted)
+            .expect("compaction view state persists with the session");
+        assert!(compaction.boundary > 0);
+        assert_eq!(compaction.summary, "compacted web history");
+        assert!(
+            persisted
+                .messages
+                .iter()
+                .any(|m| m.content.starts_with("long history message 0")),
+            "raw history remains intact after automatic compaction"
+        );
+        let count_after_first = upstream.compaction_calls.load(AtomicOrdering::SeqCst);
+
+        let second_ok = run_session_turn(
+            &state,
+            "web-long",
+            "run-2",
+            "second web message".to_string(),
+            false,
+            CancellationToken::new(),
+        )
+        .await;
+        assert!(second_ok, "second ordinary web run must succeed");
+        assert_eq!(
+            upstream.compaction_calls.load(AtomicOrdering::SeqCst),
+            count_after_first,
+            "restored compacted view should avoid unnecessary re-compaction"
+        );
+        let second_main = upstream
+            .last_main_request
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("second main request captured");
+        assert!(
+            second_main["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["content"]
+                    .as_str()
+                    .is_some_and(|c| c.contains("<previous_conversation_summary>"))),
+            "next turn must reuse the summary view"
+        );
+        let persisted = state
+            .session_manager
+            .load("web-long")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            persisted
+                .messages
+                .iter()
+                .any(|m| m.content.starts_with("long history message 0")),
+            "raw history remains intact across turns"
+        );
     }
 
     // ── Subagent retry endpoint ──────────────────────────────────────────
