@@ -10,8 +10,8 @@
 
 ## 2. apply_patch 失败上下文回显
 
-- [ ] 2.1 `src/tools/filesystem/apply_patch.rs`：`context_not_found` 时模糊定位最相近位置，附 ±10 行（≤2KB，带行号）到错误消息
-- [ ] 2.2 单测：上下文不匹配返回片段；文件不存在不附片段；超大文件截断正确
+- [x] 2.1 `src/tools/filesystem/apply_patch.rs`：`context_not_found` 时模糊定位最相近位置，附 ±10 行（≤2KB，带行号）到错误消息
+- [x] 2.2 单测：上下文不匹配返回片段；文件不存在不附片段；超大文件截断正确
 
 ## 3. denial schema 提示
 

@@ -220,7 +220,7 @@ BREAKING CHANGE: old tool names removed without alias"
     Regenerate the patch against this current content.
     ```
 
-- [ ] **Step 1: 写失败测试（追加到 apply_patch.rs 的 `#[cfg(test)] mod tests`；若无测试模块则新建）**
+- [x] **Step 1: 写失败测试（追加到 apply_patch.rs 的 `#[cfg(test)] mod tests`；若无测试模块则新建）**
 
 ```rust
 #[cfg(test)]
@@ -283,14 +283,14 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 ```bash
 cargo test --lib tools::filesystem::apply_patch 2>&1 | tail -10
 ```
 预期：编译错误或断言失败（`nearest_context` 不存在 / 消息不含 `Nearest current content`）。
 
-- [ ] **Step 3: 实现 `nearest_context` 并接入错误分支**
+- [x] **Step 3: 实现 `nearest_context` 并接入错误分支**
 
 在 `apply_patch.rs` 中新增（放在 `resolve_match` 之后）：
 
@@ -370,14 +370,14 @@ None => {
 
 > 兼容性检查：`is_none_or` 需 Rust 1.82+；若 crate MSRV 较低，改写为 `best.map_or(true, |(_, s)| score > s)`。先查 `Cargo.toml` 的 `rust-version`（若无则以 `rustc --version` 实测为准，二选一写法以编译通过为准）。
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 ```bash
 cargo test --lib tools::filesystem::apply_patch 2>&1 | tail -5
 ```
 预期：3 个新测试 PASS，现有测试不回归。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/tools/filesystem/apply_patch.rs
