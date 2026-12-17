@@ -254,9 +254,9 @@ impl ToolRegistry {
         registry.register(Box::new(filesystem::file_write::FileWriteTool::new()));
         // Execution tools
         registry.register(Box::new(
-            execution::execute_command::ExecuteCommandTool::with_sandbox(sandbox.clone()),
+            execution::run_shell_command::RunShellCommandTool::with_sandbox(sandbox.clone()),
         ));
-        registry.register(Box::new(execution::exec_command::ExecCommandTool::new(
+        registry.register(Box::new(execution::start_shell_session::StartShellSessionTool::new(
             command_sessions.clone(),
         )));
         registry.register(Box::new(execution::write_stdin::WriteStdinTool::new(
@@ -561,8 +561,8 @@ impl ToolRegistry {
         tool.is_read_only()
             || matches!(
                 tool.name(),
-                "exec_command"
-                    | "execute_command"
+                "start_shell_session"
+                    | "run_shell_command"
                     | "run_test"
                     | "background"
                     | "write_stdin"
@@ -777,8 +777,8 @@ impl Default for ToolRegistry {
 pub use checkpoint::{CheckpointManager, CheckpointTool, UndoTool};
 pub use checkpoint_store::CheckpointStore;
 pub use execution::{
-    BackgroundManager, BackgroundResult, BackgroundTool, CommandSessionManager, ExecCommandTool,
-    ExecuteCommandTool, GitOperationsTool, KillSessionTool, RunTestTool, WriteStdinTool,
+    BackgroundManager, BackgroundResult, BackgroundTool, CommandSessionManager, StartShellSessionTool,
+    RunShellCommandTool, GitOperationsTool, KillSessionTool, RunTestTool, WriteStdinTool,
 };
 pub use executor::ToolExecutor;
 pub use filesystem::{
@@ -1160,11 +1160,11 @@ mod external_tool_tests {
         let output = registry
             .execute_with_context(
                 &context,
-                "execute_command",
+                "run_shell_command",
                 serde_json::json!({ "command": "echo wait-ok" }),
             )
             .await
-            .expect("execute_command must be allowed while waiting");
+            .expect("run_shell_command must be allowed while waiting");
         assert!(output.content.contains("wait-ok"), "{:?}", output.content);
 
         // Mutating filesystem tools: still blocked.

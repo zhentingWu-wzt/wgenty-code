@@ -30,7 +30,7 @@ impl Tool for WriteStdinTool {
             "properties": {
                 "session_id": {
                     "type": "integer",
-                    "description": "Session ID returned by exec_command"
+                    "description": "Session ID returned by start_shell_session"
                 },
                 "chars": {
                     "type": "string",

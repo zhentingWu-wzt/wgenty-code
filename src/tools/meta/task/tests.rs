@@ -155,14 +155,14 @@ fn explore_readonly_filters_mutating_fs_tools() {
         "file_edit".into(),
         "apply_patch".into(),
         "grep".into(),
-        "exec_command".into(),
+        "start_shell_session".into(),
         "task".into(),
         "delegate".into(),
     ];
     let filtered = filter_allowed_tools(all, &contract);
     assert!(filtered.contains(&"file_read".to_string()));
     assert!(filtered.contains(&"grep".to_string()));
-    assert!(filtered.contains(&"exec_command".to_string()));
+    assert!(filtered.contains(&"start_shell_session".to_string()));
     assert!(!filtered.contains(&"file_write".to_string()));
     assert!(!filtered.contains(&"file_edit".to_string()));
     assert!(!filtered.contains(&"apply_patch".to_string()));
@@ -285,7 +285,7 @@ fn filter_capability_whitelist_when_non_empty() {
         "grep".into(),
         "file_write".into(),
         "task".into(),
-        "exec_command".into(),
+        "start_shell_session".into(),
     ];
     let filtered = filter_allowed_tools(all, &contract);
     assert_eq!(filtered, vec!["file_read".to_string(), "grep".to_string()]);

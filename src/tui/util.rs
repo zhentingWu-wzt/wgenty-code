@@ -89,7 +89,7 @@ fn tool_desc_key_segment(name: &str) -> Option<&'static str> {
         "file_edit" => Some("edit"),
         "view" => Some("view"),
         "apply_patch" => Some("patch"),
-        "exec_command" | "execute_command" => Some("run"),
+        "start_shell_session" | "run_shell_command" | "exec_command" | "execute_command" => Some("run"),
         "background" => Some("run-bg"),
         "grep" | "search" => Some("grep"),
         "glob" | "glob_search" | "list_files" => Some("list"),
@@ -585,7 +585,7 @@ fn truncate_label(label: String) -> String {
 
 pub fn tool_label(name: &str, args: &serde_json::Value) -> String {
     match name {
-        "exec_command" | "execute_command" | "background" => arg_str(args, "command"),
+        "start_shell_session" | "run_shell_command" | "exec_command" | "execute_command" | "background" => arg_str(args, "command"),
         "file_read" | "read_file" | "file_write" | "file_edit" | "view" => args
             .get("path")
             .and_then(|v| v.as_str())
@@ -913,11 +913,11 @@ mod tool_description_tests {
     fn run_command() {
         let args = serde_json::json!({"command": "cargo test"});
         assert_eq!(
-            desc("execute_command", args.clone(), false, Language::English),
+            desc("run_shell_command", args.clone(), false, Language::English),
             "Ran `cargo test`"
         );
         assert_eq!(
-            desc("exec_command", args, false, Language::Chinese),
+            desc("start_shell_session", args, false, Language::Chinese),
             "运行 `cargo test`"
         );
     }
@@ -987,7 +987,7 @@ mod tool_description_tests {
     fn long_argument_is_truncated() {
         let long_cmd = "x".repeat(200);
         let args = serde_json::json!({"command": long_cmd});
-        let text = desc("execute_command", args, false, Language::English);
+        let text = desc("run_shell_command", args, false, Language::English);
         assert!(
             text.contains('…'),
             "truncated arg ends with ellipsis: {text}"

@@ -339,7 +339,7 @@ impl CommandSessionManager {
         // Reap once the process has exited and both pipe readers hit EOF (all
         // output is in the buffers and has just been sliced out). Without
         // this, finished sessions — and their ChildStdin pipe write fd — stay
-        // in the map forever; every exec_command call creates a new session,
+        // in the map forever; every start_shell_session call creates a new session,
         // so the leak grows linearly and eventually exhausts the process fd
         // limit ("Too many open files").
         if finished && handle.state.readers_done.load(Ordering::Acquire) >= 2 {
@@ -478,7 +478,7 @@ mod tests {
 
         // The session must be gone on the NEXT access: the stdin pipe fd is
         // released instead of leaking one ChildStdin write fd per
-        // exec_command call.
+        // start_shell_session call.
         let err = mgr.read_incremental(session_id, 0, 100).await.unwrap_err();
         assert_eq!(err.code.as_deref(), Some("session_not_found"));
     }

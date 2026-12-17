@@ -20,7 +20,7 @@ impl Tool for KillSessionTool {
     }
 
     fn description(&self) -> &str {
-        "Terminate a running command session created by exec_command"
+        "Terminate a running command session created by start_shell_session"
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -29,7 +29,7 @@ impl Tool for KillSessionTool {
             "properties": {
                 "session_id": {
                     "type": "integer",
-                    "description": "Session ID returned by exec_command"
+                    "description": "Session ID returned by start_shell_session"
                 }
             },
             "required": ["session_id"]

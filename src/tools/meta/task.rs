@@ -528,7 +528,7 @@ impl Tool for TaskTool {
          counting occurrences, finding simple text patterns) — use grep/glob \
          directly in parallel instead. \
          AVOID for: reading a single known file — use file_read directly. \
-         AVOID for: running a single known command — use exec_command directly."
+         AVOID for: running a single known command — use start_shell_session directly."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -1340,7 +1340,7 @@ fn parse_node_type(s: &str) -> crate::org_graph::NodeType {
 /// - **permission.can_mutate_fs**: when false, [`MUTATING_FS_TOOLS`] are
 ///   stripped (driven by `explore_readonly` at contract-build time).
 ///
-/// `exec_command` remains visible (`can_exec` is declared, not enforced here;
+/// `start_shell_session` remains visible (`can_exec` is declared, not enforced here;
 /// still gated by policy + guardian). Depth limiting is enforced by
 /// `AgentCoordinator::reserve_child`.
 pub(crate) fn filter_allowed_tools(

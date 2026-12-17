@@ -661,7 +661,7 @@ mod tests {
         let err = ErrorInfo {
             root_cause: FailureRootCause::SandboxFailed,
             failed_tool_sequence: vec![ToolCallStep {
-                tool_name: "exec_command".into(),
+                tool_name: "start_shell_session".into(),
                 params_summary: json!({"command": "ls", "env_token": "secret-val"}),
                 elapsed_ms: 5,
             }],

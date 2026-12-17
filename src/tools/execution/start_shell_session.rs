@@ -6,11 +6,11 @@ use crate::tools::{Tool, ToolError, ToolOutput};
 use async_trait::async_trait;
 use std::sync::Arc;
 
-pub struct ExecCommandTool {
+pub struct StartShellSessionTool {
     sessions: Arc<CommandSessionManager>,
 }
 
-impl ExecCommandTool {
+impl StartShellSessionTool {
     pub fn new(sessions: Arc<CommandSessionManager>) -> Self {
         Self { sessions }
     }
@@ -61,13 +61,13 @@ impl ExecCommandTool {
 }
 
 #[async_trait]
-impl Tool for ExecCommandTool {
+impl Tool for StartShellSessionTool {
     fn name(&self) -> &str {
-        "exec_command"
+        "start_shell_session"
     }
 
     fn description(&self) -> &str {
-        "Start an interactive shell command session; returns a session ID for follow-up via write_stdin/kill_session. Yields incremental output after yield_time_ms and returns immediately even while the process is still running (finished=false). Use only for short or interactive commands; for long-running or blocking commands (sleep, builds, watches, tail -f), prefer execute_command with a timeout, which blocks until completion."
+        "Start an interactive shell command session; returns a session ID for follow-up via write_stdin/kill_session. Yields incremental output after yield_time_ms and returns immediately even while the process is still running (finished=false). Use only for short or interactive commands; for long-running or blocking commands (sleep, builds, watches, tail -f), prefer run_shell_command with a timeout, which blocks until completion."
     }
 
     fn input_schema(&self) -> serde_json::Value {

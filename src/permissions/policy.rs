@@ -63,7 +63,7 @@ impl ToolPermissionPolicy {
             "file_write" | "file_edit" | "apply_patch" => {
                 self.validate_write_paths(tool_name, args, session_rules)
             }
-            "execute_command" | "exec_command" | "background" => {
+            "run_shell_command" | "start_shell_session" | "background" => {
                 self.validate_command(tool_name, args, session_rules)
             }
             "write_stdin" => self.validate_stdin_input(tool_name, args, session_rules),

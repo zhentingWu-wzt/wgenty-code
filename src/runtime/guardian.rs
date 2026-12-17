@@ -8,11 +8,11 @@ use serde::{Deserialize, Serialize};
 
 /// Extract the shell text a command-execution tool will run, so every
 /// guardian integration point reviews the same set of tools:
-/// `command`-style tools (`execute_command`/`exec_command`/`background`) and
+/// `command`-style tools (`run_shell_command`/`start_shell_session`/`background`) and
 /// stdin injection into an already-running session (`write_stdin`).
 pub fn shell_text_for_tool<'a>(tool_name: &str, args: &'a serde_json::Value) -> Option<&'a str> {
     match tool_name {
-        "execute_command" | "exec_command" | "background" => args.get("command")?.as_str(),
+        "run_shell_command" | "start_shell_session" | "background" => args.get("command")?.as_str(),
         "write_stdin" => {
             let chars = args.get("chars")?.as_str()?;
             (!chars.is_empty()).then_some(chars)
@@ -384,7 +384,7 @@ mod tests {
             auto_deny_critical: false,
         };
         let guardian = Guardian::new(GuardianConfig::from(&settings));
-        let decision = guardian.check("execute_command", "rm -r -f /");
+        let decision = guardian.check("run_shell_command", "rm -r -f /");
         assert!(decision.allowed, "disabled guardian must allow");
     }
 
@@ -395,7 +395,7 @@ mod tests {
             llm_review: false,
             auto_deny_critical: true,
         });
-        let decision = guardian.check("execute_command", "rm -rf / --no-preserve-root");
+        let decision = guardian.check("run_shell_command", "rm -rf / --no-preserve-root");
         assert!(!decision.allowed);
         assert_eq!(decision.risk_level, RiskLevel::Critical);
     }
@@ -406,7 +406,7 @@ mod tests {
             enabled: false,
             ..Default::default()
         });
-        let decision = guardian.check("execute_command", "rm -rf / --no-preserve-root");
+        let decision = guardian.check("run_shell_command", "rm -rf / --no-preserve-root");
         assert!(decision.allowed);
     }
 }

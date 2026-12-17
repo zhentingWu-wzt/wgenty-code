@@ -1619,7 +1619,7 @@ fn summarize_tool_args(tool_name: &str, arguments_json: &str) -> String {
     let keys: &[&str] = match tool_name {
         "file_read" | "file_write" | "file_edit" | "apply_patch" => &["path", "workdir"],
         "grep" | "search" => &["pattern", "path"],
-        "execute_command" | "exec_command" | "background" => &["command"],
+        "run_shell_command" | "start_shell_session" | "background" => &["command"],
         "codegraph_explore" | "codegraph_node" => &["query", "symbol"],
         "task" => &["description"],
         _ => &[

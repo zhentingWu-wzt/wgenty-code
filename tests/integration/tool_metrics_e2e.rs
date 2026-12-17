@@ -75,7 +75,7 @@ async fn real_tool_calls_are_recorded_with_outcome_category_and_latency() {
     let cmd = registry
         .execute_with_context(
             &context,
-            "execute_command",
+            "run_shell_command",
             json!({"command": "exit 7", "timeout": 10}),
         )
         .await;
@@ -119,8 +119,8 @@ async fn real_tool_calls_are_recorded_with_outcome_category_and_latency() {
     let cmd_row = summary
         .tools
         .iter()
-        .find(|t| t.tool_name == "execute_command")
-        .expect("execute_command recorded");
+        .find(|t| t.tool_name == "run_shell_command")
+        .expect("run_shell_command recorded");
     assert_eq!(cmd_row.calls, 1);
 
     let unknown = summary

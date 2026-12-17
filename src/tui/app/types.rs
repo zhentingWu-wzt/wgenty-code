@@ -107,7 +107,7 @@ mod agent_mode_effective_tests {
         assert!(mode.auto_approves("file_write"));
         assert!(mode.auto_approves("apply_patch"));
         assert!(!mode.auto_approves("path:/tmp/foo"));
-        assert!(!mode.auto_approves("exec_command"));
+        assert!(!mode.auto_approves("start_shell_session"));
     }
 
     #[test]
@@ -279,7 +279,7 @@ pub enum AppEvent {
     },
     /// Permission is needed
     PermissionRequired {
-        /// Canonical tool name (`file_edit`, `exec_command`, …) for mode auto-approve.
+        /// Canonical tool name (`file_edit`, `start_shell_session`, …) for mode auto-approve.
         tool_name: String,
         reason: String,
         /// Session rule key (`path:…`, `command:…`, `tool:…`) for AlwaysAllow storage.

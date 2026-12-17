@@ -579,11 +579,11 @@ mod tests {
         ledger.record(fail("file_edit", "content_not_found", 15, 1201));
         ledger.record(fail("file_edit", "content_not_found", 15, 1202));
         ledger.record(fail("file_edit", "read_error", 15, 1203));
-        // execute_command: denied by guardian
+        // run_shell_command: denied by guardian
         ledger.record(ToolCallRecord::denied(
             1300,
             "s1",
-            "execute_command",
+            "run_shell_command",
             "builtin",
             FailureCategory::PermissionDenied,
             "guardian_blocked",

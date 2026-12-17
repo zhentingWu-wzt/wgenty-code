@@ -314,7 +314,7 @@ impl SessionCoordinator {
     ///    file-edit / file-write / apply-patch mutations.
     /// 3. **Delete newly-created untracked files** - files untracked *now*
     ///    that were NOT in `turn.untracked_files` (i.e. created during the
-    ///    turn via non-checkpointed means, e.g. `exec_command`). Pre-existing
+    ///    turn via non-checkpointed means, e.g. `start_shell_session`). Pre-existing
     ///    untracked files (present at turn start) are preserved. This does
     ///    NOT use `git clean -fd` - it diffs the lists so it never touches
     ///    files the user had before the turn.

@@ -111,7 +111,7 @@ mod tests {
         ledger.record(ToolCallRecord::denied(
             1002,
             "s1",
-            "execute_command",
+            "run_shell_command",
             "builtin",
             FailureCategory::PermissionDenied,
             "guardian_blocked",

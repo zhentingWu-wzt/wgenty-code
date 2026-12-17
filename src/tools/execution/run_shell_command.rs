@@ -8,7 +8,7 @@ use crate::tools::execution::sandbox_exec::{
 use crate::tools::{Tool, ToolError, ToolOutput};
 use async_trait::async_trait;
 
-pub struct ExecuteCommandTool {
+pub struct RunShellCommandTool {
     sandbox: Option<std::sync::Arc<SandboxManager>>,
 }
 
@@ -29,7 +29,7 @@ fn combine_output(stdout: String, stderr: String) -> String {
     }
 }
 
-impl ExecuteCommandTool {
+impl RunShellCommandTool {
     pub fn new() -> Self {
         Self { sandbox: None }
     }
@@ -42,20 +42,20 @@ impl ExecuteCommandTool {
     }
 }
 
-impl Default for ExecuteCommandTool {
+impl Default for RunShellCommandTool {
     fn default() -> Self {
         Self::new()
     }
 }
 
 #[async_trait]
-impl Tool for ExecuteCommandTool {
+impl Tool for RunShellCommandTool {
     fn name(&self) -> &str {
-        "execute_command"
+        "run_shell_command"
     }
 
     fn description(&self) -> &str {
-        "Execute a shell command and block until it completes or times out (sandboxed when available). Use for one-shot commands including long-running ones (builds, tests, sleep, watches); set timeout (seconds, default 60) for commands that may exceed it. Returns full stdout on success; returns an error on non-zero exit or timeout. For interactive sessions needing follow-up stdin, use exec_command instead."
+        "Execute a shell command and block until it completes or times out (sandboxed when available). Use for one-shot commands including long-running ones (builds, tests, sleep, watches); set timeout (seconds, default 60) for commands that may exceed it. Returns full stdout on success; returns an error on non-zero exit or timeout. For interactive sessions needing follow-up stdin, use start_shell_session instead."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -107,7 +107,7 @@ impl Tool for ExecuteCommandTool {
     }
 }
 
-impl ExecuteCommandTool {
+impl RunShellCommandTool {
     /// Core execution: resolve mode policy, sandbox first, HardFail vs Degrade.
     /// `workdir` overrides the process cwd (s12 worktree isolation).
     async fn run(
@@ -269,7 +269,7 @@ mod tests {
 
     #[tokio::test]
     async fn normal_without_sandbox_manager_hard_fails() {
-        let tool = ExecuteCommandTool::new();
+        let tool = RunShellCommandTool::new();
         let err = tool
             .execute(json!({"command": "echo hi"}))
             .await
@@ -279,7 +279,7 @@ mod tests {
 
     #[tokio::test]
     async fn yolo_without_sandbox_manager_degrades() {
-        let tool = ExecuteCommandTool::new();
+        let tool = RunShellCommandTool::new();
         let root = AgentExecutionContext::root(SessionId::new("test-session"));
         let ctx = ToolContext {
             agent: &root,

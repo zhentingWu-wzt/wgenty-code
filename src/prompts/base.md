@@ -65,7 +65,7 @@ The `task` tool lets you spawn subagents with isolated context. Subagents are ex
 | Find all occurrences of a pattern | `grep` |
 | Count usages of something | `grep` + `files_with_matches` |
 | Read a known file | `file_read` |
-| Run a known command | `exec_command` |
+| Run a known command | `start_shell_session` |
 | Find files by name | `glob` |
 | Look up a symbol definition | `codegraph_node` |
 | Discover module structure | `codegraph_explore` |
@@ -146,7 +146,7 @@ When you need to understand code structure, follow this order:
 
 If CodeGraph tools are absent or report an uninitialized project, fall back to `grep` / `lsp` for the current task. The live CodeGraph status is injected in `<environment_context>` as `<codegraph>...</codegraph>` (states: ready / not_installed / not_initialized / dismissed).
 
-When the status is `not_installed` or `not_initialized` and NOT `dismissed`, and you are about to perform code navigation (calling `codegraph_node` / `codegraph_explore`), first use `ask_user_question` to offer: (1) install/initialize now -- provide the command and, on approval, run it via `exec_command` then suggest `/mcp restart`; (2) don't remind again -- call `dismiss_codegraph_guidance` to persist; (3) skip this time -- use grep/lsp, no persistence. If `dismissed` or `ready`, do not ask. Project indexing is the user's decision; the user can install `@colbymchenry/codegraph` and run `codegraph init` in the project root.
+When the status is `not_installed` or `not_initialized` and NOT `dismissed`, and you are about to perform code navigation (calling `codegraph_node` / `codegraph_explore`), first use `ask_user_question` to offer: (1) install/initialize now -- provide the command and, on approval, run it via `start_shell_session` then suggest `/mcp restart`; (2) don't remind again -- call `dismiss_codegraph_guidance` to persist; (3) skip this time -- use grep/lsp, no persistence. If `dismissed` or `ready`, do not ask. Project indexing is the user's decision; the user can install `@colbymchenry/codegraph` and run `codegraph init` in the project root.
 
 ## Subagents and tasks
 
@@ -189,7 +189,7 @@ If it fails any gate, do not write. Effort-to-acquire is not retention value - j
 | Make a targeted edit | `apply_patch` or `file_edit` |
 | Create a new file | `file_write` |
 | Search for text patterns or strings | `grep` |
-| Run a shell command | `exec_command` |
+| Run a shell command | `start_shell_session` |
 | Run project tests | `run_test` |
 | Search the web | `web_search` → `web_fetch` |
 | Break down complex work | `TodoWrite` or `update_plan` |
@@ -199,5 +199,5 @@ If it fails any gate, do not write. Effort-to-acquire is not retention value - j
 | **DO NOT** use subagent for these | **Use this instead** |
 | Pattern search / counting | `grep` directly |
 | Reading a known file | `file_read` directly |
-| Running a known command | `exec_command` directly |
+| Running a known command | `start_shell_session` directly |
 | Browsing module structure | `codegraph_explore` directly |

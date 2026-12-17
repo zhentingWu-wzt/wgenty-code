@@ -186,7 +186,7 @@ impl SandboxPolicyResolver {
         if let Some(n) = network {
             b = b.network(n);
         }
-        // Match execute_command: allow HOME read for toolchains.
+        // Match run_shell_command: allow HOME read for toolchains.
         if let Ok(home) = std::env::var("HOME") {
             b = b.readable_path(home);
         }

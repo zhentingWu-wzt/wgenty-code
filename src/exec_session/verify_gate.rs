@@ -82,7 +82,7 @@ pub enum UnverifiedOutcome {
 }
 
 /// Abstracts command execution so the gate can route commands through guardian
-/// review + sandbox (matching `exec_command`'s treatment, spec §3.3). The
+/// review + sandbox (matching `start_shell_session`'s treatment, spec §3.3). The
 /// default [`ProcessCommandExecutor`] spawns via the OS shell; Task 7 wires a
 /// guardian+sandbox-aware executor in the agent loop. Tests inject mocks (plan
 /// step 5.5) to verify the executor is called (i.e. the runtime does not
