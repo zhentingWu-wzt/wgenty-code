@@ -22,12 +22,14 @@ mod loop_tests;
 pub use adapters::ApiLlmPort;
 pub use compaction::{
     assemble_post_compaction_history, estimate_prompt_tokens, micro_compact_messages,
-    needs_compaction, request_size_chars, split_for_compaction,
+    needs_compaction, request_size_chars, split_for_compaction, CompactionState,
+    COMPACTION_STATE_VERSION,
 };
 pub use compactor::{
-    archive_transcript, build_transcript_text, fallback_micro_compact, is_payload_too_large_error,
-    parse_compaction_response, prepare_compaction_transcript, truncate_transcript_text,
-    ApiCompactor, COMPACTION_SYSTEM_PROMPT, COMPACTION_TRANSCRIPT_CHAR_CAP,
+    archive_transcript, build_transcript_text, fallback_micro_compact, is_context_limit_error,
+    is_payload_too_large_error, parse_compaction_response, prepare_compaction_transcript,
+    truncate_transcript_text, ApiCompactor, COMPACTION_SYSTEM_PROMPT,
+    COMPACTION_TRANSCRIPT_CHAR_CAP,
 };
 pub use config::RuntimeConfig;
 pub use error::RuntimeError;

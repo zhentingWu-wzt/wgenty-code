@@ -416,6 +416,77 @@ async fn daemon_state_saves_sessions_under_project_local_dir() {
 }
 
 #[tokio::test]
+async fn update_session_messages_clears_stale_auto_compaction_metadata() {
+    use crate::api::ChatMessage;
+    use crate::config::Settings;
+    use crate::context::memory_session::{
+        auto_compaction_state, set_auto_compaction_metadata, Session, SessionMessage,
+        AUTO_COMPACTION_METADATA_KEY,
+    };
+    use crate::daemon::models::UpdateSessionRequest;
+    use crate::state::AppState;
+    use axum::extract::{Path, State};
+    use axum::Json;
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut settings = Settings::default();
+    settings.storage.working_dir = temp.path().to_path_buf();
+    let state = Arc::new(DaemonState::new(AppState::new(settings)).await);
+    let mut session = Session::with_id("put-clears-compaction", None);
+    let mut history: Vec<ChatMessage> = vec![
+        ChatMessage::user("first"),
+        ChatMessage::assistant("a"),
+        ChatMessage::user("second"),
+    ];
+    session.messages = serde_json::from_value(serde_json::to_value(&history).unwrap()).unwrap();
+    let compaction = crate::agent::runtime::CompactionState {
+        version: crate::agent::runtime::COMPACTION_STATE_VERSION,
+        summary: "stale summary".to_string(),
+        boundary: 1,
+        micro_compact_frontier: 1,
+    };
+    assert!(set_auto_compaction_metadata(
+        &mut session,
+        Some(&compaction)
+    ));
+    state.session_manager.save(&session).await.unwrap();
+    assert!(auto_compaction_state(&session).is_some());
+
+    // Replace the history through the session PUT path: the automatic view
+    // state belongs to the old history and must be cleared.
+    history.push(ChatMessage::user("replacement"));
+    let replacement: Vec<SessionMessage> =
+        serde_json::from_value(serde_json::to_value(&history).unwrap()).unwrap();
+    let Json(_response) = update_session(
+        State(state.clone()),
+        Path("put-clears-compaction".to_string()),
+        Json(UpdateSessionRequest {
+            name: None,
+            messages: Some(replacement),
+            ui_messages: None,
+            expected_version: None,
+        }),
+    )
+    .await
+    .expect("PUT history replacement must succeed");
+
+    let persisted = state
+        .session_manager
+        .load("put-clears-compaction")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        !persisted
+            .metadata
+            .contains_key(AUTO_COMPACTION_METADATA_KEY),
+        "history replacement must clear automatic compaction metadata"
+    );
+    assert!(auto_compaction_state(&persisted).is_none());
+    assert_eq!(persisted.messages.len(), 4);
+}
+
+#[tokio::test]
 async fn await_task_group_exits_immediately_when_no_group_exists() {
     use axum::extract::State;
     use axum::Json;
@@ -1974,7 +2045,17 @@ async fn global_event_test_state() -> DaemonState {
     let temp = tempfile::tempdir().expect("tempdir");
     let mut settings = crate::config::Settings::default();
     settings.storage.working_dir = temp.path().to_path_buf();
-    DaemonState::new(crate::state::AppState::new(settings)).await
+    let mut state = DaemonState::new(crate::state::AppState::new(settings)).await;
+    // Isolate from the developer's real ~/.wgenty-code/projects.json:
+    // handlers that resolve a session's owning project otherwise scan every
+    // registered project on disk, making fast-path assertions environment-
+    // dependent and slow.
+    let reg_store = tempfile::tempdir().expect("registry tempdir");
+    state.projects = crate::daemon::projects::ProjectRegistry::load(
+        temp.path().to_path_buf(),
+        reg_store.path().join("projects.json"),
+    );
+    state
 }
 
 #[tokio::test]

@@ -140,6 +140,21 @@ pub fn is_payload_too_large_error(err: &str) -> bool {
         || lower.contains("request body too large")
 }
 
+/// Whether an error explicitly reports that the request exceeded the model's
+/// context/token limit. Keep this phrase-based: a bare HTTP 400 also covers
+/// auth and malformed-parameter failures, which must not trigger compaction.
+pub fn is_context_limit_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("exceeded model token limit")
+        || lower.contains("context length exceeded")
+        || lower.contains("maximum context length")
+        || lower.contains("prompt is too long")
+        || lower.contains("requested tokens include")
+        || lower.contains("input length and `max_tokens` exceed context limit")
+        || lower.contains("context window exceeded")
+        || lower.contains("too many tokens")
+}
+
 /// Micro-compact in place when LLM summary cannot run (e.g. 413).
 ///
 /// Returns `true` if history was rewritten to a smaller form.
@@ -555,6 +570,27 @@ mod tests {
         ));
         assert!(is_payload_too_large_error("request body too large"));
         assert!(!is_payload_too_large_error("timeout connecting to host"));
+    }
+
+    #[test]
+    fn detects_only_explicit_context_limit_errors() {
+        assert!(is_context_limit_error(
+            "400: litellm.BadRequestError: MoonshotException - Invalid request: Your request exceeded model token limit: 1048576 (requested: 2294624)"
+        ));
+        assert!(is_context_limit_error(
+            "400 prompt is too long: your request resulted in more tokens than this model's maximum context length allows"
+        ));
+        assert!(is_context_limit_error("context length exceeded"));
+        assert!(is_context_limit_error(
+            "Invalid request: input length and `max_tokens` exceed context limit"
+        ));
+        assert!(is_context_limit_error(
+            "This model's maximum context length is 128000 tokens. However, your messages resulted in 130000 tokens."
+        ));
+        assert!(!is_context_limit_error("400 invalid api key"));
+        assert!(!is_context_limit_error("400 invalid parameter: model"));
+        assert!(!is_context_limit_error("413 payload too large"));
+        assert!(!is_context_limit_error("request timed out"));
     }
 
     #[test]

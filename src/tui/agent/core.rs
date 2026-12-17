@@ -73,6 +73,7 @@ impl AgentLoop {
             last_measured_prompt_tokens: None,
             last_request_chars: None,
             micro_compact_attempted: false,
+            context_limit_recovery_attempted: false,
             length_continuations: 0,
             stream_deltas_emitted: false,
         };
@@ -104,6 +105,7 @@ impl AgentLoop {
             stream_style: StreamStyle::tui_daemon(),
             hooks: LoopHooks {
                 compactor: Some(&compactor),
+                compaction_state: None,
                 interaction: Some(&interaction),
                 planner: planner_ref,
                 stuck_detector: Some(&mut self.stuck_detector),
