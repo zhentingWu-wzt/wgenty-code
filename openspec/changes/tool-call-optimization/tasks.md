@@ -30,3 +30,9 @@
 
 - [ ] 5.1 `openspec validate tool-call-optimization --strict` 通过
 - [ ] 5.2 更新 `docs/` 中引用旧工具名的活跃文档（`docs/SANDBOX.md` 等），历史报告不改
+
+## 6. 附加任务：禁止轮询 subagent 结果（prompt + 工具描述）
+
+- [ ] 6.1 `src/prompts/base.md` 的 Subagents and tasks 段增加硬约束：派发 `task` 后不得轮询（禁止 sleep 循环、禁止反复读 task result 文件、禁止重复状态检查），完成结果会自动以新 turn 送达
+- [ ] 6.2 `src/tools/meta/task.rs` 的 `description` 与 `src/tools/execution/background.rs` 的 `description` 增加"结果自动送达、不要轮询"提示
+- [ ] 6.3 补 delta spec 验收场景（tool-call-diagnostics 或 subagent-result-delivery 对应能力）

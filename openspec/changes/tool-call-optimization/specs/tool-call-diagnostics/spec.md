@@ -64,3 +64,12 @@ tool-metrics 查询 summary SHALL 提供超时调用计数与 top-N 最慢超时
 
 - **WHEN** subagent 执行一次工具调用且监控启用
 - **THEN** 账本记录的 project_path 等于该 subagent 的工作目录
+
+### Requirement: 禁止轮询 subagent 结果的指引
+
+系统提供给模型的 prompt 与工具描述 SHALL 明确告知：`task` 派发后的结果会自动以新 turn 送达，调用方不得轮询等待（禁止 sleep 循环、禁止反复读取 task result 文件、禁止重复状态检查）。
+
+#### Scenario: prompt 与工具描述包含禁止轮询指引
+
+- **WHEN** 系统向模型下发 system prompt 与工具定义
+- **THEN** Subagents and tasks 段落与 `task`/`background` 工具描述中包含"结果自动送达、不要轮询"的明确指引

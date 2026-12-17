@@ -1000,3 +1000,26 @@ git commit -m "docs(tool-call-optimization): update SANDBOX.md tool names; compl
 **2. Placeholder 扫描：** Task 4 Step 6 中 `run_test` 的命令字段名标注了「实施时先读 run_test.rs 确认」——这是有意的分支决策点（两种结果都给出了处置方式），不属于占位符。其余步骤均含具体代码。
 
 **3. 类型一致性：** `sanitize_command_head`、`with_command_head`、`TimeoutStats{count, top: Vec<TimeoutEntry>}`、`OversizedStats{count, by_tool: Vec<(String,u64)>}`、`ToolCallGroup.command_heads` 在 Rust 测试代码、web TS 类型、tsx 渲染中命名一致；`record_denial` 新签名 6 参（末位 `project_path: Option<&str>`）在 Step 7 四处调用点一致。
+
+## Task 6: 附加任务 — 禁止轮询 subagent 结果（prompt + 工具描述）
+
+**Files:**
+- Modify: `src/prompts/base.md`（Subagents and tasks 段）
+- Modify: `src/tools/meta/task.rs`（`description()`）
+- Modify: `src/tools/execution/background.rs`（`description()`）
+- Modify: `openspec/changes/tool-call-optimization/specs/tool-call-diagnostics/spec.md`（追加验收场景）
+
+**背景：** 真实会话中 parent agent 在派发 `task` 后反复用 `background`/`execute_command` + `sleep` 轮询结果文件，浪费大量 token 且阻塞通知。当前 prompt 只说明了"results are synthesized automatically"，缺少明确禁令。
+
+**Step 1: 写失败测试（若现有测试可断言 description 文本）**
+- 在 `src/tools/meta/task/tests.rs` 增加测试断言 `TaskTool::description()` 含 "do not poll" 或等价文案；现有测试若不存在则新建。
+- 运行确认 RED。
+
+**Step 2: 修改 prompt 与两处工具描述**
+- `src/prompts/base.md` Subagents and tasks 段的 `task` 条目追加：派发后不要轮询——禁止 sleep 循环、禁止反复读 task result 文件、禁止重复状态检查；完成结果会自动以新 turn 送达。
+- `src/tools/meta/task.rs` description 追加一句：`Results are delivered automatically as a new turn on completion — do not poll, sleep-wait, or read task result files.`
+- `src/tools/execution/background.rs` description 追加一句：`Do NOT use this tool to poll subagent/task results — those are delivered automatically.`
+
+**Step 3: 验证与提交**
+- `cargo test --lib tools::meta::task` 全绿
+- 追加 delta spec 验收场景后 `git add` 并提交（message: "feat(prompt): 禁止轮询 subagent 结果 — prompt + tool description 指引"）
