@@ -20,11 +20,11 @@
 
 ## 4. metrics 维度扩展
 
-- [ ] 4.1 `tool_metrics.db` schema 迁移 v1→v2：新增 `command_head TEXT` 列（幂等）
-- [ ] 4.2 记录路径：命令类工具（run_shell_command/start_shell_session/background/run_test）写入 sanitized 命令头（首 token + allowlist，失败记 `<other>`）
-- [ ] 4.3 查询层：summary 增加 timeout 计数 + top-N 最慢超时、超大输出（>1MB）计数按工具分组；`src/cli/tool_metrics.rs` 与 daemon handler/web 类型同步
-- [ ] 4.4 修复 subagent/teams 路径 `project_path` 缺失：`guarding_tool_port.rs` 等记录点传入 workdir
-- [ ] 4.5 单测：迁移幂等、命令头 sanitize、旧记录 NULL 显示 `<unknown>`、新维度聚合正确
+- [x] 4.1 `tool_metrics.db` schema 迁移 v1→v2：新增 `command_head TEXT` 列（幂等）
+- [x] 4.2 记录路径：命令类工具（run_shell_command/start_shell_session/background/run_test）写入 sanitized 命令头（首 token + allowlist，失败记 `<other>`）
+- [x] 4.3 查询层：summary 增加 timeout 计数 + top-N 最慢超时、超大输出（>1MB）计数按工具分组；`src/cli/tool_metrics.rs` 与 daemon handler/web 类型同步
+- [x] 4.4 修复 subagent/teams 路径 `project_path` 缺失：`guarding_tool_port.rs` 等记录点传入 workdir
+- [x] 4.5 单测：迁移幂等、命令头 sanitize、旧记录 NULL 显示 `<unknown>`、新维度聚合正确
 
 ## 5. 收尾
 

@@ -523,7 +523,7 @@ git commit -m "feat(permissions): self-contained schema hint in missing_paramete
   - `ToolMetricsSummary.timeouts: TimeoutStats`、`ToolMetricsSummary.oversized_outputs: OversizedStats`。
   - `crate::tool_metrics::record_denial` 签名变更为 `record_denial(tool_name, session_id, agent_id, reason, duration_ms, project_path: Option<&str>)`（见 Step 2）。
 
-- [ ] **Step 1: 写失败测试 — schema 迁移幂等 + command_head 列**
+- [x] **Step 1: 写失败测试 — schema 迁移幂等 + command_head 列**
 
 `src/tool_metrics/ledger.rs` 测试模块新增：
 
@@ -588,7 +588,7 @@ fn record_round_trips_command_head() {
 }
 ```
 
-- [ ] **Step 2: 写失败测试 — sanitize 与查询聚合**
+- [x] **Step 2: 写失败测试 — sanitize 与查询聚合**
 
 `src/tool_metrics/mod.rs` 测试模块（若无则新建 `#[cfg(test)] mod tests`）：
 
@@ -649,14 +649,14 @@ fn summary_includes_timeouts_oversized_and_command_heads() {
 }
 ```
 
-- [ ] **Step 3: 运行确认失败**
+- [x] **Step 3: 运行确认失败**
 
 ```bash
 cargo test --lib tool_metrics 2>&1 | tail -8
 ```
 预期：编译失败（`command_head` / `with_command_head` / `sanitize_command_head` / `timeouts` 不存在）。
 
-- [ ] **Step 4: 实现 ledger 迁移 v1→v2**
+- [x] **Step 4: 实现 ledger 迁移 v1→v2**
 
 `src/tool_metrics/ledger.rs`：
 
@@ -747,7 +747,7 @@ fn migrate(conn: &Connection) -> Result<(), rusqlite::Error> {
 ```
 params 追加 `record.command_head`。
 
-- [ ] **Step 5: 实现 sanitize_command_head**
+- [x] **Step 5: 实现 sanitize_command_head**
 
 `src/tool_metrics/mod.rs` 新增并 re-export：
 
@@ -771,7 +771,7 @@ pub fn sanitize_command_head(command: &str) -> String {
 }
 ```
 
-- [ ] **Step 6: 接入记录路径（command_head 填充）**
+- [x] **Step 6: 接入记录路径（command_head 填充）**
 
 `src/tools/mod.rs` `execute_with_context`（L582-618）：metrics 启用分支内、构造 record 之后加：
 
@@ -790,7 +790,7 @@ let command_head = match name {
 
 daemon/teams 路径走 `registry.execute_with_context`（`guarding_tool_port.rs` L341、`run_loop.rs` L842），自动覆盖，无额外改动。
 
-- [ ] **Step 7: record_denial 增加 project_path 参数并补齐三处调用点**
+- [x] **Step 7: record_denial 增加 project_path 参数并补齐三处调用点**
 
 `src/tool_metrics/mod.rs`：
 
@@ -817,7 +817,7 @@ pub fn record_denial(
 - `src/daemon/run_loop.rs` L657：`Some(self.root.to_string_lossy().as_ref())` 同样先绑定局部变量（`self.root` 字段名以实际为准，L2023 附近用 `state.effective_session_root`；`RootToolPort` 已有 `root` 字段，见 L811 `self.task_router.for_project(&self.root)`）。
 - `src/tools/executor.rs` L232（hook_blocked）：root executor 无 workdir 直挂参数，传 `None` 并在该处注释「root 路径经 execute_with_context 的 ToolContext.workdir 记录，denial 发生更早暂无 workdir」；若 `ToolContext` 在 `execute_with_hooks` 可用（L197 签名有 `context`），则传 `context.workdir.and_then(|p| p.to_str())`。**实施时以签名为准**：`execute_with_hooks` 有 context，用后者。
 
-- [ ] **Step 8: 查询层聚合**
+- [x] **Step 8: 查询层聚合**
 
 `src/tool_metrics/query.rs`：
 
@@ -856,7 +856,7 @@ pub struct OversizedStats {
 
 `src/tool_metrics/mod.rs` re-export 新类型：`pub use query::{..., OversizedStats, TimeoutEntry, TimeoutStats};`。
 
-- [ ] **Step 9: CLI 渲染 + daemon handler + web 类型/视图**
+- [x] **Step 9: CLI 渲染 + daemon handler + web 类型/视图**
 
 `src/cli/tool_metrics.rs` `render_text` 追加（在 failure_reasons 区块之后）：
 
@@ -917,7 +917,7 @@ export interface ToolMetricsSummary {
 expect(screen.getByText(/oversized outputs/i)).toBeInTheDocument();
 ```
 
-- [ ] **Step 10: 运行全部 metrics 测试**
+- [x] **Step 10: 运行全部 metrics 测试**
 
 ```bash
 cargo test --lib tool_metrics 2>&1 | tail -5
@@ -927,7 +927,7 @@ cd web && npm test -- --run tool-metrics 2>&1 | tail -5 && cd ..
 ```
 预期：全绿。
 
-- [ ] **Step 11: Commit**
+- [x] **Step 11: Commit**
 
 ```bash
 git add src/tool_metrics/ src/tools/mod.rs src/teams/guarding_tool_port.rs src/cli/headless_runtime.rs src/cli/tool_metrics.rs src/daemon/ src/tools/executor.rs web/src/api/types.ts web/src/features/tool-metrics/
