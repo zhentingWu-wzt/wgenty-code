@@ -243,6 +243,31 @@ fn ensure_wal_journal(conn: &Connection) -> Result<(), rusqlite::Error> {
 }
 
 fn migrate(conn: &Connection) -> Result<(), rusqlite::Error> {
+    // Fast path (no write lock): an already-migrated database returns here
+    // after a plain `PRAGMA user_version` read. This is what makes the read
+    // path (CLI query, daemon `query_summary`) genuinely lock-free, as the
+    // WAL comment above promises: taking `BEGIN IMMEDIATE` — or even touching
+    // `PRAGMA journal_mode` — on every open would grab a write lock and make a
+    // reader block behind (or fail against) the background writer.
+    //
+    // Known, accepted trade-offs of this fast path:
+    // 1. The write transaction's column-existence check is skipped, so a
+    //    database stamped at `SCHEMA_VERSION` whose `command_head` column was
+    //    dropped by an external actor no longer self-heals on open (it used to
+    //    converge via that check). This state cannot arise through this code's
+    //    own paths — the DDL, the `ALTER TABLE` and the version stamp are
+    //    applied atomically in one transaction — so trading the self-healing of
+    //    a hand-edited/corrupted file for a lock-free read path is deliberate.
+    // 2. `ensure_wal_journal` is skipped too, so a v2 database that is *not* in
+    //    WAL mode is not switched over on open. It cannot happen for files this
+    //    code created or migrated: `journal_mode=WAL` is a persistent property
+    //    of the database file and the migrating path above always sets it
+    //    before stamping the version.
+    let current: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if current >= SCHEMA_VERSION {
+        return Ok(());
+    }
+
     // `journal_mode` cannot be changed inside a transaction.
     ensure_wal_journal(conn)?;
 
@@ -252,6 +277,8 @@ fn migrate(conn: &Connection) -> Result<(), rusqlite::Error> {
     // migrated file, and concurrent openers serialize instead of one of them
     // failing with `duplicate column name: command_head`.
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    // Re-read the version inside the transaction; the value read before
+    // acquiring the write lock is only a hint.
     let current: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if current < 1 {
         tx.execute_batch(
@@ -648,6 +675,58 @@ mod tests {
                 .unwrap();
             assert_eq!(version, 2);
         }
+    }
+
+    /// Regression (N1): opening an *already migrated* (v2) database must not
+    /// take a write lock. A reader (CLI query, daemon `query_summary`) used to
+    /// run `ensure_wal_journal` + `BEGIN IMMEDIATE` on every open, which
+    /// contradicted the promise that readers never block the background writer
+    /// (and vice versa): while an external connection held a write transaction,
+    /// the open sat in the 5s `busy_timeout` and then failed with
+    /// `SQLITE_BUSY`. The `user_version >= SCHEMA_VERSION` fast path returns
+    /// after a plain read instead.
+    #[test]
+    fn open_of_migrated_v2_database_does_not_take_a_write_lock() {
+        let path = temp_db("v2-fast-path");
+        // Seed: reach v2 through the normal (migrating) path.
+        {
+            let conn = open_tool_metrics_db(&path).unwrap();
+            let version: i64 = conn
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(version, 2);
+        }
+
+        // Hold a RESERVED (write) lock on the file for the whole open below.
+        // WAL lets readers proceed through it; anything that needs the write
+        // lock — `BEGIN IMMEDIATE`, or a journal-mode switch — cannot.
+        let holder = rusqlite::Connection::open(&path).unwrap();
+        holder.execute_batch("BEGIN IMMEDIATE;").unwrap();
+
+        let started = std::time::Instant::now();
+        let opened = open_tool_metrics_db(&path);
+        let elapsed = started.elapsed();
+        holder.execute_batch("ROLLBACK;").unwrap();
+        drop(holder);
+
+        let conn = opened
+            .expect("opening an already-migrated database must not wait on an external write lock");
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 2);
+        // A lock-taking open would burn the 5s `BUSY_TIMEOUT_MS` before erroring;
+        // the lock-free path has to return well inside that window.
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "open of an already-migrated database took {elapsed:?}, expected a lock-free fast path"
+        );
+
+        // The fast path must not have downgraded the journal mode either.
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        assert!(mode.eq_ignore_ascii_case("wal"), "journal_mode was {mode}");
     }
 
     #[test]
