@@ -159,7 +159,7 @@ Prompt 分层（10+ 层）：base_instructions → context_assembler → permiss
 
 - **agent/**: `StreamProcessor` 共享 SSE 流解析，产生 `StreamEvent`(Chunk/ToolCall/Error/Done)
 - **api/**: `ApiClient` 多 Provider 支持(DeepSeek/Anthropic/DashScope)，`detect_provider()` 自动路由
-- **tools/**: `Tool` trait(name/description/input_schema/execute/is_read_only)，**`is_read_only()` 默认 false**，只读工具必须显式返回 true。25个内置工具：filesystem(read/write/edit/apply_patch/list/view)、search(grep/glob/search/web_search/web_fetch)、execution(exec_command/kill_session/git/run_test/background)、meta(think/lsp/ask_user/update_plan/note_edit/compact)、checkpoint。`with_settings()` 按 provider 动态移除不兼容工具
+- **tools/**: `Tool` trait(name/description/input_schema/execute/is_read_only)，**`is_read_only()` 默认 false**，只读工具必须显式返回 true。25个内置工具：filesystem(read/write/edit/apply_patch/list/view)、search(grep/glob/search/web_search/web_fetch)、execution(run_shell_command/start_shell_session/write_stdin/kill_session/git/run_test/background)、meta(think/lsp/ask_user/update_plan/note_edit/compact)、checkpoint。`with_settings()` 按 provider 动态移除不兼容工具
 - **guardian/**: 规则审查（模式匹配 + 风险分级），RiskLevel: Low/Medium/High/Critical；Critical 自动拒绝
 - **sandbox/**: `SandboxBackend` trait，macOS(Seatbelt)/Linux(seccomp-bpf)/Windows(Job Objects)，无内核时降级 no-op
 - **context/**: `ConsolidationEngine` 3层压缩，`ContextWindow`/`HistoryManager` 窗口管理，双源记忆存储（project + global），`MemoryOrigin` 区分 project/global 范围，`MemoryContextInjector` 负责召回/格式化

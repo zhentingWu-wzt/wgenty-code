@@ -90,7 +90,7 @@ wgenty-code sandbox status
 
 ## 权限模式 ↔ 沙箱矩阵（Profile Matrix）
 
-Shell 工具（`execute_command` / `exec_command` / `run_test`）按 **EffectiveMode**
+Shell 工具（`run_shell_command` / `start_shell_session` / `run_test`）按 **EffectiveMode**
 解析 `SecurityLevel` + **FailMode**。模式只经 `ToolContext.effective_mode` 传递，
 **不是**进程全局锁。
 
