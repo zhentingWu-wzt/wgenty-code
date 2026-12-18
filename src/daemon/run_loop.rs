@@ -4086,6 +4086,90 @@ mod tests {
         }
     }
 
+    fn background_result_for_agent(
+        task_id: &str,
+        session_id: &str,
+        agent_id: &str,
+    ) -> crate::tools::execution::background::BackgroundResult {
+        let mut result = background_result(task_id, session_id);
+        result.agent_id = Some(agent_id.to_string());
+        result
+    }
+
+    /// subagent 的 background 结果不得触发主 session 的 continuation。
+    #[tokio::test]
+    async fn subagent_owned_result_never_starts_root_continuation() {
+        let state = continuation_test_state().await;
+        assert!(
+            state
+                .record_background_result(background_result_for_agent(
+                    "bg_a",
+                    "session-a",
+                    "child-1"
+                ))
+                .await
+        );
+
+        let continuation = prepare_background_continuation(
+            &state,
+            BackgroundSchedulerEvent::ResultReady {
+                session_id: "session-a".to_string(),
+            },
+        )
+        .await;
+        assert!(
+            continuation.is_none(),
+            "subagent 的 background 结果不得唤醒 root continuation"
+        );
+        assert!(state
+            .background_results_snapshot_for_session("session-a")
+            .await
+            .is_empty());
+        // 结果仍在，且归属的唯一 subagent 可以认领。
+        assert_eq!(
+            state
+                .claim_agent_background_results("session-a", "child-1")
+                .await
+                .len(),
+            1
+        );
+    }
+
+    /// root 与 subagent 结果共存时，continuation 只消费 root 结果。
+    #[tokio::test]
+    async fn root_and_subagent_results_route_independently() {
+        let state = continuation_test_state().await;
+        state
+            .record_background_result(background_result("bg_root", "session-a"))
+            .await;
+        state
+            .record_background_result(background_result_for_agent(
+                "bg_child",
+                "session-a",
+                "child-1",
+            ))
+            .await;
+
+        let continuation = prepare_background_continuation(
+            &state,
+            BackgroundSchedulerEvent::ResultReady {
+                session_id: "session-a".to_string(),
+            },
+        )
+        .await
+        .expect("root 结果应产生 continuation");
+
+        let payload: serde_json::Value =
+            serde_json::from_str(&continuation.message).expect("structured continuation JSON");
+        let ids: Vec<&str> = payload["results"]
+            .as_array()
+            .expect("results array")
+            .iter()
+            .filter_map(|r| r["task_id"].as_str())
+            .collect();
+        assert_eq!(ids, vec!["bg_root"]);
+    }
+
     async fn continuation_test_state() -> Arc<DaemonState> {
         let temp = tempfile::tempdir().expect("tempdir");
         let mut settings = crate::config::Settings::default();
