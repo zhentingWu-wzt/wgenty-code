@@ -1,6 +1,6 @@
 # server-interaction-tools Delta Spec
 
-## MODIFIED Requirements
+## ADDED Requirements
 
 ### Requirement: Shell 执行工具命名
 
