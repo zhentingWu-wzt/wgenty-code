@@ -20,7 +20,7 @@ base-ref: f9415be090a9b0176df793dd9e8b5f810de6273f
 - **向后兼容**：`BackgroundResult.agent_id` 必须 `#[serde(default, skip_serializing_if = "Option::is_none")]`；缺失该字段的旧记录/旧 JSON 视为 root 结果。
 - **精确匹配**：subagent 只能看到 `(session_id, agent_id)` 完全一致的结果，同 session 的兄弟 agent 与 root 都看不到。
 - **不触发 root continuation 且不进入 UI 通道**：带 `agent_id` 的结果不得向 `background_scheduler_tx` 发送 `BackgroundSchedulerEvent::ResultReady`，也不得广播 `background_result` 全局事件或进入 `snapshot_all` / `snapshot_for_session`（这些通道的消费者只按 session_id 过滤，会把 subagent 结果误当成 root continuation / root 任务）。
-- **不改** `background` 工具的参数、超时、沙箱语义；**不改** TUI/web 展示协议；**不引入**持久化 schema 变更，无 migration。
+- **不改** `background` 工具的参数、超时、沙箱隔离语义（sandbox profile / env / cwd 不变）；**不改** TUI/web 展示协议；**不引入**持久化 schema 变更，无 migration。**例外（Task 3 人类裁决）**：允许为 background 任务及其沙箱子进程设置独立进程组并在取消时对整组 kill，以真正终止被取消的命令（不再只杀 `sh` 留下孤儿孙进程）。
 - 遵循 `AGENTS.md`：模块依赖上 `tools/` 不得依赖 `agent/`（用 `crate::tools::context::AgentExecutionContext`）；公开 API 补 `///` 文档注释；`cargo fmt` + `cargo clippy --all-targets -- -D warnings` 零 warning。
 - 提交信息使用英文 Conventional Commits；计划/文档/注释说明使用中文。
 - 所有路径相对于 worktree 根 `.worktrees/tool-call-fail-analysis/`（本计划中路径省略该前缀）。
@@ -880,14 +880,18 @@ git commit -m "feat(daemon): partition background results by (session, agent)"
 ### Task 3: BackgroundManager 任务跟踪与 cancel_agent_tasks
 
 **Files:**
-- Modify: `src/tools/execution/background.rs`（`AgentTaskHandle`、`BackgroundManager.running_tasks`、`spawn_for_session` 注册/自清理、`cancel_agent_tasks`、测试）
+- Modify: `src/tools/execution/background.rs`（`AgentTaskHandle`、`BackgroundManager.running_tasks`、`spawn_for_session` 注册/自清理、`cancel_agent_tasks`、进程组终止、测试）
+- Modify: `src/sandbox/mod.rs`（`SandboxManager::execute` 改为在独立进程组中运行，取消/abort 时对整组 kill）
+- Modify: `src/sandbox/backends/{macos,linux,none,windows}.rs` 与 `backends/mod.rs`（spawn 的子进程设置独立进程组；Windows 用 Job Object 已有机制或保持直接子进程语义）
+- Modify: `src/sandbox/backends/mod.rs`（`shell_command_captured` / 直连路径：background 任务需要独立进程组）
 
 **Interfaces:**
 - Consumes: `spawn_for_session(..., agent_id: Option<String>)`（Task 1）
 - Produces:
-  - `struct AgentTaskHandle { agent_id: String, abort: tokio::task::AbortHandle }`（私有）
-  - `BackgroundManager.cancel_agent_tasks(&self, agent_id: &str) -> usize`（返回被 abort 的任务数）
+  - `struct AgentTaskHandle { agent_id: String, abort: tokio::task::AbortHandle, pgid: Arc<std::sync::Mutex<Option<i32>>> }`（私有；`pgid` 在 Unix 上为子进程 PID/PGID，其他平台为 `None`）
+  - `BackgroundManager.cancel_agent_tasks(&self, agent_id: &str) -> usize`（返回被 abort 的任务数；Unix 上同时 `kill(-pgid, SIGKILL)` 终止整组）
   - 供 Task 4 消费：`AgentBackgroundResults::cancel_tasks` 的实现体 `self.background_manager.cancel_agent_tasks(agent_id);`
+- 进程组辅助：`#[cfg(unix)] fn kill_process_group(pgid: i32)`（私有）— 仅当 `pgid > 0` 且不等于当前进程组时发 `libc::kill(-pgid, SIGKILL)`。
 
 - [ ] **Step 1: 写失败测试（cancel_agent_tasks 3 个）**
 
@@ -895,13 +899,17 @@ git commit -m "feat(daemon): partition background results by (session, agent)"
 
 ```rust
     /// 取消某 agent 的运行中任务：只 abort 它的，兄弟 agent 的继续运行，
-    /// 且被 abort 的任务不投递结果。
+    /// 且被 abort 的命令（含孙进程）真的被终止、不投递结果。
     #[tokio::test]
     async fn cancel_agent_tasks_aborts_only_that_agents_tasks() {
         let manager = Arc::new(BackgroundManager::new());
+        let marker_dir = tempfile::tempdir().expect("tempdir");
+        let marker = marker_dir.path().join("child-1-survived");
+        // 命令写一个标记文件：若 abort 只杀了 sh 而孙进程继续跑，标记文件会出现。
+        let cmd = format!("sleep 1; touch {}", marker.display());
         manager
             .spawn_for_session(
-                "sleep 30",
+                &cmd,
                 30,
                 EffectiveMode::Yolo,
                 None,
@@ -923,7 +931,11 @@ git commit -m "feat(daemon): partition background results by (session, agent)"
             .expect("spawn child-2 task");
 
         assert_eq!(manager.cancel_agent_tasks("child-1"), 1);
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        assert!(
+            !marker.exists(),
+            "被取消的命令（含孙进程）必须真的被终止，而不是只杀掉 sh 包装进程"
+        );
         assert!(
             manager.drain_results().await.is_empty(),
             "被 abort 的任务不得投递结果"
@@ -1091,6 +1103,23 @@ struct AgentTaskHandle {
 ```
 
 3e. 无需改动 `src/daemon/state.rs`：`DaemonAgentBackgroundResults::cancel_tasks` 会在 Task 4 Step 6 直接委托给本任务的 `cancel_agent_tasks`（Task 3 先落地，委托一写即通）。
+3f. **进程组级终止（人类裁决扩展范围）**：`abort()` 只取消 tokio 任务并 drop `Child`，`kill_on_drop` 的 `Child::kill` 只对直接子进程（`sh` / 沙箱包装进程）发 SIGKILL，真正的命令是孙进程，会被 reparent 到 PID 1 继续运行。必须在 Unix 上把每个 background 任务放进自己的进程组，取消时对整组 kill：
+
+- 直连路径（`src/tools/execution/background.rs` 的 `shell_command_captured(&cmd_inner)` 之后）：
+  ```rust
+  #[cfg(unix)]
+  cmd.process_group(0);
+  ```
+  `process_group(0)` 使 `sh` 成为新进程组组长（PGID = 子进程 PID），其派生的所有孙进程继承同一 PGID。
+- 沙箱后端 spawn（`src/sandbox/backends/{macos,linux,none}.rs` 的 `cmd.spawn()` 之前，以及 `backends/windows.rs` 的 `#[cfg(not(windows))]` 分支）：同样加 `#[cfg(unix)] cmd.process_group(0);`。不要在 `shell_command_captured` 里统一加——那会改变所有 shell 调用（含 run_shell_command / session_manager）的进程组语义，超出本任务范围。只在 background 直连路径 + 沙箱 spawn 这些 background 会用到的路径加。
+  - 但直连路径 `background.rs:292` 使用 `shell_command_captured` 返回的 Command；在调用处 `#[cfg(unix)] cmd.process_group(0);` 即可，无需改 `shell_command_captured`。
+- 记录 PGID：`AgentTaskHandle` 增加字段 `pgid: Option<i32>`（Unix 上为 spawn 时取到的 `child_pid`，即 PGID；其他平台 `None`）。由于 `tokio::spawn` 之后 task 内部才 spawn 子进程，PGID 在任务体内部捕获，因此需要与外部共享：用 `Arc<std::sync::Mutex<Option<i32>>>` 或把 `AgentTaskHandle` 拆成外层注册 + 内层更新。最小方案：给 `spawn_for_session` 的 task 体传入一个 `Arc<std::sync::Mutex<Option<i32>>>`（`pgid_slot`），在子进程 spawn 成功后写入 `child.id() as i32`；`AgentTaskHandle` 持有这个 `Arc`，`cancel_agent_tasks` 读取它。
+  - 沙箱路径 `SandboxManager::execute` 内部 `spawn` 后丢弃了 `SandboxedChild`；为拿到 PID 需给 `SandboxManager`/`SandboxedChild` 增加可访问的 pid 或在 `execute` 期间回调/返回。**最小侵入**：给 `SandboxManager::spawn` 已有返回 `SandboxedChild { child }`，`execute()` 内部 `child.child.id()` 可直接拿到；在 `SandboxManager::execute` 中把 pid 通过一个可选 `on_spawn: Option<&(dyn Fn(u32) + Send + Sync)>` 回调传出，或新增 `execute_with_pid`。选择改动面最小的方式，但不得改变 `execute` 既有调用点的签名行为（可用新方法 `execute_with_pid`，`execute` 委托它传 `None`）。
+  - Windows：不实现进程组（Job Object 已有 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`，但仅在 WindowsBackend 使用且 background 直连路径无 Job）；`cancel_agent_tasks` 在 Windows 保持现有 `abort()` 行为（`pgid = None`），注释说明限制。
+- `cancel_agent_tasks` 取消时：先 `abort.abort()`，再对已记录的 PGID 发 `libc::kill(-pgid, libc::SIGKILL)`（Unix，`#[cfg(unix)]`，且 `pgid > 0`，`pgid != 自身进程组`，避免误杀父进程组）。也保留 `Child::kill` 由 `kill_on_drop` 兜底。
+  - 注意安全：PGID 可能已被系统复用（进程已退出且 pid 被复用）。只在任务尚未 `is_finished()` 时 kill 组；若任务已结束只回收条目不 kill。记录 pgid 时同时记录 `abort.is_finished()` 检查，减少窗口。
+- 更新注释：`cancel_agent_tasks` 文档说明 Unix 上终止整个进程组、Windows 上依赖直接子进程 kill（已知限制）。
+
 - [ ] **Step 4: 运行测试确认通过（cancel_agent_tasks GREEN）**
 
 Run: `cargo test --lib tools::execution::background::tests -- --nocapture`
