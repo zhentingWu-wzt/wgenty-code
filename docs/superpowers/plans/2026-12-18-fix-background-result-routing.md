@@ -451,6 +451,7 @@ git commit -m "feat(background): record the initiating agent on background resul
     }
 ```
 
+```rust
     /// agent 结果不广播全局事件；root 结果必须广播（防止两边都不发的假绿）。
     #[tokio::test]
     async fn agent_result_is_not_broadcast_to_global_hub() {
