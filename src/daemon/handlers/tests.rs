@@ -3833,6 +3833,7 @@ fn sample_bg_result(
     crate::tools::execution::background::BackgroundResult {
         task_id: task_id.to_string(),
         session_id: session_id.map(str::to_string),
+        agent_id: None,
         result_type: "command".to_string(),
         command: "true".to_string(),
         stdout: String::new(),
@@ -4012,6 +4013,7 @@ async fn background_manager_results_flow_into_retained_queue() {
             crate::sandbox::EffectiveMode::Yolo,
             None,
             Some("session-a".to_string()),
+            None,
         )
         .await
         .expect("background command starts");

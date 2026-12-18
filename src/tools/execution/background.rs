@@ -22,6 +22,11 @@ pub struct BackgroundResult {
     pub task_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// 发起该后台命令的 agent 身份。`None` 表示 root agent（或缺失该字段的
+    /// 旧记录）——沿用按 session 注入的既有路径。`Some(_)` 的结果只会被该
+    /// agent 自己的 subagent loop 认领，绝不注入父 session 的主 agent。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
     pub result_type: String,
     pub command: String,
     pub stdout: String,
@@ -57,6 +62,18 @@ impl BackgroundResult {
             self.stdout,
             self.stderr,
         )
+    }
+}
+
+/// 采集「发起 background 命令的 agent」身份。
+///
+/// subagent（`depth > 0` 或绑定了 parent）拥有自己的结果；root（depth=0 且
+/// 无 parent）返回 `None`，保持变更前的 session 级行为。
+fn initiating_agent_id(agent: &crate::tools::context::AgentExecutionContext) -> Option<String> {
+    if agent.depth > 0 || agent.parent_id.is_some() {
+        Some(agent.agent_id.as_str().to_string())
+    } else {
+        None
     }
 }
 
@@ -133,7 +150,7 @@ impl BackgroundManager {
         mode: EffectiveMode,
         workdir: Option<&std::path::Path>,
     ) -> Result<String, ToolError> {
-        self.spawn_for_session(command, timeout_secs, mode, workdir, None)
+        self.spawn_for_session(command, timeout_secs, mode, workdir, None, None)
             .await
     }
 
@@ -142,6 +159,10 @@ impl BackgroundManager {
     /// Session-aware tool execution uses this entry point so retained results
     /// can be delivered only to the owning session. Library callers that do
     /// not have a session continue to use [`Self::spawn`].
+    ///
+    /// `agent_id` records the initiating subagent, letting its own loop claim
+    /// the result instead of injecting it into the parent session's root agent.
+    /// `None` means the root agent (or a context-free caller).
     pub async fn spawn_for_session(
         &self,
         command: &str,
@@ -149,6 +170,7 @@ impl BackgroundManager {
         mode: EffectiveMode,
         workdir: Option<&std::path::Path>,
         session_id: Option<String>,
+        agent_id: Option<String>,
     ) -> Result<String, ToolError> {
         let mut id_lock = self.next_id.lock().await;
         let task_id = format!("bg_{}", *id_lock);
@@ -183,6 +205,7 @@ impl BackgroundManager {
 
         let task_id_clone = task_id.clone();
         let session_id_clone = session_id.clone();
+        let agent_id_clone = agent_id.clone();
         let command_clone = command.to_string();
         let results = self.results.clone();
         let result_hook = self.result_hook.clone();
@@ -214,6 +237,7 @@ impl BackgroundManager {
                                     &mode_str,
                                     &level_str,
                                     session_id_clone.clone(),
+                                    agent_id_clone.clone(),
                                     started_at.elapsed().as_millis() as u64,
                                 );
                             }
@@ -231,6 +255,7 @@ impl BackgroundManager {
                                         &mode_str,
                                         &level_str,
                                         session_id_clone.clone(),
+                                        agent_id_clone.clone(),
                                         started_at.elapsed().as_millis() as u64,
                                     );
                                 }
@@ -254,6 +279,7 @@ impl BackgroundManager {
                     Ok(out) => BackgroundResult {
                         task_id: task_id_clone.clone(),
                         session_id: session_id_clone.clone(),
+                        agent_id: agent_id_clone.clone(),
                         result_type: "command".to_string(),
                         command: cmd_inner.clone(),
                         stdout: String::from_utf8_lossy(&out.stdout).to_string(),
@@ -273,6 +299,7 @@ impl BackgroundManager {
                         &mode_str,
                         &level_str,
                         session_id_clone.clone(),
+                        agent_id_clone.clone(),
                         started_at.elapsed().as_millis() as u64,
                     ),
                 }
@@ -291,6 +318,7 @@ impl BackgroundManager {
                     &mode_str,
                     &level_str,
                     session_id_clone,
+                    agent_id_clone,
                     started_at.elapsed().as_millis() as u64,
                 ),
             };
@@ -314,6 +342,7 @@ impl BackgroundManager {
             BackgroundResult {
                 task_id,
                 session_id: None,
+                agent_id: None,
                 result_type: "subagent".to_string(),
                 command: description.to_string(),
                 stdout: stdout.to_string(),
@@ -380,6 +409,7 @@ fn background_from_sandbox(
     mode: &str,
     level: &str,
     session_id: Option<String>,
+    agent_id: Option<String>,
     duration_ms: u64,
 ) -> BackgroundResult {
     let success = out.exit_code == 0 && !out.killed_by_sandbox;
@@ -391,6 +421,7 @@ fn background_from_sandbox(
     BackgroundResult {
         task_id: task_id.to_string(),
         session_id,
+        agent_id,
         result_type: "command".to_string(),
         command: command.to_string(),
         stdout: out.stdout,
@@ -416,11 +447,13 @@ fn failed_result(
     mode: &str,
     level: &str,
     session_id: Option<String>,
+    agent_id: Option<String>,
     duration_ms: u64,
 ) -> BackgroundResult {
     BackgroundResult {
         task_id: task_id.to_string(),
         session_id,
+        agent_id,
         result_type: "command".to_string(),
         command: command.to_string(),
         stdout: String::new(),
@@ -488,7 +521,8 @@ impl Tool for BackgroundTool {
     }
 
     async fn execute(&self, input: serde_json::Value) -> Result<ToolOutput, ToolError> {
-        self.run(input, EffectiveMode::default(), None, None).await
+        self.run(input, EffectiveMode::default(), None, None, None)
+            .await
     }
 
     async fn execute_with_context(
@@ -496,23 +530,28 @@ impl Tool for BackgroundTool {
         context: &ToolContext<'_>,
         input: serde_json::Value,
     ) -> Result<ToolOutput, ToolError> {
+        let agent_id = initiating_agent_id(context.agent);
         self.run(
             input,
             context.effective_mode,
             context.workdir,
             Some(context.agent.session_id.as_str()),
+            agent_id.as_deref(),
         )
         .await
     }
 }
 
 impl BackgroundTool {
+    /// Runs the background tool body, threading the caller's session and the
+    /// initiating agent (if any) into the spawned task's result.
     async fn run(
         &self,
         input: serde_json::Value,
         mode: EffectiveMode,
         workdir: Option<&std::path::Path>,
         session_id: Option<&str>,
+        agent_id: Option<&str>,
     ) -> Result<ToolOutput, ToolError> {
         let command = input["command"].as_str().unwrap_or("");
         if command.is_empty() {
@@ -549,6 +588,7 @@ impl BackgroundTool {
                 mode,
                 workdir,
                 session_id.map(str::to_string),
+                agent_id.map(str::to_string),
             )
             .await?;
 
@@ -741,5 +781,99 @@ mod tests {
         let mgr = BackgroundManager::new();
         mgr.push_subagent_result("desc", "out", true).await;
         assert_eq!(mgr.drain_results().await.len(), 1);
+    }
+
+    /// 旧记录（无 `agent_id` 字段）必须仍可反序列化，并被视为 root 结果。
+    #[test]
+    fn legacy_serialized_result_without_agent_id_is_root_owned() {
+        let json = r#"{
+            "task_id": "bg_1",
+            "session_id": "session-a",
+            "result_type": "command",
+            "command": "true",
+            "stdout": "ok",
+            "stderr": "",
+            "exit_code": 0,
+            "success": true
+        }"#;
+        let result: BackgroundResult =
+            serde_json::from_str(json).expect("legacy result must still deserialize");
+        assert_eq!(result.agent_id, None);
+        assert_eq!(result.session_id.as_deref(), Some("session-a"));
+    }
+
+    /// root 归属的结果不序列化 `agent_id` 字段（线上格式与变更前一致）。
+    #[test]
+    fn root_owned_result_omits_agent_id_on_the_wire() {
+        let mut result = BackgroundResult {
+            task_id: "bg_1".to_string(),
+            session_id: Some("session-a".to_string()),
+            agent_id: None,
+            result_type: "command".to_string(),
+            command: "true".to_string(),
+            stdout: String::new(),
+            stderr: String::new(),
+            exit_code: Some(0),
+            success: true,
+            duration_ms: None,
+            sandbox_bypassed: false,
+            permission_mode: None,
+            sandbox_level: None,
+        };
+        assert!(!serde_json::to_string(&result)
+            .expect("serialize")
+            .contains("agent_id"));
+        result.agent_id = Some("child-1".to_string());
+        assert!(serde_json::to_string(&result)
+            .expect("serialize")
+            .contains("\"agent_id\":\"child-1\""));
+    }
+
+    /// subagent 上下文启动的后台命令，其结果携带发起者 agent_id。
+    #[tokio::test]
+    async fn subagent_context_result_carries_initiating_agent_id() {
+        let manager = Arc::new(BackgroundManager::new());
+        let tool = BackgroundTool::new(manager.clone());
+        let root = AgentExecutionContext::root(SessionId::new("session-a"));
+        let child = root.child(crate::tools::context::AgentId::new("child-1"));
+        let context = ToolContext {
+            agent: &child,
+            invocation_id: ToolInvocationId::new("inv"),
+            origin_turn_id: None,
+            workdir: None,
+            effective_mode: EffectiveMode::Yolo,
+            checkpoint: None,
+        };
+
+        tool.execute_with_context(&context, json!({"command": "echo hi"}))
+            .await
+            .expect("background command should start");
+
+        let result = wait_for_result(&manager).await;
+        assert_eq!(result.session_id.as_deref(), Some("session-a"));
+        assert_eq!(result.agent_id.as_deref(), Some("child-1"));
+    }
+
+    /// root 上下文（depth=0, parent_id=None）的结果 agent_id 为 None。
+    #[tokio::test]
+    async fn root_context_result_has_no_agent_id() {
+        let manager = Arc::new(BackgroundManager::new());
+        let tool = BackgroundTool::new(manager.clone());
+        let root = AgentExecutionContext::root(SessionId::new("session-root"));
+        let context = ToolContext {
+            agent: &root,
+            invocation_id: ToolInvocationId::new("inv"),
+            origin_turn_id: None,
+            workdir: None,
+            effective_mode: EffectiveMode::Yolo,
+            checkpoint: None,
+        };
+
+        tool.execute_with_context(&context, json!({"command": "echo hi"}))
+            .await
+            .expect("background command should start");
+
+        let result = wait_for_result(&manager).await;
+        assert_eq!(result.agent_id, None);
     }
 }

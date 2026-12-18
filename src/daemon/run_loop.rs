@@ -4072,6 +4072,7 @@ mod tests {
         crate::tools::execution::background::BackgroundResult {
             task_id: task_id.to_string(),
             session_id: Some(session_id.to_string()),
+            agent_id: None,
             result_type: "command".to_string(),
             command: format!("run {task_id}"),
             stdout: format!("output {task_id}"),

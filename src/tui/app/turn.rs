@@ -946,6 +946,7 @@ mod tests {
         BackgroundResult {
             task_id: "bg_a".to_string(),
             session_id: Some("test-interrupt".to_string()),
+            agent_id: None,
             result_type: "command".to_string(),
             command: "true".to_string(),
             stdout: "done".to_string(),

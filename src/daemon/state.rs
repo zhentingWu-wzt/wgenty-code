@@ -2006,6 +2006,7 @@ mod background_inbox_lifecycle_tests {
         BackgroundResult {
             task_id: task_id.to_string(),
             session_id: Some(session_id.to_string()),
+            agent_id: None,
             result_type: "command".to_string(),
             command: "true".to_string(),
             stdout: String::new(),
