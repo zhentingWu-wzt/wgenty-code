@@ -19,7 +19,7 @@ base-ref: f9415be090a9b0176df793dd9e8b5f810de6273f
 - **root 行为零变化**：`agent_id == None` 的结果必须完全沿用现有 `by_session` / `claim_for_session` / `ResultReady` / `prepare_background_continuation` 路径，现有 background/daemon/teams 测试必须全绿。
 - **向后兼容**：`BackgroundResult.agent_id` 必须 `#[serde(default, skip_serializing_if = "Option::is_none")]`；缺失该字段的旧记录/旧 JSON 视为 root 结果。
 - **精确匹配**：subagent 只能看到 `(session_id, agent_id)` 完全一致的结果，同 session 的兄弟 agent 与 root 都看不到。
-- **不触发 root continuation**：带 `agent_id` 的结果不得向 `background_scheduler_tx` 发送 `BackgroundSchedulerEvent::ResultReady`。
+- **不触发 root continuation 且不进入 UI 通道**：带 `agent_id` 的结果不得向 `background_scheduler_tx` 发送 `BackgroundSchedulerEvent::ResultReady`，也不得广播 `background_result` 全局事件或进入 `snapshot_all` / `snapshot_for_session`（这些通道的消费者只按 session_id 过滤，会把 subagent 结果误当成 root continuation / root 任务）。
 - **不改** `background` 工具的参数、超时、沙箱语义；**不改** TUI/web 展示协议；**不引入**持久化 schema 变更，无 migration。
 - 遵循 `AGENTS.md`：模块依赖上 `tools/` 不得依赖 `agent/`（用 `crate::tools::context::AgentExecutionContext`）；公开 API 补 `///` 文档注释；`cargo fmt` + `cargo clippy --all-targets -- -D warnings` 零 warning。
 - 提交信息使用英文 Conventional Commits；计划/文档/注释说明使用中文。
@@ -405,9 +405,10 @@ git commit -m "feat(background): record the initiating agent on background resul
         assert!(inbox.enqueue(result_for_agent("bg_other", "session-a", "child-2")));
     }
 
-    /// 全局快照（UI 的 GET /background/results）仍能观察保留的 agent 结果。
+    /// 全局快照（UI 的 GET /background/results）只暴露 root 结果；
+    /// agent 结果不出现在任何 UI 可查询的快照中。
     #[test]
-    fn snapshot_all_keeps_agent_results_visible() {
+    fn snapshot_all_excludes_agent_results() {
         let mut inbox = BackgroundResultInbox::default();
         assert!(inbox.enqueue(result_for_session("bg_root", "session-a")));
         assert!(inbox.enqueue(result_for_agent("bg_child", "session-a", "child-1")));
@@ -417,8 +418,7 @@ git commit -m "feat(background): record the initiating agent on background resul
             .into_iter()
             .map(|r| r.task_id)
             .collect();
-        assert!(all.contains(&"bg_root".to_string()));
-        assert!(all.contains(&"bg_child".to_string()));
+        assert_eq!(all, vec!["bg_root".to_string()]);
     }
 
     /// 路由判定：root 结果可唤醒 session continuation，agent 结果不可。
@@ -447,6 +447,46 @@ git commit -m "feat(background): record the initiating agent on background resul
             )
             .await,
             Some(ResultRoute::Agent)
+        );
+    }
+```
+
+    /// agent 结果不广播全局事件；root 结果必须广播（防止两边都不发的假绿）。
+    #[tokio::test]
+    async fn agent_result_is_not_broadcast_to_global_hub() {
+        let inbox = RwLock::new(BackgroundResultInbox::default());
+        let hub = crate::daemon::global_events::new_global_event_hub();
+        let mut rx = hub.subscribe();
+        let seq = AtomicU64::new(1);
+
+        assert_eq!(
+            retain_and_broadcast_background_result(
+                &inbox,
+                &hub,
+                &seq,
+                result_for_agent("bg_child", "session-a", "child-1"),
+            )
+            .await,
+            Some(ResultRoute::Agent)
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "subagent 结果不得广播到全局事件流（UI 消费端只按 session_id 过滤）"
+        );
+
+        assert_eq!(
+            retain_and_broadcast_background_result(
+                &inbox,
+                &hub,
+                &seq,
+                result_for_session("bg_root", "session-a"),
+            )
+            .await,
+            Some(ResultRoute::Root)
+        );
+        assert!(
+            rx.try_recv().is_ok(),
+            "root 结果必须广播（UI continuation observer 依赖它）"
         );
     }
 ```
@@ -676,28 +716,16 @@ struct BackgroundResultInbox {
 
 > agent_id 是进程内 UUID（`AgentExecutionContext`），全局唯一，因此墓碑只看 `agent_id`，不复合 session。
 
-4e. `snapshot_all` 追加 agent 分区（`snapshot_for_session` **不改**，它必须只暴露 root 结果）：
+4e. `snapshot_all` 与 `snapshot_for_session` 都**只暴露 root 结果**：agent 结果不进入任何 UI 可查询的快照（`GET /api/v1/background/results` 只服务 root session 的 UI 展示；UI 协议保持不变，不新增 agent 字段）：
 
 ```rust
-    fn snapshot_all(&self) -> Vec<BackgroundResult> {
-        let mut out: Vec<BackgroundResult> = self
-            .arrival_order
-            .iter()
-            .filter_map(|(session_id, task_id)| {
-                self.by_session
-                    .get(session_id)
-                    .and_then(|session| session.by_task_id.get(task_id))
-                    .cloned()
-            })
-            .collect();
-        out.extend(self.agent_arrival_order.iter().filter_map(|(s, a, t)| {
-            self.agent_partitions
-                .get(&(s.clone(), a.clone()))
-                .and_then(|partition| partition.iter().find(|r| &r.task_id == t).cloned())
-        }));
-        out
-    }
+    // snapshot_all / snapshot_for_session 维持既有实现（只读 by_session / arrival_order），
+    // 不追加 agent_partitions。
 ```
+
+5f. 测试必须钉住「agent 结果不得发送 `ResultReady`」这条全局约束（当前 tests 只覆盖了 `prepare_background_continuation`，闸门失效也不会变红）：
+- 在 `src/daemon/state.rs` 的 `background_inbox_lifecycle_tests` 中新增测试：构造 `DaemonState`（或直接取 `background_scheduler_rx`），`record_background_result(agent_result)` 后从 `background_scheduler_rx` 的 receiver `try_recv()` 断言队列为空；对 root 结果断言收到 `BackgroundSchedulerEvent::ResultReady`。
+- 若 `DaemonState::new` 已把 receiver 存在 `background_scheduler_rx: Mutex<Option<...>>`，测试可直接 `state.background_scheduler_rx.lock().unwrap().take()` 后调用 `state.record_background_result(...)`，再 `try_recv()`；注意 `start_background_continuation_scheduler` 若已启动会消费该 receiver，测试中不要启动 scheduler。
 
 - [ ] **Step 5: 实现路由判定并改两个 `ResultReady` 发送点**
 
@@ -723,7 +751,13 @@ async fn retain_and_broadcast_background_result(
     seq_counter: &AtomicU64,
     result: BackgroundResult,
 ) -> Option<ResultRoute> {
-    let route = if result.agent_id.is_some() {
+    // 路由判定必须与 `BackgroundResultInbox::enqueue` 的分区判定一致：空 agent_id
+    // 视为未填写归属（root）。
+    let route = if result
+        .agent_id
+        .as_deref()
+        .is_some_and(|agent_id| !agent_id.is_empty())
+    {
         ResultRoute::Agent
     } else {
         ResultRoute::Root
@@ -731,13 +765,19 @@ async fn retain_and_broadcast_background_result(
     if !inbox.write().await.enqueue(result.clone()) {
         return None;
     }
-    let event = crate::daemon::global_events::GlobalEvent {
-        seq: seq_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-        kind: crate::daemon::global_events::GlobalEventKind::BackgroundResult,
-        data: serde_json::json!({ "result": result }),
-    };
-    // No subscribers is normal; ignore the error (same as broadcast_global).
-    let _ = hub.send(event);
+    // 只有 root 结果才广播：全局 `background_result` 事件与 `/api/v1/background/results`
+    // 快照的消费端（web continuation observer、TUI 通知、session 任务面板）都按
+    // session_id 过滤，subagent 结果发给它们会让 root session 被误当成有 continuation。
+    // agent 结果只留在 agent 分区里，由该 subagent 自己的 loop 认领。
+    if route == ResultRoute::Root {
+        let event = crate::daemon::global_events::GlobalEvent {
+            seq: seq_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            kind: crate::daemon::global_events::GlobalEventKind::BackgroundResult,
+            data: serde_json::json!({ "result": result }),
+        };
+        // No subscribers is normal; ignore the error (same as broadcast_global).
+        let _ = hub.send(event);
+    }
     Some(route)
 }
 ```
