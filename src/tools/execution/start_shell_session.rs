@@ -54,7 +54,7 @@ impl StartShellSessionTool {
 
         Ok(ToolOutput {
             output_type: "text".to_string(),
-            content: chunk.combined,
+            content: crate::tools::execution::session_manager::with_session_status(&chunk),
             metadata,
         })
     }

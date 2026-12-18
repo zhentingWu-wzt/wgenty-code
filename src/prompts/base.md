@@ -65,7 +65,7 @@ The `task` tool lets you spawn subagents with isolated context. Subagents are ex
 | Find all occurrences of a pattern | `grep` |
 | Count usages of something | `grep` + `files_with_matches` |
 | Read a known file | `file_read` |
-| Run a known command | `start_shell_session` |
+| Run a known command | `run_shell_command` |
 | Find files by name | `glob` |
 | Look up a symbol definition | `codegraph_node` |
 | Discover module structure | `codegraph_explore` |
@@ -189,7 +189,7 @@ If it fails any gate, do not write. Effort-to-acquire is not retention value - j
 | Make a targeted edit | `apply_patch` or `file_edit` |
 | Create a new file | `file_write` |
 | Search for text patterns or strings | `grep` |
-| Run a shell command | `start_shell_session` |
+| Run a shell command | `run_shell_command` (blocks until done; use `start_shell_session` only for interactive/long-running sessions) |
 | Run project tests | `run_test` |
 | Search the web | `web_search` → `web_fetch` |
 | Break down complex work | `TodoWrite` or `update_plan` |
@@ -199,5 +199,5 @@ If it fails any gate, do not write. Effort-to-acquire is not retention value - j
 | **DO NOT** use subagent for these | **Use this instead** |
 | Pattern search / counting | `grep` directly |
 | Reading a known file | `file_read` directly |
-| Running a known command | `start_shell_session` directly |
+| Running a known command | `run_shell_command` directly |
 | Browsing module structure | `codegraph_explore` directly |
