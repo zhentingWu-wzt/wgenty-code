@@ -28,8 +28,8 @@
 
 ## 5. 收尾
 
-- [ ] 5.1 `openspec validate tool-call-optimization --strict` 通过
-- [ ] 5.2 更新 `docs/` 中引用旧工具名的活跃文档（`docs/SANDBOX.md` 等），历史报告不改
+- [x] 5.1 `openspec validate tool-call-optimization --strict` 通过
+- [x] 5.2 更新 `docs/` 中引用旧工具名的活跃文档（`docs/SANDBOX.md` 等），历史报告不改
 
 ## 6. 附加任务：禁止轮询 subagent 结果（prompt + 工具描述）
 

@@ -72,7 +72,7 @@ base-ref: 3e7ab3594612705742f4cdb02b2363d387047e52
 
 **TUI/web 展示兼容规则**：`src/tui/util.rs` 的 `desc`/`tool_desc_key` 类函数中，旧名 case **保留**并映射到同一 key（历史 session 回放）；新名 case **新增**。web `toolDescribe.ts` 同理。
 
-- [ ] **Step 1: 重命名工具实现文件与结构体**
+- [x] **Step 1: 重命名工具实现文件与结构体**
 
 ```bash
 cd src/tools/execution
@@ -100,7 +100,7 @@ pub use start_shell_session::StartShellSessionTool;
 ```
 注释中 `Shared by \`exec_command\` and \`write_stdin\`` → `start_shell_session`。
 
-- [ ] **Step 2: 更新 `src/tools/mod.rs` 注册点与白名单**
+- [x] **Step 2: 更新 `src/tools/mod.rs` 注册点与白名单**
 
 ```rust
 // L257-261 附近
@@ -119,7 +119,7 @@ registry.register(Box::new(execution::start_shell_session::StartShellSessionTool
 
 L1163 测试：`"execute_command"` → `"run_shell_command"`，断言消息同步。
 
-- [ ] **Step 3: 批量更新其余 Rust 引用（sed + 手工核对）**
+- [x] **Step 3: 批量更新其余 Rust 引用（sed + 手工核对）**
 
 按映射表对所有 `.rs` 文件做字面量替换，但**逐类核对**：
 
@@ -150,7 +150,7 @@ grep -rl 'execution::exec_command' src tests | xargs sed -i '' 's/execution::exe
 - `src/tui/components/tool_runs.rs` L171 测试：`tool_msg("run_shell_command", false)`。
 - `src/tools/meta/task/tests.rs` L158/165/288：`"exec_command"` → `"start_shell_session"`。
 
-- [ ] **Step 4: 更新 prompt 与 web 前端**
+- [x] **Step 4: 更新 prompt 与 web 前端**
 
 `src/prompts/base.md` 4 处：
 - L68：`| Run a known command | \`exec_command\` |` → `start_shell_session`
@@ -169,7 +169,7 @@ case "execute_command":
 ```
 `toolLabel`（L249-250）同样处理。`toolDescribe.test.ts` 中新名用例更新（若断言旧名字符串，改新名）。
 
-- [ ] **Step 5: 更新 integration tests**
+- [x] **Step 5: 更新 integration tests**
 
 - `tests/integration/integration_test.rs` L18-19：断言 `run_shell_command` / `start_shell_session` 存在；可加断言旧名**不存在**：
   ```rust
@@ -181,7 +181,7 @@ case "execute_command":
 - `tests/integration/tools_test.rs`：`test_exec_command_session_lifecycle` → `test_start_shell_session_session_lifecycle` 等，调用名同步。
 - `tests/integration/tool_metrics_e2e.rs` L78/122-123、`daemon_conflicts.rs` L86、`subagent_evaluation.rs` L1145：字符串替换为新名。
 
-- [ ] **Step 6: 编译兜底 + 全量测试**
+- [x] **Step 6: 编译兜底 + 全量测试**
 
 ```bash
 cargo build 2>&1 | tee /tmp/build.log
@@ -191,7 +191,7 @@ cd web && npm test -- --run 2>&1 | tail -5 && cd ..
 ```
 预期：`cargo build` 0 error；`cargo test` 全绿；web 测试全绿。
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add -A
@@ -946,14 +946,14 @@ git commit -m "feat(tool-metrics): schema v2 command_head + timeout/oversized st
 - Consumes: Task 1-4 全部完成。
 - Produces: 无新接口。
 
-- [ ] **Step 1: openspec 严格校验**
+- [x] **Step 1: openspec 严格校验**
 
 ```bash
 openspec validate tool-call-optimization --strict
 ```
 预期：通过，无 error。若报 spec 格式问题，按提示修正 `openspec/changes/tool-call-optimization/specs/*/spec.md`（不改语义）。
 
-- [ ] **Step 2: 更新活跃文档中的旧工具名**
+- [x] **Step 2: 更新活跃文档中的旧工具名**
 
 `docs/SANDBOX.md` L93：
 ```
@@ -967,7 +967,7 @@ grep -rn "execute_command\|exec_command" docs/ --include="*.md" | grep -v "_debu
 ```
 逐条判断：活跃引用改新名，历史记录不改。
 
-- [ ] **Step 3: 勾选 tasks.md 并全量回归**
+- [x] **Step 3: 勾选 tasks.md 并全量回归**
 
 勾选 `openspec/changes/tool-call-optimization/tasks.md` 全部完成项（1.1-5.2）。
 
@@ -977,7 +977,7 @@ cd web && npm test -- --run 2>&1 | tail -5 && cd ..
 ```
 预期：Rust 0 failed；web 全绿。
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add docs/SANDBOX.md openspec/changes/tool-call-optimization/tasks.md
