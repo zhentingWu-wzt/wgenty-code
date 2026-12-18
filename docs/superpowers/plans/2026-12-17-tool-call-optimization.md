@@ -2,6 +2,7 @@
 change: tool-call-optimization
 design-doc: docs/superpowers/specs/2026-12-17-tool-call-optimization-design.md
 base-ref: 3e7ab3594612705742f4cdb02b2363d387047e52
+archived-with: 2026-12-18-tool-call-optimization
 ---
 
 # Tool-call Optimization 实施计划
@@ -27,6 +28,7 @@ base-ref: 3e7ab3594612705742f4cdb02b2363d387047e52
 - 执行语义、沙箱策略、超时与输出行为重命名前后完全一致（纯改名，不改逻辑）。
 - 验证命令：Rust 用 `cargo test` / `cargo build`；web 用 `cd web && npm test`；openspec 用 `openspec validate tool-call-optimization --strict`。
 
+archived-with: 2026-12-18-tool-call-optimization
 ---
 
 ## Task 1: Shell 工具重命名（execute_command→run_shell_command, exec_command→start_shell_session）
@@ -200,6 +202,7 @@ git commit -m "refactor(tools)!: rename execute_command→run_shell_command, exe
 BREAKING CHANGE: old tool names removed without alias"
 ```
 
+archived-with: 2026-12-18-tool-call-optimization
 ---
 
 ## Task 2: apply_patch context_not_found 上下文回显
@@ -384,6 +387,7 @@ git add src/tools/filesystem/apply_patch.rs
 git commit -m "feat(apply_patch): echo nearest file snippet on context_not_found"
 ```
 
+archived-with: 2026-12-18-tool-call-optimization
 ---
 
 ## Task 3: denial schema 自包含提示
@@ -495,6 +499,7 @@ git add src/permissions/policy.rs
 git commit -m "feat(permissions): self-contained schema hint in missing_parameter denials"
 ```
 
+archived-with: 2026-12-18-tool-call-optimization
 ---
 
 ## Task 4: metrics 维度扩展（schema v2 + command_head + timeout/oversized + project_path）
@@ -934,6 +939,7 @@ git add src/tool_metrics/ src/tools/mod.rs src/teams/guarding_tool_port.rs src/c
 git commit -m "feat(tool-metrics): schema v2 command_head + timeout/oversized stats + subagent project_path"
 ```
 
+archived-with: 2026-12-18-tool-call-optimization
 ---
 
 ## Task 5: 收尾（openspec 校验 + 活跃文档更新）
@@ -984,6 +990,7 @@ git add docs/SANDBOX.md openspec/changes/tool-call-optimization/tasks.md
 git commit -m "docs(tool-call-optimization): update SANDBOX.md tool names; complete tasks"
 ```
 
+archived-with: 2026-12-18-tool-call-optimization
 ---
 
 ## Self-Review 记录

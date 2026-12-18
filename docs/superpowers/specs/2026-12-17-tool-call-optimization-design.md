@@ -2,6 +2,8 @@
 comet_change: tool-call-optimization
 role: technical-design
 canonical_spec: openspec
+archived-with: 2026-12-18-tool-call-optimization
+status: final
 ---
 
 # Tool-call Optimization — 技术设计
