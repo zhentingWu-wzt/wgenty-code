@@ -29,6 +29,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     展示概览指标卡、每工具成功率/延迟表与失败原因 Top-N，支持时间范围与
     failures-only 过滤。
 
+### Fixed (Context compaction)
+
+- **Web `/compact` 不再清空会话历史，并即时刷新状态栏占用**：此前手动
+  compact 用摘要替换 `session.messages` 时，把摘要作为 `system` 消息一并
+  过滤掉，只剩一句合成桥接提示，导致整个对话历史从 Web 界面消失；且响应
+  不含上下文占用，状态栏百分比停在压缩前的数值。现在 `/compact` 与自动
+  压缩采用同一契约：完整原始 history 原样保留，摘要、边界与微压缩前沿写入
+  会话 `metadata` 的 `auto_compaction` 视图状态；响应返回压缩后请求视图的
+  `context_tokens` 估算（并推送 `usage_update`），Web 收到后立即刷新状态栏
+  上下文占用。后续 run 直接沿用已压缩视图。
+
 ### Fixed (MCP)
 
 - **`GET /api/v1/mcp/servers` 改读热更新 settings**：此前列表 handler 读取

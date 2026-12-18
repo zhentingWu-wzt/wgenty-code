@@ -889,9 +889,9 @@ impl InteractionPort for RootToolPort {
 // ── Run registry + run/cancel endpoints (Task 4) ─────────────────────────────
 
 use crate::agent::runtime::{
-    assemble_post_compaction_history, run_agent_loop, split_for_compaction, ApiCompactor,
-    ApiLlmPort, Compactor, LoopHooks, LoopTurnState, MutexHistoryStore, RunLoopArgs, RuntimeConfig,
-    StreamStyle,
+    assemble_post_compaction_history, estimate_prompt_tokens, run_agent_loop, split_for_compaction,
+    ApiCompactor, ApiLlmPort, CompactionState, Compactor, LoopHooks, LoopTurnState,
+    MutexHistoryStore, RunLoopArgs, RuntimeConfig, StreamStyle, COMPACTION_STATE_VERSION,
 };
 use crate::api::{ApiClient, ChatMessage};
 use crate::context::memory_session::SessionMessage;
@@ -1911,11 +1911,11 @@ pub(crate) async fn post_cancel(
 ///
 /// Runs the same summarization pass as auto-compaction (transcript archive +
 /// LLM summary, `UsagePurpose::Compaction`) without generating a model
-/// response, then persists the compacted view: the summary replaces the
-/// summarized prefix in the session's stored history (the in-flight tail —
-/// last assistant exchange — is kept verbatim), mirroring the TUI's
-/// `/compact` (`AgentLoop::compact_only`). Subsequent runs seed from the
-/// compacted history, so the web client's context window actually shrinks.
+/// response, then persists the compacted request-view state (summary +
+/// boundary + micro-compaction frontier) in session metadata while keeping
+/// the full raw history intact — the same contract as automatic compaction.
+/// Subsequent runs seed from the compacted view, so the web client's context
+/// window actually shrinks without losing the stored transcript.
 ///
 /// Shares the run-claim registry with `POST /run`: 409 when a turn is active
 /// (a compaction racing a live turn would corrupt mid-round history writes).
@@ -1923,7 +1923,8 @@ pub(crate) async fn post_cancel(
 /// run id (`phase_changed: compacting` … `turn_done`), so attached observers
 /// follow along without a new event kind. Synchronous (202-style): the LLM
 /// summarization runs inside the request; 200 returns `compacted` +
-/// `summary_chars`, 500 carries an `error` field with history kept intact.
+/// `summary_chars` + the shrunk `context_tokens` estimate, 500 carries an
+/// `error` field with history kept intact.
 pub(crate) async fn post_compact(
     State(state): State<Arc<DaemonState>>,
     Path(id): Path<String>,
@@ -1946,15 +1947,16 @@ pub(crate) async fn post_compact(
     let outcome = run_compaction_turn(&state, &id, &run_id, cancel).await;
     state.session_runs.finish(&id, &run_id);
 
-    let (compacted, summary_chars, error) = match outcome {
-        Ok(o) => (o.compacted, o.summary_chars, None),
-        Err(message) => (false, 0, Some(message)),
+    let (compacted, summary_chars, context_tokens, error) = match outcome {
+        Ok(o) => (o.compacted, o.summary_chars, o.context_tokens, None),
+        Err(message) => (false, 0, None, Some(message)),
     };
     let mut body = serde_json::json!({
         "run_id": run_id,
         "session_id": id,
         "compacted": compacted,
         "summary_chars": summary_chars,
+        "context_tokens": context_tokens,
     });
     let status = match error {
         Some(message) => {
@@ -1968,11 +1970,16 @@ pub(crate) async fn post_compact(
     Ok((status, Json(body)).into_response())
 }
 
-/// Whether [`run_compaction_turn`] rewrote the stored history, and the size
-/// of the summary it produced (`0` when compaction was a no-op).
+/// Whether [`run_compaction_turn`] persisted a compacted request-view state,
+/// the size of the summary it produced (`0` when compaction was a no-op), and
+/// the estimated context occupancy of the compacted view.
 struct CompactionOutcome {
     compacted: bool,
     summary_chars: usize,
+    /// Estimated context occupancy of the compacted request view. `None` when
+    /// nothing was compacted; the web client uses it to refresh its context
+    /// bar without waiting for a live `usage_update` on the ws channel.
+    context_tokens: Option<usize>,
 }
 
 /// Body of the compaction-only turn spawned by [`post_compact`]. Publishes
@@ -1990,15 +1997,29 @@ async fn run_compaction_turn(
             "session vanished before compaction start: {session_id}"
         ));
     };
-    let history: Vec<ChatMessage> =
+    let mut history: Vec<ChatMessage> =
         match serde_json::to_value(&session.messages).and_then(serde_json::from_value) {
             Ok(h) => h,
             Err(e) => return Err(format!("history conversion failed: {e}")),
         };
+    // Sanitize before taking indices so the saved raw history and the
+    // compaction boundary agree (save_session_history drops view state when
+    // sanitization shifts indices).
+    crate::api::types::sanitize_tool_call_pairing(&mut history);
     if history.is_empty() {
         return Ok(CompactionOutcome {
             compacted: false,
             summary_chars: 0,
+            context_tokens: None,
+        });
+    }
+    // Nothing precedes the last assistant message => there is no summarized
+    // prefix to replace (a zero boundary cannot carry a summary state).
+    if split_for_compaction(&history).0.is_empty() {
+        return Ok(CompactionOutcome {
+            compacted: false,
+            summary_chars: 0,
+            context_tokens: None,
         });
     }
 
@@ -2021,6 +2042,34 @@ async fn run_compaction_turn(
         .await
         .map_err(|e| e.to_string())?;
     let root = state.effective_session_root(session_id).await;
+    // Assemble the same system-prompt layers a real run prepends, so the
+    // post-compaction context-token estimate matches the next request.
+    let system_messages = {
+        let mut prompt_ctx = PromptContext::default()
+            .with_cwd(root.to_string_lossy().to_string())
+            .with_sandbox("workspace-write")
+            .with_approval("on-request")
+            .with_codegraph_state(crate::mcp::codegraph::probe_install_state_for(
+                &root, &settings,
+            ));
+        let skill_loader = block_if_multi_threaded(|| state.skill_loader.current());
+        let mut inventory: Vec<crate::prompts::SkillEntry> = Vec::new();
+        for name in skill_loader.skill_names() {
+            if !crate::knowledge::should_expose_skill_by_default(&name) {
+                continue;
+            }
+            if let Some(skill) = skill_loader.load_skill(&name) {
+                inventory.push(crate::prompts::SkillEntry {
+                    name,
+                    description: skill.description.clone(),
+                });
+            }
+        }
+        if !inventory.is_empty() {
+            prompt_ctx = prompt_ctx.with_skills(inventory);
+        }
+        crate::prompts::assemble_instructions(&settings, &prompt_ctx).system_messages
+    };
     let usage_ctx = crate::usage::UsageContext::main(session_id.to_string())
         .with_project_path(root.to_string_lossy().to_string())
         .with_purpose(crate::usage::UsagePurpose::Compaction);
@@ -2059,19 +2108,45 @@ async fn run_compaction_turn(
         return Ok(CompactionOutcome {
             compacted: false,
             summary_chars: 0,
+            context_tokens: None,
         });
     };
 
-    // Persist the compacted view: summarized prefix -> summary (the same
-    // assembly the auto-compact path uses), in-flight tail kept verbatim.
-    // System messages are dropped — the daemon assembles them per run.
-    let (_, tail) = split_for_compaction(&history);
-    let mut compacted_history = assemble_post_compaction_history(&[], &summary, &tail);
-    compacted_history.retain(|m| m.role != "system");
-    if !save_session_history(&sessions, session_id, &compacted_history, None).await {
+    // Persist the compacted view state alongside the ORIGINAL raw history
+    // (same contract as automatic compaction): the summary, boundary and
+    // micro-compaction frontier live in session metadata, and the raw message
+    // list is preserved untouched. Rewriting messages here lost the summary
+    // (its `system` carrier was filtered out by the old code) and made the
+    // whole transcript vanish from the web UI.
+    let (prefix, _) = split_for_compaction(&history);
+    let boundary = prefix.len();
+    let carried_frontier = crate::context::memory_session::auto_compaction_state(&session)
+        .map(|s| s.micro_compact_frontier)
+        .unwrap_or(0);
+    let micro_compact_frontier = carried_frontier.max(boundary).min(history.len());
+    let view_state = CompactionState {
+        version: COMPACTION_STATE_VERSION,
+        summary: summary.clone(),
+        boundary,
+        micro_compact_frontier,
+    };
+    if !save_session_history(&sessions, session_id, &history, Some(&view_state)).await {
         return Err("compacted history save failed".to_string());
     }
-    let boundary = history.len() - tail.len();
+    // Match the auto-compaction path's occupancy estimate so the web status
+    // bar reflects the shrunken request view right away.
+    let tail_msgs = crate::agent::runtime::compaction::build_request_tail(
+        &history,
+        boundary,
+        micro_compact_frontier,
+    );
+    let view = assemble_post_compaction_history(&system_messages, &summary, &tail_msgs);
+    let context_tokens = estimate_prompt_tokens(&view);
+    sink.emit(RuntimeEvent::UsageUpdate {
+        prompt_tokens: context_tokens,
+        cached_tokens: None,
+        session_totals: None,
+    });
     sink.publish(
         SessionEventKind::PhaseChanged,
         serde_json::json!({ "phase": "thinking" }),
@@ -2088,6 +2163,7 @@ async fn run_compaction_turn(
     Ok(CompactionOutcome {
         compacted: true,
         summary_chars: summary.chars().count(),
+        context_tokens: Some(context_tokens),
     })
 }
 
@@ -4341,6 +4417,161 @@ mod tests {
             Some("user-run"),
             "the compact claim attempt must not displace the active run"
         );
+    }
+
+    #[tokio::test]
+    async fn compact_keeps_raw_history_persists_view_state_and_refreshes_usage() {
+        use axum::extract::State as AxumState;
+        use axum::routing::post;
+        use axum::Router;
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+        #[derive(Default)]
+        struct MockUpstream {
+            compaction_calls: AtomicUsize,
+        }
+
+        async fn chat_handler(
+            AxumState(upstream): AxumState<Arc<MockUpstream>>,
+            axum::Json(_body): axum::Json<serde_json::Value>,
+        ) -> axum::Json<serde_json::Value> {
+            upstream
+                .compaction_calls
+                .fetch_add(1, AtomicOrdering::SeqCst);
+            axum::Json(serde_json::json!({
+                "id": "resp-1",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "test-model",
+                "choices": [{
+                    "index": 0,
+                    "message": {
+                        "role": "assistant",
+                        "content": r#"{"summary":"compacted session summary","memories":[]}"#
+                    },
+                    "finish_reason": "stop"
+                }],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12}
+            }))
+        }
+
+        let upstream = Arc::new(MockUpstream::default());
+        let app = Router::new()
+            .route("/v1/chat/completions", post(chat_handler))
+            .with_state(Arc::clone(&upstream));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let _server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut settings = crate::config::Settings::default();
+        settings.storage.working_dir = temp.path().to_path_buf();
+        settings.models.main.name = "test-model".to_string();
+        settings.models.main.base_url = Some(format!("http://{address}/v1"));
+        settings.models.main.api_key = Some("test-key".to_string());
+        settings.models.main.provider = Some("openai".to_string());
+        settings.models.transport.max_tokens = 100;
+        let settings_for_estimate = settings.clone();
+        let state = Arc::new(DaemonState::new(crate::state::AppState::new(settings)).await);
+
+        let seed = vec![
+            ChatMessage::user(format!("old question {}", "x".repeat(4_000))),
+            ChatMessage::assistant(format!("old answer {}", "y".repeat(4_000))),
+            ChatMessage::user("recent question"),
+        ];
+        let session = crate::context::memory_session::Session::with_id("compact-web", None)
+            .with_project(temp.path().to_path_buf());
+        state.session_manager.save(&session).await.unwrap();
+        let seed_messages: Vec<crate::context::memory_session::SessionMessage> =
+            serde_json::to_value(&seed)
+                .and_then(serde_json::from_value)
+                .expect("seed conversion");
+        state
+            .session_manager
+            .update_session_record("compact-web", |s| {
+                s.messages = seed_messages.clone();
+            })
+            .await
+            .unwrap();
+
+        let outcome = run_compaction_turn(
+            &state,
+            "compact-web",
+            "compact-run",
+            CancellationToken::new(),
+        )
+        .await
+        .expect("compaction turn should succeed");
+        assert!(outcome.compacted);
+        // Reconstruct the pre-compaction request view (same system prompt
+        // layers the daemon assembles) and prove the reported occupancy
+        // actually shrank instead of echoing the old full-history size.
+        let mut prompt_ctx = crate::prompts::PromptContext::default()
+            .with_cwd(temp.path().to_string_lossy().to_string())
+            .with_sandbox("workspace-write")
+            .with_approval("on-request")
+            .with_codegraph_state(crate::mcp::codegraph::probe_install_state_for(
+                temp.path(),
+                &settings_for_estimate,
+            ));
+        {
+            let skill_loader = state.skill_loader.current();
+            let mut inventory: Vec<crate::prompts::SkillEntry> = Vec::new();
+            for name in skill_loader.skill_names() {
+                if !crate::knowledge::should_expose_skill_by_default(&name) {
+                    continue;
+                }
+                if let Some(skill) = skill_loader.load_skill(&name) {
+                    inventory.push(crate::prompts::SkillEntry {
+                        name,
+                        description: skill.description.clone(),
+                    });
+                }
+            }
+            if !inventory.is_empty() {
+                prompt_ctx = prompt_ctx.with_skills(inventory);
+            }
+        }
+        let mut uncompacted_view =
+            crate::prompts::assemble_instructions(&settings_for_estimate, &prompt_ctx)
+                .system_messages;
+        uncompacted_view.extend(seed.clone());
+        let uncompacted_estimate = crate::agent::runtime::estimate_prompt_tokens(&uncompacted_view);
+        let compacted_tokens = outcome
+            .context_tokens
+            .expect("compacted outcome reports context occupancy");
+        assert!(
+            compacted_tokens < uncompacted_estimate,
+            "compacted occupation estimate must reflect the summary-sized view: \
+             compacted={compacted_tokens}, uncompacted={uncompacted_estimate}"
+        );
+
+        let persisted = state
+            .session_manager
+            .load("compact-web")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            persisted.messages.len(),
+            3,
+            "raw history must stay complete after manual /compact"
+        );
+        assert_eq!(
+            persisted.messages[0].content,
+            seed[0].content.clone().unwrap()
+        );
+        let view_state = crate::context::memory_session::auto_compaction_state(&persisted)
+            .expect("compaction view state persists with the session");
+        assert_eq!(view_state.summary, "compacted session summary");
+        // split_for_compaction keeps the last assistant message + everything
+        // after it as the in-flight tail; the user turn before it is the
+        // summarized prefix.
+        assert_eq!(view_state.boundary, 1);
+        assert!(view_state.micro_compact_frontier >= view_state.boundary);
+        assert_eq!(upstream.compaction_calls.load(AtomicOrdering::SeqCst), 1);
     }
 
     // ── Steered ("send now") queued messages ──────────────────────────────

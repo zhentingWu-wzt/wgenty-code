@@ -984,9 +984,10 @@ export class DaemonClient {
 
   /** POST /sessions/:id/compact — user-initiated context compaction (the
    *  web twin of the TUI's /compact). Synchronous: the daemon summarizes the
-   *  conversation with the session's model, rewrites the stored history to
-   *  the summary + in-flight tail, and answers once done. `compacted` is
-   *  false when there was nothing to compact (or the summary failed) —
+   *  conversation with the session's model, persists the summary as the
+   *  request-view compaction state (the raw history is kept intact), and
+   *  answers once done with the shrunk context-token estimate. `compacted`
+   *  is false when there was nothing to compact (or the summary failed) —
    *  history stays intact either way. 409 while a turn is active. */
   async compactSession(sessionId: string): Promise<CompactResponse> {
     return jsonOrThrow(

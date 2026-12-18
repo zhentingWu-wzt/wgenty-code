@@ -683,6 +683,9 @@ export interface CompactResponse {
   session_id: string;
   compacted: boolean;
   summary_chars: number;
+  /** Estimated context occupancy of the compacted request view (absent/null
+   *  when compaction was a no-op). Refreshes the StatusBar context bar. */
+  context_tokens?: number | null;
   /** Present only on a 500: history could not be read/saved. */
   error?: string;
 }

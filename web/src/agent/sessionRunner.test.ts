@@ -784,6 +784,7 @@ describe("compactSessionTurn", () => {
   function compactClient(opts: {
     compacted?: boolean;
     summaryChars?: number;
+    contextTokens?: number | null;
     messages?: Array<{ role: string; content: string }>;
     compactRejects?: Error;
   }): Pick<DaemonClient, "compactSession" | "loadSession"> {
@@ -795,6 +796,7 @@ describe("compactSessionTurn", () => {
             session_id: "daemon-s1",
             compacted: opts.compacted ?? true,
             summary_chars: opts.summaryChars ?? 120,
+            context_tokens: opts.contextTokens ?? null,
           }) as never),
       loadSession: vi.fn().mockResolvedValue({
         id: "daemon-s1",
@@ -807,12 +809,14 @@ describe("compactSessionTurn", () => {
     const client = compactClient({
       compacted: true,
       summaryChars: 200,
+      contextTokens: 12_345,
       messages: [{ role: "user", content: "Conversation history was just compacted…" }],
     });
     const id = useSessionManager.getState().createLocalSession("s1");
     const entry = useSessionManager.getState().entries[id];
     entry.daemonId = "daemon-s1";
     entry.store.getState().pushUserMessage("old long message");
+    entry.store.getState().setContextTokens(54_000);
     const phases: Array<string | null> = [];
     const unsub = entry.store.subscribe((s, prev) => {
       const phase = s.agentPhase?.phase ?? null;
@@ -827,11 +831,14 @@ describe("compactSessionTurn", () => {
     expect(phases).toEqual(["compacting", null]);
     const store = entry.store.getState();
     expect(store.isRunning).toBe(false);
-    // The local list is REPLACED with the daemon's compacted history — the
-    // old message is gone from the model's view, so it must go here too.
+    // The local list is replaced with the daemon's stored history — the raw
+    // transcript is authoritative (the compacted request view is metadata).
     expect(store.messages.map((m) => m.content)).toEqual([
       "Conversation history was just compacted…",
     ]);
+    // The response's estimate refreshes the StatusBar occupancy immediately,
+    // without waiting for a live usage_update event.
+    expect(store.contextTokens).toBe(12_345);
     expect(useSessionManager.getState().entries[id].status).toBe("idle");
   });
 
@@ -841,6 +848,7 @@ describe("compactSessionTurn", () => {
     const entry = useSessionManager.getState().entries[id];
     entry.daemonId = "daemon-s1";
     entry.store.getState().pushUserMessage("kept");
+    entry.store.getState().setContextTokens(54_000);
 
     await compactSessionTurn(client as unknown as DaemonClient, id);
 
@@ -849,6 +857,8 @@ describe("compactSessionTurn", () => {
     expect(entry.store.getState().messages.map((m) => m.content)).toEqual([
       "summary of everything",
     ]);
+    // A no-op response carries no estimate and must not clobber the bar.
+    expect(entry.store.getState().contextTokens).toBe(54_000);
     expect(entry.store.getState().lastError).toBeNull();
     expect(useSessionManager.getState().entries[id].status).toBe("idle");
   });

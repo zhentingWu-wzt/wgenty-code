@@ -427,14 +427,14 @@ export async function stopSessionTurn(client: DaemonClient, sessionId: string): 
 /**
  * User-initiated context compaction (the web twin of the TUI's /compact).
  *
- * The daemon summarizes the conversation with the session's model, rewrites
- * the stored history to the summary + in-flight tail, and answers once done
+ * The daemon summarizes the conversation with the session's model, persists
+ * the compacted request view state (summary + boundary + micro-compaction
+ * frontier) while keeping the raw history, and answers once done
  * (synchronous POST /compact). While it runs the session shows the same
  * "compacting" phase a mid-turn auto-compaction uses (phase_changed events
- * ride the session's normal ws stream), and after it finishes the local
- * message list is replaced from the daemon's compacted history — the old
- * transcript is intentionally gone from the model's view, so the display
- * must follow instead of merging.
+ * ride the session's normal ws stream); after it finishes the local message
+ * list is reloaded from the daemon (authoritative) and the context bar is
+ * refreshed from the response's estimate.
  */
 export async function compactSessionTurn(client: DaemonClient, sessionId: string): Promise<void> {
   const m = useSessionManager.getState();
@@ -461,11 +461,15 @@ export async function compactSessionTurn(client: DaemonClient, sessionId: string
     } else {
       toast.info(`${entry.name}: nothing to compact`);
     }
-    // Re-load the compacted history from the daemon (authoritative) and
-    // replace the local display list — compaction removes summarized
-    // messages from the model's view, so merging would lie about context.
+    // Re-load the session history from the daemon (authoritative) and
+    // replace the local display list. The raw history is preserved; the
+    // compacted request view lives in session metadata, so the timeline
+    // stays complete while the context bar shrinks.
     const full = await client.loadSession(daemonId);
     store.getState().replaceMessages(sessionMessagesToDisplay(full.messages ?? []));
+    if (resp.compacted && typeof resp.context_tokens === "number") {
+      store.getState().setContextTokens(resp.context_tokens);
+    }
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     store.getState().setError({ message: `compact failed: ${msg}`, kind: "transport" });
