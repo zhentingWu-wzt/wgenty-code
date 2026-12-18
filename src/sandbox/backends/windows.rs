@@ -353,6 +353,11 @@ impl SandboxBackend for WindowsBackend {
             if let Some(dir) = workdir.or(profile.workdir.as_deref()) {
                 cmd.current_dir(dir);
             }
+            // 独立进程组：Unix 上 background 任务取消时按 PGID 杀整棵进程树。
+            // （`#[cfg(windows)]` 的真实路径走 Job Object，见 `spawn_windows`；
+            // 直连路径在 Windows 上无 Job 可用，只 kill 直接子进程 —— 已知限制。）
+            #[cfg(unix)]
+            cmd.process_group(0);
             let child = cmd.spawn().map_err(|e| SandboxError::Spawn {
                 io_error: format!("{}", e),
             })?;
