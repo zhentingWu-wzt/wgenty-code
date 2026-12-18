@@ -173,10 +173,9 @@ struct BackgroundResultInbox {
     arrival_order: VecDeque<(String, String)>,
     /// subagent 归属的结果，按 `(session_id, agent_id)` 分区、分区内按到达顺序。
     /// root 的 `claim_for_session` / `has_pending_for_session` /
-    /// `snapshot_for_session` 从不读取这个 map。
+    /// `snapshot_for_session` / `snapshot_all` 从不读取这个 map：agent 结果
+    /// 不进入任何 UI 可查询的快照。
     agent_partitions: HashMap<(String, String), Vec<BackgroundResult>>,
-    /// 跨分区的到达顺序：`(session_id, agent_id, task_id)`，用于全局快照。
-    agent_arrival_order: VecDeque<(String, String, String)>,
     /// 已经丢过结果的 agent（已退出）：迟到结果直接丢弃。
     discarded_agents: HashSet<String>,
     discarded_agent_order: VecDeque<String>,
@@ -244,28 +243,17 @@ impl BackgroundResultInbox {
             return false;
         }
         let task_id = result.task_id.clone();
-        // 分区与全局到达序是 `self` 的两处字段；分两次可变借用，避免同时持有
-        // 两个 `&mut self`（borrowck 会拒绝）。先做分区内去重/淘汰，再登记到达序。
-        let mut evicted: Option<String> = None;
-        {
-            let partition = self
-                .agent_partitions
-                .entry((session_id.clone(), agent_id.clone()))
-                .or_default();
-            if partition.iter().any(|retained| retained.task_id == task_id) {
-                return false;
-            }
-            if partition.len() >= BACKGROUND_RESULTS_CAPACITY {
-                evicted = Some(partition.remove(0).task_id);
-            }
-            partition.push(result);
+        let partition = self
+            .agent_partitions
+            .entry((session_id, agent_id))
+            .or_default();
+        if partition.iter().any(|retained| retained.task_id == task_id) {
+            return false;
         }
-        if let Some(evicted) = evicted {
-            self.agent_arrival_order
-                .retain(|(s, a, t)| s != &session_id || a != &agent_id || t != &evicted);
+        if partition.len() >= BACKGROUND_RESULTS_CAPACITY {
+            partition.remove(0);
         }
-        self.agent_arrival_order
-            .push_back((session_id, agent_id, task_id));
+        partition.push(result);
         true
     }
 
@@ -275,15 +263,9 @@ impl BackgroundResultInbox {
         session_id: &str,
         agent_id: &str,
     ) -> Vec<BackgroundResult> {
-        let Some(results) = self
-            .agent_partitions
+        self.agent_partitions
             .remove(&(session_id.to_string(), agent_id.to_string()))
-        else {
-            return Vec::new();
-        };
-        self.agent_arrival_order
-            .retain(|(s, a, _)| s != session_id || a != agent_id);
-        results
+            .unwrap_or_default()
     }
 
     /// 丢弃 subagent 未消费的结果，并把该 agent 标记为已退出（迟到结果被丢弃）。
@@ -293,8 +275,6 @@ impl BackgroundResultInbox {
             .agent_partitions
             .remove(&(session_id.to_string(), agent_id.to_string()))
             .map_or(0, |results| results.len());
-        self.agent_arrival_order
-            .retain(|(s, a, _)| s != session_id || a != agent_id);
         if self.discarded_agents.insert(agent_id.to_string()) {
             self.discarded_agent_order.push_back(agent_id.to_string());
             while self.discarded_agent_order.len() > BACKGROUND_AGENT_TOMBSTONE_CAPACITY {
@@ -317,9 +297,9 @@ impl BackgroundResultInbox {
             .collect()
     }
 
+    /// 全局快照只暴露 root 结果：agent 结果不出现在任何 UI 可查询的快照里。
     fn snapshot_all(&self) -> Vec<BackgroundResult> {
-        let mut out: Vec<BackgroundResult> = self
-            .arrival_order
+        self.arrival_order
             .iter()
             .filter_map(|(session_id, task_id)| {
                 self.by_session
@@ -327,13 +307,7 @@ impl BackgroundResultInbox {
                     .and_then(|session| session.by_task_id.get(task_id))
                     .cloned()
             })
-            .collect();
-        out.extend(self.agent_arrival_order.iter().filter_map(|(s, a, t)| {
-            self.agent_partitions
-                .get(&(s.clone(), a.clone()))
-                .and_then(|partition| partition.iter().find(|r| &r.task_id == t).cloned())
-        }));
-        out
+            .collect()
     }
 
     fn has_pending_for_session(&self, session_id: &str) -> bool {
@@ -2117,8 +2091,8 @@ enum ResultRoute {
 /// runs before the `DaemonState` itself exists). Enqueue MUST complete before
 /// broadcast; unowned and duplicate results produce no notification.
 ///
-/// 返回 `Ok` 路由时表示这是一条新保留的结果：`Root` 才会唤醒 root session 的
-/// continuation 调度，`Agent` 只能被该 subagent 自己的 loop 认领。
+/// 返回 `Some(route)` 时表示这是一条新保留的结果：`Root` 才会唤醒 root session 的
+/// continuation 调度并广播全局事件，`Agent` 只能被该 subagent 自己的 loop 认领。
 async fn retain_and_broadcast_background_result(
     inbox: &RwLock<BackgroundResultInbox>,
     hub: &crate::daemon::global_events::GlobalEventHub,
@@ -2140,13 +2114,19 @@ async fn retain_and_broadcast_background_result(
     if !inbox.write().await.enqueue(result.clone()) {
         return None;
     }
-    let event = crate::daemon::global_events::GlobalEvent {
-        seq: seq_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-        kind: crate::daemon::global_events::GlobalEventKind::BackgroundResult,
-        data: serde_json::json!({ "result": result }),
-    };
-    // No subscribers is normal; ignore the error (same as broadcast_global).
-    let _ = hub.send(event);
+    // 只有 root 结果才广播：全局 `background_result` 事件与 `/api/v1/background/results`
+    // 快照的消费端（web continuation observer、TUI 通知、session 任务面板）都只按
+    // session_id 过滤，subagent 结果发给它们会让 root session 被误当成有 continuation。
+    // agent 结果只留在 agent 分区里，由该 subagent 自己的 loop 认领。
+    if route == ResultRoute::Root {
+        let event = crate::daemon::global_events::GlobalEvent {
+            seq: seq_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            kind: crate::daemon::global_events::GlobalEventKind::BackgroundResult,
+            data: serde_json::json!({ "result": result }),
+        };
+        // No subscribers is normal; ignore the error (same as broadcast_global).
+        let _ = hub.send(event);
+    }
     Some(route)
 }
 
@@ -2380,9 +2360,10 @@ mod background_inbox_lifecycle_tests {
         assert!(inbox.enqueue(result_for_agent("bg_other", "session-a", "child-2")));
     }
 
-    /// 全局快照（UI 的 GET /background/results）仍能观察保留的 agent 结果。
+    /// 全局快照（UI 的 GET /background/results）只暴露 root 结果；
+    /// agent 结果不出现在任何 UI 可查询的快照中。
     #[test]
-    fn snapshot_all_keeps_agent_results_visible() {
+    fn snapshot_all_excludes_agent_results() {
         let mut inbox = BackgroundResultInbox::default();
         assert!(inbox.enqueue(result_for_session("bg_root", "session-a")));
         assert!(inbox.enqueue(result_for_agent("bg_child", "session-a", "child-1")));
@@ -2392,8 +2373,7 @@ mod background_inbox_lifecycle_tests {
             .into_iter()
             .map(|r| r.task_id)
             .collect();
-        assert!(all.contains(&"bg_root".to_string()));
-        assert!(all.contains(&"bg_child".to_string()));
+        assert_eq!(all, vec!["bg_root".to_string()]);
     }
 
     /// 路由判定：root 结果可唤醒 session continuation，agent 结果不可。
@@ -2443,6 +2423,85 @@ mod background_inbox_lifecycle_tests {
             Some(ResultRoute::Root),
             "空 agent_id 与 inbox 的 root 分区判定必须一致，否则 root 永远不会被唤醒",
         );
+    }
+
+    /// agent 结果不广播全局事件；root 结果必须广播（防止两边都不发的假绿）。
+    #[tokio::test]
+    async fn agent_result_is_not_broadcast_to_global_hub() {
+        let inbox = RwLock::new(BackgroundResultInbox::default());
+        let hub = crate::daemon::global_events::new_global_event_hub();
+        let mut rx = hub.subscribe();
+        let seq = AtomicU64::new(1);
+
+        assert_eq!(
+            retain_and_broadcast_background_result(
+                &inbox,
+                &hub,
+                &seq,
+                result_for_agent("bg_child", "session-a", "child-1"),
+            )
+            .await,
+            Some(ResultRoute::Agent)
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "subagent 结果不得广播到全局事件流（UI 消费端只按 session_id 过滤）"
+        );
+
+        assert_eq!(
+            retain_and_broadcast_background_result(
+                &inbox,
+                &hub,
+                &seq,
+                result_for_session("bg_root", "session-a"),
+            )
+            .await,
+            Some(ResultRoute::Root)
+        );
+        assert!(
+            rx.try_recv().is_ok(),
+            "root 结果必须广播（UI continuation observer 依赖它）"
+        );
+    }
+
+    /// 全局约束：带 `agent_id` 的结果不得向 continuation scheduler 发送
+    /// `BackgroundSchedulerEvent::ResultReady`；root 结果必须发送。
+    #[tokio::test]
+    async fn agent_result_does_not_send_result_ready_to_background_scheduler() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut settings = crate::config::Settings::default();
+        settings.storage.working_dir = temp.path().to_path_buf();
+        let state = DaemonState::new(AppState::new(settings)).await;
+        // 不启动 continuation scheduler，把 receiver 从 state 里取走独占观测发送点。
+        let mut scheduler_rx = state
+            .background_scheduler_rx
+            .lock()
+            .expect("background_scheduler_rx lock")
+            .take()
+            .expect("scheduler 启动前 receiver 必须仍留在 state 里");
+
+        assert!(
+            state
+                .record_background_result(result_for_agent("bg_child", "session-a", "child-1"))
+                .await,
+            "subagent 结果仍必须被保留（只是不唤醒 root continuation）"
+        );
+        assert!(
+            scheduler_rx.try_recv().is_err(),
+            "subagent 结果不得发送 ResultReady（否则 root session 会被误唤醒）"
+        );
+
+        assert!(
+            state
+                .record_background_result(result_for_session("bg_root", "session-a"))
+                .await
+        );
+        match scheduler_rx.try_recv() {
+            Ok(crate::daemon::run_loop::BackgroundSchedulerEvent::ResultReady { session_id }) => {
+                assert_eq!(session_id, "session-a");
+            }
+            other => panic!("root 结果必须发送 ResultReady，实际: {other:?}"),
+        }
     }
 }
 
