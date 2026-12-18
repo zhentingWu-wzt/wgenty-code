@@ -15,8 +15,8 @@ async fn test_new_tools_functionality() {
     assert!(tool_names.iter().any(|n| n == "list_files"));
     assert!(tool_names.iter().any(|n| n == "view"));
     assert!(tool_names.iter().any(|n| n == "apply_patch"));
-    assert!(tool_names.iter().any(|n| n == "execute_command"));
-    assert!(tool_names.iter().any(|n| n == "exec_command"));
+    assert!(tool_names.iter().any(|n| n == "run_shell_command"));
+    assert!(tool_names.iter().any(|n| n == "start_shell_session"));
     assert!(tool_names.iter().any(|n| n == "kill_session"));
     assert!(tool_names.iter().any(|n| n == "git_operations"));
     assert!(tool_names.iter().any(|n| n == "run_test"));
@@ -33,6 +33,9 @@ async fn test_new_tools_functionality() {
     assert!(tool_names.iter().any(|n| n == "checkpoint"));
     assert!(tool_names.iter().any(|n| n == "undo"));
     assert!(tool_names.iter().any(|n| n == "task_management"));
+    // BREAKING: legacy names must be fully removed (no aliases).
+    assert!(!tool_names.iter().any(|n| n == "execute_command"));
+    assert!(!tool_names.iter().any(|n| n == "exec_command"));
 }
 
 #[tokio::test]

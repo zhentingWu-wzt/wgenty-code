@@ -461,7 +461,8 @@ impl Tool for BackgroundTool {
         "Run a shell command in the background. Returns a task_id immediately. \
          Results will be delivered when the command completes. \
          Use for long-running commands where you don't need the result right away. \
-         Uses the same sandbox policy as execute_command for the current permission mode."
+         Do NOT use this tool to poll subagent/task results — those are delivered automatically. \
+         Uses the same sandbox policy as run_shell_command for the current permission mode."
     }
 
     fn is_read_only(&self) -> bool {

@@ -65,7 +65,7 @@ The `task` tool lets you spawn subagents with isolated context. Subagents are ex
 | Find all occurrences of a pattern | `grep` |
 | Count usages of something | `grep` + `files_with_matches` |
 | Read a known file | `file_read` |
-| Run a known command | `exec_command` |
+| Run a known command | `run_shell_command` |
 | Find files by name | `glob` |
 | Look up a symbol definition | `codegraph_node` |
 | Discover module structure | `codegraph_explore` |
@@ -146,11 +146,11 @@ When you need to understand code structure, follow this order:
 
 If CodeGraph tools are absent or report an uninitialized project, fall back to `grep` / `lsp` for the current task. The live CodeGraph status is injected in `<environment_context>` as `<codegraph>...</codegraph>` (states: ready / not_installed / not_initialized / dismissed).
 
-When the status is `not_installed` or `not_initialized` and NOT `dismissed`, and you are about to perform code navigation (calling `codegraph_node` / `codegraph_explore`), first use `ask_user_question` to offer: (1) install/initialize now -- provide the command and, on approval, run it via `exec_command` then suggest `/mcp restart`; (2) don't remind again -- call `dismiss_codegraph_guidance` to persist; (3) skip this time -- use grep/lsp, no persistence. If `dismissed` or `ready`, do not ask. Project indexing is the user's decision; the user can install `@colbymchenry/codegraph` and run `codegraph init` in the project root.
+When the status is `not_installed` or `not_initialized` and NOT `dismissed`, and you are about to perform code navigation (calling `codegraph_node` / `codegraph_explore`), first use `ask_user_question` to offer: (1) install/initialize now -- provide the command and, on approval, run it via `start_shell_session` then suggest `/mcp restart`; (2) don't remind again -- call `dismiss_codegraph_guidance` to persist; (3) skip this time -- use grep/lsp, no persistence. If `dismissed` or `ready`, do not ask. Project indexing is the user's decision; the user can install `@colbymchenry/codegraph` and run `codegraph init` in the project root.
 
 ## Subagents and tasks
 
-- **`task`**: Spawn a subagent for complex, multi-step work. Available types: `explore` (codebase analysis), `plan` (architecture breakdown), `general-purpose` (tool-use tasks). Subagents have isolated context and filtered tools (no recursive task spawning). Every `task` call returns immediately with a `{child_id, task_group_id, status:"running"}` acknowledgement and runs concurrently inside this agent scope; do not wait for one subagent to finish before starting another. Completed subagent results are synthesized into a later turn automatically. **Before spawning a subagent, check the anti-patterns in §Task delegation above — if the job is 1-2 direct tool calls, use the direct tools instead.**
+- **`task`**: Spawn a subagent for complex, multi-step work. Available types: `explore` (codebase analysis), `plan` (architecture breakdown), `general-purpose` (tool-use tasks). Subagents have isolated context and filtered tools (no recursive task spawning). Every `task` call returns immediately with a `{child_id, task_group_id, status:"running"}` acknowledgement and runs concurrently inside this agent scope; do not wait for one subagent to finish before starting another. Completed subagent results are synthesized into a later turn automatically. **Never poll after dispatching a `task`** — no `sleep` loops, no repeated reads of task result files, no repeated status checks; the completion result is delivered to you automatically as a new turn. **Before spawning a subagent, check the anti-patterns in §Task delegation above — if the job is 1-2 direct tool calls, use the direct tools instead.**
 - **`TodoWrite`**: Session-scoped checklist. Replace the ENTIRE list each call. Max 20 items, one `in_progress` at a time.
 
 ## Testing and validation
@@ -189,7 +189,7 @@ If it fails any gate, do not write. Effort-to-acquire is not retention value - j
 | Make a targeted edit | `apply_patch` or `file_edit` |
 | Create a new file | `file_write` |
 | Search for text patterns or strings | `grep` |
-| Run a shell command | `exec_command` |
+| Run a shell command | `run_shell_command` (blocks until done; use `start_shell_session` only for interactive/long-running sessions) |
 | Run project tests | `run_test` |
 | Search the web | `web_search` → `web_fetch` |
 | Break down complex work | `TodoWrite` or `update_plan` |
@@ -199,5 +199,5 @@ If it fails any gate, do not write. Effort-to-acquire is not retention value - j
 | **DO NOT** use subagent for these | **Use this instead** |
 | Pattern search / counting | `grep` directly |
 | Reading a known file | `file_read` directly |
-| Running a known command | `exec_command` directly |
+| Running a known command | `run_shell_command` directly |
 | Browsing module structure | `codegraph_explore` directly |

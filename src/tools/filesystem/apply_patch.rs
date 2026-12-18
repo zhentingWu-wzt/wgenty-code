@@ -180,7 +180,7 @@ fn parse_patch(patch: &str, workdir: &Path) -> Result<Vec<PatchOperation>, ToolE
             }
             operations.push(PatchOperation::Add {
                 path: resolve_patch_path(workdir, path),
-                content: join_lines(content),
+                content: join_lines(&content),
             });
             continue;
         }
@@ -342,8 +342,8 @@ fn apply_hunks(original: &str, hunks: &[UpdateHunk], path: &Path) -> Result<Stri
             })
             .collect::<Vec<_>>();
 
-        let old_text = join_lines(old_block);
-        let new_text = join_lines(new_block);
+        let old_text = join_lines(&old_block);
+        let new_text = join_lines(&new_block);
 
         // H3: 优先精确匹配；失败时若文件为 CRLF，将 hunk 行尾转为 CRLF 重试，
         // 写入保留原文件行尾风格（join_lines 用 "\n" 拼接，CRLF 文件需适配）。
@@ -361,12 +361,25 @@ fn apply_hunks(original: &str, hunks: &[UpdateHunk], path: &Path) -> Result<Stri
                     old_text_has_crlf = old_text.contains('\r'),
                     "patch context not found (exact substring match failed)"
                 );
-                return Err(ToolError {
-                    message: format!(
-                        "Patch context not found in {}: {}",
+                let mut message = format!(
+                    "Patch context not found in {}: {}",
+                    path.display(),
+                    old_text
+                );
+                if let Some(snippet) = nearest_context(&content, &old_block, NEAREST_CONTEXT_RADIUS)
+                {
+                    // snippet 形如 `lines A-B:\n<带行号片段>`：把范围头行单独放进括号，
+                    // 使整体格式为 `Nearest current content in <path> (lines A-B):\n<片段>`。
+                    let (range, body) = snippet.split_once('\n').unwrap_or((snippet.as_str(), ""));
+                    let range = range.trim_end_matches(':');
+                    message.push_str(&format!(
+                        "\n\nNearest current content in {} ({range}):\n{}\nRegenerate the patch against this current content.",
                         path.display(),
-                        old_text
-                    ),
+                        body.trim_end_matches('\n')
+                    ));
+                }
+                return Err(ToolError {
+                    message,
                     code: Some("context_not_found".to_string()),
                     exit_code: None,
                 });
@@ -379,12 +392,8 @@ fn apply_hunks(original: &str, hunks: &[UpdateHunk], path: &Path) -> Result<Stri
     Ok(content)
 }
 
-fn join_lines(lines: Vec<String>) -> String {
-    if lines.is_empty() {
-        String::new()
-    } else {
-        lines.join("\n")
-    }
+fn join_lines(lines: &[String]) -> String {
+    lines.join("\n")
 }
 
 /// 尝试在 content 中匹配 old_text。精确匹配失败时，若文件含 CRLF，
@@ -401,6 +410,140 @@ fn resolve_match(content: &str, old_text: &str, new_text: &str) -> Option<(Strin
         }
     }
     None
+}
+
+/// 两字符串的最长公共前缀字节数。仅用于打分（不做切片，无 UTF-8 边界风险）。
+fn common_prefix_len(a: &str, b: &str) -> usize {
+    a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count()
+}
+
+/// `nearest_context` 展示窗口的半径（center 前后各多少行）。
+const NEAREST_CONTEXT_RADIUS: usize = 10;
+
+/// 回显片段的总字节上限，**含**头行 `lines A-B:\n` 与截断尾行 `... (truncated)\n`。
+const MAX_SNIPPET_BYTES: usize = 2048;
+
+/// 头行 + 截断尾行预留的字节数（`lines 1-1:\n` 约 12B、`... (truncated)\n` 19B，
+/// 取 64 覆盖超大行号的极端情况），确保总长不超 `MAX_SNIPPET_BYTES`。
+const SNIPPET_OVERHEAD_BYTES: usize = 64;
+
+/// 单行最多回显的字符数（超出时截断并追加 `…`）。限制单行宽度后，窗口内
+/// 才能同时容纳多行，且最相近的中心行一定装得进预算。
+const MAX_LINE_CHARS: usize = 200;
+
+/// 按字符宽度截断超长行（不按字节切分，避免切断多字节字符），超长时追加 `…`。
+fn clip_line(line: &str, max_chars: usize) -> String {
+    if line.chars().count() <= max_chars {
+        return line.to_string();
+    }
+    let mut out: String = line.chars().take(max_chars).collect();
+    out.push('…');
+    out
+}
+
+/// 把 `0..len` 的下标按「距 center 由近及远」排序：center, center-1, center+1, ...
+/// 任一前缀都对应一段连续区间，因此按此顺序填充得到的结果天然连续。
+fn row_indices_by_distance(center: usize, len: usize) -> Vec<usize> {
+    let mut order = Vec::with_capacity(len);
+    if center >= len {
+        return order;
+    }
+    order.push(center);
+    for d in 1..len {
+        if order.len() == len {
+            break;
+        }
+        if center >= d {
+            order.push(center - d);
+        }
+        if order.len() == len {
+            break;
+        }
+        if center + d < len {
+            order.push(center + d);
+        }
+    }
+    order
+}
+
+/// 模糊定位 old_block 在 content 中最相近的位置，返回带行号的 ±radius 行片段。
+///
+/// 锚点取 old_block 首个非空行（trim 后），候选行打分是严格偏序的元组：
+/// - trim 后精确相等 → `(2, 0)`，恒高于任何前缀候选；
+/// - trim 后互为前缀包含 → `(1, 最长公共前缀字节数)`（公共前缀越长越相近，
+///   避免短前缀行抢占真正相近的行）；
+/// - 否则 `(0, 0)`，不作为候选。
+///
+/// 若 old_block 无有效锚点（空/全空白），或 content 中没有任何候选行，返回 None。
+/// 片段超过 `MAX_SNIPPET_BYTES` 时，按「距 center 由近及远」裁剪（center 行必定保留，
+/// 输出仍按行号升序），并追加 `... (truncated)`。
+fn nearest_context(content: &str, old_block: &[String], radius: usize) -> Option<String> {
+    let anchor = old_block.iter().find(|l| !l.trim().is_empty())?.trim();
+
+    let lines: Vec<&str> = content.lines().collect();
+    // C1: 分层打分（exact 严格支配 prefix），避免「前缀延长孪生行」抢占精确行。
+    let mut best: Option<(usize, (usize, usize))> = None; // (line_idx, score)
+    for (idx, line) in lines.iter().enumerate() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let score = if t == anchor {
+            (2usize, 0usize)
+        } else if t.starts_with(anchor) || anchor.starts_with(t) {
+            (1usize, common_prefix_len(t, anchor))
+        } else {
+            (0usize, 0usize)
+        };
+        if score.0 > 0 && best.is_none_or(|(_, s)| score > s) {
+            best = Some((idx, score));
+        }
+    }
+    let (center, _) = best?;
+
+    let start = center.saturating_sub(radius);
+    let end = center
+        .saturating_add(radius)
+        .saturating_add(1)
+        .min(lines.len());
+    let rows: Vec<String> = (start..end)
+        .map(|i| format!("{:>5} | {}\n", i + 1, clip_line(lines[i], MAX_LINE_CHARS)))
+        .collect();
+
+    // C2: 预算内按「距 center 由近及远」填充，保证中心行（最相近的那行）不会因为
+    // 从窗口头部累加而整段被挤掉；收齐后再按行号升序输出。
+    let center_row = center - start;
+    let body_budget = MAX_SNIPPET_BYTES - SNIPPET_OVERHEAD_BYTES;
+    let mut picked: Vec<usize> = Vec::new();
+    let mut used = 0usize;
+    for idx in row_indices_by_distance(center_row, rows.len()) {
+        let row_len = rows[idx].len();
+        // 首个（center）行无条件收录：其长度已被 MAX_LINE_CHARS 限死，必然在预算内。
+        if !picked.is_empty() && used + row_len > body_budget {
+            break;
+        }
+        used += row_len;
+        picked.push(idx);
+    }
+    let truncated = picked.len() < rows.len();
+    picked.sort_unstable();
+    let first = picked[0];
+    let last = picked[picked.len() - 1];
+
+    let mut out = String::new();
+    for idx in picked {
+        out.push_str(&rows[idx]);
+    }
+    if truncated {
+        out.push_str("... (truncated)\n");
+    }
+    // M2: 头行范围取实际打印到的首尾行号。
+    Some(format!(
+        "lines {}-{}:\n{}",
+        start + first + 1,
+        start + last + 1,
+        out
+    ))
 }
 
 /// Resolve a patch file path relative to the workspace root.
@@ -599,5 +742,173 @@ mod tests {
     #[test]
     fn extract_patch_paths_empty_on_garbage() {
         assert!(extract_patch_paths("not a patch").is_empty());
+    }
+
+    #[test]
+    fn context_not_found_echoes_nearest_snippet() {
+        let content = (1..=50)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .replace("line 25", "fn render() { // changed");
+        let hunks = vec![UpdateHunk {
+            lines: vec![
+                HunkLine::Context("fn render() {".to_string()),
+                HunkLine::Remove("old body".to_string()),
+            ],
+        }];
+        let err = apply_hunks(&content, &hunks, Path::new("src/app.rs")).unwrap_err();
+        assert_eq!(err.code.as_deref(), Some("context_not_found"));
+        assert!(
+            err.message.contains("Nearest current content"),
+            "got: {}",
+            err.message
+        );
+        assert!(err.message.contains("25"), "got: {}", err.message);
+        assert!(err.message.contains("fn render() { // changed"));
+        assert!(err.message.contains("Regenerate the patch"));
+    }
+
+    #[test]
+    fn context_not_found_without_any_candidate_keeps_plain_message() {
+        let content = "completely unrelated\ntext here".to_string();
+        let hunks = vec![UpdateHunk {
+            lines: vec![HunkLine::Context("zzz-no-such-anchor-zzz".to_string())],
+        }];
+        let err = apply_hunks(&content, &hunks, Path::new("a.txt")).unwrap_err();
+        assert_eq!(err.code.as_deref(), Some("context_not_found"));
+        assert!(!err.message.contains("Nearest current content"));
+    }
+
+    #[test]
+    fn context_snippet_truncates_over_2kb() {
+        let long_line = "x".repeat(150);
+        let content = (1..=200)
+            .map(|i| format!("{long_line}-{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let hunks = vec![UpdateHunk {
+            lines: vec![HunkLine::Context(format!("{long_line}-100 // stale"))],
+        }];
+        let err = apply_hunks(&content, &hunks, Path::new("big.txt")).unwrap_err();
+        assert_eq!(err.code.as_deref(), Some("context_not_found"));
+        assert!(err.message.contains("(truncated)"), "got: {}", err.message);
+        // 评分应选中第 100 行（单一最长公共前缀行），而非第 1 行这种短前缀行。
+        assert!(
+            err.message.contains("100 | "),
+            "center line 100 must be present, got: {}",
+            err.message
+        );
+        // 截断后头行范围取实际打印到的行号（含中心行 100）。
+        let range = err
+            .message
+            .split_once("(lines ")
+            .and_then(|(_, rest)| rest.split_once(')'))
+            .map(|(r, _)| r.to_string())
+            .unwrap_or_default();
+        let (lo, hi) = range
+            .split_once('-')
+            .map(|(a, b)| (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap()))
+            .expect("header must carry a printed line range");
+        assert!(
+            lo <= 100 && 100 <= hi,
+            "printed range {lo}-{hi} must cover the center line 100: {}",
+            err.message
+        );
+        let snippet = err.message.split("Nearest current content").nth(1).unwrap();
+        assert!(
+            snippet.len() <= MAX_SNIPPET_BYTES + 64,
+            "snippet too large: {}",
+            snippet.len()
+        );
+    }
+
+    /// C1 回归: 精确 anchor 行（靠后）必须胜过「前缀延长孪生行」（靠前）。
+    #[test]
+    fn nearest_context_prefers_exact_anchor_over_longer_prefix_twin() {
+        let mut lines: Vec<String> = (1..=50).map(|i| format!("line {i}")).collect();
+        // 靠前的孪生行：与 anchor 互为前缀但更长，旧公式下得分 14 会碾压精确行 3。
+        lines[1] = "fn render() { // unused legacy stub".to_string();
+        // 靠后的精确行。
+        lines[18] = "fn render() {".to_string();
+        let content = lines.join("\n");
+        let hunks = vec![UpdateHunk {
+            lines: vec![
+                HunkLine::Context("fn render() {".to_string()),
+                HunkLine::Context("    let body = compute();".to_string()),
+            ],
+        }];
+        let err = apply_hunks(&content, &hunks, Path::new("src/app.rs")).unwrap_err();
+        assert_eq!(err.code.as_deref(), Some("context_not_found"));
+        // 窗口应以精确第 19 行为中心（±10 → lines 9-29），而不是第 2 行。
+        assert!(
+            err.message.contains("(lines 9-29)"),
+            "window must center on the exact line 19, got: {}",
+            err.message
+        );
+        assert!(
+            err.message.contains("19 | fn render() {"),
+            "got: {}",
+            err.message
+        );
+        assert!(
+            !err.message.contains("unused legacy stub"),
+            "must not echo the prefix twin line, got: {}",
+            err.message
+        );
+    }
+
+    /// C2 回归: 长行场景下，最相近的中心行不得因为从窗口头部累加而被丢掉。
+    #[test]
+    fn nearest_context_keeps_center_line_with_long_rows() {
+        // 每行 300B，anchor 精确命中第 31 行。
+        let content = (1..=60)
+            .map(|i| format!("{}-{i}", "y".repeat(290)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let anchor = format!("{}-31 // stale", "y".repeat(290));
+        let snippet = nearest_context(&content, &[anchor], 10).expect("anchor should match");
+        assert!(
+            snippet.contains("   31 | "),
+            "center line 31 must appear in snippet: {}",
+            snippet
+        );
+        assert!(snippet.contains("(truncated)"), "got: {}", snippet);
+        assert!(
+            snippet.len() <= MAX_SNIPPET_BYTES,
+            "snippet too large: {}",
+            snippet.len()
+        );
+    }
+
+    /// C2 回归: 单行超 2KB 且就是 anchor 时，正文不得为空。
+    #[test]
+    fn nearest_context_single_huge_line_keeps_body() {
+        let line = format!("fn main() {{ // {}", "z".repeat(2400));
+        let anchor = format!("{line} // stale");
+        let message = nearest_context(&line, &[anchor], 10).expect("prefix candidate should match");
+        let body = message.split_once('\n').map(|(_, b)| b).unwrap_or("");
+        assert!(!body.trim().is_empty(), "body must not be empty: {message}");
+        assert!(body.contains("fn main() { // zzz"), "got: {message}");
+        assert!(message.len() <= MAX_SNIPPET_BYTES, "got: {}", message.len());
+    }
+
+    #[test]
+    fn nearest_context_handles_degenerate_inputs() {
+        // 空 old_block：无锚点，返回 None（不得 panic）。
+        assert!(nearest_context("a\nb", &[], 10).is_none());
+        // 全空白 old_block：首个非空行不存在，返回 None。
+        let blanks = vec![String::new(), "   \t ".to_string()];
+        assert!(nearest_context("a\nb", &blanks, 10).is_none());
+        // 空 content（lines() 为空）：没有候选行，返回 None；不得因 center/end 计算越界 panic。
+        let anchor = vec!["fn main() {".to_string()];
+        assert!(nearest_context("", &anchor, 10).is_none());
+        // content 全为空白行：候选行全部跳过，返回 None。
+        assert!(nearest_context("\n   \n\t\n", &anchor, 10).is_none());
+        // radius = 0 且命中最末尾行：start/end 边界不得越界。
+        let snippet = nearest_context("alpha\nbeta", &["beta".to_string()], 0)
+            .expect("exact anchor match should be found");
+        assert!(snippet.contains("lines 2-2"), "got: {snippet}");
+        assert!(snippet.contains("beta"), "got: {snippet}");
     }
 }

@@ -119,12 +119,16 @@ impl<'a> GuardingToolPort<'a> {
             log.push(reason.to_string());
         }
         self.record_event("permission_denied", reason);
+        // The subagent workdir is the project root the denial applied to, so
+        // denials carry the same project attribution as executed calls.
+        let workdir = self.workdir.as_deref().and_then(|p| p.to_str());
         crate::tool_metrics::record_denial(
             tool_name,
             self.context.session_id.as_str(),
             Some(self.context.agent_id.as_str()),
             reason,
             0,
+            workdir,
         );
     }
 

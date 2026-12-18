@@ -232,7 +232,7 @@ impl WasmApiClient {
             "read_file" => self.tool_read_file(params).await,
             "write_file" => self.tool_write_file(params).await,
             "search" => self.tool_search(params).await,
-            "execute_command" => self.tool_execute_command(params).await,
+            "run_shell_command" => self.tool_run_shell_command(params).await,
             _ => Err(JsValue::from_str(&format!("Unknown tool: {}", tool_name))),
         }
     }
@@ -279,7 +279,7 @@ impl WasmApiClient {
         }))
     }
 
-    async fn tool_execute_command(
+    async fn tool_run_shell_command(
         &self,
         params: serde_json::Value,
     ) -> Result<serde_json::Value, JsValue> {

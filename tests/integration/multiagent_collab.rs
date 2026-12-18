@@ -183,10 +183,10 @@ async fn autonomous_worker_disabled_is_noop() {
     assert!(!worker.status().await.running);
 }
 
-/// s12 deepening: execute_command honors ToolContext.workdir so a subagent
+/// s12 deepening: run_shell_command honors ToolContext.workdir so a subagent
 /// scoped to a worktree runs `pwd` inside it (not the process cwd).
 #[tokio::test]
-async fn execute_command_respects_context_workdir() {
+async fn run_shell_command_respects_context_workdir() {
     use wgenty_code::agent::{AgentExecutionContext, SessionId, ToolContext, ToolInvocationId};
     use wgenty_code::tools::Tool;
 
@@ -195,8 +195,9 @@ async fn execute_command_respects_context_workdir() {
     std::fs::create_dir_all(&inner).unwrap();
 
     let sandbox = std::sync::Arc::new(wgenty_code::sandbox::SandboxManager::new());
-    let tool =
-        wgenty_code::tools::execution::execute_command::ExecuteCommandTool::with_sandbox(sandbox);
+    let tool = wgenty_code::tools::execution::run_shell_command::RunShellCommandTool::with_sandbox(
+        sandbox,
+    );
     let agent = AgentExecutionContext::root(SessionId::new("s"));
     let ctx = ToolContext {
         agent: &agent,

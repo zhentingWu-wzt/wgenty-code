@@ -65,7 +65,7 @@ fn extract_params_summary(tool_name: &str, args: &serde_json::Value) -> String {
         "glob" | "file_glob" => {
             vec!["pattern"]
         }
-        "execute_command" | "exec_command" | "shell" => {
+        "run_shell_command" | "start_shell_session" | "shell" => {
             vec!["command"]
         }
         "web_fetch" | "web_search" => {

@@ -655,12 +655,16 @@ impl RootToolPort {
 
     /// Record a pre-execution refusal in the tool-metrics ledger.
     fn record_denial(&self, tool_name: &str, reason: &str) {
+        // Denials are attributed to the session's effective root, matching
+        // what executed calls record via `ToolContext.workdir`.
+        let root = self.root.to_string_lossy().to_string();
         crate::tool_metrics::record_denial(
             tool_name,
             self.session_id.as_str(),
             Some(self.agent.agent_id.as_str()),
             reason,
             0,
+            Some(root.as_str()),
         );
     }
 
@@ -1619,7 +1623,7 @@ fn summarize_tool_args(tool_name: &str, arguments_json: &str) -> String {
     let keys: &[&str] = match tool_name {
         "file_read" | "file_write" | "file_edit" | "apply_patch" => &["path", "workdir"],
         "grep" | "search" => &["pattern", "path"],
-        "execute_command" | "exec_command" | "background" => &["command"],
+        "run_shell_command" | "start_shell_session" | "background" => &["command"],
         "codegraph_explore" | "codegraph_node" => &["query", "symbol"],
         "task" => &["description"],
         _ => &[

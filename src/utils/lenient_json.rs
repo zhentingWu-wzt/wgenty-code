@@ -303,7 +303,7 @@ mod tests {
     #[test]
     fn test_extract_multiple_fields() {
         let raw = r#"{"path": "/tmp/test", "command": "cargo build", "background": true"#;
-        let (val, err) = parse_tool_args_lenient(raw, "exec_command");
+        let (val, err) = parse_tool_args_lenient(raw, "start_shell_session");
         // This looks truncated (missing closing brace)
         assert!(err.is_some());
         assert_eq!(val["path"].as_str(), Some("/tmp/test"));

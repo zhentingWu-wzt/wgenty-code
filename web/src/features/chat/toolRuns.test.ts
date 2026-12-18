@@ -73,7 +73,7 @@ describe("deriveToolRuns", () => {
     const msgs = [
       tool("grep"),
       tool("grep"),
-      tool("execute_command"),
+      tool("run_shell_command"),
       tool("grep"),
     ];
     const items = deriveToolRuns(msgs);
@@ -84,7 +84,7 @@ describe("deriveToolRuns", () => {
   it("isReadOnlyTool is case-insensitive and rejects write tools", () => {
     expect(isReadOnlyTool("grep")).toBe(true);
     expect(isReadOnlyTool("GREP")).toBe(true);
-    expect(isReadOnlyTool("execute_command")).toBe(false);
+    expect(isReadOnlyTool("run_shell_command")).toBe(false);
     expect(isReadOnlyTool(undefined)).toBe(false);
   });
 

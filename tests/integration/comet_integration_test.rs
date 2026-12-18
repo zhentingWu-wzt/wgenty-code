@@ -228,13 +228,13 @@ async fn test_read_tools_not_blocked_in_open_phase() {
     );
 }
 
-// ── exec_command with mutating commands blocked in Open ───────────────────
+// ── start_shell_session with mutating commands blocked in Open ───────────────────
 
 #[tokio::test]
-async fn test_exec_command_blocked_in_open_phase() {
+async fn test_start_shell_session_blocked_in_open_phase() {
     let mut hm = HookManager::default();
     hm.register_workflow_hooks(vec![blocking_hook(
-        "exec_command|execute_command",
+        "start_shell_session|run_shell_command",
         "open|design|verify|archive",
         "shell commands blocked outside build",
     )]);
@@ -255,25 +255,25 @@ async fn test_exec_command_blocked_in_open_phase() {
         .execute_with_hooks(
             &context,
             "test-cmd-open",
-            "exec_command",
+            "start_shell_session",
             serde_json::json!({"command": "rm -rf /tmp/test"}),
         )
         .await;
     let msg = content(&result);
     assert!(
         msg.contains("blocked by hook"),
-        "exec_command should be blocked in Open phase, got: {}",
+        "start_shell_session should be blocked in Open phase, got: {}",
         msg
     );
 }
 
-// ── exec_command allowed in Build ────────────────────────────────────────
+// ── start_shell_session allowed in Build ────────────────────────────────────────
 
 #[tokio::test]
-async fn test_exec_command_allowed_in_build_phase() {
+async fn test_start_shell_session_allowed_in_build_phase() {
     let mut hm = HookManager::default();
     hm.register_workflow_hooks(vec![blocking_hook(
-        "exec_command|execute_command",
+        "start_shell_session|run_shell_command",
         "open|design|verify|archive",
         "shell commands blocked outside build",
     )]);
@@ -294,14 +294,14 @@ async fn test_exec_command_allowed_in_build_phase() {
         .execute_with_hooks(
             &context,
             "test-cmd-build",
-            "exec_command",
+            "start_shell_session",
             serde_json::json!({"command": "echo hello"}),
         )
         .await;
     let msg = content(&result);
     assert!(
         !msg.contains("blocked by hook"),
-        "exec_command (echo hello) should be allowed in Build phase, got: {}",
+        "start_shell_session (echo hello) should be allowed in Build phase, got: {}",
         msg
     );
 }

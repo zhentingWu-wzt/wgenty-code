@@ -177,4 +177,4 @@ ls -lh ./target/release/wgenty_code
 - **`is_read_only()` 默认为 `false`**——任何只读工具（如 file_read、grep、glob）必须显式返回 `true`，否则会被 guardian 视为需要写权限。
 - 新工具在 `ToolRegistry` 构造时注册。若仅特定 provider 支持（如 `apply_patch` 的 Anthropic 特有格式），在 `with_settings()` 中按 provider 动态移除。
 - 工具执行结果应返回结构化 `ToolResult`，包含 `success`、`output`、可选的 `metadata`。
-- 执行类工具（`exec_command` 等）需经过 guardian 安全审查，修改系统状态的工具需声明 `is_read_only() = false`。
+- 执行类工具（`run_shell_command` / `start_shell_session` / `run_test` 等）需经过 guardian 安全审查，修改系统状态的工具需声明 `is_read_only() = false`。

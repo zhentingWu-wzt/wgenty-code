@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 const BUSY_TIMEOUT_MS: u64 = 5000;
 
 #[derive(Debug, thiserror::Error)]
@@ -71,6 +71,19 @@ pub struct ToolCallRecord {
     /// Process exit code when the tool ran a command.
     pub exit_code: Option<i32>,
     pub project_path: Option<String>,
+    /// Sanitized first token of the command for command-class tools.
+    ///
+    /// Only the leading token is kept (`cargo`, `./scripts/deploy.sh`), never
+    /// arguments; a token outside the allowlist is stored as `<other>`.
+    ///
+    /// Known trade-offs, all deliberate:
+    /// - A token may be a full **absolute path** (`/Users/alice/proj/run.sh`),
+    ///   so a user name or directory name can land in the ledger. Only
+    ///   arguments and environment values are guaranteed to be excluded.
+    /// - Commands that start with a quote (`"cargo" test`) or use a non-ASCII
+    ///   executable name (`café …`) fall outside the allowlist and collapse
+    ///   into `<other>` in the command-head breakdown.
+    pub command_head: Option<String>,
 }
 
 impl ToolCallRecord {
@@ -97,6 +110,7 @@ impl ToolCallRecord {
             output_bytes,
             exit_code: None,
             project_path: None,
+            command_head: None,
         }
     }
 
@@ -124,6 +138,7 @@ impl ToolCallRecord {
             output_bytes: 0,
             exit_code: None,
             project_path: None,
+            command_head: None,
         }
     }
 
@@ -151,6 +166,7 @@ impl ToolCallRecord {
             output_bytes: 0,
             exit_code: None,
             project_path: None,
+            command_head: None,
         }
     }
 
@@ -169,6 +185,12 @@ impl ToolCallRecord {
         self.project_path = path.map(Into::into);
         self
     }
+
+    /// Attach the sanitized command head (command-class tools only).
+    pub fn with_command_head(mut self, head: Option<String>) -> Self {
+        self.command_head = head;
+        self
+    }
 }
 
 /// Open a SQLite connection and run idempotent migrations.
@@ -184,48 +206,141 @@ pub fn open_tool_metrics_db(path: &Path) -> Result<Connection, LedgerError> {
     Ok(conn)
 }
 
+/// Ensure the database uses WAL so a reader (CLI query) never blocks the
+/// background writer, and vice versa.
+///
+/// `PRAGMA journal_mode = WAL` needs an exclusive lock and SQLite returns
+/// `SQLITE_BUSY` immediately for it — the `busy_timeout` handler does *not*
+/// apply to the journal-mode switch. When two processes open the same file at
+/// the same time (daemon + CLI after an upgrade) one of them would fail here,
+/// so the switch is retried with a short backoff until it succeeds, the file is
+/// already WAL, or the timeout elapses.
+fn ensure_wal_journal(conn: &Connection) -> Result<(), rusqlite::Error> {
+    let deadline = std::time::Instant::now() + Duration::from_millis(BUSY_TIMEOUT_MS);
+    let mut backoff = Duration::from_millis(2);
+    loop {
+        let mode: String = conn.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
+        if mode.eq_ignore_ascii_case("wal") {
+            return Ok(());
+        }
+        match conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get::<_, String>(0)) {
+            Ok(_) => return Ok(()),
+            Err(error) => {
+                let busy = matches!(
+                    error,
+                    rusqlite::Error::SqliteFailure(e, _)
+                        if e.code == rusqlite::ErrorCode::DatabaseBusy
+                            || e.code == rusqlite::ErrorCode::DatabaseLocked
+                );
+                if !busy || std::time::Instant::now() >= deadline {
+                    return Err(error);
+                }
+                std::thread::sleep(backoff);
+                backoff = (backoff * 2).min(Duration::from_millis(100));
+            }
+        }
+    }
+}
+
 fn migrate(conn: &Connection) -> Result<(), rusqlite::Error> {
-    let _: String = conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
+    // Fast path (no write lock): an already-migrated database returns here
+    // after a plain `PRAGMA user_version` read. This is what makes the read
+    // path (CLI query, daemon `query_summary`) genuinely lock-free, as the
+    // WAL comment above promises: taking `BEGIN IMMEDIATE` — or even touching
+    // `PRAGMA journal_mode` — on every open would grab a write lock and make a
+    // reader block behind (or fail against) the background writer.
+    //
+    // Known, accepted trade-offs of this fast path:
+    // 1. The write transaction's column-existence check is skipped, so a
+    //    database stamped at `SCHEMA_VERSION` whose `command_head` column was
+    //    dropped by an external actor no longer self-heals on open (it used to
+    //    converge via that check). This state cannot arise through this code's
+    //    own paths — the DDL, the `ALTER TABLE` and the version stamp are
+    //    applied atomically in one transaction — so trading the self-healing of
+    //    a hand-edited/corrupted file for a lock-free read path is deliberate.
+    // 2. `ensure_wal_journal` is skipped too, so a v2 database that is *not* in
+    //    WAL mode is not switched over on open. It cannot happen for files this
+    //    code created or migrated: `journal_mode=WAL` is a persistent property
+    //    of the database file and the migrating path above always sets it
+    //    before stamping the version.
     let current: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if current >= SCHEMA_VERSION {
         return Ok(());
     }
-    conn.execute_batch(
-        "
-        BEGIN IMMEDIATE;
-        CREATE TABLE IF NOT EXISTS tool_calls (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            occurred_at_ms INTEGER NOT NULL,
-            session_id TEXT NOT NULL,
-            agent_id TEXT,
-            agent_role TEXT,
-            tool_name TEXT NOT NULL,
-            tool_source TEXT NOT NULL,
-            outcome TEXT NOT NULL,
-            category TEXT,
-            error_code TEXT,
-            duration_ms INTEGER NOT NULL,
-            output_bytes INTEGER NOT NULL,
-            exit_code INTEGER,
-            project_path TEXT
-        );
-        CREATE INDEX IF NOT EXISTS idx_tool_calls_time ON tool_calls(occurred_at_ms);
-        CREATE INDEX IF NOT EXISTS idx_tool_calls_tool_time ON tool_calls(tool_name, occurred_at_ms);
-        CREATE INDEX IF NOT EXISTS idx_tool_calls_session_time ON tool_calls(session_id, occurred_at_ms);
-        CREATE INDEX IF NOT EXISTS idx_tool_calls_outcome ON tool_calls(outcome, occurred_at_ms);
-        PRAGMA user_version = 1;
-        COMMIT;
-        ",
-    )?;
+
+    // `journal_mode` cannot be changed inside a transaction.
+    ensure_wal_journal(conn)?;
+
+    // The whole migration runs inside one `BEGIN IMMEDIATE` write transaction
+    // so the version read, the DDL and the version stamp are atomic. Readers
+    // (or a second opener racing us) cannot observe — or produce — a half
+    // migrated file, and concurrent openers serialize instead of one of them
+    // failing with `duplicate column name: command_head`.
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    // Re-read the version inside the transaction; the value read before
+    // acquiring the write lock is only a hint.
+    let current: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if current < 1 {
+        tx.execute_batch(
+            "
+            CREATE TABLE IF NOT EXISTS tool_calls (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                occurred_at_ms INTEGER NOT NULL,
+                session_id TEXT NOT NULL,
+                agent_id TEXT,
+                agent_role TEXT,
+                tool_name TEXT NOT NULL,
+                tool_source TEXT NOT NULL,
+                outcome TEXT NOT NULL,
+                category TEXT,
+                error_code TEXT,
+                duration_ms INTEGER NOT NULL,
+                output_bytes INTEGER NOT NULL,
+                exit_code INTEGER,
+                project_path TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_tool_calls_time ON tool_calls(occurred_at_ms);
+            CREATE INDEX IF NOT EXISTS idx_tool_calls_tool_time ON tool_calls(tool_name, occurred_at_ms);
+            CREATE INDEX IF NOT EXISTS idx_tool_calls_session_time ON tool_calls(session_id, occurred_at_ms);
+            CREATE INDEX IF NOT EXISTS idx_tool_calls_outcome ON tool_calls(outcome, occurred_at_ms);
+            ",
+        )?;
+    }
+
+    // v1 -> v2: add `command_head`. Guarded by a column-existence check (now
+    // inside the write transaction) rather than only the version stamp, so a
+    // partially migrated database (column already added, version not stamped)
+    // converges instead of erroring on a duplicate ADD COLUMN.
+    if !column_exists(&tx, "tool_calls", "command_head")? {
+        tx.execute_batch("ALTER TABLE tool_calls ADD COLUMN command_head TEXT;")?;
+    }
+    if current < SCHEMA_VERSION {
+        tx.execute_batch("PRAGMA user_version = 2;")?;
+    }
+    tx.commit()?;
     Ok(())
+}
+
+/// Whether `table` already has a column named `column`.
+fn column_exists(conn: &Connection, table: &str, column: &str) -> Result<bool, rusqlite::Error> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({})", table))?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(1)?;
+        if name == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn insert_record(conn: &Connection, record: &ToolCallRecord) -> Result<(), rusqlite::Error> {
     conn.execute(
         "INSERT INTO tool_calls (
             occurred_at_ms, session_id, agent_id, agent_role, tool_name, tool_source,
-            outcome, category, error_code, duration_ms, output_bytes, exit_code, project_path
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            outcome, category, error_code, duration_ms, output_bytes, exit_code, project_path,
+            command_head
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             record.occurred_at_ms,
             record.session_id,
@@ -240,6 +355,7 @@ fn insert_record(conn: &Connection, record: &ToolCallRecord) -> Result<(), rusql
             record.output_bytes as i64,
             record.exit_code,
             record.project_path,
+            record.command_head,
         ],
     )?;
     Ok(())
@@ -457,6 +573,175 @@ mod tests {
             .query_row("SELECT count(*) FROM tool_calls", [], |r| r.get(0))
             .unwrap();
         assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn migrate_v1_to_v2_adds_command_head_idempotently() {
+        let path = temp_db("migrate-v2");
+        // 构造 v1 库：手动建表（无 command_head）+ user_version=1
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE tool_calls (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    occurred_at_ms INTEGER NOT NULL,
+                    session_id TEXT NOT NULL,
+                    agent_id TEXT, agent_role TEXT,
+                    tool_name TEXT NOT NULL, tool_source TEXT NOT NULL,
+                    outcome TEXT NOT NULL, category TEXT, error_code TEXT,
+                    duration_ms INTEGER NOT NULL, output_bytes INTEGER NOT NULL,
+                    exit_code INTEGER, project_path TEXT
+                );
+                PRAGMA user_version = 1;",
+            )
+            .unwrap();
+        }
+        // 第一次迁移
+        let conn = open_tool_metrics_db(&path).unwrap();
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 2);
+        let cols: Vec<String> = conn
+            .prepare("PRAGMA table_info(tool_calls)")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(cols.iter().any(|c| c == "command_head"));
+        drop(conn);
+        // 第二次打开（幂等，不报错）
+        let conn2 = open_tool_metrics_db(&path).unwrap();
+        let version2: i64 = conn2
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version2, 2);
+    }
+
+    /// Regression (I1): two processes/threads opening the same v1 database
+    /// concurrently must both succeed. The column-existence check therefore has
+    /// to happen *inside* the `BEGIN IMMEDIATE` transaction, otherwise the
+    /// second opener races and dies with `duplicate column name`.
+    #[test]
+    fn concurrent_open_of_v1_database_migrates_without_error() {
+        for attempt in 0..24 {
+            let path = temp_db(&format!("migrate-race-{attempt}"));
+            {
+                let conn = rusqlite::Connection::open(&path).unwrap();
+                conn.execute_batch(
+                    "CREATE TABLE tool_calls (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        occurred_at_ms INTEGER NOT NULL,
+                        session_id TEXT NOT NULL,
+                        agent_id TEXT, agent_role TEXT,
+                        tool_name TEXT NOT NULL, tool_source TEXT NOT NULL,
+                        outcome TEXT NOT NULL, category TEXT, error_code TEXT,
+                        duration_ms INTEGER NOT NULL, output_bytes INTEGER NOT NULL,
+                        exit_code INTEGER, project_path TEXT
+                    );
+                    PRAGMA user_version = 1;",
+                )
+                .unwrap();
+            }
+            let barrier = Arc::new(std::sync::Barrier::new(4));
+            let results: Vec<_> = (0..4)
+                .map(|_| {
+                    let path = path.clone();
+                    let barrier = Arc::clone(&barrier);
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        open_tool_metrics_db(&path)
+                    })
+                })
+                .collect();
+            for result in results {
+                let conn = result
+                    .join()
+                    .expect("opener thread must not panic")
+                    .expect("concurrent open of a v1 database must succeed");
+                let cols: Vec<String> = conn
+                    .prepare("PRAGMA table_info(tool_calls)")
+                    .unwrap()
+                    .query_map([], |r| r.get::<_, String>(1))
+                    .unwrap()
+                    .collect::<Result<_, _>>()
+                    .unwrap();
+                assert!(cols.iter().any(|c| c == "command_head"));
+            }
+            let conn = open_tool_metrics_db(&path).unwrap();
+            let version: i64 = conn
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(version, 2);
+        }
+    }
+
+    /// Regression (N1): opening an *already migrated* (v2) database must not
+    /// take a write lock. A reader (CLI query, daemon `query_summary`) used to
+    /// run `ensure_wal_journal` + `BEGIN IMMEDIATE` on every open, which
+    /// contradicted the promise that readers never block the background writer
+    /// (and vice versa): while an external connection held a write transaction,
+    /// the open sat in the 5s `busy_timeout` and then failed with
+    /// `SQLITE_BUSY`. The `user_version >= SCHEMA_VERSION` fast path returns
+    /// after a plain read instead.
+    #[test]
+    fn open_of_migrated_v2_database_does_not_take_a_write_lock() {
+        let path = temp_db("v2-fast-path");
+        // Seed: reach v2 through the normal (migrating) path.
+        {
+            let conn = open_tool_metrics_db(&path).unwrap();
+            let version: i64 = conn
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(version, 2);
+        }
+
+        // Hold a RESERVED (write) lock on the file for the whole open below.
+        // WAL lets readers proceed through it; anything that needs the write
+        // lock — `BEGIN IMMEDIATE`, or a journal-mode switch — cannot.
+        let holder = rusqlite::Connection::open(&path).unwrap();
+        holder.execute_batch("BEGIN IMMEDIATE;").unwrap();
+
+        let started = std::time::Instant::now();
+        let opened = open_tool_metrics_db(&path);
+        let elapsed = started.elapsed();
+        holder.execute_batch("ROLLBACK;").unwrap();
+        drop(holder);
+
+        let conn = opened
+            .expect("opening an already-migrated database must not wait on an external write lock");
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 2);
+        // A lock-taking open would burn the 5s `BUSY_TIMEOUT_MS` before erroring;
+        // the lock-free path has to return well inside that window.
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "open of an already-migrated database took {elapsed:?}, expected a lock-free fast path"
+        );
+
+        // The fast path must not have downgraded the journal mode either.
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        assert!(mode.eq_ignore_ascii_case("wal"), "journal_mode was {mode}");
+    }
+
+    #[test]
+    fn record_round_trips_command_head() {
+        let path = temp_db("cmd-head");
+        let ledger = ToolMetricsLedger::open(&path).unwrap();
+        let record = ToolCallRecord::success(1, "s1", "run_shell_command", "builtin", 5, 10)
+            .with_command_head(Some("cargo".to_string()));
+        ledger.record(record);
+        ledger.drop_flush();
+        let conn = open_tool_metrics_db(&path).unwrap();
+        let head: Option<String> = conn
+            .query_row("SELECT command_head FROM tool_calls", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(head.as_deref(), Some("cargo"));
     }
 
     #[test]

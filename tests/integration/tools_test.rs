@@ -79,7 +79,7 @@ async fn test_task_create_and_list() {
 }
 
 #[tokio::test]
-async fn test_exec_command_session_lifecycle() {
+async fn test_start_shell_session_session_lifecycle() {
     use serde_json::json;
 
     let registry = ToolRegistry::new();
@@ -88,7 +88,7 @@ async fn test_exec_command_session_lifecycle() {
     // (not reaped), so follow-up write_stdin calls work while it runs.
     let start_result = registry
         .execute(
-            "exec_command",
+            "start_shell_session",
             json!({
                 "command": "sleep 5",
                 "yield_time_ms": 10,
@@ -96,7 +96,7 @@ async fn test_exec_command_session_lifecycle() {
             }),
         )
         .await
-        .expect("exec_command should succeed");
+        .expect("start_shell_session should succeed");
 
     assert_eq!(start_result.output_type, "text");
 
@@ -125,7 +125,7 @@ async fn test_exec_command_session_lifecycle() {
     // finishes within one read call to observe the reap.
     let done_result = registry
         .execute(
-            "exec_command",
+            "start_shell_session",
             json!({
                 "command": "printf 'hello'",
                 "yield_time_ms": 2000,
@@ -133,7 +133,7 @@ async fn test_exec_command_session_lifecycle() {
             }),
         )
         .await
-        .expect("exec_command should succeed");
+        .expect("start_shell_session should succeed");
     assert!(done_result.content.contains("hello"));
 
     let done_session_id = done_result.metadata["session_id"]
@@ -157,14 +157,14 @@ async fn test_exec_command_session_lifecycle() {
 }
 
 #[tokio::test]
-async fn test_exec_command_interactive_io() {
+async fn test_start_shell_session_interactive_io() {
     use serde_json::json;
 
     let registry = ToolRegistry::new();
 
     let start_result = registry
         .execute(
-            "exec_command",
+            "start_shell_session",
             json!({
                 "command": "read line; printf '%s' \"$line\"",
                 "yield_time_ms": 10,
@@ -172,7 +172,7 @@ async fn test_exec_command_interactive_io() {
             }),
         )
         .await
-        .expect("exec_command should succeed");
+        .expect("start_shell_session should succeed");
 
     let session_id = start_result.metadata["session_id"]
         .as_u64()
@@ -184,7 +184,7 @@ async fn test_exec_command_interactive_io() {
             json!({
                 "session_id": session_id,
                 "chars": "world\n",
-                // Same deadline semantics as exec_command: read_incremental
+                // Same deadline semantics as start_shell_session: read_incremental
                 // returns when the command exits OR yield_time_ms passes. The
                 // interactive `read line; printf` command needs time to consume
                 // stdin and print on slow CI runners; a generous deadline
@@ -207,7 +207,7 @@ async fn test_kill_session_tool() {
 
     let start_result = registry
         .execute(
-            "exec_command",
+            "start_shell_session",
             json!({
                 "command": "sleep 5",
                 "yield_time_ms": 10,
@@ -215,7 +215,7 @@ async fn test_kill_session_tool() {
             }),
         )
         .await
-        .expect("exec_command should succeed");
+        .expect("start_shell_session should succeed");
 
     let session_id = start_result.metadata["session_id"]
         .as_u64()

@@ -111,7 +111,7 @@ mod tests {
         ledger.record(ToolCallRecord::denied(
             1002,
             "s1",
-            "execute_command",
+            "run_shell_command",
             "builtin",
             FailureCategory::PermissionDenied,
             "guardian_blocked",
@@ -157,5 +157,57 @@ mod tests {
             },
         );
         assert_eq!(bad_time.unwrap_err().0, StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn summary_exposes_timeout_and_oversized_dimensions() {
+        let path = temp_db("dims");
+        let ledger = ToolMetricsLedger::open(&path).unwrap();
+        ledger.record(
+            ToolCallRecord::failure(
+                1000,
+                "s1",
+                "run_shell_command",
+                "builtin",
+                FailureCategory::Timeout,
+                Some("timeout".into()),
+                120_000,
+            )
+            .with_command_head(Some("cargo".into())),
+        );
+        ledger.record(
+            ToolCallRecord::success(
+                1001,
+                "s1",
+                "run_shell_command",
+                "builtin",
+                300,
+                2 * 1024 * 1024,
+            )
+            .with_command_head(Some("cargo".into())),
+        );
+        ledger.drop_flush();
+
+        let summary =
+            tool_metrics_summary_for_path(&path, &ToolMetricsSummaryQuery::default()).unwrap();
+        assert_eq!(summary.timeouts.count, 1);
+        assert_eq!(summary.timeouts.top[0].duration_ms, 120_000);
+        assert_eq!(summary.oversized_outputs.count, 1);
+        assert_eq!(
+            summary.oversized_outputs.by_tool,
+            vec![("run_shell_command".to_string(), 1)]
+        );
+        let shell = summary
+            .tools
+            .iter()
+            .find(|g| g.tool_name == "run_shell_command")
+            .unwrap();
+        assert_eq!(shell.command_heads, vec![("cargo".to_string(), 2)]);
+
+        // The wire shape carries the new dimensions (web reads them by name).
+        let json = serde_json::to_value(&summary).unwrap();
+        assert!(json["timeouts"]["top"].is_array());
+        assert!(json["oversized_outputs"]["by_tool"].is_array());
+        assert!(json["tools"][0]["command_heads"].is_array());
     }
 }

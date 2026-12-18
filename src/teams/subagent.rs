@@ -157,7 +157,7 @@ Be thorough but efficient. Focus on providing useful insights about the codebase
                 name: "General Purpose Agent".to_string(),
                 description: "Handles general tasks and questions".to_string(),
                 when_to_use: "For general tasks that don't fit other specialized agents".to_string(),
-                tools: vec!["file_read".to_string(), "file_write".to_string(), "file_edit".to_string(), "search".to_string(), "execute_command".to_string()],
+                tools: vec!["file_read".to_string(), "file_write".to_string(), "file_edit".to_string(), "search".to_string(), "run_shell_command".to_string()],
                 model: "sonnet".to_string(),
                 system_prompt: r#"You are a General Purpose agent. Your role is to handle a wide variety of tasks.
 
@@ -203,7 +203,7 @@ Be thorough and structured. Focus on creating clear, executable plans."#.to_stri
                 name: "Verification Agent".to_string(),
                 description: "Verifies implementations and runs tests".to_string(),
                 when_to_use: "When you need to verify code works correctly or run tests".to_string(),
-                tools: vec!["file_read".to_string(), "execute_command".to_string(), "search".to_string()],
+                tools: vec!["file_read".to_string(), "run_shell_command".to_string(), "search".to_string()],
                 model: "sonnet".to_string(),
                 system_prompt: r#"You are a Verification agent. Your role is to verify implementations and ensure quality.
 

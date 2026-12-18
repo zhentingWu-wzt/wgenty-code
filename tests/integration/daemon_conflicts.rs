@@ -83,7 +83,7 @@ async fn subagent_permission_double_resolve_second_gets_409() {
     let approval = StructuredApproval::policy_ask(
         "perm-1",
         "subagent-explore",
-        "execute_command",
+        "run_shell_command",
         "wants to run ls",
         "command:ls",
     );

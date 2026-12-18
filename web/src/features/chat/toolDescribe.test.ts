@@ -77,12 +77,12 @@ describe("describeTool", () => {
     expect(result).toBe("读取文件 src/tui/util.rs");
   });
 
-  it("execute_command -> Ran `cargo test` (en)", () => {
-    const result = describeTool("execute_command", { command: "cargo test" }, false, "en");
+  it("run_shell_command -> Ran `cargo test` (en)", () => {
+    const result = describeTool("run_shell_command", { command: "cargo test" }, false, "en");
     expect(result).toBe("Ran `cargo test`");
   });
 
-  it("exec_command maps to run template", () => {
+  it("legacy exec_command still maps to run template (history replay)", () => {
     const result = describeTool("exec_command", { command: "cargo build" }, false, "en");
     expect(result).toBe("Ran `cargo build`");
   });

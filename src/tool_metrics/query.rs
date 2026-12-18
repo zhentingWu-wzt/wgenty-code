@@ -137,6 +137,16 @@ pub enum ToolMetricsError {
     Io(#[from] std::io::Error),
 }
 
+/// Let the read path reuse the migrating opener in the ledger module.
+impl From<crate::tool_metrics::ledger::LedgerError> for ToolMetricsError {
+    fn from(error: crate::tool_metrics::ledger::LedgerError) -> Self {
+        match error {
+            crate::tool_metrics::ledger::LedgerError::Database(error) => Self::Database(error),
+            crate::tool_metrics::ledger::LedgerError::Io(error) => Self::Io(error),
+        }
+    }
+}
+
 /// Shared filter across all surfaces. `since`/`until` are inclusive epoch ms.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ToolCallFilter {
@@ -167,6 +177,39 @@ pub struct ToolCallGroup {
     pub max_duration_ms: u64,
     /// Total output bytes produced by successful calls.
     pub output_bytes: u64,
+    /// Most frequent sanitized command heads `(head, count)`, capped at
+    /// [`COMMAND_HEAD_TOP_N`]. Rows recorded before the `command_head` column
+    /// existed count as `<unknown>`.
+    pub command_heads: Vec<(String, u64)>,
+}
+
+/// How many command heads are kept per tool in [`ToolCallGroup`].
+pub const COMMAND_HEAD_TOP_N: usize = 5;
+
+/// Output size above which a successful call counts as oversized (1 MiB).
+pub const OVERSIZED_OUTPUT_THRESHOLD_BYTES: u64 = 1_048_576;
+
+/// One timed-out call, for the slowest-first list.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TimeoutEntry {
+    pub tool_name: String,
+    pub duration_ms: u64,
+}
+
+/// Timed-out calls (`category == "timeout"`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TimeoutStats {
+    pub count: u64,
+    /// Slowest timeouts first, capped at the query's `top_n`.
+    pub top: Vec<TimeoutEntry>,
+}
+
+/// Calls whose output exceeded [`OVERSIZED_OUTPUT_THRESHOLD_BYTES`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OversizedStats {
+    pub count: u64,
+    /// `(tool_name, count)`, most frequent first.
+    pub by_tool: Vec<(String, u64)>,
 }
 
 /// One bucket of the failure-reason breakdown.
@@ -201,6 +244,8 @@ pub struct ToolMetricsSummary {
     pub tools: Vec<ToolCallGroup>,
     /// Failure and denial reasons, most frequent first, at most `top_n`.
     pub failure_reasons: Vec<FailureBucket>,
+    pub timeouts: TimeoutStats,
+    pub oversized_outputs: OversizedStats,
 }
 
 /// Parse `since`/`until` input. Accepts RFC3339 or `YYYY-MM-DD` (UTC).
@@ -349,7 +394,13 @@ fn success_rate(successes: u64, calls: u64) -> Option<f64> {
 
 /// Run the aggregation against the SQLite database at `path`.
 ///
-/// A missing database file is treated as an empty ledger.
+/// A missing database file is treated as an empty ledger. An existing file is
+/// opened through [`open_tool_metrics_db`], which runs idempotent migrations —
+/// the read path must not assume the file is already at the current schema
+/// version (`wgenty-code tool-metrics` never initializes the write-side
+/// ledger, so an untouched v1 database is exactly what it sees).
+///
+/// [`open_tool_metrics_db`]: crate::tool_metrics::ledger::open_tool_metrics_db
 pub fn query_summary(
     path: &Path,
     filter: &ToolCallFilter,
@@ -371,10 +422,17 @@ pub fn query_summary(
             },
             tools: Vec::new(),
             failure_reasons: Vec::new(),
+            timeouts: TimeoutStats {
+                count: 0,
+                top: Vec::new(),
+            },
+            oversized_outputs: OversizedStats {
+                count: 0,
+                by_tool: Vec::new(),
+            },
         });
     }
-    let conn = rusqlite::Connection::open(path)?;
-    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    let conn = crate::tool_metrics::ledger::open_tool_metrics_db(path)?;
     query_summary_conn(&conn, filter, top_n)
 }
 
@@ -385,11 +443,14 @@ pub fn query_summary_conn(
 ) -> Result<ToolMetricsSummary, ToolMetricsError> {
     let (where_sql, params) = build_where(filter);
 
-    // Load every matching row's (tool, source, outcome, duration, bytes) once
-    // and aggregate in Rust: percentile ranks need the full distribution and
-    // the ledger is small enough (metadata rows only) for this to be cheap.
+    // Load every matching row's (tool, source, outcome, category, duration,
+    // bytes, command_head) once and aggregate in Rust: percentile ranks need
+    // the full distribution and the ledger is small enough (metadata rows
+    // only) for this to be cheap.
     let sql = format!(
-        "SELECT tool_name, tool_source, outcome, duration_ms, output_bytes FROM tool_calls{}",
+        "SELECT tool_name, tool_source, outcome, category, duration_ms, output_bytes, command_head
+         FROM tool_calls{}
+         ORDER BY occurred_at_ms ASC, id ASC",
         where_sql
     );
     let mut stmt = conn.prepare(&sql)?;
@@ -397,20 +458,45 @@ pub fn query_summary_conn(
         let tool: String = row.get(0)?;
         let source: String = row.get(1)?;
         let outcome: String = row.get(2)?;
-        let duration: i64 = row.get(3)?;
-        let bytes: i64 = row.get(4)?;
-        Ok((tool, source, outcome, duration, bytes))
+        let category: Option<String> = row.get(3)?;
+        let duration: i64 = row.get(4)?;
+        let bytes: i64 = row.get(5)?;
+        let command_head: Option<String> = row.get(6)?;
+        Ok((
+            tool,
+            source,
+            outcome,
+            category,
+            duration,
+            bytes,
+            command_head,
+        ))
     })?;
 
     use std::collections::HashMap;
     let mut groups: HashMap<(String, String), GroupAcc> = HashMap::new();
     let mut totals = GroupAcc::new();
+    // Command-head counts per (tool, source) group. Rows recorded before the
+    // column existed have NULL and are bucketed as `<unknown>` so historical
+    // data stays visible instead of disappearing.
+    let mut command_heads: HashMap<(String, String), HashMap<String, u64>> = HashMap::new();
+    let mut timeout_rows: Vec<(String, u64)> = Vec::new();
+    let mut oversized_count: u64 = 0;
+    let mut oversized_by_tool: HashMap<String, u64> = HashMap::new();
 
     for row in rows {
-        let (tool, source, outcome, duration, bytes) = row?;
+        let (tool, source, outcome, category, duration, bytes, command_head) = row?;
         let duration = duration.max(0);
         let bytes = bytes.max(0) as u64;
-        let entry = groups.entry((tool, source)).or_insert_with(GroupAcc::new);
+        let head = command_head.unwrap_or_else(|| "<unknown>".to_string());
+        let entry = groups
+            .entry((tool.clone(), source.clone()))
+            .or_insert_with(GroupAcc::new);
+        *command_heads
+            .entry((tool.clone(), source.clone()))
+            .or_default()
+            .entry(head)
+            .or_insert(0) += 1;
         entry.calls += 1;
         totals.calls += 1;
         match outcome.as_str() {
@@ -419,6 +505,10 @@ pub fn query_summary_conn(
                 totals.successes += 1;
                 entry.output_bytes += bytes;
                 totals.output_bytes += bytes;
+                if bytes > OVERSIZED_OUTPUT_THRESHOLD_BYTES {
+                    oversized_count += 1;
+                    *oversized_by_tool.entry(tool.clone()).or_insert(0) += 1;
+                }
             }
             "failed" => {
                 entry.failures += 1;
@@ -430,25 +520,38 @@ pub fn query_summary_conn(
             }
             other => return Err(ToolMetricsError::InvalidOutcome(other.to_string())),
         }
+        if category.as_deref() == Some(FailureCategory::Timeout.as_str()) {
+            timeout_rows.push((tool.clone(), duration as u64));
+        }
         entry.latency.push(duration);
         totals.latency.push(duration);
     }
 
     let mut tools: Vec<ToolCallGroup> = groups
         .into_iter()
-        .map(|((tool_name, tool_source), acc)| ToolCallGroup {
-            tool_name,
-            tool_source,
-            calls: acc.calls,
-            successes: acc.successes,
-            failures: acc.failures,
-            denials: acc.denials,
-            success_rate: success_rate(acc.successes, acc.calls),
-            avg_duration_ms: acc.latency.avg(),
-            p50_duration_ms: acc.latency.p(50.0),
-            p95_duration_ms: acc.latency.p(95.0),
-            max_duration_ms: acc.latency.max(),
-            output_bytes: acc.output_bytes,
+        .map(|((tool_name, tool_source), acc)| {
+            let mut heads: Vec<(String, u64)> = command_heads
+                .remove(&(tool_name.clone(), tool_source.clone()))
+                .unwrap_or_default()
+                .into_iter()
+                .collect();
+            heads.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            heads.truncate(COMMAND_HEAD_TOP_N);
+            ToolCallGroup {
+                tool_name,
+                tool_source,
+                calls: acc.calls,
+                successes: acc.successes,
+                failures: acc.failures,
+                denials: acc.denials,
+                success_rate: success_rate(acc.successes, acc.calls),
+                avg_duration_ms: acc.latency.avg(),
+                p50_duration_ms: acc.latency.p(50.0),
+                p95_duration_ms: acc.latency.p(95.0),
+                max_duration_ms: acc.latency.max(),
+                output_bytes: acc.output_bytes,
+                command_heads: heads,
+            }
         })
         .collect();
     tools.sort_by(|a, b| {
@@ -458,6 +561,28 @@ pub fn query_summary_conn(
     });
 
     let failure_reasons = query_failure_reasons_conn(conn, filter, top_n)?;
+
+    // Slowest timeouts first; ties keep the chronological order established by
+    // the `ORDER BY occurred_at_ms, id` above (stable sort).
+    timeout_rows.sort_by_key(|entry| std::cmp::Reverse(entry.1));
+    let timeouts = TimeoutStats {
+        count: timeout_rows.len() as u64,
+        top: timeout_rows
+            .into_iter()
+            .take(top_n.max(1))
+            .map(|(tool_name, duration_ms)| TimeoutEntry {
+                tool_name,
+                duration_ms,
+            })
+            .collect(),
+    };
+
+    let mut oversized_by_tool: Vec<(String, u64)> = oversized_by_tool.into_iter().collect();
+    oversized_by_tool.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let oversized_outputs = OversizedStats {
+        count: oversized_count,
+        by_tool: oversized_by_tool,
+    };
 
     Ok(ToolMetricsSummary {
         totals: ToolCallTotals {
@@ -474,6 +599,8 @@ pub fn query_summary_conn(
         },
         tools,
         failure_reasons,
+        timeouts,
+        oversized_outputs,
     })
 }
 
@@ -562,6 +689,169 @@ mod tests {
         assert_eq!(s.totals.success_rate, None);
         assert!(s.tools.is_empty());
         assert!(s.failure_reasons.is_empty());
+        assert_eq!(s.timeouts.count, 0);
+        assert!(s.timeouts.top.is_empty());
+        assert_eq!(s.oversized_outputs.count, 0);
+        assert!(s.oversized_outputs.by_tool.is_empty());
+    }
+
+    #[test]
+    fn summary_includes_timeouts_oversized_and_command_heads() {
+        let path = temp_db("summary-v2");
+        let ledger = ToolMetricsLedger::open(&path).unwrap();
+        // 2 个 timeout 失败（不同耗时）
+        ledger.record(
+            fail("run_shell_command", "timeout", 120_000, 2000)
+                .with_command_head(Some("cargo".into())),
+        );
+        ledger.record(
+            fail("start_shell_session", "command_timeout", 60_000, 2001)
+                .with_command_head(Some("npm".into())),
+        );
+        // 1 个超大输出成功（>1MB）
+        ledger.record(
+            ok("run_shell_command", 300, 2 * 1024 * 1024, 2002)
+                .with_command_head(Some("cargo".into())),
+        );
+        // 1 个旧记录：command_head NULL
+        ledger.record(ok("grep", 10, 100, 2003));
+        ledger.drop_flush();
+
+        let s = query_summary(&path, &ToolCallFilter::default(), 10).unwrap();
+        assert_eq!(s.timeouts.count, 2);
+        assert_eq!(s.timeouts.top.len(), 2);
+        assert_eq!(s.timeouts.top[0].tool_name, "run_shell_command");
+        assert_eq!(s.timeouts.top[0].duration_ms, 120_000);
+        assert_eq!(s.oversized_outputs.count, 1);
+        assert_eq!(
+            s.oversized_outputs.by_tool,
+            vec![("run_shell_command".to_string(), 1)]
+        );
+        let shell = s
+            .tools
+            .iter()
+            .find(|g| g.tool_name == "run_shell_command")
+            .unwrap();
+        assert_eq!(shell.command_heads, vec![("cargo".to_string(), 2)]);
+        let grep = s.tools.iter().find(|g| g.tool_name == "grep").unwrap();
+        assert_eq!(grep.command_heads, vec![("<unknown>".to_string(), 1)]);
+    }
+
+    #[test]
+    fn command_heads_capped_at_top_5_and_timeout_top_capped_by_top_n() {
+        let path = temp_db("caps");
+        let ledger = ToolMetricsLedger::open(&path).unwrap();
+        // 7 distinct command heads on one tool → top-5 only (count desc, name asc)
+        // counts: g=7, f=6, e=5, d=4, c=3, b=2, a=1
+        for (i, head) in ["g", "f", "e", "d", "c", "b", "a"].iter().enumerate() {
+            for _ in 0..=(6 - i) {
+                ledger.record(
+                    ok("run_shell_command", 10, 10, 3000 + i as i64)
+                        .with_command_head(Some((*head).to_string())),
+                );
+            }
+        }
+        // 3 timeouts with different durations on another tool (so they do not
+        // add an `<unknown>` bucket to the run_shell_command group).
+        ledger.record(fail("background", "timeout", 5_000, 3100));
+        ledger.record(fail("background", "timeout", 90_000, 3101));
+        ledger.record(fail("background", "timeout", 30_000, 3102));
+        ledger.drop_flush();
+
+        let s = query_summary(&path, &ToolCallFilter::default(), 2).unwrap();
+        let shell = s
+            .tools
+            .iter()
+            .find(|g| g.tool_name == "run_shell_command")
+            .unwrap();
+        assert_eq!(shell.command_heads.len(), 5);
+        assert_eq!(
+            shell
+                .command_heads
+                .iter()
+                .map(|(h, _)| h.as_str())
+                .collect::<Vec<_>>(),
+            vec!["g", "f", "e", "d", "c"]
+        );
+        assert_eq!(s.timeouts.count, 3);
+        assert_eq!(s.timeouts.top.len(), 2);
+        assert_eq!(s.timeouts.top[0].duration_ms, 90_000);
+        assert_eq!(s.timeouts.top[1].duration_ms, 30_000);
+        // Rows with no recorded head still surface as `<unknown>`.
+        let bg = s
+            .tools
+            .iter()
+            .find(|g| g.tool_name == "background")
+            .unwrap();
+        assert_eq!(bg.command_heads, vec![("<unknown>".to_string(), 3)]);
+    }
+
+    /// Regression (C2): a pre-existing v1 database (no `command_head` column)
+    /// must still be queryable through the read path alone — `wgenty-code
+    /// tool-metrics` skips ledger initialization, so `query_summary` is the
+    /// only code that touches the file. Legacy rows surface as `<unknown>`.
+    #[test]
+    fn query_summary_reads_a_v1_database_by_migrating_in_place() {
+        let path = temp_db("v1-read-path");
+        // Build a v1 ledger by hand: schema v1 has no `command_head`.
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE tool_calls (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    occurred_at_ms INTEGER NOT NULL,
+                    session_id TEXT NOT NULL,
+                    agent_id TEXT, agent_role TEXT,
+                    tool_name TEXT NOT NULL, tool_source TEXT NOT NULL,
+                    outcome TEXT NOT NULL, category TEXT, error_code TEXT,
+                    duration_ms INTEGER NOT NULL, output_bytes INTEGER NOT NULL,
+                    exit_code INTEGER, project_path TEXT
+                );
+                INSERT INTO tool_calls (
+                    occurred_at_ms, session_id, tool_name, tool_source, outcome,
+                    duration_ms, output_bytes
+                ) VALUES (1000, 's1', 'run_shell_command', 'builtin', 'success', 120, 64);
+                PRAGMA user_version = 1;",
+            )
+            .unwrap();
+        }
+
+        let s = query_summary(&path, &ToolCallFilter::default(), 10)
+            .expect("v1 database must stay queryable");
+        assert_eq!(s.totals.calls, 1);
+        assert_eq!(s.totals.successes, 1);
+        let shell = s
+            .tools
+            .iter()
+            .find(|g| g.tool_name == "run_shell_command")
+            .expect("legacy row is aggregated");
+        assert_eq!(
+            shell.command_heads,
+            vec![("<unknown>".to_string(), 1)],
+            "rows recorded before the column existed bucket as <unknown>"
+        );
+
+        // The read path migrated the file in place, so re-reading is stable.
+        let s2 = query_summary(&path, &ToolCallFilter::default(), 10).unwrap();
+        assert_eq!(s2.totals.calls, 1);
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 2);
+    }
+
+    #[test]
+    fn oversized_threshold_is_strictly_greater_than_one_mebibyte() {
+        let path = temp_db("oversized-boundary");
+        let ledger = ToolMetricsLedger::open(&path).unwrap();
+        ledger.record(ok("a", 1, 1_048_576, 4000)); // exactly 1MB → not oversized
+        ledger.record(ok("b", 1, 1_048_577, 4001)); // one byte over → oversized
+        ledger.drop_flush();
+
+        let s = query_summary(&path, &ToolCallFilter::default(), 10).unwrap();
+        assert_eq!(s.oversized_outputs.count, 1);
+        assert_eq!(s.oversized_outputs.by_tool, vec![("b".to_string(), 1)]);
     }
 
     #[test]
@@ -579,11 +869,11 @@ mod tests {
         ledger.record(fail("file_edit", "content_not_found", 15, 1201));
         ledger.record(fail("file_edit", "content_not_found", 15, 1202));
         ledger.record(fail("file_edit", "read_error", 15, 1203));
-        // execute_command: denied by guardian
+        // run_shell_command: denied by guardian
         ledger.record(ToolCallRecord::denied(
             1300,
             "s1",
-            "execute_command",
+            "run_shell_command",
             "builtin",
             FailureCategory::PermissionDenied,
             "guardian_blocked",

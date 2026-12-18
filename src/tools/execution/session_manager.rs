@@ -26,6 +26,23 @@ struct CommandSessionHandle {
     stdin: Mutex<Option<ChildStdin>>,
     child: Mutex<Child>,
     state: Arc<SessionState>,
+    /// Wall-clock millis of the last read/write touching this session. Used
+    /// by the idle sweep to reap abandoned long-running sessions whose owner
+    /// (e.g. the model) never called `write_stdin` again — otherwise their
+    /// stdin pipe fd and child process stay alive for the whole agent run.
+    last_activity_ms: AtomicU64,
+}
+
+/// A running session untouched for this long is considered abandoned and is
+/// killed + removed during the next spawn sweep. Generous enough that a model
+/// reading output in a few round-trips is never cut off mid-work.
+pub(crate) const IDLE_SESSION_TTL_SECS: u64 = 900;
+
+fn monotonic_ms() -> u64 {
+    use std::sync::OnceLock;
+    use std::time::Instant;
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
 struct SessionState {
@@ -47,6 +64,34 @@ pub struct SessionChunk {
     pub combined: String,
     pub exit_code: Option<i32>,
     pub finished: bool,
+}
+
+/// Append the session status line (session_id / finished / exit_code) to the
+/// model-visible tool result content.
+///
+/// The agent loop only forwards `ToolOutput.content` to the model
+/// (`ChatMessage::tool`), not `metadata` — so without this line a model that
+/// hits the yield window has no way to learn the session id and cannot
+/// continue reading via `write_stdin`.
+pub fn with_session_status(chunk: &SessionChunk) -> String {
+    let exit = chunk
+        .exit_code
+        .map(|c| c.to_string())
+        .unwrap_or_else(|| "null".to_string());
+    let base = chunk.combined.trim_end_matches('\n');
+    let status = format!(
+        "[session_id={} finished={} exit_code={}]",
+        chunk.session_id, chunk.finished, exit
+    );
+    if base.is_empty() {
+        format!("{status}\n(no output yet; the process is still running — use write_stdin with this session_id to read more)")
+    } else if chunk.finished {
+        format!("{base}\n{status}")
+    } else {
+        format!(
+            "{base}\n{status}\n(process still running — use write_stdin with this session_id to read more output)"
+        )
+    }
 }
 
 impl CommandSessionManager {
@@ -181,10 +226,53 @@ impl CommandSessionManager {
             stdin: Mutex::new(stdin),
             child: Mutex::new(child),
             state,
+            last_activity_ms: AtomicU64::new(monotonic_ms()),
         });
 
         self.sessions.write().await.insert(session_id, handle);
+        // Opportunistic sweep: drop sessions whose owner stopped polling them.
+        self.reap_idle_sessions(IDLE_SESSION_TTL_SECS).await;
         Ok(session_id)
+    }
+
+    /// Kill and remove running sessions that have not been read or written for
+    /// `ttl_secs`. Prevents abandoned `start_shell_session` sessions (where
+    /// the model never followed up with `write_stdin`) from holding stdin pipe
+    /// fds and child processes for the lifetime of the agent run.
+    ///
+    /// Returns the number of sessions reaped. Best-effort: a failed kill still
+    /// drops the handle so the fd is released.
+    pub async fn reap_idle_sessions(&self, ttl_secs: u64) -> usize {
+        let ttl_ms = ttl_secs.saturating_mul(1000);
+        let now = monotonic_ms();
+        let idle: Vec<(u64, Arc<CommandSessionHandle>)> = {
+            let sessions = self.sessions.read().await;
+            sessions
+                .iter()
+                .filter(|(_, h)| {
+                    now.saturating_sub(h.last_activity_ms.load(Ordering::Relaxed)) >= ttl_ms
+                })
+                .map(|(id, h)| (*id, Arc::clone(h)))
+                .collect()
+        };
+        let mut reaped = 0;
+        for (id, handle) in idle {
+            let mut child = handle.child.lock().await;
+            let _ = child.kill().await;
+            drop(child);
+            drop(handle.stdin.lock().await.take());
+            let removed = {
+                let mut sessions = self.sessions.write().await;
+                sessions
+                    .get(&id)
+                    .is_some_and(|current| Arc::ptr_eq(current, &handle))
+                    && sessions.remove(&id).is_some()
+            };
+            if removed {
+                reaped += 1;
+            }
+        }
+        reaped
     }
 
     /// Direct spawn without sandbox (fallback / no-sandbox mode).
@@ -302,6 +390,9 @@ impl CommandSessionManager {
         max_output_chars: usize,
     ) -> Result<SessionChunk, ToolError> {
         let handle = self.get_session(session_id).await?;
+        handle
+            .last_activity_ms
+            .store(monotonic_ms(), Ordering::Relaxed);
 
         if yield_time_ms > 0 {
             // Poll until the command finishes or yield_time_ms elapses
@@ -326,23 +417,41 @@ impl CommandSessionManager {
 
         let stdout_bytes = handle.state.stdout.lock().await.clone();
         let stderr_bytes = handle.state.stderr.lock().await.clone();
-
-        let stdout =
-            Self::slice_incremental(&stdout_bytes, &handle.state.stdout_offset, max_output_chars)
-                .await;
-        let stderr =
-            Self::slice_incremental(&stderr_bytes, &handle.state.stderr_offset, max_output_chars)
-                .await;
         let exit_code = *handle.state.exit_status.read().await;
         let finished = exit_code.is_some();
+        let readers_done = handle.state.readers_done.load(Ordering::Acquire) >= 2;
+        // Once the child exited and both pipe readers hit EOF, the byte buffers
+        // are final: a trailing incomplete UTF-8 sequence can be lossily
+        // decoded now instead of being kept back forever (which would stall
+        // the offset and block the reap below).
+        let stream_closed = finished && readers_done;
 
-        // Reap once the process has exited and both pipe readers hit EOF (all
-        // output is in the buffers and has just been sliced out). Without
-        // this, finished sessions — and their ChildStdin pipe write fd — stay
-        // in the map forever; every exec_command call creates a new session,
-        // so the leak grows linearly and eventually exhausts the process fd
+        let stdout = Self::slice_incremental(
+            &stdout_bytes,
+            &handle.state.stdout_offset,
+            max_output_chars,
+            stream_closed,
+        )
+        .await;
+        let stderr = Self::slice_incremental(
+            &stderr_bytes,
+            &handle.state.stderr_offset,
+            max_output_chars,
+            stream_closed,
+        )
+        .await;
+
+        // Reap once the process has exited, both pipe readers hit EOF, AND
+        // every buffered byte was handed to the caller. If output was capped
+        // by `max_output_chars` the remainder stays buffered for a follow-up
+        // `write_stdin`, so reaping now would lose it. Without this, finished
+        // sessions — and their ChildStdin pipe write fd — stay in the map
+        // forever; every start_shell_session call creates a new session, so
+        // the leak grows linearly and eventually exhausts the process fd
         // limit ("Too many open files").
-        if finished && handle.state.readers_done.load(Ordering::Acquire) >= 2 {
+        let stdout_drained = *handle.state.stdout_offset.lock().await >= stdout_bytes.len();
+        let stderr_drained = *handle.state.stderr_offset.lock().await >= stderr_bytes.len();
+        if finished && stdout_drained && stderr_drained && readers_done {
             self.reap_session(session_id, &handle).await;
         }
 
@@ -371,6 +480,7 @@ impl CommandSessionManager {
         bytes: &[u8],
         offset_lock: &Mutex<usize>,
         max_output_chars: usize,
+        stream_closed: bool,
     ) -> String {
         let mut offset = offset_lock.lock().await;
         if *offset >= bytes.len() {
@@ -378,11 +488,68 @@ impl CommandSessionManager {
         }
 
         let start = *offset;
-        let end = bytes.len();
-        *offset = end;
+        let available = &bytes[start..];
+        // Consume at most `max_output_chars` chars (0 = unlimited), but bound
+        // the result to bytes that decode cleanly: an incomplete trailing
+        // multi-byte sequence stays buffered for the next call so it is not
+        // mangled into U+FFFD. Once the stream is closed no further bytes can
+        // arrive, so the tail is decoded lossily now. The offset advances by
+        // exactly the bytes returned, so anything beyond the cap is never
+        // dropped.
+        let max_bytes = if stream_closed {
+            available.len()
+        } else {
+            Self::complete_utf8_boundary(available)
+        };
+        let decodable = &available[..max_bytes];
+        let text_all = String::from_utf8_lossy(decodable).to_string();
+        let total_chars = text_all.chars().count();
+        let cap_chars = if max_output_chars == 0 {
+            total_chars
+        } else {
+            max_output_chars
+        };
+        let consumed = Self::take_prefix_bytes(decodable, cap_chars);
+        *offset = start + consumed;
 
-        let text = String::from_utf8_lossy(&bytes[start..end]).to_string();
-        Self::truncate_chars(text, max_output_chars)
+        if consumed < available.len() {
+            let text = String::from_utf8_lossy(&decodable[..consumed]).to_string();
+            let shown_chars = text.chars().count();
+            return format!(
+                "{}\n\n... (truncated: {} of {} chars shown; more output buffered — call write_stdin with this session_id to read the rest)",
+                text, shown_chars, total_chars
+            );
+        }
+        text_all
+    }
+
+    /// Byte length of the longest prefix of `bytes` that ends on a complete
+    /// UTF-8 character boundary (an incomplete trailing multi-byte sequence is
+    /// left out).
+    fn complete_utf8_boundary(bytes: &[u8]) -> usize {
+        match std::str::from_utf8(bytes) {
+            Ok(_) => bytes.len(),
+            // `valid_up_to` is a guaranteed char boundary; everything after it
+            // is the incomplete/invalid tail.
+            Err(e) if e.error_len().is_none() => e.valid_up_to(),
+            // A genuinely invalid byte: consume through it (lossy-decoded to
+            // U+FFFD) rather than stalling the stream forever.
+            Err(_) => bytes.len(),
+        }
+    }
+
+    /// Byte length of the longest prefix of `bytes` whose UTF-8 lossy decoding
+    /// contains at most `max_chars` characters. `bytes` is expected to be on
+    /// a clean char boundary (`complete_utf8_boundary`).
+    fn take_prefix_bytes(bytes: &[u8], max_chars: usize) -> usize {
+        if max_chars == 0 {
+            return 0;
+        }
+        let text = String::from_utf8_lossy(bytes);
+        text.char_indices()
+            .nth(max_chars)
+            .map(|(byte_idx, _)| byte_idx)
+            .unwrap_or(bytes.len())
     }
 
     async fn refresh_exit_status(&self, handle: &Arc<CommandSessionHandle>) {
@@ -408,35 +575,6 @@ impl CommandSessionManager {
                 code: Some("session_not_found".to_string()),
                 exit_code: None,
             })
-    }
-
-    fn truncate_chars(input: String, max_output_chars: usize) -> String {
-        if max_output_chars == 0 || input.len() <= max_output_chars {
-            return input;
-        }
-        // Find the nearest char boundary at or before max_output_chars
-        // to avoid panicking on multi-byte UTF-8 characters.
-        let safe_end = input
-            .char_indices()
-            .take_while(|(i, _)| *i < max_output_chars)
-            .last()
-            .map(|(i, c)| i + c.len_utf8())
-            .unwrap_or(0);
-
-        if safe_end >= input.len() {
-            return input;
-        }
-
-        let truncated = &input[..safe_end];
-        let total_chars = input.chars().count();
-        let shown_chars = truncated.chars().count();
-        format!(
-            "{}\n\n... (truncated: {} of {} chars shown, {} chars omitted)",
-            truncated,
-            shown_chars,
-            total_chars,
-            total_chars - shown_chars
-        )
     }
 }
 
@@ -478,7 +616,7 @@ mod tests {
 
         // The session must be gone on the NEXT access: the stdin pipe fd is
         // released instead of leaking one ChildStdin write fd per
-        // exec_command call.
+        // start_shell_session call.
         let err = mgr.read_incremental(session_id, 0, 100).await.unwrap_err();
         assert_eq!(err.code.as_deref(), Some("session_not_found"));
     }
@@ -550,5 +688,154 @@ mod tests {
                 session_id
             );
         }
+    }
+
+    fn chunk(stdout: &str, finished: bool, exit_code: Option<i32>) -> SessionChunk {
+        SessionChunk {
+            session_id: 7,
+            stdout: stdout.to_string(),
+            stderr: String::new(),
+            combined: stdout.to_string(),
+            exit_code,
+            finished,
+        }
+    }
+
+    #[test]
+    fn status_line_marks_unfinished_session_as_running() {
+        let out = with_session_status(&chunk("partial\n", false, None));
+        assert!(out.contains("partial"));
+        assert!(out.contains("[session_id=7 finished=false exit_code=null]"));
+        assert!(
+            out.contains("write_stdin"),
+            "must tell the model how to continue reading: {out}"
+        );
+    }
+
+    #[test]
+    fn status_line_on_empty_output_still_exposes_session_id() {
+        let out = with_session_status(&chunk("", false, None));
+        assert!(out.contains("[session_id=7 finished=false exit_code=null]"));
+        assert!(out.contains("write_stdin"));
+    }
+
+    #[test]
+    fn status_line_on_finished_session_reports_exit_code_without_hint() {
+        let out = with_session_status(&chunk("done\n", true, Some(0)));
+        assert!(out.contains("[session_id=7 finished=true exit_code=0]"));
+        assert!(
+            !out.contains("write_stdin"),
+            "finished output should not nag about continuing: {out}"
+        );
+    }
+
+    #[tokio::test]
+    async fn capped_output_is_buffered_not_dropped() {
+        let mgr = CommandSessionManager::new();
+
+        // 12 chars with a 5-char cap: the first read must return 5, and the
+        // remainder must still be readable through subsequent calls.
+        let session_id = mgr
+            .spawn("printf 'abcdefghijkl'", None, yolo())
+            .await
+            .expect("spawn should succeed");
+
+        let first = mgr
+            .read_incremental(session_id, 5_000, 5)
+            .await
+            .expect("read should succeed");
+        assert!(first.stdout.starts_with("abcde"), "got: {:?}", first.stdout);
+        assert!(
+            first.stdout.contains("more output buffered"),
+            "truncation must point at write_stdin: {:?}",
+            first.stdout
+        );
+
+        let second = mgr
+            .read_incremental(session_id, 0, 5)
+            .await
+            .expect("second read should succeed");
+        assert!(
+            second.stdout.starts_with("fghij"),
+            "got: {:?}",
+            second.stdout
+        );
+
+        let third = mgr
+            .read_incremental(session_id, 0, 5)
+            .await
+            .expect("third read should succeed");
+        assert!(third.stdout.starts_with("kl"), "got: {:?}", third.stdout);
+        assert!(third.finished, "all output drained, process exited");
+    }
+
+    #[tokio::test]
+    async fn idle_sessions_are_reaped_after_ttl() {
+        let mgr = CommandSessionManager::new();
+
+        let session_id = mgr
+            .spawn("sleep 30", None, yolo())
+            .await
+            .expect("spawn should succeed");
+        assert_eq!(mgr.sessions.read().await.len(), 1);
+
+        // ttl=0 sweeps everything whose last activity is in the past.
+        let reaped = mgr.reap_idle_sessions(0).await;
+        assert_eq!(reaped, 1);
+        assert_eq!(mgr.sessions.read().await.len(), 0);
+        let err = mgr.read_incremental(session_id, 0, 100).await.unwrap_err();
+        assert_eq!(err.code.as_deref(), Some("session_not_found"));
+    }
+
+    #[tokio::test]
+    async fn recent_activity_keeps_session_alive() {
+        let mgr = CommandSessionManager::new();
+
+        let session_id = mgr
+            .spawn("sleep 30", None, yolo())
+            .await
+            .expect("spawn should succeed");
+
+        // A generous TTL must not reap a session that was just touched.
+        let reaped = mgr.reap_idle_sessions(IDLE_SESSION_TTL_SECS).await;
+        assert_eq!(reaped, 0);
+        let _ = mgr.kill_session(session_id).await;
+    }
+
+    #[tokio::test]
+    async fn multibyte_utf8_split_across_reads_is_not_mangled() {
+        let mgr = CommandSessionManager::new();
+
+        // "中" (e4 b8 ad) is written in two chunks with a pause in between so
+        // the first read sees an incomplete trailing sequence.
+        let session_id = mgr
+            .spawn(
+                "printf '\\344'; sleep 0.3; printf '\\270\\255'",
+                None,
+                yolo(),
+            )
+            .await
+            .expect("spawn should succeed");
+
+        let first = mgr
+            .read_incremental(session_id, 50, 10_000)
+            .await
+            .expect("read should succeed");
+        assert!(
+            !first.stdout.contains('\u{FFFD}'),
+            "incomplete UTF-8 tail must not be lossily decoded mid-stream: {:?}",
+            first.stdout
+        );
+
+        let rest = mgr
+            .read_incremental(session_id, 5_000, 10_000)
+            .await
+            .expect("second read should succeed");
+        assert!(
+            rest.stdout.contains('中'),
+            "the reassembled character must arrive intact: {:?}",
+            rest.stdout
+        );
+        assert!(rest.finished);
     }
 }

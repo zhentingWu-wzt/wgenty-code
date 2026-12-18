@@ -30,7 +30,7 @@ impl Tool for WriteStdinTool {
             "properties": {
                 "session_id": {
                     "type": "integer",
-                    "description": "Session ID returned by exec_command"
+                    "description": "Session ID returned by start_shell_session"
                 },
                 "chars": {
                     "type": "string",
@@ -81,7 +81,7 @@ impl Tool for WriteStdinTool {
 
         Ok(ToolOutput {
             output_type: "text".to_string(),
-            content: chunk.combined,
+            content: crate::tools::execution::session_manager::with_session_status(&chunk),
             metadata,
         })
     }

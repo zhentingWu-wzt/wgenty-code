@@ -474,18 +474,18 @@ mod tests {
     fn root_permission_mode_auto_approves() {
         // Normal: never auto-approves.
         assert!(!RootPermissionMode::Normal.auto_approves("file_write"));
-        assert!(!RootPermissionMode::Normal.auto_approves("execute_command"));
+        assert!(!RootPermissionMode::Normal.auto_approves("run_shell_command"));
 
         // AcceptEdits: only mutating filesystem tools.
         assert!(RootPermissionMode::AcceptEdits.auto_approves("file_write"));
         assert!(RootPermissionMode::AcceptEdits.auto_approves("file_edit"));
         assert!(RootPermissionMode::AcceptEdits.auto_approves("apply_patch"));
-        assert!(!RootPermissionMode::AcceptEdits.auto_approves("execute_command"));
+        assert!(!RootPermissionMode::AcceptEdits.auto_approves("run_shell_command"));
         assert!(!RootPermissionMode::AcceptEdits.auto_approves("file_read"));
 
         // Yolo: everything.
         assert!(RootPermissionMode::Yolo.auto_approves("file_write"));
-        assert!(RootPermissionMode::Yolo.auto_approves("execute_command"));
+        assert!(RootPermissionMode::Yolo.auto_approves("run_shell_command"));
         assert!(RootPermissionMode::Yolo.auto_approves("anything"));
     }
 

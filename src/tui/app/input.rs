@@ -457,7 +457,7 @@ impl App {
 }
 
 /// Default timeout for a bang command, in seconds. Matches the minimum
-/// enforced by the `execute_command` agent tool.
+/// enforced by the `run_shell_command` agent tool.
 const BANG_COMMAND_TIMEOUT_SECS: u64 = 120;
 
 /// Returns true if the (trimmed) first line starts with `!`, i.e. the user

@@ -2178,7 +2178,7 @@ async fn execute_tool_appends_ready_subagent_hint_only_when_a_group_is_ready() {
 
     fn echo_request() -> crate::daemon::models::ExecuteToolRequest {
         crate::daemon::models::ExecuteToolRequest {
-            tool_name: "exec_command".into(),
+            tool_name: "start_shell_session".into(),
             arguments: serde_json::json!({
                 "command": "echo hint-probe",
                 "yield_time_ms": 2000

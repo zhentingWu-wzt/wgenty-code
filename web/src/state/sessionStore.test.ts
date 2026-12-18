@@ -173,7 +173,7 @@ describe("createSessionStore", () => {
 
   it("non-background tools never open a background task", () => {
     const s = createSessionStore();
-    s.getState().pushToolStart("exec_command", { command: "ls" });
+    s.getState().pushToolStart("start_shell_session", { command: "ls" });
     expect(s.getState().backgroundTasks).toHaveLength(0);
   });
 

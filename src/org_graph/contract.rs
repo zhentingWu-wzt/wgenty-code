@@ -33,7 +33,7 @@ pub struct PermissionBoundary {
     pub can_spawn: bool,
     /// explore_readonly 时 explore/plan = false。
     pub can_mutate_fs: bool,
-    /// 声明态，本 change 不强制校验（exec_command 由 policy + guardian gate）。
+    /// 声明态，本 change 不强制校验（start_shell_session 由 policy + guardian gate）。
     pub can_exec: bool,
 }
 

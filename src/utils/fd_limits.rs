@@ -2,7 +2,7 @@
 //!
 //! macOS defaults to a 256-file-descriptor soft limit. Every spawned child
 //! holds several pipe fds (stdin/stdout/stderr), and long agent sessions with
-//! many `exec_command` calls plus MCP stdio servers exhaust the limit,
+//! many `start_shell_session` calls plus MCP stdio servers exhaust the limit,
 //! surfacing as `Too many open files (os error 24)` on the next spawn.
 //! Raising the soft limit at startup keeps spawns healthy without requiring
 //! users to change their shell `ulimit` configuration.

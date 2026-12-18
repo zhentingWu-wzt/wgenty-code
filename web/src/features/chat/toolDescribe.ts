@@ -171,6 +171,8 @@ function toolDescKeySegment(name: string): string | undefined {
       return "view";
     case "apply_patch":
       return "patch";
+    case "start_shell_session":
+    case "run_shell_command":
     case "exec_command":
     case "execute_command":
       return "run";
@@ -246,6 +248,8 @@ function patchFileCount(patch: string): number {
 /** Rebuild a one-line arg preview for tools that only need a single `{arg}`. */
 function toolLabel(name: string, args: Record<string, unknown> | undefined): string {
   switch (name) {
+    case "start_shell_session":
+    case "run_shell_command":
     case "exec_command":
     case "execute_command":
     case "background":

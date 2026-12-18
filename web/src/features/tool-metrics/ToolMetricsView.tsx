@@ -173,6 +173,7 @@ export function ToolMetricsView({
                         <th className="py-1 pr-3 text-right font-medium">P50</th>
                         <th className="py-1 pr-3 text-right font-medium">P95</th>
                         <th className="py-1 text-right font-medium">Max</th>
+                        <th className="py-1 pl-3 font-medium">Command heads</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -187,6 +188,11 @@ export function ToolMetricsView({
                           <td className="py-1 pr-3 text-right tabular-nums">{formatMs(g.p50_duration_ms)}</td>
                           <td className="py-1 pr-3 text-right tabular-nums">{formatMs(g.p95_duration_ms)}</td>
                           <td className="py-1 text-right tabular-nums">{formatMs(g.max_duration_ms)}</td>
+                          <td className="py-1 pl-3 font-mono text-muted-foreground">
+                            {g.command_heads.length === 0
+                              ? "—"
+                              : g.command_heads.map(([head, n]) => `${head} (${n})`).join(", ")}
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -214,6 +220,54 @@ export function ToolMetricsView({
                             <td className="py-1 pr-3 font-mono text-muted-foreground">{b.error_code ?? "—"}</td>
                             <td className="py-1 pr-3 font-mono">{b.tool_name ?? "*"}</td>
                             <td className="py-1 text-right tabular-nums">{formatInt(b.count)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </section>
+                )}
+
+                {summary.timeouts.count > 0 && (
+                  <section className="overflow-x-auto">
+                    <h2 className="mb-1 text-[12px] font-medium text-muted-foreground">
+                      Timeouts ({formatInt(summary.timeouts.count)})
+                    </h2>
+                    <table className="w-full text-left text-[12px]">
+                      <thead className="text-muted-foreground">
+                        <tr>
+                          <th className="py-1 pr-3 font-medium">Tool</th>
+                          <th className="py-1 text-right font-medium">Duration</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {summary.timeouts.top.map((t, i) => (
+                          <tr key={`${t.tool_name}:${t.duration_ms}:${i}`} className="border-t border-border">
+                            <td className="py-1 pr-3 font-mono">{t.tool_name}</td>
+                            <td className="py-1 text-right tabular-nums">{formatMs(t.duration_ms)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </section>
+                )}
+
+                {summary.oversized_outputs.count > 0 && (
+                  <section className="overflow-x-auto">
+                    <h2 className="mb-1 text-[12px] font-medium text-muted-foreground">
+                      Oversized outputs (&gt;1MB) ({formatInt(summary.oversized_outputs.count)})
+                    </h2>
+                    <table className="w-full text-left text-[12px]">
+                      <thead className="text-muted-foreground">
+                        <tr>
+                          <th className="py-1 pr-3 font-medium">Tool</th>
+                          <th className="py-1 text-right font-medium">Count</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {summary.oversized_outputs.by_tool.map(([tool, n], i) => (
+                          <tr key={`${tool}:${i}`} className="border-t border-border">
+                            <td className="py-1 pr-3 font-mono">{tool}</td>
+                            <td className="py-1 text-right tabular-nums">{formatInt(n)}</td>
                           </tr>
                         ))}
                       </tbody>

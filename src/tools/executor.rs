@@ -127,7 +127,7 @@ impl ToolExecutor {
     }
 
     /// Run a guardian security check before executing a command tool
-    /// (execute_command/exec_command/background, plus write_stdin payloads).
+    /// (run_shell_command/start_shell_session/background, plus write_stdin payloads).
     /// Returns Some(decision) if the tool was blocked by guardian.
     pub fn guardian_check(
         &self,
@@ -229,12 +229,16 @@ impl ToolExecutor {
         for outcome in &pre_outcomes {
             if !outcome.continue_execution {
                 let reason = outcome.reason.as_deref().unwrap_or("unknown reason");
+                // `execute_with_hooks` carries the trusted context, so the
+                // denial can be attributed to the same workdir as executed
+                // calls.
                 crate::tool_metrics::record_denial(
                     tool_name,
                     session_id,
                     Some(context.agent.agent_id.as_str()),
                     "hook_blocked",
                     0,
+                    context.workdir.and_then(|p| p.to_str()),
                 );
                 // Structured failure so daemon callers parse `success:false`
                 // instead of treating the hook message as tool output.
@@ -348,7 +352,7 @@ mod tests {
         let mut hm = HookManager::default();
         hm.register_workflow_hooks(vec![HookDefinition {
             event: HookEvent::PreToolUse,
-            matcher: Some("exec_command".to_string()),
+            matcher: Some("start_shell_session".to_string()),
             when_state: Some("open".to_string()),
             // Use exit-2 block protocol (CC-compat) so the test is portable:
             // Windows `cmd echo` mangles JSON quotes and would silently allow.
@@ -374,7 +378,7 @@ mod tests {
             .execute_with_hooks(
                 &context,
                 "test-1",
-                "exec_command",
+                "start_shell_session",
                 serde_json::json!({"command": "echo hello"}),
             )
             .await;
@@ -382,7 +386,7 @@ mod tests {
         let msg = result.content.unwrap_or_default();
         assert!(
             msg.contains("blocked"),
-            "Expected exec_command to be blocked by hook in open phase, got: {}",
+            "Expected start_shell_session to be blocked by hook in open phase, got: {}",
             msg
         );
     }
@@ -393,7 +397,7 @@ mod tests {
         let mut hm = HookManager::default();
         hm.register_workflow_hooks(vec![HookDefinition {
             event: HookEvent::PreToolUse,
-            matcher: Some("exec_command".to_string()),
+            matcher: Some("start_shell_session".to_string()),
             when_state: Some("open".to_string()), // only fires in "open"
             actions: vec![HookAction::Command {
                 command: "exit 2".to_string(),
@@ -418,7 +422,7 @@ mod tests {
             .execute_with_hooks(
                 &context,
                 "test-2",
-                "exec_command",
+                "start_shell_session",
                 serde_json::json!({"command": "echo hello"}),
             )
             .await;
@@ -426,7 +430,7 @@ mod tests {
         let msg = result.content.unwrap_or_default();
         assert!(
             !msg.contains("blocked"),
-            "Expected exec_command to NOT be blocked in build phase (when_state mismatch), got: {}",
+            "Expected start_shell_session to NOT be blocked in build phase (when_state mismatch), got: {}",
             msg
         );
     }

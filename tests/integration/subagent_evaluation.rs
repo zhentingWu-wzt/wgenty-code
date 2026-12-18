@@ -1142,7 +1142,7 @@ fn test_edge_tool_filtering() {
         "file_write",
         "grep",
         "glob",
-        "execute_command",
+        "run_shell_command",
         "task",
         "web_search",
     ];

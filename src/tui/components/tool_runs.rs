@@ -168,7 +168,7 @@ mod tests {
         let msgs = vec![
             tool_msg("grep", false),
             tool_msg("grep", false),
-            tool_msg("execute_command", false),
+            tool_msg("run_shell_command", false),
             tool_msg("grep", false),
         ];
         let items = derive_tool_runs(&msgs);
