@@ -8,9 +8,9 @@
 
 ## 2. daemon 按 agent 路由分流
 
-- [ ] 2.1 `src/daemon/state.rs`：`BackgroundResultInbox` 按 `(session_id, agent_id)` 分区/标记；`claim_background_results_for_session` 与相关 snapshot 仅对 root（agent_id=None）结果生效（或按 agent 查询的 API）
-- [ ] 2.2 `src/daemon/run_loop.rs`：`prepare_background_continuation` 不改（依赖 inbox 的 root 过滤）；确认 `record_background_result`/`retain_and_broadcast_background_result` 对带 agent_id 的结果不触发 root session 的 ResultReady 调度
-- [ ] 2.3 单测：带 agent_id 的结果不触发主 session continuation；root 结果行为不变（保留既有测试）
+- [x] 2.1 `src/daemon/state.rs`：`BackgroundResultInbox` 按 `(session_id, agent_id)` 分区/标记；`claim_background_results_for_session` 与相关 snapshot 仅对 root（agent_id=None）结果生效（或按 agent 查询的 API）
+- [x] 2.2 `src/daemon/run_loop.rs`：`prepare_background_continuation` 不改（依赖 inbox 的 root 过滤）；确认 `record_background_result`/`retain_and_broadcast_background_result` 对带 agent_id 的结果不触发 root session 的 ResultReady 调度
+- [x] 2.3 单测：带 agent_id 的结果不触发主 session continuation；root 结果行为不变（保留既有测试）
 
 ## 3. subagent 接收自身 background 结果
 

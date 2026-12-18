@@ -326,7 +326,7 @@ git commit -m "feat(background): record the initiating agent on background resul
   - `enum ResultRoute { Root, Agent }`（私有）与 `retain_and_broadcast_background_result(...) -> Option<ResultRoute>`（返回值由 `bool` 改为 `Option<ResultRoute>`）
   - `pub const BACKGROUND_AGENT_TOMBSTONE_CAPACITY: usize = 256;`
 
-- [ ] **Step 1: 写失败测试（inbox 层）**
+- [x] **Step 1: 写失败测试（inbox 层）**
 
 在 `src/daemon/state.rs` 的 `mod background_inbox_lifecycle_tests` 内、`result_for_session` 辅助函数之后追加辅助函数与测试：
 
@@ -493,7 +493,7 @@ git commit -m "feat(background): record the initiating agent on background resul
 
 > 注意：`retain_and_broadcast_background_result` 与 `ResultRoute` 是 `state.rs` 模块私有项，测试模块同文件可直接引用；`result_for_session` / `result_for_agent` 返回 `BackgroundResult`，`PartialEq` 需要给 `ResultRoute` 加 `#[derive(Debug, Clone, Copy, PartialEq, Eq)]`。
 
-- [ ] **Step 2: 写失败测试（continuation 层）**
+- [x] **Step 2: 写失败测试（continuation 层）**
 
 在 `src/daemon/run_loop.rs` 的 `mod tests` 内，`background_result` 辅助函数之后追加：
 
@@ -577,12 +577,12 @@ git commit -m "feat(background): record the initiating agent on background resul
     }
 ```
 
-- [ ] **Step 3: 运行测试确认失败（daemon inbox RED）**
+- [x] **Step 3: 运行测试确认失败（daemon inbox RED）**
 
 Run: `cargo test --lib daemon::state::background_inbox_lifecycle_tests -- --nocapture`
 Expected: 编译失败 —— `agent_id` 字段缺失之外，还缺 `claim_agent_background_results` / `discard_agent_background_results` / `ResultRoute`。
 
-- [ ] **Step 4: 实现 inbox 的 agent 分区**
+- [x] **Step 4: 实现 inbox 的 agent 分区**
 
 4a. 在 `BACKGROUND_RESULT_TOMBSTONE_CAPACITY` 之后新增常量：
 
@@ -727,7 +727,7 @@ struct BackgroundResultInbox {
 - 在 `src/daemon/state.rs` 的 `background_inbox_lifecycle_tests` 中新增测试：构造 `DaemonState`（或直接取 `background_scheduler_rx`），`record_background_result(agent_result)` 后从 `background_scheduler_rx` 的 receiver `try_recv()` 断言队列为空；对 root 结果断言收到 `BackgroundSchedulerEvent::ResultReady`。
 - 若 `DaemonState::new` 已把 receiver 存在 `background_scheduler_rx: Mutex<Option<...>>`，测试可直接 `state.background_scheduler_rx.lock().unwrap().take()` 后调用 `state.record_background_result(...)`，再 `try_recv()`；注意 `start_background_continuation_scheduler` 若已启动会消费该 receiver，测试中不要启动 scheduler。
 
-- [ ] **Step 5: 实现路由判定并改两个 `ResultReady` 发送点**
+- [x] **Step 5: 实现路由判定并改两个 `ResultReady` 发送点**
 
 5a. 在 `retain_and_broadcast_background_result` 上方新增：
 
@@ -856,7 +856,7 @@ async fn retain_and_broadcast_background_result(
 
 > `prepare_background_continuation` **不修改**：它依赖 `has_pending_background_results` / `claim_background_results_for_session`，二者只见 `by_session`（root）。
 
-- [ ] **Step 6: 运行测试确认通过（GREEN）**
+- [x] **Step 6: 运行测试确认通过（GREEN）**
 
 Run: `cargo test --lib daemon::state::background_inbox_lifecycle_tests -- --nocapture`
 Expected: PASS（新旧用例全绿）。
@@ -867,7 +867,7 @@ Expected: PASS（含新增 2 个 + 既有 continuation 用例）。
 Run: `cargo test --lib daemon`
 Expected: 全 PASS。
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add src/daemon/state.rs src/daemon/run_loop.rs
