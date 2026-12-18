@@ -13,6 +13,7 @@ use crate::tools::execution::sandbox_exec::{
 use crate::tools::{Tool, ToolError, ToolOutput};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -81,6 +82,16 @@ fn initiating_agent_id(agent: &crate::tools::context::AgentExecutionContext) -> 
 /// path), results go to the hook instead of the internal drain queue.
 type ResultHook = Arc<dyn Fn(BackgroundResult) + Send + Sync>;
 
+/// 一个运行中的 background 任务：归属 agent 与 abort 句柄。
+///
+/// 只有 subagent 归属的任务（`agent_id = Some(_)`）才登记：root 任务永远不会
+/// 被取消，无需跟踪。每个 subagent 退出时都会调用 `cancel_agent_tasks`，因此
+/// 极端情况下残留的已完成条目也一定会被回收。
+struct AgentTaskHandle {
+    agent_id: String,
+    abort: tokio::task::AbortHandle,
+}
+
 /// Manages background command execution and notification delivery.
 pub struct BackgroundManager {
     results: Arc<Mutex<Vec<BackgroundResult>>>,
@@ -90,6 +101,9 @@ pub struct BackgroundManager {
     /// `.await`.
     result_hook: Arc<std::sync::RwLock<Option<ResultHook>>>,
     next_id: Arc<Mutex<u64>>,
+    /// 运行中的 subagent 归属任务：task_id -> (agent, abort handle)。
+    /// std::sync::Mutex：仅在登记/取消/自清理时短暂持有，不跨 `.await`。
+    running_tasks: Arc<std::sync::Mutex<HashMap<String, AgentTaskHandle>>>,
     /// Shared with shell tools when attached via [`with_sandbox`](Self::with_sandbox).
     pub(crate) sandbox: Option<Arc<SandboxManager>>,
 }
@@ -100,6 +114,7 @@ impl BackgroundManager {
             results: Arc::new(Mutex::new(Vec::new())),
             result_hook: Arc::new(std::sync::RwLock::new(None)),
             next_id: Arc::new(Mutex::new(1)),
+            running_tasks: Arc::new(std::sync::Mutex::new(HashMap::new())),
             sandbox: None,
         }
     }
@@ -217,8 +232,11 @@ impl BackgroundManager {
         let mode_str = mode.as_str().to_string();
         let level_str = level.as_str().to_string();
         let workdir_owned = workdir.map(|p| p.to_path_buf());
+        let running_tasks = self.running_tasks.clone();
+        let task_id_for_cleanup = task_id.clone();
+        let tracked_agent_id = agent_id.clone();
 
-        tokio::spawn(async move {
+        let handle = tokio::spawn(async move {
             let timeout = std::time::Duration::from_secs(timeout_secs.max(300));
             let cmd_inner = command_clone.clone();
             let started_at = std::time::Instant::now();
@@ -323,8 +341,28 @@ impl BackgroundManager {
                 ),
             };
 
+            // 自清理：先移除跟踪条目，再投递结果，这样结果可见时条目一定已消失。
+            if tracked_agent_id.is_some() {
+                running_tasks
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .remove(&task_id_for_cleanup);
+            }
             Self::deliver_result(&results, &result_hook, final_result).await;
         });
+
+        // 登记到 agent 跟踪表：只有 subagent 归属的任务会被取消。已结束的任务
+        // 不登记（其结果路径已越过自清理）。
+        if let Some(agent_id) = agent_id {
+            let abort = handle.abort_handle();
+            let mut tasks = self
+                .running_tasks
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !abort.is_finished() {
+                tasks.insert(task_id.clone(), AgentTaskHandle { agent_id, abort });
+            }
+        }
 
         Ok(task_id)
     }
@@ -356,6 +394,34 @@ impl BackgroundManager {
             },
         )
         .await;
+    }
+
+    /// 终止 `agent_id` 名下仍在运行的 background 任务，返回被 abort 的任务数。
+    ///
+    /// 已完成（`is_finished`）的条目只回收不计数；它们的 future 已经越过
+    /// 提交结果的路径，abort 不再有意义。abort 掉的 future 不会走到
+    /// `deliver_result`，因此不会产生结果。
+    pub fn cancel_agent_tasks(&self, agent_id: &str) -> usize {
+        let mut aborted = 0;
+        let mut tasks = self
+            .running_tasks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let owned: Vec<String> = tasks
+            .iter()
+            .filter(|(_, handle)| handle.agent_id == agent_id)
+            .map(|(task_id, _)| task_id.clone())
+            .collect();
+        for task_id in owned {
+            if let Some(handle) = tasks.remove(&task_id) {
+                if handle.abort.is_finished() {
+                    continue;
+                }
+                handle.abort.abort();
+                aborted += 1;
+            }
+        }
+        aborted
     }
 
     /// Drain all completed results from the queue.
@@ -875,5 +941,94 @@ mod tests {
 
         let result = wait_for_result(&manager).await;
         assert_eq!(result.agent_id, None);
+    }
+
+    /// 取消某 agent 的运行中任务：只 abort 它的，兄弟 agent 的继续运行，
+    /// 且被 abort 的任务不投递结果。
+    #[tokio::test]
+    async fn cancel_agent_tasks_aborts_only_that_agents_tasks() {
+        let manager = Arc::new(BackgroundManager::new());
+        manager
+            .spawn_for_session(
+                "sleep 30",
+                30,
+                EffectiveMode::Yolo,
+                None,
+                Some("session-a".to_string()),
+                Some("child-1".to_string()),
+            )
+            .await
+            .expect("spawn child-1 task");
+        manager
+            .spawn_for_session(
+                "sleep 30",
+                30,
+                EffectiveMode::Yolo,
+                None,
+                Some("session-a".to_string()),
+                Some("child-2".to_string()),
+            )
+            .await
+            .expect("spawn child-2 task");
+
+        assert_eq!(manager.cancel_agent_tasks("child-1"), 1);
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(
+            manager.drain_results().await.is_empty(),
+            "被 abort 的任务不得投递结果"
+        );
+        assert_eq!(
+            manager.cancel_agent_tasks("child-1"),
+            0,
+            "取消后跟踪条目必须已移除"
+        );
+        // 兄弟 agent 的任务未受影响，仍在跟踪中。
+        assert_eq!(manager.cancel_agent_tasks("child-2"), 1);
+    }
+
+    /// root 任务（agent_id = None）不进入 agent 跟踪表，取消任何 agent 都不影响它。
+    #[tokio::test]
+    async fn cancel_agent_tasks_never_touches_root_tasks() {
+        let manager = Arc::new(BackgroundManager::new());
+        manager
+            .spawn_for_session(
+                "echo root",
+                30,
+                EffectiveMode::Yolo,
+                None,
+                Some("session-a".to_string()),
+                None,
+            )
+            .await
+            .expect("spawn root task");
+
+        assert_eq!(manager.cancel_agent_tasks("child-1"), 0);
+        let result = wait_for_result(&manager).await;
+        assert_eq!(result.agent_id, None);
+    }
+
+    /// 完成的 agent 任务会自行移除跟踪条目（不会留下已完成句柄）。
+    #[tokio::test]
+    async fn finished_agent_task_releases_its_tracking_entry() {
+        let manager = Arc::new(BackgroundManager::new());
+        manager
+            .spawn_for_session(
+                "echo done",
+                30,
+                EffectiveMode::Yolo,
+                None,
+                Some("session-a".to_string()),
+                Some("child-1".to_string()),
+            )
+            .await
+            .expect("spawn");
+
+        let result = wait_for_result(&manager).await;
+        assert_eq!(result.agent_id.as_deref(), Some("child-1"));
+        assert_eq!(
+            manager.cancel_agent_tasks("child-1"),
+            0,
+            "已完成的任务不应再被跟踪"
+        );
     }
 }
