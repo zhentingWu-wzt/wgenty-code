@@ -33,7 +33,7 @@
 
 ### Requirement: metrics 账本命令头维度
 
-tool metrics 账本 SHALL 为执行命令类工具（run_shell_command、start_shell_session、background、run_test）的记录附加 sanitized 命令头字段：仅命令的首个 token，经 allowlist 字符过滤（字母数字及 `-_./`），不合规时记 `<other>`；绝不记录命令参数。旧记录该字段为 NULL，查询时显示 `<unknown>`。
+tool metrics 账本 SHALL 为执行命令类工具（run_shell_command、start_shell_session、background；无 command 入参的工具如 run_test 不适用）的记录附加 sanitized 命令头字段：仅命令的首个 token，经 allowlist 字符过滤（字母数字及 `-_./`），不合规时记 `<other>`；绝不记录命令参数。旧记录该字段为 NULL，查询时显示 `<unknown>`。
 
 #### Scenario: 记录命令头
 

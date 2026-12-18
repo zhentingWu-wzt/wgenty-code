@@ -4,7 +4,7 @@
 
 ### Requirement: Shell 执行工具命名
 
-系统提供的 shell 执行工具 SHALL 使用语义自解释的命名：阻塞一次性执行工具名为 `run_shell_command`，交互式会话工具名为 `start_shell_session`。旧名 `execute_command` 与 `exec_command` SHALL 从工具注册表中移除，不再出现在提供给模型的工具列表、prompt 工具表与前端工具描述映射中。历史会话与 tool metrics 账本中的旧名记录保留原样展示，不回迁。
+系统提供的 shell 执行工具 SHALL 使用语义自解释的命名：阻塞一次性执行工具名为 `run_shell_command`，交互式会话工具名为 `start_shell_session`。旧名 `execute_command` 与 `exec_command` SHALL 从工具注册表中移除，不再出现在提供给模型的工具列表与 prompt 工具表中。前端工具描述映射可保留旧名 case 仅用于历史会话回放展示（不提供给模型）。历史会话与 tool metrics 账本中的旧名记录保留原样展示，不回迁。
 
 #### Scenario: 模型可见的工具列表使用新名
 
