@@ -63,7 +63,7 @@ base-ref: f9415be090a9b0176df793dd9e8b5f810de6273f
   - `fn initiating_agent_id(agent: &crate::tools::context::AgentExecutionContext) -> Option<String>`（模块私有）
   - 任务跟踪（`running_tasks` / `AgentTaskHandle` / `cancel_agent_tasks`）不在本任务实现，见 Task 3
 
-- [ ] **Step 1: 写失败测试（3 个）**
+- [x] **Step 1: 写失败测试（3 个）**
 
 在 `src/tools/execution/background.rs` 的 `mod tests` 末尾追加（`use super::*;` 已存在，`AgentId` 需通过全路径引用）：
 
@@ -163,12 +163,12 @@ base-ref: f9415be090a9b0176df793dd9e8b5f810de6273f
     }
 ```
 
-- [ ] **Step 2: 运行测试确认失败（RED）**
+- [x] **Step 2: 运行测试确认失败（RED）**
 
 Run: `cargo test --lib tools::execution::background::tests -- --nocapture`
 Expected: 编译失败 —— `BackgroundResult` 无 `agent_id` 字段（unknown field `agent_id` / no field `agent_id`）。
 
-- [ ] **Step 3: 加字段 + 采集函数 + 透传**
+- [x] **Step 3: 加字段 + 采集函数 + 透传**
 
 3a. `BackgroundResult` 增加字段（紧随 `session_id` 之后）：
 
@@ -274,7 +274,7 @@ fn initiating_agent_id(agent: &crate::tools::context::AgentExecutionContext) -> 
     }
 ```
 
-- [ ] **Step 4: 补齐所有 `BackgroundResult` 字面量与 `spawn_for_session` 调用点**
+- [x] **Step 4: 补齐所有 `BackgroundResult` 字面量与 `spawn_for_session` 调用点**
 
 定位命令：`grep -rn "BackgroundResult {" src tests` 与 `grep -rn "spawn_for_session" src tests`
 
@@ -290,7 +290,7 @@ fn initiating_agent_id(agent: &crate::tools::context::AgentExecutionContext) -> 
 Run: `cargo build --all-targets`
 Expected: 编译通过（`--all-targets` 覆盖测试字面量）。
 
-- [ ] **Step 5: 运行测试确认通过（GREEN）**
+- [x] **Step 5: 运行测试确认通过（GREEN）**
 
 Run: `cargo test --lib tools::execution::background::tests -- --nocapture`
 Expected: PASS（含既有 `legacy_four_argument_spawn_remains_source_compatible`、`contextual_execution_scopes_result_to_originating_session`）。
@@ -298,7 +298,7 @@ Expected: PASS（含既有 `legacy_four_argument_spawn_remains_source_compatible
 Run: `cargo test --lib tools::execution`
 Expected: 全 PASS。
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add src/tools/execution/background.rs src/tui/app/turn.rs src/tui/app/event_key.rs \
@@ -537,7 +537,7 @@ git commit -m "feat(background): record the initiating agent on background resul
     }
 ```
 
-- [ ] **Step 3: 运行测试确认失败（RED）**
+- [ ] **Step 3: 运行测试确认失败（daemon inbox RED）**
 
 Run: `cargo test --lib daemon::state::background_inbox_lifecycle_tests -- --nocapture`
 Expected: 编译失败 —— `agent_id` 字段缺失之外，还缺 `claim_agent_background_results` / `discard_agent_background_results` / `ResultRoute`。
@@ -848,7 +848,7 @@ git commit -m "feat(daemon): partition background results by (session, agent)"
   - `BackgroundManager.cancel_agent_tasks(&self, agent_id: &str) -> usize`（返回被 abort 的任务数）
   - 供 Task 4 消费：`AgentBackgroundResults::cancel_tasks` 的实现体 `self.background_manager.cancel_agent_tasks(agent_id);`
 
-- [ ] **Step 1: 写失败测试（3 个）**
+- [ ] **Step 1: 写失败测试（cancel_agent_tasks 3 个）**
 
 在 `src/tools/execution/background.rs` 的 `mod tests` 末尾追加：
 
@@ -943,7 +943,7 @@ git commit -m "feat(daemon): partition background results by (session, agent)"
     }
 ```
 
-- [ ] **Step 2: 运行测试确认失败（RED）**
+- [ ] **Step 2: 运行测试确认失败（cancel_agent_tasks RED）**
 
 Run: `cargo test --lib tools::execution::background::tests::cancel_agent_tasks -- --nocapture`
 Expected: 编译失败 —— 无 `cancel_agent_tasks`。
@@ -1050,7 +1050,7 @@ struct AgentTaskHandle {
 ```
 
 3e. 无需改动 `src/daemon/state.rs`：`DaemonAgentBackgroundResults::cancel_tasks` 会在 Task 4 Step 6 直接委托给本任务的 `cancel_agent_tasks`（Task 3 先落地，委托一写即通）。
-- [ ] **Step 4: 运行测试确认通过（GREEN）**
+- [ ] **Step 4: 运行测试确认通过（cancel_agent_tasks GREEN）**
 
 Run: `cargo test --lib tools::execution::background::tests -- --nocapture`
 Expected: PASS（新增 3 个 + 既有用例）。
@@ -1297,7 +1297,7 @@ pub use agent_background_results::AgentBackgroundResults;
     }
 ```
 
-- [ ] **Step 3: 运行测试确认失败（RED）**
+- [ ] **Step 3: 运行测试确认失败（subagent inbox RED）**
 
 Run: `cargo test --lib teams::subagent_loop::tests::subagent_inbox -- --nocapture`
 Expected: 编译失败 —— 无 `SubagentInbox`、`MailboxInbox::for_test`、`cleanup_agent_background`。
@@ -1460,7 +1460,7 @@ impl MailboxInbox {
 - `src/tools/meta/rlm/pipeline.rs:368`、`:450`、`:734`
 - `src/teams/subagent_loop.rs:854`（interception-2 模型回退的 ghost leaf：`None`——ghost 有自己的 agent_id，不继承父 agent 的结果归属）
 
-- [ ] **Step 5: 运行测试确认通过（GREEN）**
+- [ ] **Step 5: 运行测试确认通过（subagent inbox GREEN）**
 
 Run: `cargo test --lib teams::subagent_loop::tests -- --nocapture`
 Expected: PASS（新增 5 个 + 既有用例）。

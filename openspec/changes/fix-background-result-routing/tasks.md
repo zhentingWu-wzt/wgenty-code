@@ -2,9 +2,9 @@
 
 ## 1. BackgroundResult 增加 agent 归属
 
-- [ ] 1.1 `src/tools/execution/background.rs`：`BackgroundResult` 增加 `agent_id: Option<String>`（serde default，向后兼容）；`background_from_sandbox` / `failed_result` / 测试构造补字段
-- [ ] 1.2 `BackgroundTool::run` 从 `ToolContext.agent` 采集发起者：subagent（depth>0 / parent_id.is_some）→ Some(agent_id)，root → None；`spawn_for_session` 传递 agent_id
-- [ ] 1.3 单测：subagent 上下文产生结果带 agent_id；root 上下文为 None
+- [x] 1.1 `src/tools/execution/background.rs`：`BackgroundResult` 增加 `agent_id: Option<String>`（serde default，向后兼容）；`background_from_sandbox` / `failed_result` / 测试构造补字段
+- [x] 1.2 `BackgroundTool::run` 从 `ToolContext.agent` 采集发起者：subagent（depth>0 / parent_id.is_some）→ Some(agent_id)，root → None；`spawn_for_session` 传递 agent_id
+- [x] 1.3 单测：subagent 上下文产生结果带 agent_id；root 上下文为 None
 
 ## 2. daemon 按 agent 路由分流
 
