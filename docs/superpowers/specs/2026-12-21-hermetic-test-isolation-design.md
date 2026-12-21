@@ -1,5 +1,11 @@
 # Design Doc — hermetic-test-isolation
 
+---
+comet_change: hermetic-test-isolation
+role: technical-design
+canonical_spec: openspec
+---
+
 - Date: 2026-12-21
 - Change: `openspec/changes/hermetic-test-isolation/`（proposal/design/tasks/specs 为 canonical）
 - Status: 已获用户批准（分节确认）
