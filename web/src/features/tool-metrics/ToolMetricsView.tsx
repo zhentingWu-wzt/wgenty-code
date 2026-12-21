@@ -33,6 +33,7 @@ function TotalsMetrics({ totals }: { totals: ToolCallTotals }) {
       <Metric label="Calls" value={totals.calls} />
       <Metric label="Success rate" value={formatRate(totals.success_rate)} />
       <Metric label="Failed" value={totals.failures} />
+      <Metric label="Command failures" value={totals.command_failures} />
       <Metric label="Denied" value={totals.denials} />
       <Metric label="Avg latency" value={formatMs(totals.avg_duration_ms)} />
       <Metric label="P50" value={formatMs(totals.p50_duration_ms)} />
@@ -169,6 +170,7 @@ export function ToolMetricsView({
                         <th className="py-1 pr-3 text-right font-medium">Calls</th>
                         <th className="py-1 pr-3 text-right font-medium">Rate</th>
                         <th className="py-1 pr-3 text-right font-medium">Fail</th>
+                        <th className="py-1 pr-3 text-right font-medium">Cmd fail</th>
                         <th className="py-1 pr-3 text-right font-medium">Denied</th>
                         <th className="py-1 pr-3 text-right font-medium">P50</th>
                         <th className="py-1 pr-3 text-right font-medium">P95</th>
@@ -184,6 +186,7 @@ export function ToolMetricsView({
                           <td className="py-1 pr-3 text-right tabular-nums">{formatInt(g.calls)}</td>
                           <td className="py-1 pr-3 text-right tabular-nums">{formatRate(g.success_rate)}</td>
                           <td className="py-1 pr-3 text-right tabular-nums">{formatInt(g.failures)}</td>
+                          <td className="py-1 pr-3 text-right tabular-nums">{formatInt(g.command_failures)}</td>
                           <td className="py-1 pr-3 text-right tabular-nums">{formatInt(g.denials)}</td>
                           <td className="py-1 pr-3 text-right tabular-nums">{formatMs(g.p50_duration_ms)}</td>
                           <td className="py-1 pr-3 text-right tabular-nums">{formatMs(g.p95_duration_ms)}</td>

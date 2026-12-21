@@ -55,7 +55,7 @@ impl Tool for RunShellCommandTool {
     }
 
     fn description(&self) -> &str {
-        "Execute a shell command and block until it completes or times out (sandboxed when available). Use for one-shot commands including long-running ones (builds, tests, sleep, watches); set timeout (seconds, default 60) for commands that may exceed it. Returns full stdout on success; returns an error on non-zero exit or timeout. For interactive sessions needing follow-up stdin, use start_shell_session instead."
+        "Execute a shell command and block until it completes or times out (sandboxed when available). Use for one-shot commands including long-running ones (builds, tests, sleep, watches); set timeout (seconds, default 120) for commands that may exceed it. The effective limit is your timeout plus a 30s buffer, never below 120s. Returns full stdout on success; returns an error on non-zero exit or timeout. For interactive sessions needing follow-up stdin, use start_shell_session instead."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -68,7 +68,7 @@ impl Tool for RunShellCommandTool {
                 },
                 "timeout": {
                     "type": "integer",
-                    "description": "Timeout in seconds (optional); the agent adds a 30s buffer to this value, with a minimum of 120s"
+                    "description": "Timeout in seconds (default 120); the effective limit adds a 30s buffer and is never below 120s"
                 }
             },
             "required": ["command"]
@@ -81,7 +81,8 @@ impl Tool for RunShellCommandTool {
             code: Some("missing_parameter".to_string()),
             exit_code: None,
         })?;
-        let user_timeout = input["timeout"].as_u64().unwrap_or(60);
+        let user_timeout =
+            crate::agent::runtime::timeout::run_shell_command_limit_secs(input["timeout"].as_u64());
         self.run(command, user_timeout, None, EffectiveMode::default())
             .await
     }
@@ -96,7 +97,8 @@ impl Tool for RunShellCommandTool {
             code: Some("missing_parameter".to_string()),
             exit_code: None,
         })?;
-        let user_timeout = input["timeout"].as_u64().unwrap_or(60);
+        let user_timeout =
+            crate::agent::runtime::timeout::run_shell_command_limit_secs(input["timeout"].as_u64());
         self.run(
             command,
             user_timeout,
@@ -246,7 +248,12 @@ impl RunShellCommandTool {
                 exit_code: None,
             }),
             Err(_) => Err(ToolError {
-                message: "Command timed out".to_string(),
+                message: format!(
+                    "Command timed out after {}s (limit {}s). If it needs longer, retry with a larger timeout (e.g. timeout: {}), or use background / start_shell_session for long-running commands.",
+                    user_timeout,
+                    user_timeout,
+                    user_timeout * 2
+                ),
                 code: Some("timeout".to_string()),
                 exit_code: None,
             }),

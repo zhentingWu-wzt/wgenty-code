@@ -91,16 +91,19 @@ impl FailureCategory {
             | "missing_request_id"
             | "missing_agent_context" => Self::InvalidInput,
 
-            "file_not_found" | "path_not_found" | "not_found" | "tool_not_found" => Self::NotFound,
+            "file_not_found" | "path_not_found" | "not_found" | "tool_not_found"
+            | "session_not_found" => Self::NotFound,
 
-            "content_not_found" | "content_mismatch" | "no_match" | "file_exists" => {
-                Self::ContentMismatch
-            }
+            "content_not_found" | "context_not_found" | "content_mismatch" | "no_match"
+            | "file_exists" => Self::ContentMismatch,
 
             "permission_denied"
             | "policy_error"
             | "guardian_blocked"
             | "hook_blocked"
+            | "tool_not_allowed"
+            | "approval_unavailable"
+            | "specialist_identity_rejected"
             | "interactive_required"
             | "root_cause_pending" => Self::PermissionDenied,
 
@@ -108,15 +111,14 @@ impl FailureCategory {
                 Self::Sandbox
             }
 
-            "non_zero_exit" | "nonzero_exit" => Self::NonZeroExit,
+            "non_zero_exit" | "nonzero_exit" | "git_command_failed" => Self::NonZeroExit,
 
             "timeout" | "command_timeout" => Self::Timeout,
 
-            "read_error" | "write_error" | "io_error" => Self::IoError,
+            "read_error" | "write_error" | "io_error" | "execution_error" => Self::IoError,
 
-            "mcp_error" | "mcp_timeout" | "mcp_unavailable" | "upstream_error" | "rate_limited" => {
-                Self::ExternalError
-            }
+            "mcp_error" | "mcp_tool_error" | "mcp_timeout" | "mcp_unavailable"
+            | "upstream_error" | "rate_limited" => Self::ExternalError,
 
             "tool_unavailable" | "disabled" | "unsupported" => Self::ToolUnavailable,
 
@@ -168,6 +170,9 @@ pub struct ToolCallGroup {
     pub successes: u64,
     pub failures: u64,
     pub denials: u64,
+    /// Commands that ran and exited non-zero. Recorded as tool invocations
+    /// that worked as designed, so they are excluded from `success_rate`.
+    pub command_failures: u64,
     /// `successes / calls`; `None` when `calls == 0`.
     pub success_rate: Option<f64>,
     /// Mean latency in ms over all calls.
@@ -229,6 +234,8 @@ pub struct ToolCallTotals {
     pub successes: u64,
     pub failures: u64,
     pub denials: u64,
+    /// Commands that ran and exited non-zero. Excluded from `success_rate`.
+    pub command_failures: u64,
     pub success_rate: Option<f64>,
     pub avg_duration_ms: f64,
     pub p50_duration_ms: u64,
@@ -343,6 +350,7 @@ struct GroupAcc {
     successes: u64,
     failures: u64,
     denials: u64,
+    command_failures: u64,
     latency: LatencyAcc,
     output_bytes: u64,
 }
@@ -354,6 +362,7 @@ impl GroupAcc {
             successes: 0,
             failures: 0,
             denials: 0,
+            command_failures: 0,
             latency: LatencyAcc::new(),
             output_bytes: 0,
         }
@@ -388,8 +397,12 @@ impl LatencyAcc {
     }
 }
 
-fn success_rate(successes: u64, calls: u64) -> Option<f64> {
-    (calls > 0).then(|| successes as f64 / calls as f64)
+/// Tool-invocation reliability: `non_zero_exit` means the tool ran the
+/// command as asked and the command exited non-zero, so it is reported as a
+/// command result (`command_failures`) rather than a tool-call failure.
+fn tool_success_rate(successes: u64, calls: u64, command_failures: u64) -> Option<f64> {
+    let tool_calls = calls.saturating_sub(command_failures);
+    (tool_calls > 0).then(|| successes as f64 / tool_calls as f64)
 }
 
 /// Run the aggregation against the SQLite database at `path`.
@@ -413,6 +426,7 @@ pub fn query_summary(
                 successes: 0,
                 failures: 0,
                 denials: 0,
+                command_failures: 0,
                 success_rate: None,
                 avg_duration_ms: 0.0,
                 p50_duration_ms: 0,
@@ -513,6 +527,10 @@ pub fn query_summary_conn(
             "failed" => {
                 entry.failures += 1;
                 totals.failures += 1;
+                if category.as_deref() == Some(FailureCategory::NonZeroExit.as_str()) {
+                    entry.command_failures += 1;
+                    totals.command_failures += 1;
+                }
             }
             "denied" => {
                 entry.denials += 1;
@@ -544,7 +562,8 @@ pub fn query_summary_conn(
                 successes: acc.successes,
                 failures: acc.failures,
                 denials: acc.denials,
-                success_rate: success_rate(acc.successes, acc.calls),
+                command_failures: acc.command_failures,
+                success_rate: tool_success_rate(acc.successes, acc.calls, acc.command_failures),
                 avg_duration_ms: acc.latency.avg(),
                 p50_duration_ms: acc.latency.p(50.0),
                 p95_duration_ms: acc.latency.p(95.0),
@@ -590,7 +609,12 @@ pub fn query_summary_conn(
             successes: totals.successes,
             failures: totals.failures,
             denials: totals.denials,
-            success_rate: success_rate(totals.successes, totals.calls),
+            command_failures: totals.command_failures,
+            success_rate: tool_success_rate(
+                totals.successes,
+                totals.calls,
+                totals.command_failures,
+            ),
             avg_duration_ms: totals.latency.avg(),
             p50_duration_ms: totals.latency.p(50.0),
             p95_duration_ms: totals.latency.p(95.0),
@@ -997,6 +1021,65 @@ mod tests {
         ledger.drop_flush();
         let s = query_summary(&path, &ToolCallFilter::default(), 2).unwrap();
         assert_eq!(s.failure_reasons.len(), 2);
+    }
+
+    #[test]
+    fn non_zero_exit_counts_as_command_failure_not_tool_failure() {
+        let path = temp_db("nzx-rate");
+        let ledger = ToolMetricsLedger::open(&path).unwrap();
+        ledger.record(ok("run_shell_command", 10, 100, 1000));
+        ledger.record(ok("run_shell_command", 10, 100, 1001));
+        // A command that ran and exited 1: recorded as failed/non_zero_exit,
+        // but the tool invocation itself worked as designed.
+        ledger.record(fail("run_shell_command", "non_zero_exit", 10, 1002));
+        // A real tool failure stays in the reliability denominator.
+        ledger.record(fail("run_shell_command", "timeout", 10, 1003));
+        ledger.drop_flush();
+
+        let s = query_summary(&path, &ToolCallFilter::default(), 10).unwrap();
+        assert_eq!(s.totals.calls, 4);
+        assert_eq!(s.totals.successes, 2);
+        assert_eq!(s.totals.failures, 2);
+        assert_eq!(s.totals.command_failures, 1);
+        // 2 successes out of 3 tool calls (the non-zero exit is a command
+        // result, not a tool-call failure).
+        assert!((s.totals.success_rate.unwrap() - 2.0 / 3.0).abs() < 1e-9);
+
+        let shell = s
+            .tools
+            .iter()
+            .find(|g| g.tool_name == "run_shell_command")
+            .unwrap();
+        assert_eq!(shell.command_failures, 1);
+        assert!((shell.success_rate.unwrap() - 2.0 / 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn diagnostic_error_codes_map_to_their_real_categories() {
+        assert_eq!(
+            FailureCategory::from_error_code(Some("context_not_found")),
+            FailureCategory::ContentMismatch
+        );
+        assert_eq!(
+            FailureCategory::from_error_code(Some("tool_not_allowed")),
+            FailureCategory::PermissionDenied
+        );
+        assert_eq!(
+            FailureCategory::from_error_code(Some("mcp_tool_error")),
+            FailureCategory::ExternalError
+        );
+        assert_eq!(
+            FailureCategory::from_error_code(Some("session_not_found")),
+            FailureCategory::NotFound
+        );
+        assert_eq!(
+            FailureCategory::from_error_code(Some("git_command_failed")),
+            FailureCategory::NonZeroExit
+        );
+        assert_eq!(
+            FailureCategory::from_error_code(Some("execution_error")),
+            FailureCategory::IoError
+        );
     }
 
     #[test]

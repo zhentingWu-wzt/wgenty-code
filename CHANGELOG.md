@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Fixed (Tool-call monitoring & reliability)
+
+- **subagent 工具调用缺少 project_path**：`task` 主路径在未启用 worktree
+  隔离时把 `None` 传给 subagent loop，导致所有 subagent 调用的
+  `project_path` 写为 NULL（占账本 45.5%）。现在回退到父调用的 workdir；
+  `run_script` 的两个 subagent 调用同样补齐 workdir。
+- **幽灵工具名与旧名**：`tool_not_found` 错误附带最相近的 3 个已注册工具
+  建议（token 子序列匹配，`read` → `file_read`、`run_command` →
+  `run_shell_command`），无相近项时列出全部可用工具；清理
+  `.wgenty-code/skills/comet/workflow.yaml` 与 sdd 记录里残留的旧名。
+- **missing_parameter 统一校验**：`validate_tool_call_shared` 在任何
+  policy 分支前按 `input_schema()` 校验 required 参数（缺失 / null /
+  类型不匹配），消息携带参数名、schema 类型与描述，覆盖工具体内的裸报错。
+- **run_shell_command 超时契约**：工具内 `tokio::timeout` 与 agent loop
+  外层超时共享同一公式（默认 120s，传参 `timeout+30s` 且下限 120s）；
+  修复内层 60s 提前截断；超时错误写明已耗时、上限与重试/background 建议。
+- **统计口径拆分与分类映射**：新增 `command_failures`（`non_zero_exit`，
+  命令退出码非 0 属于命令结果而非工具故障），`success_rate` 分母剔除该
+  类；CLI 与 Web 视图单列展示。补齐 `context_not_found` /
+  `tool_not_allowed` / `mcp_tool_error` / `session_not_found` /
+  `git_command_failed` / `execution_error` 等错误码的真实分类映射。
+- **失败重试指引与错误消息**：`base.md` 新增 Tool failure handling
+  段落（失败先修原因、MCP 连续两次失败停止并上报、`non_zero_exit` 是
+  命令结果）；`write_stdin` 的 `session_not_found` 与 `apply_patch` 的
+  `read_error` 消息补充可操作的排查提示。
+
 ### Added (Tools / Observability)
 
 - **工具调用监控（tool-call metrics）**：新增本地 SQLite 账本

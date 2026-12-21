@@ -571,7 +571,10 @@ impl CommandSessionManager {
             .get(&session_id)
             .cloned()
             .ok_or_else(|| ToolError {
-                message: format!("Session not found: {}", session_id),
+                message: format!(
+                    "Session not found: {}. The session may have exited or been reaped; start a new one with start_shell_session instead of retrying the same id.",
+                    session_id
+                ),
                 code: Some("session_not_found".to_string()),
                 exit_code: None,
             })

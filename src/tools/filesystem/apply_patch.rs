@@ -278,7 +278,12 @@ fn apply_operations(operations: &[PatchOperation]) -> Result<(), ToolError> {
             }
             PatchOperation::Update { path, hunks } => {
                 let content = std::fs::read_to_string(path).map_err(|e| ToolError {
-                    message: format!("Failed to read file {}: {}", path.display(), e),
+                    message: format!(
+                        "Failed to read file {} ({}): {}. Verify the path points to an existing UTF-8 text file inside the workspace.",
+                        path.display(),
+                        e.kind(),
+                        e
+                    ),
                     code: Some("read_error".to_string()),
                     exit_code: None,
                 })?;

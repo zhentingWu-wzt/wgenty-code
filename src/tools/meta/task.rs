@@ -33,6 +33,18 @@ use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex};
 use tokio::sync::RwLock;
 
+/// Working directory for a subagent loop: the dedicated worktree when
+/// isolation created one, otherwise the parent invocation's workdir. Passing
+/// `None` here makes every subagent tool call record a NULL project path.
+fn subagent_workdir(
+    worktree: Option<&crate::teams::WorktreeIsolation>,
+    fallback: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
+    worktree
+        .map(|wt| wt.path.clone())
+        .or_else(|| fallback.map(std::path::Path::to_path_buf))
+}
+
 mod heuristic;
 mod routing;
 pub(crate) mod transcript;
@@ -1006,6 +1018,10 @@ impl Tool for TaskTool {
         // root children become deliverable even when no parent joins them.
         let bg_child_context = child_context.clone();
         let worktree_guard_bg = worktree_guard;
+        // Fall back to the invocation workdir when no worktree was created so
+        // subagent tool calls carry a project path instead of NULL.
+        let subagent_workdir_bg =
+            subagent_workdir(worktree_guard_bg.as_ref(), workdir_bg.as_deref());
         // Bind the code-owned diagnostic route after the coordinator has
         // reserved a trusted child identity, but *before* spawning its future.
         // A RootCause child can publish immediately on its first poll, so
@@ -1069,7 +1085,6 @@ impl Tool for TaskTool {
             // panicking child would leave its task-group slot unfilled forever,
             // causing the parent agent to wait for a delivery that never comes.
             let loop_future = async {
-                let workdir = _worktree_guard.as_ref().map(|w| w.path.clone());
                 run_subagent_loop_with_permissions(
                     &api_client,
                     reg.clone(),
@@ -1082,7 +1097,7 @@ impl Tool for TaskTool {
                     timeout_secs,
                     Some(cb),
                     token_budget,
-                    workdir,
+                    subagent_workdir_bg,
                     permission_ctx,
                     Arc::new(settings_bg.clone()),
                     transcript_store_bg.clone(),

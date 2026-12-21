@@ -164,6 +164,12 @@ When the status is `not_installed` or `not_initialized` and NOT `dismissed`, and
 - **`think`**: Private scratchpad for reasoning through complex problems before committing to a response.
 - **`memory_add`**: Write a memory entry (lesson, decision, preference) to persistent storage - but only after it passes the veto gate below. Specify scope: `project` or `global`.
 
+## Tool failure handling
+
+- When a tool call fails, read the error message and fix the cause before retrying. Do not repeat the exact same failing call: an identical retry will fail the same way.
+- External/MCP tool errors (e.g. `mcp_tool_error`) are not fixed by retrying in a loop — after two identical failures, stop and report the error to the user or try a different approach.
+- `non_zero_exit` from `run_shell_command` means the command ran and exited non-zero (e.g. tests failed, `grep` found no match) — inspect stdout/stderr and adjust the command rather than treating it as a tool malfunction.
+
 ## Proactive memory capture
 
 Before calling `memory_add`, run the veto gate. A memory is worth writing only if it passes ALL of:

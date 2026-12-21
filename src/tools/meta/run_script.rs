@@ -114,6 +114,7 @@ impl Tool for RunScriptTool {
             let coordinator = self.coordinator.clone();
             let transcript_store = self.transcript_store.clone();
             let session_id = context.agent.session_id.as_str().to_string();
+            let workdir = context.workdir.map(std::path::Path::to_path_buf);
             engine.register_fn("task", move |prompt: String| -> String {
                 let n = cnt.fetch_add(1, Ordering::Relaxed);
                 if n >= 10 { return "[ERROR] Max 10 subagent calls per script".to_string(); }
@@ -191,7 +192,7 @@ impl Tool for RunScriptTool {
                                 settings.agent.subagent.timeout_secs,
                                 None,
                                 None,
-                                None,
+                                workdir.clone(),
                                 permission,
                                 Arc::new(settings.clone()),
                                 transcript_store.clone(),
@@ -242,7 +243,7 @@ impl Tool for RunScriptTool {
                     let result = run_subagent_loop_with_permissions(
                         &client, reg.clone(), &child_context, coordinator.clone(),
                         sub_system_prompt,
-                        &prompt, &tools, settings.subagent_effective_max_rounds(), settings.agent.subagent.timeout_secs, None, None, None,
+                        &prompt, &tools, settings.subagent_effective_max_rounds(), settings.agent.subagent.timeout_secs, None, None, workdir.clone(),
                         permission, Arc::new(settings.clone()), transcript_store.clone(), None, None,
                     ).await;
                     if let Some(ref store) = transcript_store {

@@ -3,6 +3,21 @@ use super::*;
 use crate::config::agent::SubagentLimits;
 use crate::org_graph::{NodeContract, NodeRegistry, NodeType};
 
+#[test]
+fn subagent_workdir_falls_back_to_invocation_workdir() {
+    let fallback = std::path::Path::new("/projects/alpha");
+    assert_eq!(
+        subagent_workdir(None, Some(fallback)),
+        Some(std::path::PathBuf::from("/projects/alpha")),
+        "without worktree isolation the subagent workdir must inherit the parent invocation workdir"
+    );
+    assert_eq!(
+        subagent_workdir(None, None),
+        None,
+        "no worktree and no fallback stays None"
+    );
+}
+
 /// The `task` tool must explicitly forbid polling for subagent results.
 ///
 /// Real sessions showed the parent agent dispatching `task` and then burning

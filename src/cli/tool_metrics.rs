@@ -67,11 +67,12 @@ pub fn render_text(summary: &ToolMetricsSummary) -> String {
     let mut out = String::new();
     let t = &summary.totals;
     out.push_str(&format!(
-        "calls {}  success {}  failed {}  denied {}  rate {}  p50 {}  p95 {}  max {}\n",
+        "calls {}  success {}  failed {}  denied {}  command_failures {}  rate {}  p50 {}  p95 {}  max {}\n",
         t.calls,
         t.successes,
         t.failures,
         t.denials,
+        t.command_failures,
         pct(t.success_rate),
         ms(t.p50_duration_ms),
         ms(t.p95_duration_ms),
@@ -80,18 +81,19 @@ pub fn render_text(summary: &ToolMetricsSummary) -> String {
     out.push('\n');
 
     out.push_str(&format!(
-        "{:<28} {:<10} {:>6} {:>7} {:>7} {:>7} {:>7} {:>8} {:>8} {:>8}\n",
-        "tool", "source", "calls", "ok", "fail", "denied", "rate", "p50", "p95", "max"
+        "{:<28} {:<10} {:>6} {:>7} {:>7} {:>7} {:>7} {:>7} {:>8} {:>8} {:>8}\n",
+        "tool", "source", "calls", "ok", "fail", "denied", "cmd_fail", "rate", "p50", "p95", "max"
     ));
     for g in &summary.tools {
         out.push_str(&format!(
-            "{:<28} {:<10} {:>6} {:>7} {:>7} {:>7} {:>7} {:>8} {:>8} {:>8}\n",
+            "{:<28} {:<10} {:>6} {:>7} {:>7} {:>7} {:>7} {:>7} {:>8} {:>8} {:>8}\n",
             g.tool_name,
             g.tool_source,
             g.calls,
             g.successes,
             g.failures,
             g.denials,
+            g.command_failures,
             pct(g.success_rate),
             ms(g.p50_duration_ms),
             ms(g.p95_duration_ms),

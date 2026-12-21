@@ -884,6 +884,8 @@ export interface ToolCallGroup {
   successes: number;
   failures: number;
   denials: number;
+  /** Commands that ran and exited non-zero; excluded from `success_rate`. */
+  command_failures: number;
   /** successes / calls; null when calls === 0. */
   success_rate: number | null;
   avg_duration_ms: number;
@@ -907,6 +909,8 @@ export interface ToolCallTotals {
   successes: number;
   failures: number;
   denials: number;
+  /** Commands that ran and exited non-zero; excluded from `success_rate`. */
+  command_failures: number;
   success_rate: number | null;
   avg_duration_ms: number;
   p50_duration_ms: number;

@@ -510,6 +510,38 @@ impl ToolRegistry {
             .collect()
     }
 
+    /// Tool-not-found message with closest-name suggestions so a misremembered
+    /// tool name can be corrected in the same turn.
+    fn unknown_tool_message(&self, name: &str) -> String {
+        let tools = self.tools.read().expect("lock poisoned: tools");
+        let mut candidates: Vec<(usize, &str)> = tools
+            .keys()
+            .map(|candidate| (suggestion_distance(name, candidate), candidate.as_str()))
+            .collect();
+        candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+        let suggestions: Vec<&str> = candidates
+            .into_iter()
+            .filter(|(distance, _)| *distance <= 3)
+            .take(3)
+            .map(|(_, candidate)| candidate)
+            .collect();
+        if suggestions.is_empty() {
+            let mut all: Vec<&str> = tools.keys().map(String::as_str).collect();
+            all.sort_unstable();
+            format!(
+                "Tool not found: {}. Available tools: {}",
+                name,
+                all.join(", ")
+            )
+        } else {
+            format!(
+                "Tool not found: {}. Did you mean: {}?",
+                name,
+                suggestions.join(", ")
+            )
+        }
+    }
+
     pub async fn execute(
         &self,
         name: &str,
@@ -524,7 +556,7 @@ impl ToolRegistry {
         match tool {
             Some(tool) => tool.execute(input).await,
             None => Err(ToolError {
-                message: format!("Tool not found: {}", name),
+                message: self.unknown_tool_message(name),
                 code: Some("tool_not_found".to_string()),
                 exit_code: None,
             }),
@@ -681,12 +713,58 @@ impl ToolRegistry {
                 tool.execute_with_context(context, input).await
             }
             None => Err(ToolError {
-                message: format!("Tool not found: {}", name),
+                message: self.unknown_tool_message(name),
                 code: Some("tool_not_found".to_string()),
                 exit_code: None,
             }),
         }
     }
+}
+
+/// Levenshtein edit distance over Unicode scalar values.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a_chars: Vec<char> = a.chars().collect();
+    let b_chars: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b_chars.len()).collect();
+    for (i, ca) in a_chars.iter().enumerate() {
+        let mut curr = vec![i + 1];
+        for (j, cb) in b_chars.iter().enumerate() {
+            curr.push(if ca == cb {
+                prev[j]
+            } else {
+                1 + prev[j].min(curr[j]).min(prev[j + 1])
+            });
+        }
+        prev = curr;
+    }
+    prev[b_chars.len()]
+}
+
+/// Distance used for tool-name suggestions: plain edit distance, but a name
+/// whose underscore-separated tokens appear in order inside the registered
+/// name (e.g. `read` → `file_read`, `run_command` → `run_shell_command`) is a
+/// strong match regardless of the extra prefix tokens.
+fn suggestion_distance(name: &str, candidate: &str) -> usize {
+    let direct = edit_distance(name, candidate);
+    let name_tokens: Vec<&str> = name.split('_').filter(|t| !t.is_empty()).collect();
+    let candidate_tokens: Vec<&str> = candidate.split('_').filter(|t| !t.is_empty()).collect();
+    if !name_tokens.is_empty() {
+        let mut cursor = 0;
+        let mut matched = 0;
+        for token in &name_tokens {
+            if let Some(offset) = candidate_tokens[cursor..]
+                .iter()
+                .position(|candidate_token| candidate_token == token)
+            {
+                cursor += offset + 1;
+                matched += 1;
+            }
+        }
+        if matched == name_tokens.len() {
+            return direct.min(1);
+        }
+    }
+    direct
 }
 
 struct RegistryRootCauseDispatcher {
@@ -808,6 +886,26 @@ mod external_tool_tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     struct NamedTool(&'static str);
+
+    #[test]
+    fn unknown_tool_message_suggests_closest_names() {
+        let registry = ToolRegistry::new();
+        let message = registry.unknown_tool_message("read");
+        assert!(
+            message.contains("Did you mean:") && message.contains("file_read"),
+            "unknown tool error must suggest the closest registered tool; got: {message}"
+        );
+    }
+
+    #[test]
+    fn unknown_tool_message_lists_available_tools_when_nothing_is_close() {
+        let registry = ToolRegistry::new();
+        let message = registry.unknown_tool_message("totally_unrelated_tool_name");
+        assert!(
+            message.contains("Available tools:") && message.contains("file_read"),
+            "no close match must list the available tools; got: {message}"
+        );
+    }
 
     #[async_trait]
     impl Tool for NamedTool {

@@ -21,10 +21,9 @@ pub fn resolve_tool_timeout(
 ) -> Duration {
     match tool_name {
         "task" | "delegate" => Duration::from_secs(subagent_timeout_secs.saturating_add(120)),
-        "run_shell_command" => {
-            let user_timeout = args.get("timeout").and_then(|v| v.as_u64()).unwrap_or(60);
-            Duration::from_secs(cmp::max(user_timeout + 30, 120))
-        }
+        "run_shell_command" => Duration::from_secs(run_shell_command_limit_secs(
+            args.get("timeout").and_then(|v| v.as_u64()),
+        )),
         "start_shell_session" => {
             // start_shell_session is a session-style tool: execute() returns after at
             // most yield_time_ms (read_incremental polls until the command
@@ -39,6 +38,19 @@ pub fn resolve_tool_timeout(
             Duration::from_secs(cmp::max(yield_secs + 30, 60))
         }
         _ => Duration::from_secs(120),
+    }
+}
+
+/// Effective wall-clock limit for `run_shell_command`, shared by the tool's
+/// own execution timeout and the outer agent-loop tool-call timeout.
+///
+/// The caller's timeout defaults to 120s; the effective limit adds a 30s
+/// buffer and is never below 120s. Keeping both layers on the same formula
+/// prevents the tool from cutting a call off before the outer limit.
+pub fn run_shell_command_limit_secs(user_timeout: Option<u64>) -> u64 {
+    match user_timeout {
+        Some(secs) => secs.saturating_add(30).max(120),
+        None => 120,
     }
 }
 
@@ -96,6 +108,14 @@ mod tests {
             resolve_tool_timeout("run_shell_command", &args, 1800),
             Duration::from_secs(120)
         );
+    }
+
+    #[test]
+    fn run_shell_command_limit_defaults_to_120() {
+        assert_eq!(run_shell_command_limit_secs(None), 120);
+        assert_eq!(run_shell_command_limit_secs(Some(0)), 120);
+        assert_eq!(run_shell_command_limit_secs(Some(30)), 120);
+        assert_eq!(run_shell_command_limit_secs(Some(200)), 230);
     }
 
     #[test]

@@ -146,8 +146,8 @@ tool_guards:
       - verify
       - archive
     tools:
-      - exec_command
-      - execute_command
+      - run_shell_command
+      - start_shell_session
     unless_command_matches:
       - "git status"
       - "git log *"

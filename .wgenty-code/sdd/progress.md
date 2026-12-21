@@ -19,7 +19,7 @@ docs/superpowers/specs/2026-07-19-exec-session-inner-layer-design.md
 - [x] Task 8: 端到端测试 + 解耦不变式验证
 
 ## Notes
-- Sandbox: execute_command 对碰 .git/ 的命令会挂起(seatbelt)。SDD 文件放 .wgenty-code/sdd/(workspace 内)。git 操作用 git_operations 工具,不直接 execute_command git。
+- Sandbox: run_shell_command 对碰 .git/ 的命令会挂起(seatbelt)。SDD 文件放 .wgenty-code/sdd/(workspace 内)。git 操作用 git_operations 工具,不直接 run_shell_command git。
 - Brief/report/diff 文件路径:.wgenty-code/sdd/task-N-brief.md / task-N-report.md / review-<base>..<head>.diff
 
 ## Progress Log

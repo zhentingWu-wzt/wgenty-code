@@ -28,9 +28,96 @@ pub fn validate_tool_call_shared(
     args: &serde_json::Value,
 ) -> Result<PolicyDecision, crate::tools::ToolError> {
     match registry.get(tool_name) {
-        Some(t) => policy.validate_tool_call(t.as_ref(), tool_name, args, session_rules),
+        Some(t) => {
+            validate_required_parameters(t.as_ref(), args)?;
+            policy.validate_tool_call(t.as_ref(), tool_name, args, session_rules)
+        }
         // Unknown tools are left to the registry execute path for a normal not-found error.
         None => Ok(PolicyDecision::Allow),
+    }
+}
+
+/// Enforce the tool's declared `required` parameters (missing, null, or wrong
+/// JSON type) before any policy branch runs. The message carries the
+/// parameter's schema type and description so the caller can fix a malformed
+/// call in one turn instead of guessing.
+fn validate_required_parameters(
+    tool: &dyn crate::tools::Tool,
+    args: &serde_json::Value,
+) -> Result<(), crate::tools::ToolError> {
+    let schema = tool.input_schema();
+    let Some(required) = schema["required"].as_array() else {
+        return Ok(());
+    };
+    for param in required {
+        let Some(param) = param.as_str() else {
+            continue;
+        };
+        let value = &args[param];
+        if value.is_null() {
+            return Err(missing_parameter_error(tool, param));
+        }
+        let expected_type = schema["properties"][param]["type"].as_str();
+        if let Some(expected_type) = expected_type {
+            if !json_value_matches_type(value, expected_type) {
+                return Err(crate::tools::ToolError {
+                    message: format!(
+                        "invalid_parameter: {param} — expected {expected_type}, got {}. Use {}.",
+                        json_type_name(value),
+                        parameter_schema_hint(tool, param)
+                    ),
+                    code: Some("invalid_parameter".to_string()),
+                    exit_code: None,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn json_value_matches_type(value: &serde_json::Value, expected: &str) -> bool {
+    match expected {
+        "string" => value.is_string(),
+        "integer" => value.is_i64() || value.is_u64(),
+        "number" => value.is_number(),
+        "boolean" => value.is_boolean(),
+        "array" => value.is_array(),
+        "object" => value.is_object(),
+        _ => true,
+    }
+}
+
+fn json_type_name(value: &serde_json::Value) -> &'static str {
+    match value {
+        serde_json::Value::Null => "null",
+        serde_json::Value::Bool(_) => "boolean",
+        serde_json::Value::Number(_) => "number",
+        serde_json::Value::String(_) => "string",
+        serde_json::Value::Array(_) => "array",
+        serde_json::Value::Object(_) => "object",
+    }
+}
+
+fn parameter_schema_hint(tool: &dyn crate::tools::Tool, param: &str) -> String {
+    let schema = tool.input_schema();
+    let prop = &schema["properties"][param];
+    let ty = prop["type"].as_str().unwrap_or("unknown");
+    let desc = prop["description"].as_str().unwrap_or("");
+    if desc.is_empty() {
+        format!("\"{param}\" ({ty})")
+    } else {
+        format!("\"{param}\" ({ty}): {desc}")
+    }
+}
+
+fn missing_parameter_error(tool: &dyn crate::tools::Tool, param: &str) -> crate::tools::ToolError {
+    let hint = parameter_schema_hint(tool, param);
+    crate::tools::ToolError {
+        message: format!(
+            "missing_parameter: {param} — required parameter missing. Expected: {hint}"
+        ),
+        code: Some("missing_parameter".to_string()),
+        exit_code: None,
     }
 }
 
