@@ -205,8 +205,23 @@ impl MemoryManager {
     /// `project_root` determines where project-local sessions are stored
     /// (`<project_root>/.wgenty-code/sessions/`).
     pub fn with_settings(settings: &crate::config::Settings, project_root: PathBuf) -> Self {
+        Self::with_settings_and_global(settings, project_root, crate::utils::global_memory_dir())
+    }
+
+    /// [`with_settings`] with an explicit global memory directory.
+    ///
+    /// The daemon construction chain uses this so the global dir comes from
+    /// the injected `AppPaths` (hermetic-test isolation) instead of being
+    /// derived from `WGENTY_HOME` at call time. Production parity: with
+    /// `AppPaths::from_env()`, `config_dir.join("memory")` is byte-identical
+    /// to `utils::global_memory_dir()`.
+    pub fn with_settings_and_global(
+        settings: &crate::config::Settings,
+        project_root: PathBuf,
+        global_dir: PathBuf,
+    ) -> Self {
         let (project_storage, global_storage) =
-            Self::create_dual_storage(&project_root, crate::utils::global_memory_dir());
+            Self::create_dual_storage(&project_root, global_dir);
 
         let consolidation_config =
             ConsolidationConfig::from_memory_settings(&settings.storage.memory);

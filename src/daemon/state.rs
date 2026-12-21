@@ -1099,8 +1099,13 @@ impl DaemonState {
             // Persist per-project modes to the user config dir so they survive
             // daemon restarts (previously memory-only: every restart silently
             // reset to Normal, surfacing as "mode didn't stick" in the web UI).
+            // Path comes from the injected AppPaths (Task 2: hermetic isolation)
+            // so tests can point it at a tempdir via AppState::with_paths.
             let store = crate::permissions::PermissionModeStore::with_persist_path(
-                crate::utils::config_dir().join(crate::permissions::mode_store::PERSIST_FILE),
+                app_state
+                    .paths
+                    .config_dir
+                    .join(crate::permissions::mode_store::PERSIST_FILE),
             );
             store.load_persisted();
             store
@@ -1115,9 +1120,12 @@ impl DaemonState {
             Arc::new(std::sync::RwLock::new(app_state.settings.clone()));
 
         // ── Shared MemoryManager (D1): backs memory_add tool + AutoDream ──
-        let memory_manager = Arc::new(crate::context::MemoryManager::with_settings(
+        // Global memory dir comes from the injected AppPaths (Task 2: hermetic
+        // isolation) instead of utils::global_memory_dir(), which reads WGENTY_HOME.
+        let memory_manager = Arc::new(crate::context::MemoryManager::with_settings_and_global(
             &app_state.settings,
             app_state.settings.storage.working_dir.clone(),
+            app_state.paths.config_dir.join("memory"),
         ));
         // Hydrate the main project's memory pool from disk before serving any
         // request. Without this the pool starts empty: /api/v1/memory lists
@@ -1130,9 +1138,18 @@ impl DaemonState {
 
         // Multi-project registry + per-project memory routing. Created before
         // the tool registry so `memory_add` can route by invocation workdir.
-        let projects = crate::daemon::projects::ProjectRegistry::load_default(
+        // Persist path comes from the injected AppPaths (Task 2: hermetic
+        // isolation). `enable_no_project()` preserves load_default's
+        // production behavior: the No Project scratch workspace is always
+        // exposed; plain `load` alone would omit it.
+        let projects = crate::daemon::projects::ProjectRegistry::load(
             app_state.settings.storage.working_dir.clone(),
+            app_state.paths.config_dir.join("projects.json"),
         );
+        let projects = {
+            projects.enable_no_project();
+            projects
+        };
         let memory_router = Arc::new(crate::daemon::memory_router::MemoryRouter::new(
             app_state.settings.clone(),
             projects.clone(),
