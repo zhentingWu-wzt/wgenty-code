@@ -30,7 +30,7 @@ subagent loop 需要一个读取点：在 subagent 的回合/round 边界检查�
 备选（简化）：subagent 直接通过 `background` 工具的 `write_stdin`/轮询拿结果——被否，与「结果自动送达」的中断模型不一致，也不符合本次目标。
 
 ### D4: subagent 终止/取消时清理 background 任务
-`BackgroundManager` 跟踪每个 task 的 `agent_id`；subagent 的 cancellation token（`AgentExecutionContext.cancellation`）触发时，kill 该 agent 名下仍运行的 background 任务（复用已有 `kill_session`/terminate 逻辑），并丢弃其未消费结果。
+`BackgroundManager` 跟踪每个 task 的 `agent_id`；subagent 的 cancellation token（`AgentExecutionContext.cancellation`）触发时，kill 该 agent 名下仍运行的 background 任务，并丢弃其未消费结果。实现（Task 3 人类裁决）：Unix 上把 background 任务放进独立进程组（`process_group(0)` + `SandboxManager::execute_with_pid` 记录 PGID），`cancel_agent_tasks` 先读 PGID 再 `abort()`，并对整组发 `kill(-pgid, SIGKILL)` 以终止孙进程；Windows 直连路径仅 `abort()` + `kill_on_drop`（已知限制）。详见 Design Doc 的 Implementation Divergence 节。
 
 ## Risks / Trade-offs
 

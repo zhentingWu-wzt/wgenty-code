@@ -67,3 +67,14 @@ Change：`openspec/changes/fix-background-result-routing/`（proposal/design/tas
 - **subagent 退出后到达的结果**：丢弃，不泄漏到主 session（有意取舍）
 - **root 行为零变化**：`by_session`/`ResultReady` 路径不动；靠现有测试 + 新增 agent 分区测试兜底
 - **内存**：agent 分区在 subagent 终止时必须清理（`discard_agent_background_results`），否则未消费结果累积
+
+## Implementation Divergence
+
+实现阶段（Task 3，人类裁决）对「subagent 终止时清理 background 任务」做了范围扩展，以真正终止被取消的命令：
+
+- 原设计（§4）只写 `cancel_agent_tasks` 对运行中任务调用 `abort.abort()`。但 `abort()` 取消 tokio 任务后 `Child` 被 drop，`kill_on_drop` 只向直接子进程（`sh` / 沙箱包装进程）发信号，真正的命令是孙进程，会被 reparent 到 PID 1 继续运行。
+- 实际实现（Unix）：所有 background spawn 路径在 spawn 前设置 `cmd.process_group(0)`，使直接子进程成为新进程组组长（PGID = 子进程 PID）；`cancel_agent_tasks` 在被 abort 任务尚未 `is_finished()` 时（先读 PGID 再 abort）调用 `kill_process_group(pgid)` 对整组发 `libc::kill(-pgid, SIGKILL)`。涉及 `src/tools/execution/background.rs`、`src/sandbox/mod.rs`（新增 `SandboxManager::execute_with_pid` 回传 spawn 后 PID）、`src/sandbox/backends/{linux,macos,none,windows}.rs` 的 spawn 前进程组设置。
+- Windows：直连路径无进程组/Job Object，保持 `abort()` + `kill_on_drop`（仅终止直接子进程，已知限制，代码注释已注明）。
+- 未改变 background 工具的参数、超时、沙箱语义；未改变 `run_shell_command` / session_manager 的进程组语义（只在 background 直连与沙箱 spawn 路径设置）。
+
+该扩展不违反 delta spec 语义（行为更强），仅补记于此处。
