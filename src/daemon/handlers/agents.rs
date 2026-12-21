@@ -491,6 +491,82 @@ pub async fn cancel_child(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// `POST /api/v1/agents/children/:capability/message?session_id=<id>` --
+/// inject a user message into a running direct child. The message is appended
+/// to the child's `.team/inbox/{agent_id}.jsonl` mailbox and drained at the
+/// next round boundary by `MailboxInbox` (so the model sees it as a user turn).
+///
+/// 404 unknown capability/session/viewer target; 409 when the child is
+/// already terminal (no rounds remain to consume the message).
+pub async fn send_child_message(
+    State(state): State<Arc<DaemonState>>,
+    Path(capability): Path<String>,
+    Query(params): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+    Json(body): Json<SendChildMessageRequest>,
+) -> Result<Json<SendChildMessageResponse>, (StatusCode, String)> {
+    let viewer = resolve_viewer_from_headers(&state, &headers)
+        .await
+        .ok_or((StatusCode::NOT_FOUND, "viewer not found".to_string()))?;
+    let session_id = params.get("session_id").map(|s| s.as_str()).ok_or((
+        StatusCode::BAD_REQUEST,
+        "session_id is required".to_string(),
+    ))?;
+    let content = body.content.trim();
+    if content.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "content is required".to_string()));
+    }
+    let target_context = resolve_navigation_context(
+        &state.coordinator,
+        &state.capability_service,
+        &capability,
+        &viewer,
+        session_id,
+    )
+    .await
+    .map_err(|_| (StatusCode::NOT_FOUND, "capability not found".to_string()))?;
+
+    // Reject messages to a finished child: no loop remains to consume them.
+    let status = {
+        let progress_store = state.subagent_progress.read().await;
+        progress_store
+            .get(session_id)
+            .and_then(|nodes| nodes.get(target_context.agent_id.as_str()))
+            .map(|p| p.status.clone())
+    };
+    if let Some(status) = status {
+        if status.is_terminal() {
+            return Err((
+                StatusCode::CONFLICT,
+                format!(
+                    "subagent {} is {status:?} — no longer accepting messages",
+                    target_context.agent_id
+                ),
+            ));
+        }
+    }
+
+    let path =
+        crate::teams::mailbox::agent_inbox_path(target_context.agent_id.as_str()).ok_or((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "cannot resolve inbox path".to_string(),
+        ))?;
+    let mailbox = crate::teams::mailbox::Mailbox::new(path);
+    let message = crate::teams::mailbox::TeamMessage::Message {
+        from: "user".to_string(),
+        to: target_context.agent_id.as_str().to_string(),
+        content: content.to_string(),
+        timestamp: chrono::Utc::now().to_rfc3339(),
+    };
+    mailbox.send(&message).await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("failed to write inbox: {e}"),
+        )
+    })?;
+    Ok(Json(SendChildMessageResponse { queued: true }))
+}
+
 /// `POST /api/v1/agents/task-groups/claim` -- atomically claim one ready
 /// root-direct task group for the persistent main agent. Returns `200` with a
 /// delivery when a ready group exists, or `204 No Content` when nothing is

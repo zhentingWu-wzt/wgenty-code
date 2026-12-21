@@ -222,35 +222,113 @@ export function ProjectTree({
         setProjects(ps);
         setError(null);
         // Worktrees are per-project; non-git projects 400 on the endpoint,
-        // so only query git repos.
+        // so only query git repos. A failed per-project fetch keeps the
+        // previous list (`null`) instead of wiping the worktree nodes (and
+        // with them, every worktree-bound session) until the next success.
         const [sessionList, results] = await Promise.all([
           client.listSessions().catch(() => null),
           Promise.all(
             ps
               .filter((p) => p.is_git_repo)
-              .map(
-                async (p) => [p.path, await client.listWorktrees(p.path).catch(() => [])] as const,
-              ),
+              .map(async (p) => {
+                try {
+                  return [p.path, await client.listWorktrees(p.path)] as const;
+                } catch {
+                  return [p.path, null] as const;
+                }
+              }),
           ),
         ]);
-        setDaemonSessions(sessionList);
-        setWorktreesByProject(Object.fromEntries(results));
+        setDaemonSessions((prev) => sessionList ?? prev);
+        // Reconcile local open entries with daemon truth: if the daemon has
+        // unbound a session's worktree (removed on disk / another client
+        // unbound it), clear the local binding too so the session lands under
+        // the main checkout instead of staying stranded under a gone worktree.
+        if (sessionList) {
+          const m = useSessionManager.getState();
+          for (const e of Object.values(m.entries)) {
+            if (!e.daemonId) continue;
+            const s = sessionList.find((x) => x.id === e.daemonId);
+            if (!s) continue;
+            const bound = s.worktree ?? null;
+            const same =
+              (e.worktree?.path ?? null) === (bound?.path ?? null) &&
+              (e.worktree?.branch ?? "") === (bound?.branch ?? "");
+            if (!same) m.setWorktree(e.id, bound);
+          }
+        }
+        setWorktreesByProject((prev) => {
+          const next = { ...prev };
+          for (const [path, list] of results) {
+            if (list !== null) next[path] = list;
+          }
+          return next;
+        });
       })
       .catch((e) => setError(e instanceof Error ? e.message : String(e)));
   }, [client]);
 
   useEffect(refresh, [refresh, refreshKey]);
 
+  // The worktree list / daemon sessions can change outside this component
+  // (another tab, the TUI, an agent running `git worktree add`). Refresh when
+  // the tab regains focus/visibility, plus a light interval so the tree stays
+  // current without a manual reload.
+  useEffect(() => {
+    const onFocus = () => {
+      if (!document.hidden) refresh();
+    };
+    const onVisibility = () => {
+      if (!document.hidden) refresh();
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    const timer = setInterval(() => {
+      if (!document.hidden) refresh();
+    }, 15_000);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+      clearInterval(timer);
+    };
+  }, [refresh]);
+
   // Sessions with projectPath null belong to the main project.
   const mainPath = projects?.find((p) => p.is_main)?.path ?? null;
+
+  // Match a session's bound worktree to a listed worktree. Path comparison is
+  // exact (both canonical after bind); branch comparison requires non-empty
+  // branches so detached worktrees (branch null) never cross-match.
+  const sameWorktree = (
+    bound: { path?: string; branch?: string } | null | undefined,
+    wt: WorktreeInfo,
+  ): boolean => {
+    if (!bound) return false;
+    if (bound.path && bound.path === wt.path) return true;
+    return !!bound.branch && !!wt.branch && bound.branch === wt.branch;
+  };
+
+  // A binding whose worktree is no longer listed (removed on disk, e.g. by an
+  // agent calling `git worktree remove`) falls back to the main checkout
+  // instead of making the session invisible. Skipped until the worktree list
+  // has loaded so sessions don't flicker through main on first render.
+  const isOrphanWorktree = (
+    project: ProjectInfo,
+    bound: { path?: string; branch?: string } | null | undefined,
+  ): boolean => {
+    if (!bound) return false;
+    const wts = worktreesByProject[project.path];
+    if (!wts) return false;
+    return !wts.some((w) => sameWorktree(bound, w));
+  };
 
   const sessionsIn = (project: ProjectInfo, wt: WorktreeInfo | null): SessionEntry[] =>
     order
       .map((id) => entries[id])
       .filter((e) => {
         if ((e.projectPath ?? mainPath) !== project.path) return false;
-        if (!wt) return !e.worktree;
-        return e.worktree && (e.worktree.branch === wt.branch || e.worktree.path === wt.path);
+        if (!wt) return !e.worktree || isOrphanWorktree(project, e.worktree);
+        return sameWorktree(e.worktree, wt);
       });
 
   /** Daemon sessions under `project`/`wt` that are not open locally — the
@@ -267,8 +345,8 @@ export function ProjectTree({
       .filter((s) => s.status !== "Archived")
       .filter((s) => {
         if ((s.project_path ?? mainPath) !== project.path) return false;
-        if (!wt) return !s.worktree;
-        return !!s.worktree && (s.worktree.branch === wt.branch || s.worktree.path === wt.path);
+        if (!wt) return !s.worktree || isOrphanWorktree(project, s.worktree);
+        return sameWorktree(s.worktree, wt);
       })
       .filter((s) => !openIds.has(s.id))
       .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
@@ -529,6 +607,7 @@ export function ProjectTree({
           client={client}
           preset={newSession.preset}
           onClose={() => setNewSession(null)}
+          onCreated={refresh}
         />
       )}
       {newTask && (

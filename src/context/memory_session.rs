@@ -561,6 +561,18 @@ impl SessionManager {
                                 .get("status")
                                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                                 .unwrap_or_default();
+                            // Metadata carries the worktree binding (read by
+                            // `list()`/`worktree_of`) and the auto-compaction
+                            // view state; dropping it here makes a restarted
+                            // daemon list worktree-bound sessions as unbound.
+                            let metadata = value
+                                .get("metadata")
+                                .cloned()
+                                .and_then(|v| {
+                                    serde_json::from_value::<HashMap<String, serde_json::Value>>(v)
+                                        .ok()
+                                })
+                                .unwrap_or_default();
                             // Pre-versioning files have no `version`; index as 0.
                             let version =
                                 value.get("version").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -578,7 +590,7 @@ impl SessionManager {
                                 updated_at,
                                 messages: Vec::new(),
                                 ui_messages: Vec::new(),
-                                metadata: HashMap::new(),
+                                metadata,
                                 status,
                                 model_override: None,
                                 permission_override: None,
@@ -1030,6 +1042,33 @@ mod tests {
             full.lazy_message_count.is_none(),
             "hydrated session should not be lazy"
         );
+    }
+
+    #[tokio::test]
+    async fn load_index_preserves_worktree_metadata_for_list() {
+        // Regression: a restarted daemon's lazy index used to clear metadata,
+        // so GET /sessions reported worktree=null and bound sessions fell back
+        // to the main checkout in the project tree.
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SessionManager::with_dir(tmp.path().to_path_buf());
+        let session = mgr.create(Some("bound-session")).await.unwrap();
+        let wt = SessionWorktree {
+            path: "/repo/.worktrees/feat".to_string(),
+            branch: "feat".to_string(),
+        };
+        mgr.set_metadata(
+            &session.id,
+            "worktree",
+            Some(serde_json::to_value(&wt).unwrap()),
+        )
+        .await
+        .unwrap();
+
+        let restarted = SessionManager::with_dir(tmp.path().to_path_buf());
+        restarted.load_index().await.unwrap();
+        let list = restarted.list().await.unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].worktree.as_ref(), Some(&wt));
     }
 
     #[test]

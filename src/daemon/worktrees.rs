@@ -166,6 +166,11 @@ pub async fn delete_worktree(
         ));
     }
     git(&["worktree", "remove", &q.path], &repo).await?;
+    // Sessions bound to this worktree return to their project root instead of
+    // pointing at a now-missing directory.
+    state
+        .unbind_sessions_for_worktree(std::path::Path::new(&target.path))
+        .await;
     Ok(StatusCode::NO_CONTENT)
 }
 

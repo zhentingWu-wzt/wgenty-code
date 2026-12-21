@@ -930,11 +930,26 @@ struct SubagentObserver {
     /// Used to populate `round` in terminal emits (timeout / runtime error)
     /// so `actual_rounds` is not always 0 in the persisted transcript.
     current_round: AtomicUsize,
+    /// Full conversation history snapshot for UI rendering. Updated on every
+    /// round/tool/completion callback; `on_text_delta` keeps the last value so
+    /// live deltas never clobber the transcript with an empty list.
+    messages: Mutex<Vec<ChatMessage>>,
     /// Shared with GuardingToolPort — drained into action_log on emit.
     permission_events: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 impl SubagentObserver {
+    fn store_messages(&self, messages: &[ChatMessage]) {
+        *self.messages.lock().expect("lock poisoned: messages") = messages.to_vec();
+    }
+
+    fn cached_messages(&self) -> Vec<ChatMessage> {
+        self.messages
+            .lock()
+            .expect("lock poisoned: messages")
+            .clone()
+    }
+
     fn drain_permission_events_into_log(&self) {
         let pending = {
             let mut log = self
@@ -962,7 +977,6 @@ impl SubagentObserver {
         round: Option<usize>,
         current_tool: Option<String>,
         error_msg: Option<String>,
-        messages: Vec<ChatMessage>,
         text_delta: Option<String>,
     ) {
         // Fold any permission lifecycle events into the action log first.
@@ -1055,7 +1069,7 @@ impl SubagentObserver {
                 .expect("lock poisoned: cumulative_tokens") as u64,
             error_details,
             events: action_log_snapshot,
-            messages,
+            messages: self.cached_messages(),
             text_delta,
         });
     }
@@ -1064,6 +1078,7 @@ impl SubagentObserver {
 impl RoundObserver for SubagentObserver {
     fn on_round_start(&self, round: usize, messages: &[ChatMessage]) {
         self.current_round.store(round, Ordering::Relaxed);
+        self.store_messages(messages);
         // Capture latest assistant text as snapshot when available.
         if let Some(last_asst) = messages.iter().rev().find(|m| m.role == "assistant") {
             if let Some(content) = last_asst.content.as_deref().map(str::trim) {
@@ -1084,14 +1099,7 @@ impl RoundObserver for SubagentObserver {
                 }
             }
         }
-        self.emit(
-            SubagentStatus::Running,
-            Some(round),
-            None,
-            None,
-            messages.to_vec(),
-            None,
-        );
+        self.emit(SubagentStatus::Running, Some(round), None, None, None);
     }
 
     fn on_usage(&self, total_tokens: usize) {
@@ -1103,6 +1111,7 @@ impl RoundObserver for SubagentObserver {
 
     fn on_tool_start(&self, round: usize, tool_name: &str, messages: &[ChatMessage]) {
         self.current_round.store(round, Ordering::Relaxed);
+        self.store_messages(messages);
         // Best-effort params from last assistant tool_calls if present.
         let params = messages
             .iter()
@@ -1135,12 +1144,12 @@ impl RoundObserver for SubagentObserver {
             Some(round),
             Some(tool_name.to_string()),
             None,
-            messages.to_vec(),
             None,
         );
     }
 
     fn on_completed(&self, round: usize, messages: &[ChatMessage]) {
+        self.store_messages(messages);
         let summary = messages
             .iter()
             .rev()
@@ -1166,17 +1175,11 @@ impl RoundObserver for SubagentObserver {
                 },
                 elapsed_ms: self.start.elapsed().as_millis() as u64,
             });
-        self.emit(
-            SubagentStatus::Completed,
-            Some(round),
-            None,
-            None,
-            messages.to_vec(),
-            None,
-        );
+        self.emit(SubagentStatus::Completed, Some(round), None, None, None);
     }
 
     fn on_failed(&self, round: usize, error: &str, messages: &[ChatMessage]) {
+        self.store_messages(messages);
         self.action_log
             .lock()
             .expect("lock poisoned: action_log")
@@ -1192,18 +1195,18 @@ impl RoundObserver for SubagentObserver {
             Some(round),
             None,
             Some(error.to_string()),
-            messages.to_vec(),
             None,
         );
     }
 
     fn on_text_delta(&self, text: &str) {
+        // Keep the cached full-history messages: a live delta must never
+        // replace the transcript with an empty list.
         self.emit(
             SubagentStatus::Running,
             Some(self.current_round.load(Ordering::Relaxed)),
             None,
             None,
-            Vec::new(),
             Some(text.to_string()),
         );
     }
@@ -1242,9 +1245,7 @@ impl MailboxInbox {
         cancellation: tokio_util::sync::CancellationToken,
         pending_approvals: Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>>,
     ) -> Option<Self> {
-        let cwd = std::env::current_dir().ok()?;
-        let inbox_dir = cwd.join(".team").join("inbox");
-        let path = inbox_dir.join(format!("{}.jsonl", sanitize_mailbox_name(agent_id)));
+        let path = crate::teams::mailbox::agent_inbox_path(agent_id)?;
         Some(Self {
             mailbox: Mailbox::new(path),
             name: agent_id.to_string(),
@@ -1282,11 +1283,19 @@ impl InboxPort for MailboxInbox {
         }
 
         let mut body: Vec<String> = Vec::new();
+        let mut user_messages: Vec<String> = Vec::new();
         let mut got_shutdown = false;
         for m in &messages {
             match m {
                 TeamMessage::Message { from, content, .. } => {
-                    body.push(format!("[from {from}] {content}"));
+                    if from == "user" {
+                        // A human message from the UI: deliver as a user-role
+                        // turn so OpenAI-compatible providers reliably surface
+                        // it mid-conversation (system notes can be ignored).
+                        user_messages.push(content.clone());
+                    } else {
+                        body.push(format!("[from {from}] {content}"));
+                    }
                 }
                 TeamMessage::Broadcast { from, content, .. } => {
                     body.push(format!("[broadcast from {from}] {content}"));
@@ -1358,18 +1367,29 @@ impl InboxPort for MailboxInbox {
             self.cancellation.cancel();
         }
 
-        let note = format!(
-            "<team-inbox>
+        let mut out: Vec<crate::api::ChatMessage> = Vec::new();
+        for content in user_messages {
+            out.push(crate::api::ChatMessage::user(format!(
+                "<user-message>\n{content}\n</user-message>\n\n\
+                 The user sent this message from the UI while your task is running. \
+                 Treat it as additional guidance for your ongoing work and address it."
+            )));
+        }
+        if !body.is_empty() {
+            let note = format!(
+                "<team-inbox>
 You received {} message(s) from teammates:
 {}
 </team-inbox>",
-            body.len(),
-            body.join(
-                "
+                body.len(),
+                body.join(
+                    "
 "
-            )
-        );
-        vec![crate::api::ChatMessage::system(note)]
+                )
+            );
+            out.push(crate::api::ChatMessage::system(note));
+        }
+        out
     }
 }
 
@@ -1415,19 +1435,6 @@ async fn cleanup_agent_background(
     };
     source.cancel_tasks(agent_id).await;
     source.discard(session_id, agent_id).await;
-}
-
-/// Restrict mailbox file names to a safe subset (agent ids are UUIDs, but be defensive).
-fn sanitize_mailbox_name(name: &str) -> String {
-    name.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
 }
 
 /// Build a trace sink from settings, or `None` when trace streaming is off
@@ -1577,6 +1584,7 @@ pub async fn run_subagent_loop_with_permissions(
         current_params: Mutex::new(None),
         cumulative_tokens: Mutex::new(0),
         current_round: AtomicUsize::new(0),
+        messages: Mutex::new(history.get().await),
         permission_events: event_log,
     };
     // Task 4: observer moves into an `Arc` so it can be shared by BOTH wiring
@@ -1600,14 +1608,7 @@ pub async fn run_subagent_loop_with_permissions(
     };
 
     // Initial Running emit.
-    observer.emit(
-        SubagentStatus::Running,
-        Some(0),
-        None,
-        None,
-        history.get().await,
-        None,
-    );
+    observer.emit(SubagentStatus::Running, Some(0), None, None, None);
 
     let mut config = subagent_runtime_config(
         &settings,
@@ -1687,12 +1688,12 @@ pub async fn run_subagent_loop_with_permissions(
                 elapsed_ms: start.elapsed().as_millis() as u64,
             });
             let msgs = history.get().await;
+            observer.store_messages(&msgs);
             observer.emit(
                 SubagentStatus::Cancelled,
                 None,
                 None,
                 Some("Subagent cancelled by parent scope".to_string()),
-                msgs,
                 None,
             );
             tracing::info!(
@@ -1755,12 +1756,12 @@ pub async fn run_subagent_loop_with_permissions(
                     });
                 let round = observer.current_round.load(Ordering::Relaxed);
                 let msgs = history.get().await;
+                observer.store_messages(&msgs);
                 observer.emit(
                     SubagentStatus::Failed,
                     Some(round),
                     None,
                     Some(message.clone()),
-                    msgs,
                     None,
                 );
                 Err(SubagentError {
@@ -1778,6 +1779,7 @@ pub async fn run_subagent_loop_with_permissions(
                     elapsed_ms: start.elapsed().as_millis() as u64,
                 });
                 let msgs = history.get().await;
+                observer.store_messages(&msgs);
                 let round = observer.current_round.load(Ordering::Relaxed);
                 observer.emit(
                     SubagentStatus::Failed,
@@ -1787,7 +1789,6 @@ pub async fn run_subagent_loop_with_permissions(
                         "Timed out after {} seconds",
                         timeout_duration.as_secs()
                     )),
-                    msgs,
                     None,
                 );
                 tracing::error!(
@@ -2697,5 +2698,74 @@ mod tests {
     #[tokio::test]
     async fn exit_cleanup_is_a_noop_without_injected_source() {
         cleanup_agent_background(None, "session-a", "child-1").await;
+    }
+
+    #[test]
+    fn observer_text_delta_preserves_cached_messages() {
+        use std::sync::Arc;
+        let captured: Arc<Mutex<Vec<SubagentProgress>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured_cb = Arc::clone(&captured);
+        let observer = SubagentObserver {
+            on_progress: Some(Arc::new(move |p: SubagentProgress| {
+                captured_cb.lock().expect("lock poisoned: captured").push(p);
+            })),
+            trace_id: 1,
+            max_rounds: 10,
+            start: Instant::now(),
+            started_at_ms: 0,
+            token_budget_k: None,
+            context_char_limit: 1000,
+            action_log: Mutex::new(Vec::new()),
+            text_snapshot: Mutex::new(None),
+            current_params: Mutex::new(None),
+            cumulative_tokens: Mutex::new(0),
+            current_round: AtomicUsize::new(0),
+            messages: Mutex::new(Vec::new()),
+            permission_events: Arc::new(Mutex::new(Vec::new())),
+        };
+        observer.on_round_start(1, &[ChatMessage::user("hi")]);
+        observer.on_text_delta("streaming...");
+        let events = captured.lock().expect("lock poisoned: captured");
+        let last = events.last().expect("at least one progress event");
+        assert_eq!(
+            last.messages.len(),
+            1,
+            "text delta must not clear the cached transcript"
+        );
+        assert_eq!(last.messages[0].role, "user");
+        assert_eq!(last.messages[0].content.as_deref(), Some("hi"));
+    }
+
+    #[tokio::test]
+    async fn mailbox_inbox_delivers_user_message_as_user_role() {
+        use crate::teams::mailbox::{Mailbox, TeamMessage};
+        let dir =
+            std::env::temp_dir().join(format!("wgenty_mailbox_test_{}", uuid::Uuid::new_v4()));
+        let path = dir.join("agent-1.jsonl");
+        let mailbox = Mailbox::new(path);
+        mailbox
+            .send(&TeamMessage::Message {
+                from: "user".to_string(),
+                to: "agent-1".to_string(),
+                content: "please also check the tests".to_string(),
+                timestamp: "2026-01-01T00:00:00Z".to_string(),
+            })
+            .await
+            .expect("write mailbox");
+        let inbox = MailboxInbox {
+            mailbox,
+            name: "agent-1".to_string(),
+            cancellation: tokio_util::sync::CancellationToken::new(),
+            pending_approvals: Arc::new(Mutex::new(HashMap::new())),
+        };
+        let drained = inbox.drain().await;
+        assert_eq!(drained.len(), 1, "one user message -> one injected message");
+        assert_eq!(drained[0].role, "user");
+        assert!(drained[0]
+            .content
+            .as_deref()
+            .unwrap_or_default()
+            .contains("please also check the tests"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

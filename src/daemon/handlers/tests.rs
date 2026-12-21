@@ -4215,6 +4215,26 @@ async fn cancel_child_without_session_id_is_rejected() {
     );
 }
 
+#[tokio::test]
+async fn send_child_message_without_session_id_is_rejected() {
+    let state = Arc::new(global_event_test_state().await);
+    let headers = viewer_headers(&state).await;
+    let result = send_child_message(
+        State(state),
+        Path("cap".to_string()),
+        Query(HashMap::new()),
+        headers,
+        Json(crate::daemon::models::SendChildMessageRequest {
+            content: "hello".to_string(),
+        }),
+    )
+    .await;
+    match result {
+        Err((status, _)) => assert_eq!(status, StatusCode::BAD_REQUEST),
+        Ok(_) => panic!("missing session_id must be rejected with 400"),
+    }
+}
+
 /// A fetched, not-manually-configured row is genuinely selectable for one
 /// session: the override resolves later without changing global live/disk state.
 #[tokio::test]
@@ -4541,4 +4561,95 @@ async fn root_context_redispatches_recovered_root_cause_with_trusted_turn_id() {
         Some("turn-0"),
         "recovery must propagate the coordinator's trusted active turn id"
     );
+}
+
+/// A session bound to a worktree that was deleted out-of-band (e.g. an agent
+/// ran `git worktree remove` or a shell command) must heal back to the main
+/// checkout on the next session list instead of vanishing from the UI.
+#[tokio::test]
+async fn list_sessions_prunes_missing_worktree_binding() {
+    use axum::extract::State;
+    use axum::Json;
+
+    let state = Arc::new(global_event_test_state().await);
+    let session = state
+        .session_manager
+        .create(Some("orphan-worktree-session"))
+        .await
+        .expect("create session");
+    // A path that definitely does not exist on disk (simulates a worktree
+    // removed out-of-band by `git worktree remove`).
+    let missing_path = std::env::temp_dir()
+        .join(format!("wgenty-missing-wt-{}", uuid::Uuid::new_v4()))
+        .join("deleted");
+    let wt = crate::context::memory_session::SessionWorktree {
+        path: missing_path.to_string_lossy().to_string(),
+        branch: "feat-gone".to_string(),
+    };
+    state
+        .session_manager
+        .set_metadata(
+            &session.id,
+            "worktree",
+            Some(serde_json::to_value(&wt).unwrap()),
+        )
+        .await
+        .expect("set worktree metadata");
+    state.bind_session_worktree(&session.id, missing_path.clone());
+
+    let Json(listed) = list_sessions(State(state.clone())).await.unwrap();
+    let entry = listed
+        .iter()
+        .find(|s| s.id == session.id)
+        .expect("session listed");
+    assert!(
+        entry.worktree.is_none(),
+        "missing worktree binding must be pruned from the list response"
+    );
+    // Persisted metadata + in-memory map were healed too.
+    let loaded = state.session_manager.get(&session.id).await.unwrap();
+    assert!(crate::context::memory_session::worktree_of(&loaded).is_none());
+    assert!(state.session_workdir(&session.id).is_none());
+}
+
+#[tokio::test]
+async fn unbind_sessions_for_worktree_clears_matching_bindings() {
+    let state = Arc::new(global_event_test_state().await);
+    // The path only needs to be distinctive for the match; the worktree is
+    // removed by the endpoint before this helper runs in production.
+    let deleted_path = std::path::PathBuf::from("/tmp/wgenty-removed-worktree");
+    let s1 = state.session_manager.create(Some("bound-1")).await.unwrap();
+    let s2 = state.session_manager.create(Some("bound-2")).await.unwrap();
+    for s in [&s1, &s2] {
+        state
+            .session_manager
+            .set_metadata(
+                &s.id,
+                "worktree",
+                Some(
+                    serde_json::to_value(crate::context::memory_session::SessionWorktree {
+                        path: deleted_path.to_string_lossy().to_string(),
+                        branch: "gone".to_string(),
+                    })
+                    .unwrap(),
+                ),
+            )
+            .await
+            .unwrap();
+        state.bind_session_worktree(&s.id, deleted_path.clone());
+    }
+
+    state.unbind_sessions_for_worktree(&deleted_path).await;
+
+    for s in [&s1, &s2] {
+        let loaded = state.session_manager.get(&s.id).await.unwrap();
+        assert!(
+            crate::context::memory_session::worktree_of(&loaded).is_none(),
+            "metadata worktree must be cleared"
+        );
+        assert!(
+            state.session_workdir(&s.id).is_none(),
+            "in-memory binding must be cleared"
+        );
+    }
 }

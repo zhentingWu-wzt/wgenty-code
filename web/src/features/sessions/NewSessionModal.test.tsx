@@ -35,7 +35,15 @@ function stubFetch(failWorktreeCreate = false) {
     }
     if (url === "/api/v1/sessions" && method === "POST") return json(CREATED);
     if (url.endsWith("/worktree") && method === "PUT") {
-      return json({ session_id: "d1", worktree: { path: "p", branch: "b" } });
+      // Echo the bound worktree back (the daemon returns the canonical path).
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        path?: string;
+        branch?: string;
+      };
+      return json({
+        session_id: "d1",
+        worktree: { path: body.path ?? "p", branch: body.branch ?? "b" },
+      });
     }
     return new Response("not found", { status: 404 });
   });
@@ -280,5 +288,37 @@ describe("NewSessionModal", () => {
       );
       expect(JSON.parse(created![1]!.body as string)).toEqual({ project_path: "/repo" });
     });
+  });
+});
+
+describe("NewSessionModal onCreated", () => {
+  beforeEach(reset);
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("calls onCreated after creating a new worktree session", async () => {
+    vi.stubGlobal("fetch", stubFetch());
+    const onCreated = vi.fn();
+    const user = userEvent.setup();
+    render(<NewSessionModal client={client} onClose={() => {}} onCreated={onCreated} />);
+
+    await user.click(screen.getByRole("radio", { name: /new worktree/i }));
+    await user.type(screen.getByPlaceholderText(/branch name/i), "feat-z");
+    await user.click(screen.getByRole("button", { name: "Create" }));
+
+    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1));
+  });
+
+  it("does not call onCreated when worktree creation fails", async () => {
+    vi.stubGlobal("fetch", stubFetch(true));
+    const onCreated = vi.fn();
+    const user = userEvent.setup();
+    render(<NewSessionModal client={client} onClose={() => {}} onCreated={onCreated} />);
+
+    await user.click(screen.getByRole("radio", { name: /new worktree/i }));
+    await user.type(screen.getByPlaceholderText(/branch name/i), "feat-dup");
+    await user.click(screen.getByRole("button", { name: "Create" }));
+
+    expect(await screen.findByText(/already exists/)).toBeInTheDocument();
+    expect(onCreated).not.toHaveBeenCalled();
   });
 });

@@ -408,7 +408,11 @@ async fn run_agent_loop_inner(args: RunLoopArgs<'_>) -> Result<String, RuntimeEr
         crate::api::types::sanitize_tool_call_pairing(&mut messages);
 
         if let Some(obs) = hooks.observer {
-            obs.on_round_start(llm_rounds + 1, &messages);
+            // Pass the full, uncompacted history: observers (e.g. the subagent
+            // progress store) render a complete transcript. The request view
+            // `messages` has system prompts injected and old tool results
+            // reduced to markers, which is not what a user should see.
+            obs.on_round_start(llm_rounds + 1, &raw);
         }
 
         let want_compact = state.compact_requested
@@ -568,7 +572,8 @@ async fn run_agent_loop_inner(args: RunLoopArgs<'_>) -> Result<String, RuntimeEr
                     }
                     events.emit(RuntimeEvent::StreamError(e.to_string()));
                     if let Some(obs) = hooks.observer {
-                        obs.on_failed(llm_rounds + 1, &e.to_string(), &messages);
+                        let msgs = history.get().await;
+                        obs.on_failed(llm_rounds + 1, &e.to_string(), &msgs);
                     }
                     events.emit(RuntimeEvent::SaveSession);
                     return Err(e);
@@ -618,7 +623,8 @@ async fn run_agent_loop_inner(args: RunLoopArgs<'_>) -> Result<String, RuntimeEr
                         }
                         events.emit(RuntimeEvent::StreamError(e.to_string()));
                         if let Some(obs) = hooks.observer {
-                            obs.on_failed(llm_rounds + 1, &e.to_string(), &messages);
+                            let msgs = history.get().await;
+                            obs.on_failed(llm_rounds + 1, &e.to_string(), &msgs);
                         }
                         events.emit(RuntimeEvent::SaveSession);
                         return Err(e);
