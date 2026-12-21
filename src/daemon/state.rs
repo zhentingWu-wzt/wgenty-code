@@ -1955,10 +1955,18 @@ impl DaemonState {
                 ctx
             }
         };
+        // Recovery launches a root-level `task` through the normal dispatcher,
+        // which requires the trusted turn id to create/reuse the root task
+        // group. Read it back from the persisted coordinator state (never
+        // from model JSON); sessions without an active turn skip recovery.
+        let recovered_turn_id = self
+            .work_graph_runtime_store
+            .current_turn_id(&context.session_id)
+            .map_err(|error| anyhow::anyhow!("recover root-cause specialist: {error:#}"))?;
         let tool_context = crate::agent::ToolContext {
             agent: &context,
             invocation_id: crate::agent::ToolInvocationId::new(uuid::Uuid::new_v4().to_string()),
-            origin_turn_id: None,
+            origin_turn_id: recovered_turn_id.as_deref(),
             workdir: Some(&self.app_state.settings.storage.working_dir),
             effective_mode: *self.effective_mode.read().expect("effective mode lock"),
             checkpoint: Some(self.checkpoint_store.as_ref()),

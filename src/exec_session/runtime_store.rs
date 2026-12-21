@@ -93,6 +93,21 @@ impl ExecutionSessionRuntimeStore {
         Ok(self.entry_for(session_id)?.runtime)
     }
 
+    /// Returns the persisted active turn id for `session_id`, if one exists.
+    ///
+    /// Recovery paths need the trusted turn id to launch a root child through
+    /// the normal `task` dispatcher. The value comes from the coordinator's
+    /// own session state (restored from `session.json`), never from model
+    /// input.
+    pub fn current_turn_id(&self, session_id: &SessionId) -> Result<Option<String>> {
+        let entry = self.entry_for(session_id)?;
+        let coordinator = entry
+            .coordinator
+            .read()
+            .map_err(|error| anyhow::anyhow!("execution-session coordinator read lock: {error}"))?;
+        Ok(coordinator.current_turn_id().map(str::to_owned))
+    }
+
     /// Ensures that `session_id` owns one active graph turn, then returns its
     /// runtime. Repeated calls leave the existing turn intact.
     pub fn ensure_turn(&self, session_id: &SessionId) -> Result<Arc<NodeRuntime>> {
