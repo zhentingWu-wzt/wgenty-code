@@ -2,6 +2,8 @@
 comet_change: fix-background-result-routing
 role: technical-design
 canonical_spec: openspec
+archived-with: 2026-12-21-fix-background-result-routing
+status: final
 ---
 
 # Background 结果按 Agent 路由 — 技术设计

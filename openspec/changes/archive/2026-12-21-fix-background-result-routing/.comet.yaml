@@ -16,6 +16,6 @@ verification_report: docs/superpowers/reports/2026-12-21-fix-background-result-r
 branch_status: handled
 created_at: 2026-12-18
 verified_at: 2026-12-21
-archived: false
+archived: true
 handoff_context: openspec/changes/fix-background-result-routing/.comet/handoff/design-context.json
 handoff_hash: f950f0e4049dd3c0efa408c800efaba5794669928cabc38dd4d8d04cfee289ce

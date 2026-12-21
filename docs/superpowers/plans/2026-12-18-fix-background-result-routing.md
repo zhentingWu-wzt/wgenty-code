@@ -2,6 +2,7 @@
 change: fix-background-result-routing
 design-doc: docs/superpowers/specs/2026-12-18-fix-background-result-routing-design.md
 base-ref: f9415be090a9b0176df793dd9e8b5f810de6273f
+archived-with: 2026-12-21-fix-background-result-routing
 ---
 
 # Background 结果按 Agent 路由 Implementation Plan
@@ -26,6 +27,7 @@ base-ref: f9415be090a9b0176df793dd9e8b5f810de6273f
 - 所有路径相对于 worktree 根 `.worktrees/tool-call-fail-analysis/`（本计划中路径省略该前缀）。
 - 回归命令（CI 同款）：`cargo test --lib`、`cargo test --all`、`cargo clippy --all-targets -- -D warnings`、`cargo fmt -- --check`。
 
+archived-with: 2026-12-21-fix-background-result-routing
 ---
 
 ## 文件结构（先锁定分解，再拆任务）
@@ -44,6 +46,7 @@ base-ref: f9415be090a9b0176df793dd9e8b5f810de6273f
 | `src/tools/meta/run_script.rs`、`src/tools/meta/rlm/pipeline.rs` | 调用点补 `None` | Modify |
 | `src/tui/app/turn.rs`、`src/tui/app/event_key.rs`、`src/daemon/handlers/tests.rs`、`tests/integration/daemon_*.rs` | 结构体字面量补 `agent_id` | Modify |
 
+archived-with: 2026-12-21-fix-background-result-routing
 ---
 
 ### Task 1: BackgroundResult 增加 agent 归属
@@ -307,6 +310,7 @@ git add src/tools/execution/background.rs src/tui/app/turn.rs src/tui/app/event_
 git commit -m "feat(background): record the initiating agent on background results"
 ```
 
+archived-with: 2026-12-21-fix-background-result-routing
 ---
 
 ### Task 2: daemon 按 (session_id, agent_id) 路由分流
@@ -875,6 +879,7 @@ git add src/daemon/state.rs src/daemon/run_loop.rs
 git commit -m "feat(daemon): partition background results by (session, agent)"
 ```
 
+archived-with: 2026-12-21-fix-background-result-routing
 ---
 
 ### Task 3: BackgroundManager 任务跟踪与 cancel_agent_tasks
@@ -1135,6 +1140,7 @@ git add src/tools/execution/background.rs
 git commit -m "feat(background): abort a subagent's running background tasks on exit"
 ```
 
+archived-with: 2026-12-21-fix-background-result-routing
 ---
 
 ### Task 4: subagent 接收自身的 background 结果并在退出时清理
@@ -1646,6 +1652,7 @@ git add src/teams/agent_background_results.rs src/teams/mod.rs src/teams/subagen
 git commit -m "feat(teams): deliver a subagent's own background results to its loop"
 ```
 
+archived-with: 2026-12-21-fix-background-result-routing
 ---
 
 ### Task 5: 收尾（校验 + 全量回归 + 文档）
@@ -1700,6 +1707,7 @@ git add openspec/changes/fix-background-result-routing/tasks.md CHANGELOG.md
 git commit -m "docs(fix-background-result-routing): complete tasks and record changelog"
 ```
 
+archived-with: 2026-12-21-fix-background-result-routing
 ---
 
 ## Self-Review 记录
