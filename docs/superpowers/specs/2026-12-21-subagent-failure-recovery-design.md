@@ -2,6 +2,8 @@
 comet_change: subagent-failure-recovery
 role: technical-design
 canonical_spec: openspec
+archived-with: 2026-12-21-subagent-failure-recovery
+status: final
 ---
 
 # 子代理失败恢复 — 技术设计

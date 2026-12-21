@@ -66,6 +66,7 @@ Expected: PASS。
 
 `src/teams/mod.rs` 导出新类型/函数；提交 `feat(teams): add parent-facing failure diagnosis mapping`。
 
+archived-with: 2026-12-21-subagent-failure-recovery
 ---
 
 ### Task 2: 进度与产物清单提取 + 伴生块渲染
@@ -108,6 +109,7 @@ Expected: PASS（含回归）。
 
 `src/teams/mod.rs` 导出新类型/函数；提交 `feat(teams): render companion failure diagnostics block for failed children`。
 
+archived-with: 2026-12-21-subagent-failure-recovery
 ---
 
 ### Task 3: daemon / TUI 渲染点接入 + 诊断来源
@@ -147,6 +149,7 @@ Expected: PASS。
 
 `git commit -m "feat: deliver failure diagnostics through child-results continuations"`。
 
+archived-with: 2026-12-21-subagent-failure-recovery
 ---
 
 ### Task 4: 仅本次生效的参数覆盖
@@ -184,6 +187,7 @@ Expected: PASS。
 
 `git commit -m "feat(task): add one-shot max_rounds/timeout overrides"`。
 
+archived-with: 2026-12-21-subagent-failure-recovery
 ---
 
 ### Task 5: 主 agent 失败恢复 prompt 指引 + headless 自动接管
@@ -218,6 +222,7 @@ Expected: PASS。
 
 `git commit -m "docs(prompts): guide main agent through subagent failure recovery"`。
 
+archived-with: 2026-12-21-subagent-failure-recovery
 ---
 
 ### Task 6: 收尾校验与回归
@@ -247,6 +252,7 @@ Expected: 全部通过（`src/tools/execution/run_test.rs` baseline fmt 漂移�
 change: subagent-failure-recovery
 design-doc: docs/superpowers/specs/2026-12-21-subagent-failure-recovery-design.md
 base-ref: 2b0bf47bf7efa08868528b1ed2e6b90a0ccd94df
+archived-with: 2026-12-21-subagent-failure-recovery
 ---
 
 # 子代理失败恢复 Implementation Plan
@@ -271,6 +277,7 @@ base-ref: 2b0bf47bf7efa08868528b1ed2e6b90a0ccd94df
 - 提交信息英文 Conventional Commits；计划/文档/注释说明中文。
 - 回归命令：`cargo test --lib`、`cargo clippy --all-targets -- -D warnings`、`cargo fmt -- --check`。
 
+archived-with: 2026-12-21-subagent-failure-recovery
 ---
 
 ## 文件结构
@@ -286,4 +293,5 @@ base-ref: 2b0bf47bf7efa08868528b1ed2e6b90a0ccd94df
 | `src/tools/meta/task.rs` | override 参数解析与覆盖 | Modify |
 | `src/prompts/base.md` | 失败恢复指引段落 | Modify |
 
+archived-with: 2026-12-21-subagent-failure-recovery
 ---
