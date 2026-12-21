@@ -1658,12 +1658,12 @@ git commit -m "feat(teams): deliver a subagent's own background results to its l
 - Consumes: Task 1-4 的全部实现与测试
 - Produces: 通过 strict 校验的 change、CI 级别的全量绿灯
 
-- [ ] **Step 1: openspec strict 校验**
+- [x] **Step 1: openspec strict 校验**
 
 Run: `openspec validate fix-background-result-routing --strict`
 Expected: 通过（无 error；若报 delta spec 结构问题，按提示逐条修 `openspec/changes/fix-background-result-routing/specs/**/spec.md`，**不要**改动 requirement 语义）。
 
-- [ ] **Step 2: 勾选 tasks.md 并补 CHANGELOG**
+- [x] **Step 2: 勾选 tasks.md 并补 CHANGELOG**
 
 把 `openspec/changes/fix-background-result-routing/tasks.md` 的 1.1 / 1.2 / 1.3 / 2.1 / 2.2 / 2.3 / 3.1 / 3.2 / 4.1 / 4.2 / 4.3 / 5.1 / 5.2 全部从 `- [ ]` 改为 `- [x]`。
 
@@ -1679,7 +1679,7 @@ Expected: 通过（无 error；若报 delta spec 结构问题，按提示逐条�
   退出时 `cancel_agent_tasks` 终止其运行中任务并丢弃未消费结果。
 ```
 
-- [ ] **Step 3: 全量回归（CI 同款）**
+- [x] **Step 3: 全量回归（CI 同款）**
 
 Run: `cargo fmt -- --check`
 Expected: 无输出（若 diff，先 `cargo fmt` 再复核）。
@@ -1693,7 +1693,7 @@ Expected: 全 PASS。
 Run: `cargo test --all`
 Expected: 全 PASS（含 `tests/integration` 的 daemon 用例；`daemon_background_continuation`、`daemon_global_events` 必须保持绿）。
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add openspec/changes/fix-background-result-routing/tasks.md CHANGELOG.md
