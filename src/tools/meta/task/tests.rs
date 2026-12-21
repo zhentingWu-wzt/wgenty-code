@@ -862,3 +862,58 @@ async fn direct_execute_rejects_without_trusted_context() {
         .expect_err("expected missing_agent_context");
     assert_eq!(err.code.as_deref(), Some("missing_agent_context"));
 }
+
+/// Task 3.3: retry overrides replace the settings-derived limits for this
+/// call only; absent/invalid overrides fall through to settings values.
+#[test]
+fn resolve_spawn_limits_overrides_win_over_settings() {
+    let input = serde_json::json!({
+        "description": "retry",
+        "prompt": "p",
+        "max_rounds_override": 500,
+        "timeout_secs_override": 7200
+    });
+    let (max_rounds, timeout_secs) = resolve_spawn_limits(&input, 300, 10_800);
+    assert_eq!(max_rounds, 500);
+    assert_eq!(timeout_secs, 7200);
+}
+
+#[test]
+fn resolve_spawn_limits_without_overrides_uses_settings() {
+    let input = serde_json::json!({"description": "fresh", "prompt": "p"});
+    let (max_rounds, timeout_secs) = resolve_spawn_limits(&input, 300, 10_800);
+    assert_eq!(max_rounds, 300);
+    assert_eq!(timeout_secs, 10_800);
+}
+
+#[test]
+fn resolve_spawn_limits_ignores_non_positive_overrides() {
+    let input = serde_json::json!({
+        "description": "x",
+        "prompt": "p",
+        "max_rounds_override": 0,
+        "timeout_secs_override": -5
+    });
+    let (max_rounds, timeout_secs) = resolve_spawn_limits(&input, 300, 10_800);
+    assert_eq!(max_rounds, 300);
+    assert_eq!(timeout_secs, 10_800);
+}
+
+#[test]
+fn task_input_schema_documents_override_params() {
+    let tool = task_tool_with_coordinator(4, 3);
+    let schema = tool.input_schema();
+    let props = schema["properties"].as_object().expect("properties object");
+    assert!(
+        props.contains_key("max_rounds_override"),
+        "schema must advertise max_rounds_override"
+    );
+    assert!(
+        props.contains_key("timeout_secs_override"),
+        "schema must advertise timeout_secs_override"
+    );
+    // Neither override is required: both fall back to settings.
+    let required = schema["required"].as_array().expect("required array");
+    assert!(!required.iter().any(|r| r == "max_rounds_override"));
+    assert!(!required.iter().any(|r| r == "timeout_secs_override"));
+}

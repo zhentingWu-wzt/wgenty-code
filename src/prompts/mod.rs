@@ -818,6 +818,45 @@ mod tests {
         assert_eq!(instructions.system_messages[0].role, "system");
     }
 
+    /// Failed-subagent recovery contract: the base instructions must tell the
+    /// main agent to explain + ask (never self-declare failure), offer
+    /// category-driven retry options (overrides), combine multi-failure into
+    /// one question, carry the progress snapshot into retry/takeover, and
+    /// degrade to autonomous takeover when `ask_user_question` is unavailable.
+    #[test]
+    fn base_instructions_carry_failed_subagent_recovery_protocol() {
+        let base = BASE_INSTRUCTIONS;
+        assert!(base.contains("Failed subagent recovery"), "section present");
+        assert!(base.contains("MUST NOT declare the task failed"));
+        assert!(base.contains("ask_user_question"));
+        assert!(base.contains("max_rounds_override"));
+        assert!(base.contains("timeout_secs_override"));
+        assert!(base.contains("completed_steps"));
+        assert!(base.contains("artifacts"));
+        // Per-category option coverage (Task 4.2).
+        for category in [
+            "`max_rounds`",
+            "`timeout`",
+            "`token_budget`",
+            "`stuck`",
+            "`parse_error`",
+            "`model_unavailable`",
+        ] {
+            assert!(
+                base.contains(category),
+                "category option missing: {category}"
+            );
+        }
+        assert!(
+            base.contains("ONE combined question"),
+            "multi-failure batching: one question for several failures"
+        );
+        assert!(
+            base.contains("headless/CI"),
+            "headless degradation: takeover instead of blocking"
+        );
+    }
+
     #[test]
     fn environment_layer_includes_codegraph_state() {
         let settings = Settings::default();

@@ -24,7 +24,7 @@ use crate::teams::agent_background_results::AgentBackgroundResults;
 use crate::teams::approval_registry;
 use crate::teams::failure_diagnostics::{
     redact_params, truncate_char_safe, FailedRoundContext, FailureRootCause, RetryAttempt,
-    RetryOutcome, ToolCallStep,
+    RetryOutcome, SubagentProgressSnapshot, ToolCallStep,
 };
 use crate::teams::guarding_tool_port::{
     format_permission_summary, GuardingToolPort, SubagentPermissionContext,
@@ -45,6 +45,13 @@ use uuid::Uuid;
 
 /// Maximum length of a tool parameter summary string.
 const MAX_PARAMS_SUMMARY_LEN: usize = 80;
+
+/// Bounds for the failed-subagent progress snapshot delivered to the parent:
+/// step count, artifact count, and per-entry length. Keeps `<child-results>`
+/// payloads bounded regardless of how long the failed run ran.
+pub const MAX_SNAPSHOT_STEPS: usize = 20;
+pub const MAX_SNAPSHOT_ARTIFACTS: usize = 20;
+pub const MAX_SNAPSHOT_ENTRY_LEN: usize = 120;
 
 /// Extract a human-readable summary of the most meaningful tool parameters.
 fn extract_params_summary(tool_name: &str, args: &serde_json::Value) -> String {
@@ -109,6 +116,10 @@ pub struct SubagentError {
     pub message: String,
     pub error_type: ErrorType,
     pub partial_result: Option<String>,
+    /// Progress snapshot (completed steps + artifacts) captured from the
+    /// observer's action log at the failure site; delivered to the parent with
+    /// the failure diagnostic. `None` when the run failed before any tool call.
+    pub progress: Option<SubagentProgressSnapshot>,
 }
 
 impl SubagentError {
@@ -188,8 +199,93 @@ impl From<String> for SubagentError {
             message: msg,
             error_type: ErrorType::Unknown,
             partial_result: None,
+            progress: None,
         }
     }
+}
+
+/// Extract a structured progress snapshot (completed steps + written/edited
+/// artifacts) from the failed run's action log, for delivery to the parent
+/// agent with the failure diagnostic. Steps are ordered, redacted (already so
+/// in `params_summary`), and bounded; artifacts are heuristically extracted
+/// from write-class tool summaries (`file_write`/`file_edit`/`apply_patch`
+/// carry the path as their primary summary key).
+pub fn build_progress_snapshot(action_log: &[SubagentEvent]) -> SubagentProgressSnapshot {
+    let mut completed_steps = Vec::new();
+    let mut artifacts = Vec::new();
+    let mut pending: Option<(String, String)> = None;
+    for event in action_log {
+        match &event.event_type {
+            SubagentEventType::Action {
+                tool_name,
+                params_summary,
+            } => {
+                pending = Some((tool_name.clone(), params_summary.clone()));
+            }
+            SubagentEventType::ToolResult { success, .. } => {
+                if let Some((tool_name, params_summary)) = pending.take() {
+                    if *success {
+                        if completed_steps.len() < MAX_SNAPSHOT_STEPS {
+                            let entry = format!("{tool_name}: {params_summary}");
+                            let entry: String =
+                                entry.chars().take(MAX_SNAPSHOT_ENTRY_LEN).collect();
+                            completed_steps.push(entry);
+                        }
+                        if let Some(path) = artifact_path_from_summary(&tool_name, &params_summary)
+                        {
+                            if artifacts.len() < MAX_SNAPSHOT_ARTIFACTS
+                                && !artifacts.contains(&path)
+                            {
+                                artifacts.push(path);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    SubagentProgressSnapshot {
+        completed_steps,
+        artifacts,
+    }
+}
+
+/// Heuristic artifact-path extraction: write-class tools whose primary summary
+/// key is the target path (`file_path` for file_write/file_edit, `path` for
+/// apply_patch per `extract_params_summary`). Best-effort by design; may miss
+/// or over-capture, which is acceptable for a recovery aid.
+fn artifact_path_from_summary(tool_name: &str, params_summary: &str) -> Option<String> {
+    let key = match tool_name {
+        "file_write" | "write_file" | "file_edit" | "edit" => "file_path",
+        "apply_patch" => "path",
+        _ => return None,
+    };
+    let prefix = format!("{key}=");
+    params_summary
+        .strip_prefix(&prefix)
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+}
+
+/// Classify a machine-readable error code into its canonical string form.
+///
+/// The loop's failure sites emit these exact `SubagentError::code()` tokens;
+/// matching here (instead of re-running string heuristics on free text) keeps
+/// parent-facing categories stable across `FailureMode::classify` changes.
+pub fn failure_category_from_code(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "subagent_timeout" => "timeout",
+        "budget_exceeded" => "token_budget",
+        "subagent_stuck" => "stuck",
+        "subagent_tool_error" => "tool_error",
+        "subagent_parse_error" => "parse_error",
+        "subagent_cancelled" => "cancelled",
+        "subagent_model_unavailable" => "model_unavailable",
+        "max_rounds_exceeded" => "max_rounds",
+        "subagent_error" => "unknown",
+        _ => return None,
+    })
 }
 
 /// Structured failure diagnostics assembled at the capture site.
@@ -908,6 +1004,7 @@ impl SubagentSynthesis {
                 summary: summary.chars().take(500).collect(),
                 error_code: None,
                 partial_result: None,
+                failure: None,
             }),
             Err(e) => Err(format!("fallback execution failed: {}", e.full_message())),
         }
@@ -1705,6 +1802,10 @@ pub async fn run_subagent_loop_with_permissions(
                 message: "Subagent cancelled by parent scope".to_string(),
                 error_type: ErrorType::Cancelled,
                 partial_result: observer.text_snapshot.lock().expect("lock poisoned: text_snapshot").clone(),
+                progress: {
+                    let log = observer.action_log.lock().expect("lock poisoned: action_log").clone();
+                    Some(build_progress_snapshot(&log))
+                },
             })
         }
         result = &mut timeout_future => match result {
@@ -1764,10 +1865,19 @@ pub async fn run_subagent_loop_with_permissions(
                     Some(message.clone()),
                     None,
                 );
+                let snapshot = {
+                    let log = observer
+                        .action_log
+                        .lock()
+                        .expect("lock poisoned: action_log")
+                        .clone();
+                    build_progress_snapshot(&log)
+                };
                 Err(SubagentError {
-                    message,
+                    message: message.clone(),
                     error_type,
                     partial_result: observer.text_snapshot.lock().expect("lock poisoned: text_snapshot").clone(),
+                    progress: Some(snapshot),
                 })
             }
             Err(_elapsed) => {
@@ -1804,6 +1914,14 @@ pub async fn run_subagent_loop_with_permissions(
                     ),
                     error_type: ErrorType::Timeout,
                     partial_result: observer.text_snapshot.lock().expect("lock poisoned: text_snapshot").clone(),
+                    progress: {
+                        let log = observer
+                            .action_log
+                            .lock()
+                            .expect("lock poisoned: action_log")
+                            .clone();
+                        Some(build_progress_snapshot(&log))
+                    },
                 })
             }
         },
@@ -1839,6 +1957,112 @@ mod tests {
     use crate::teams::failure_diagnostics::FailureRootCause;
     use crate::teams::failure_diagnostics::RetryOutcome;
     use crate::tools::execution::background::BackgroundResult;
+
+    #[test]
+    fn failed_child_results_carry_failure_diagnostic_in_batch() {
+        let failed = ChildResult {
+            child_id: crate::agent::AgentId::new("child-a"),
+            status: ChildTerminalStatus::Failed,
+            summary: "run failed".to_string(),
+            error_code: Some("subagent_timeout".to_string()),
+            partial_result: None,
+            failure: Some(crate::teams::subagent_health::ChildFailureDiagnostic {
+                category: "timeout".to_string(),
+                reason: "Timeout: run exceeded the per-subagent timeout".to_string(),
+                suggestion: "Increase agent.subagent.timeout_secs".to_string(),
+                progress: None,
+            }),
+        };
+        let completed = crate::agent::coordinator::AgentCoordinator::sanitize_child_result(
+            crate::agent::AgentId::new("child-b"),
+            ChildTerminalStatus::Completed,
+            "done",
+            None,
+            None,
+        );
+        let batch = format_child_result_batch(&[failed, completed]);
+        assert!(batch.contains("<child-results>"));
+        assert!(batch.contains("\"failure\""));
+        assert!(batch.contains("\"category\":\"timeout\""));
+        assert!(batch.contains("\"suggestion\""));
+        // Completed results omit the failure field entirely.
+        assert!(batch.contains("\"child-b\""));
+    }
+
+    #[test]
+    fn progress_snapshot_lists_steps_and_artifacts_in_order() {
+        let log = vec![
+            event_action("file_read", "file_path=src/main.rs"),
+            event_tool_result("file_read", true),
+            event_action("file_write", "file_path=src/out.rs"),
+            event_tool_result("file_write", true),
+            event_action("grep", "pattern=foo"),
+            event_tool_result("grep", true),
+            event_action("file_edit", "file_path=src/out.rs"),
+            // The failing call: no ToolResult yet, so it must not appear.
+            event_action("apply_patch", "path=src/patch.rs"),
+        ];
+        let snapshot = build_progress_snapshot(&log);
+        assert_eq!(snapshot.completed_steps.len(), 3);
+        assert_eq!(
+            snapshot.completed_steps[0],
+            "file_read: file_path=src/main.rs"
+        );
+        assert!(snapshot
+            .completed_steps
+            .iter()
+            .all(|s| !s.contains("apply_patch")));
+        assert_eq!(snapshot.artifacts, vec!["src/out.rs".to_string()]);
+    }
+
+    #[test]
+    fn progress_snapshot_is_bounded_and_deduplicated() {
+        let mut log = Vec::new();
+        for _i in 0..40 {
+            log.push(event_action("file_write", "file_path=src/loop.rs"));
+            log.push(event_tool_result("file_write", true));
+        }
+        let snapshot = build_progress_snapshot(&log);
+        assert!(snapshot.completed_steps.len() <= MAX_SNAPSHOT_STEPS);
+        assert!(snapshot.artifacts.len() <= MAX_SNAPSHOT_ARTIFACTS);
+        assert_eq!(
+            snapshot.artifacts.len(),
+            1,
+            "duplicate artifacts deduplicated"
+        );
+        assert!(snapshot
+            .completed_steps
+            .iter()
+            .all(|s| s.chars().count() <= MAX_SNAPSHOT_ENTRY_LEN));
+    }
+
+    #[test]
+    fn progress_snapshot_ignores_failed_tool_results_and_is_empty_without_tools() {
+        let log = vec![
+            event_action("file_write", "file_path=src/x.rs"),
+            event_tool_result("file_write", false),
+        ];
+        assert!(build_progress_snapshot(&log).artifacts.is_empty());
+        assert!(build_progress_snapshot(&[]).completed_steps.is_empty());
+    }
+
+    #[test]
+    fn failure_category_from_code_maps_all_loop_codes() {
+        assert_eq!(
+            failure_category_from_code("subagent_timeout"),
+            Some("timeout")
+        );
+        assert_eq!(
+            failure_category_from_code("budget_exceeded"),
+            Some("token_budget")
+        );
+        assert_eq!(failure_category_from_code("subagent_stuck"), Some("stuck"));
+        assert_eq!(
+            failure_category_from_code("subagent_error"),
+            Some("unknown")
+        );
+        assert_eq!(failure_category_from_code("not_a_code"), None);
+    }
 
     #[test]
     fn delta_throttle_flushes_on_char_threshold() {
@@ -2007,6 +2231,27 @@ mod tests {
             event_type,
             elapsed_ms,
         }
+    }
+
+    fn event_action(tool: &str, params: &str) -> SubagentEvent {
+        ev(
+            SubagentEventType::Action {
+                tool_name: tool.to_string(),
+                params_summary: params.to_string(),
+            },
+            0,
+        )
+    }
+
+    fn event_tool_result(tool: &str, success: bool) -> SubagentEvent {
+        ev(
+            SubagentEventType::ToolResult {
+                tool_name: tool.to_string(),
+                success,
+                summary: String::new(),
+            },
+            0,
+        )
     }
 
     #[test]
@@ -2389,6 +2634,7 @@ mod tests {
             message: "API error (503): service unavailable".to_string(),
             error_type: ErrorType::ModelUnavailable,
             partial_result: None,
+            progress: None,
         };
         assert_eq!(err.code(), "subagent_model_unavailable");
     }

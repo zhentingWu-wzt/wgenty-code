@@ -76,6 +76,10 @@ pub enum ChildTerminal {
         message: String,
         /// Optional partial result produced before failure.
         partial_result: Option<String>,
+        /// Optional progress snapshot (completed steps + artifacts) for
+        /// parent-side retry/takeover. Present only on failures that captured
+        /// observer state; absent (not just empty) when unknown.
+        progress: Option<crate::teams::failure_diagnostics::SubagentProgressSnapshot>,
     },
     /// The child was cancelled.
     Cancelled,
@@ -105,6 +109,34 @@ impl ChildTerminal {
             Self::Failed { .. } => ChildTerminalStatus::Failed,
             Self::Cancelled => ChildTerminalStatus::Cancelled,
         }
+    }
+
+    /// Builds the parent-facing [`ChildFailureDiagnostic`] for this terminal.
+    ///
+    /// The failure message is classified via [`FailureMode::classify`], whose
+    /// pattern set already matches the machine-generated codes emitted at the
+    /// loop's failure sites (`subagent_timeout`, `subagent_stuck`,
+    /// `exceeded maximum rounds`, budget exhaustion, model-unavailable HTTP
+    /// signatures, parse/tool errors). Returns `None` for completed and
+    /// cancelled terminals. Failure is classified from the machine-readable
+    /// `code` first (stable tokens like `subagent_timeout`), falling back to
+    /// the human `message`.
+    pub fn failure_diagnostic(
+        &self,
+    ) -> Option<crate::teams::subagent_health::ChildFailureDiagnostic> {
+        let (code, message) = match self {
+            Self::Failed { code, message, .. } => (code.as_str(), message.as_str()),
+            _ => return None,
+        };
+        let mode = {
+            let by_code = crate::teams::subagent_health::FailureMode::classify(code);
+            if matches!(by_code, crate::teams::subagent_health::FailureMode::Unknown) {
+                crate::teams::subagent_health::FailureMode::classify(message)
+            } else {
+                by_code
+            }
+        };
+        Some(mode.failure_diagnostic())
     }
 }
 
@@ -164,6 +196,7 @@ impl ParentOutcome {
                 code: code.clone(),
                 message: format!("failed: {code}"),
                 partial_result: partial_result.clone(),
+                progress: None,
             },
             Self::Cancelled => ChildTerminal::Cancelled,
         }
@@ -199,6 +232,11 @@ pub struct ChildResult {
     pub error_code: Option<String>,
     /// Optional partial result produced before the terminal state.
     pub partial_result: Option<String>,
+    /// Optional structured failure diagnostic (category/reason/suggestion).
+    /// Present only on failed results; absent on older records, so `serde`
+    /// defaults keep deserialization backward compatible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<crate::teams::subagent_health::ChildFailureDiagnostic>,
 }
 
 /// Opaque handle to a child result, returned only to the direct parent.
@@ -982,6 +1020,7 @@ impl AgentCoordinator {
                 code,
                 message,
                 partial_result,
+                ..
             } => (
                 message.as_str(),
                 Some(code.as_str()),
@@ -989,13 +1028,25 @@ impl AgentCoordinator {
             ),
             ChildTerminal::Cancelled => ("", None, None),
         };
-        let result = Self::sanitize_child_result(
-            child.agent_id.clone(),
-            terminal.to_child_status(),
-            summary,
-            error_code,
-            partial_result,
+        let result = Self::with_diagnostic(
+            Self::sanitize_child_result(
+                child.agent_id.clone(),
+                terminal.to_child_status(),
+                summary,
+                error_code,
+                partial_result,
+            ),
+            terminal.failure_diagnostic(),
         );
+        let mut result = result;
+        if let ChildTerminal::Failed { progress, .. } = terminal {
+            result.failure = result.failure.map(|mut f| {
+                if f.progress.is_none() {
+                    f.progress = progress.clone();
+                }
+                f
+            });
+        }
         match self.task_groups.record_result(&group_id, result).await {
             Ok(()) | Err(TaskGroupError::ResultAlreadyRecorded { .. }) => {
                 self.child_groups.write().await.remove(&child_key);
@@ -1048,8 +1099,8 @@ impl AgentCoordinator {
     /// `summary` and `partial_result` are truncated to the mailbox thresholds
     /// ([`crate::teams::subagent_mailbox::MAX_INLINE_RESULT_LEN`] and
     /// [`crate::teams::subagent_mailbox::MAX_FULL_INLINE_LEN`]). The returned
-    /// `ChildResult` contains only its five fields: `child_id`, `status`,
-    /// `summary`, `error_code`, `partial_result`. It never exposes descendant
+    /// `ChildResult` contains only its bounded fields: `child_id`, `status`,
+    /// `summary`, `error_code`, `partial_result`, `failure`. It never exposes descendant
     /// identifiers, raw transcripts, messages, events, parent IDs, or
     /// serialized tree structures--the child is responsible for synthesizing
     /// descendant work into its own result before returning it upward.
@@ -1074,6 +1125,7 @@ impl AgentCoordinator {
             summary: truncated_summary,
             error_code: error_code.map(|s| s.to_string()),
             partial_result: truncated_partial,
+            failure: None,
         }
     }
 
@@ -1674,6 +1726,7 @@ impl AgentCoordinator {
                 code,
                 message,
                 partial_result,
+                ..
             } => (
                 message.as_str(),
                 Some(code.as_str()),
@@ -1681,13 +1734,26 @@ impl AgentCoordinator {
             ),
             ChildTerminal::Cancelled => ("", None, None),
         };
-        Self::sanitize_child_result(
-            child_id.clone(),
-            terminal.to_child_status(),
-            summary,
-            error_code,
-            partial_result,
+        Self::with_diagnostic(
+            Self::sanitize_child_result(
+                child_id.clone(),
+                terminal.to_child_status(),
+                summary,
+                error_code,
+                partial_result,
+            ),
+            terminal.failure_diagnostic(),
         )
+    }
+
+    /// Attaches a failure diagnostic to a sanitized result (builder-style, so
+    /// both result-construction sites share one population path).
+    fn with_diagnostic(
+        mut result: ChildResult,
+        diagnostic: Option<crate::teams::subagent_health::ChildFailureDiagnostic>,
+    ) -> ChildResult {
+        result.failure = diagnostic;
+        result
     }
 
     /// Joins all direct children of `caller` according to `policy`.
@@ -2548,6 +2614,7 @@ mod tests {
                     code: "E_WORK".to_owned(),
                     message: "work failed".to_owned(),
                     partial_result: Some("partial".to_owned()),
+                    progress: None,
                 },
             )
             .await
@@ -2622,6 +2689,7 @@ mod tests {
                 code: "second".to_owned(),
                 message: "second failed".to_owned(),
                 partial_result: None,
+                progress: None,
             },
         ] {
             let coordinator = coordinator.clone();
@@ -3099,6 +3167,7 @@ mod tests {
                 code: "boom".into(),
                 message: "boom".into(),
                 partial_result: None,
+                progress: None,
             },
         )
         .await;
@@ -3142,6 +3211,7 @@ mod tests {
                 code: "boom".into(),
                 message: "boom".into(),
                 partial_result: None,
+                progress: None,
             },
         )
         .await;
@@ -3277,11 +3347,11 @@ mod tests {
     }
 
     #[test]
-    fn sanitize_child_result_has_only_five_fields() {
+    fn sanitize_child_result_has_only_six_fields() {
         // The ChildResult struct physically has only child_id, status, summary,
-        // error_code, partial_result. This test asserts the field set so that
-        // any future addition of descendant/transcript/messages/events/parent_id
-        // fields is caught at compile time here.
+        // error_code, partial_result, failure. This test asserts the field set
+        // so that any future addition of descendant/transcript/messages/events/
+        // parent_id fields is caught at compile time here.
         let result = AgentCoordinator::sanitize_child_result(
             AgentId::new("c"),
             ChildTerminalStatus::Failed,
@@ -3294,6 +3364,42 @@ mod tests {
         assert_eq!(result.summary, "boom");
         assert_eq!(result.error_code.as_deref(), Some("E1"));
         assert_eq!(result.partial_result.as_deref(), Some("partial"));
+        assert!(result.failure.is_none());
+    }
+
+    #[test]
+    fn failed_terminal_diagnostic_classifies_code_and_message() {
+        // Machine-readable code carries a stable token: classify from code.
+        let failed = ChildTerminal::Failed {
+            code: "subagent_timeout".to_string(),
+            message: "Subagent exceeded maximum rounds (300)".to_string(),
+            partial_result: None,
+            progress: None,
+        };
+        let diag = failed
+            .failure_diagnostic()
+            .expect("failed terminal must carry a diagnostic");
+        assert_eq!(diag.category, "timeout");
+        assert!(diag.reason.contains("timeout"));
+        assert!(!diag.suggestion.is_empty());
+
+        // Generic code with a descriptive message: classify from message.
+        let generic = ChildTerminal::Failed {
+            code: "subagent_error".to_string(),
+            message: "Subagent exceeded maximum rounds".to_string(),
+            partial_result: None,
+            progress: None,
+        };
+        let diag = generic.failure_diagnostic().expect("diagnostic present");
+        assert_eq!(diag.category, "max_rounds");
+
+        // Non-failed terminals carry no diagnostic.
+        assert!(ChildTerminal::Completed {
+            summary: "ok".into()
+        }
+        .failure_diagnostic()
+        .is_none());
+        assert!(ChildTerminal::Cancelled.failure_diagnostic().is_none());
     }
 
     #[tokio::test]
@@ -3698,6 +3804,7 @@ mod recovery_tests {
                     code: "subagent_error".to_owned(),
                     message: "connection reset by peer".to_owned(),
                     partial_result: Some("half-done analysis".to_owned()),
+                    progress: None,
                 },
             )
             .await

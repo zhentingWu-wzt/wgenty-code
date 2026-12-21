@@ -297,6 +297,7 @@ impl TaskGroupStore {
                         summary: String::new(),
                         error_code: Some("timeout".to_owned()),
                         partial_result: None,
+                        failure: None,
                     },
                 );
             }
@@ -578,6 +579,7 @@ mod tests {
             summary: format!("result from {child_id}"),
             error_code: None,
             partial_result: None,
+            failure: None,
         }
     }
 

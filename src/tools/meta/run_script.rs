@@ -280,6 +280,7 @@ impl Tool for RunScriptTool {
                                 code: "subagent_failed".to_string(),
                                 message: e.full_message().chars().take(500).collect(),
                                 partial_result: None,
+                                progress: None,
                             },
                             format!("[ERROR] {}", e),
                         ),

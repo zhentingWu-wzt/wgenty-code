@@ -156,6 +156,99 @@ impl FailureMode {
             Self::Cancelled | Self::Unknown => "Info",
         }
     }
+
+    /// Main-agent-facing failure diagnostics: category + reason + recovery
+    /// suggestion, shared with the health panel's `recommend()` copy source so
+    /// both surfaces stay in sync. Attached to failed `<child-results>` so the
+    /// parent agent can explain the failure and propose recovery options.
+    /// `progress` is attached separately from observer state at the capture
+    /// site (see `ChildTerminal::failure_diagnostic` callers).
+    pub fn failure_diagnostic(&self) -> ChildFailureDiagnostic {
+        ChildFailureDiagnostic {
+            category: self.diagnostic_category().to_string(),
+            reason: format!("{}: {}", self.label(), self.diagnostic_reason()),
+            suggestion: self.diagnostic_suggestion(),
+            progress: None,
+        }
+    }
+
+    /// Short stable snake_case category used as the diagnostic label.
+    fn diagnostic_category(&self) -> &'static str {
+        match self {
+            Self::Timeout => "timeout",
+            Self::TokenBudgetExceeded => "token_budget",
+            Self::StuckLoop => "stuck",
+            Self::ParseError => "parse_error",
+            Self::MaxRoundsExceeded => "max_rounds",
+            Self::ApiError => "api_error",
+            Self::ModelUnavailable => "model_unavailable",
+            Self::ToolError => "tool_error",
+            Self::GuardianRejected => "guardian_rejected",
+            Self::SandboxFailed => "sandbox_failed",
+            Self::ToolPanic => "tool_panic",
+            Self::Cancelled => "cancelled",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    /// One-line human-readable cause, kept free of copy duplication with
+    /// [`FailureMode::diagnostic_suggestion`].
+    fn diagnostic_reason(&self) -> &'static str {
+        match self {
+            Self::Timeout => {
+                "run exceeded the per-subagent timeout before reaching a terminal state"
+            }
+            Self::TokenBudgetExceeded => {
+                "run exhausted its token budget before completing the task"
+            }
+            Self::StuckLoop => "repeated identical tool calls detected; the run made no progress",
+            Self::ParseError => "model output could not be parsed into a valid action",
+            Self::MaxRoundsExceeded => "run hit the max_rounds limit before completing the task",
+            Self::ApiError => "API/network error while contacting the model endpoint",
+            Self::ModelUnavailable => {
+                "model endpoint unavailable (HTTP error or connection failure)"
+            }
+            Self::ToolError => "a tool invocation returned an error",
+            Self::GuardianRejected => "the guardian policy rejected a command",
+            Self::SandboxFailed => "the OS sandbox rejected or failed to execute a command",
+            Self::ToolPanic => "a tool invocation panicked instead of returning an error",
+            Self::Cancelled => "run was cancelled by the user",
+            Self::Unknown => "failure could not be classified from available signals",
+        }
+    }
+
+    /// Recovery suggestion for the parent agent. Max-rounds copy is derived
+    /// from the effective default so it stays correct when settings change.
+    fn diagnostic_suggestion(&self) -> String {
+        match self {
+            Self::Timeout => format!(
+                "Increase agent.subagent.timeout_secs (default {}s) or split the task, then retry",
+                crate::config::DEFAULT_SUBAGENT_TIMEOUT_SECS
+            ),
+            Self::TokenBudgetExceeded => {
+                "Increase token_budget_k or split the task, then retry".into()
+            }
+            Self::StuckLoop => "Rephrase the task with more specific instructions, or take over the remaining work directly".into(),
+            Self::ParseError => {
+                "Retry with a more capable model, or take over the remaining work directly".into()
+            }
+            Self::MaxRoundsExceeded => "Retry with a higher max_rounds override, or split the task into smaller pieces".into(),
+            Self::ApiError => "Check API endpoint availability and rate limits, then retry".into(),
+            Self::ModelUnavailable => "Configure agent.subagent.fallback_models or retry when the endpoint recovers".into(),
+            Self::ToolError => "Verify file paths, permissions, and tool availability, then retry".into(),
+            Self::GuardianRejected => {
+                "Review the guardian policy or rephrase the command, then retry".into()
+            }
+            Self::SandboxFailed => {
+                "Check sandbox config and OS permissions, then retry".into()
+            }
+            Self::ToolPanic => {
+                "Inspect the tool implementation; take over the remaining work directly".into()
+            }
+            Self::Cancelled => "Re-dispatch only if the user re-approves the task".into(),
+            Self::Unknown => "Review the failure details and take over the remaining work directly".into(),
+        }
+    }
 }
 
 /// Structured failure signals available at the capture site (`subagent_loop`).
@@ -175,6 +268,24 @@ pub struct FailureSignals {
     pub tool_panic: bool,
     /// True when the user explicitly cancelled the subagent run.
     pub user_cancelled: bool,
+}
+
+/// Parent-facing failure diagnostic carried by failed `ChildResult`s.
+///
+/// `category` is a stable snake_case label (one of: timeout, token_budget,
+/// stuck, parse_error, max_rounds, api_error, model_unavailable, tool_error,
+/// guardian_rejected, sandbox_failed, tool_panic, cancelled, unknown);
+/// `reason` is a short human-readable cause; `suggestion` is the recovery
+/// advice derived from the same copy source as the health panel.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChildFailureDiagnostic {
+    pub category: String,
+    pub reason: String,
+    pub suggestion: String,
+    /// Progress snapshot (completed steps + artifacts) from the failed run,
+    /// present when observer state was available at the failure site.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<crate::teams::failure_diagnostics::SubagentProgressSnapshot>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -948,5 +1059,33 @@ mod model_unavailable_health_tests {
     #[test]
     fn model_unavailable_severity_is_critical() {
         assert_eq!(FailureMode::ModelUnavailable.severity(), "Critical");
+    }
+
+    #[test]
+    fn failure_diagnostic_max_rounds_has_category_reason_suggestion() {
+        let diag = FailureMode::MaxRoundsExceeded.failure_diagnostic();
+        assert_eq!(diag.category, "max_rounds");
+        assert!(diag.reason.contains("max_rounds"));
+        assert!(diag.reason.contains("Max Rounds Exceeded"));
+        assert!(diag.suggestion.contains("max_rounds"));
+    }
+
+    #[test]
+    fn failure_diagnostic_timeout_suggestion_uses_current_default() {
+        let diag = FailureMode::Timeout.failure_diagnostic();
+        assert_eq!(diag.category, "timeout");
+        assert!(diag
+            .suggestion
+            .contains(&format!("{}", crate::config::DEFAULT_SUBAGENT_TIMEOUT_SECS)));
+    }
+
+    #[test]
+    fn failure_diagnostic_classify_paths_cover_rounds_and_timeout() {
+        let rounds = FailureMode::classify("Subagent exceeded maximum rounds").failure_diagnostic();
+        assert_eq!(rounds.category, "max_rounds");
+        let timeout = FailureMode::classify("Subagent timed out after 100s").failure_diagnostic();
+        assert_eq!(timeout.category, "timeout");
+        let unknown = FailureMode::classify("something inexplicable").failure_diagnostic();
+        assert_eq!(unknown.category, "unknown");
     }
 }

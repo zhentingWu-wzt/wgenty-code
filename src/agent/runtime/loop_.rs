@@ -1513,9 +1513,15 @@ async fn dispatch_ask(
     if let Some(port) = interaction {
         port.ask_user_question(args).await
     } else {
+        // Headless/CI degradation (failed-subagent recovery D5): do not leave
+        // the loop to spin on an unavailable question tool. Tell the model
+        // explicitly that no interactive user exists and it must proceed
+        // autonomously — take over remaining work using any progress
+        // snapshot from the failed subagent(s).
         serde_json::json!({
             "success": false,
-            "error": "ask_user_question is not available on this path"
+            "error": "ask_user_question is not available on this path",
+            "guidance": "No interactive user is available (headless/CI). Do not block, re-ask, or declare the task failed: proceed autonomously — take over the remaining work yourself, using the failed subagent's failure.progress (completed_steps/artifacts) as the starting point. Re-dispatch with task overrides (max_rounds_override/timeout_secs_override) only if that can proceed without user input."
         })
         .to_string()
     }
@@ -1634,6 +1640,44 @@ mod tests {
         assert!(!recovered_useful_fields(&json!({})));
         assert!(!recovered_useful_fields(&json!({"_error": "x"})));
         assert!(!recovered_useful_fields(&json!(null)));
+    }
+
+    /// Headless degradation (failed-subagent recovery D5): with no
+    /// InteractionPort, `ask_user_question` must return a machine-readable
+    /// failure plus explicit autonomous-takeover guidance instead of a bare
+    /// error the model could retry or block on.
+    #[tokio::test]
+    async fn dispatch_ask_without_port_returns_takeover_guidance() {
+        let answer = dispatch_ask(None, &json!({"question": "retry?"})).await;
+        let parsed: serde_json::Value = serde_json::from_str(&answer).expect("answer is JSON");
+        assert_eq!(parsed["success"], false);
+        assert!(
+            parsed["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("not available")),
+            "error field explains unavailability: {parsed}"
+        );
+        let guidance = parsed["guidance"].as_str().expect("guidance present");
+        assert!(guidance.contains("proceed autonomously"));
+        assert!(guidance.contains("take over the remaining work"));
+        assert!(guidance.contains("failure.progress"));
+        assert!(guidance.contains("headless/CI"));
+    }
+
+    /// With an InteractionPort present, dispatch must route to it (the port's
+    /// answer is returned verbatim — here a sentinel proving the port ran).
+    #[tokio::test]
+    async fn dispatch_ask_with_port_routes_to_interaction() {
+        struct RecordingPort;
+        #[async_trait::async_trait]
+        impl InteractionPort for RecordingPort {
+            async fn ask_user_question(&self, _args: &serde_json::Value) -> String {
+                "PORT_WAS_CALLED".to_string()
+            }
+        }
+        let port = RecordingPort;
+        let answer = dispatch_ask(Some(&port), &json!({"question": "retry?"})).await;
+        assert_eq!(answer, "PORT_WAS_CALLED");
     }
 
     #[test]

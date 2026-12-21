@@ -95,10 +95,7 @@ impl RunTestTool {
         // Python unittest fallback comes after JS/Node detection so projects
         // with a package.json but no dedicated config still use npm test.
         if cwd.join("tests").is_dir() || cwd.join("test").is_dir() || has_top_level_python(cwd) {
-            return (
-                "python-unittest",
-                Self::python_unittest_command(cwd),
-            );
+            return ("python-unittest", Self::python_unittest_command(cwd));
         }
 
         // If package.json exists but no specific config, npm test is the fallback
@@ -427,10 +424,8 @@ mod tests {
     #[test]
     fn test_framework_detection_python_unittest_uses_discovery() {
         let tool = RunTestTool::new(std::sync::Arc::new(SandboxManager::new()));
-        let dir = std::env::temp_dir().join(format!(
-            "wgenty-run-test-detect-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("wgenty-run-test-detect-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("tests")).unwrap();
         let (name, cmd) = tool.detect_framework(&dir);

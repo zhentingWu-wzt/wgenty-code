@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added (Subagent failure recovery)
+
+- **失败诊断随 `<child-results>` 交付**：失败子代理的结果新增
+  `failure: {category, reason, suggestion}`（serde 向后兼容），类别由
+  机器错误码优先、失败消息兜底分类，与健康面板共用同一文案源；覆盖
+  轮次上限 / 超时 / token 预算 / stuck / model unavailable / tool error /
+  parse error / cancelled / unknown 等全部类别。
+- **进度与产物清单**：失败时从 observer action log 提取
+  `failure.progress: {completed_steps, artifacts}` —— 已成功完成的工具
+  调用序列与写/改过的文件路径（`file_write`/`file_edit`/`apply_patch`），
+  步数 / 项数 / 单条长度均有上限，参数沿用既有脱敏链路。
+- **`task` 重试覆盖参数**：新增仅本次生效的 `max_rounds_override` /
+  `timeout_secs_override`（正整数才生效），覆盖本次 spawn 的轮次上限与
+  超时并透传 transcript / `SubagentProgress`，**不写 `settings.json`**；
+  acknowledgement 的 metadata 回显覆盖值。
+- **主 agent 失败恢复协议（base.md）**：收到 `status=Failed` 必须先解释
+  原因再以 `ask_user_question` 征询（按类别生成选项：轮次上限→
+  300/500/1000 重试、超时/预算→提高后重试、stuck/parse/unknown→接管或
+  拆分、model unavailable→换模型或稍后重试），不得自行宣告失败；多失败
+  合并为一次询问；重试携带进度清单与覆盖参数，接管/放弃带 partial work
+  继续。
+- **headless 自动接管**：无 `InteractionPort` 时 `ask_user_question` 的
+  降级应答附带领自主接管的 guidance（不阻塞、不重试提问、以进度快照为
+  起点继续），TUI / daemon 交互路径路由不变。
+
 ### Fixed (Tool-call monitoring & reliability)
 
 - **subagent 工具调用缺少 project_path**：`task` 主路径在未启用 worktree

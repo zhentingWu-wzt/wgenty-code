@@ -515,6 +515,7 @@ pub async fn run_rlm_pipeline(
                         code: "subagent_failed".to_string(),
                         message: "sub-task failed".to_string(),
                         partial_result: None,
+                        progress: None,
                     },
                 };
                 let _ = sub_coordinator.finish_child(&sub_context, terminal).await;
@@ -798,6 +799,7 @@ pub async fn run_rlm_pipeline(
                             code: "subagent_failed".to_string(),
                             message: "replacement sub-task failed".to_string(),
                             partial_result: None,
+                            progress: None,
                         },
                     };
                     let _ = sub_coordinator.finish_child(&sub_context, terminal).await;

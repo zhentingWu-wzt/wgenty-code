@@ -69,6 +69,7 @@ mod tests {
                 summary: "done".to_string(),
                 error_code: None,
                 partial_result: None,
+                failure: None,
             }],
         }
     }

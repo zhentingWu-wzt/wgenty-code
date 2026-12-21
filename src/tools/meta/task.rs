@@ -587,6 +587,14 @@ impl Tool for TaskTool {
                     "type": "integer",
                     "description": "Optional token budget in thousands (e.g., 10 = 10k tokens). 0 = use the configured default (from settings.agent.token_budget.subagent_default_k). Omit the parameter for unlimited. Default: 0"
                 },
+                "max_rounds_override": {
+                    "type": "integer",
+                    "description": "This-call-only override for the subagent's max_rounds (e.g., 300/500/1000 when retrying a run that hit the round limit). Applies only to this spawn; settings.json is never modified."
+                },
+                "timeout_secs_override": {
+                    "type": "integer",
+                    "description": "This-call-only override for the subagent's timeout in seconds (e.g., raising it when retrying a timed-out run). Applies only to this spawn; settings.json is never modified."
+                },
                 "prompt": {
                     "type": "string",
                     "description": "The detailed task for the subagent to perform"
@@ -938,8 +946,14 @@ impl Tool for TaskTool {
             ApiClient::new(child_settings.clone()).with_usage_context(subagent_usage_ctx);
 
         // ── Unified spawn: progress record + spawned child future ──────
-        let timeout_secs = settings.agent.subagent.timeout_secs;
-        let max_rounds = settings.subagent_effective_max_rounds();
+        // Retry overrides: this-call-only adjustments for a failed-run retry
+        // (e.g. raise max_rounds after a round-limit failure). They apply to
+        // this spawn only and are never written back to settings.json.
+        let (max_rounds, timeout_secs) = resolve_spawn_limits(
+            &input,
+            settings.subagent_effective_max_rounds(),
+            settings.agent.subagent.timeout_secs,
+        );
         let mailbox_bg = self.mailbox.clone();
         let st_bg = _subagent_type.to_string();
         let desc_full_bg = description.to_string();
@@ -1113,6 +1127,7 @@ impl Tool for TaskTool {
                     message: "subagent panicked during execution".to_string(),
                     error_type: ErrorType::Unknown,
                     partial_result: None,
+                    progress: None,
                 }),
             };
 
@@ -1181,6 +1196,7 @@ impl Tool for TaskTool {
                                 .partial_result
                                 .as_ref()
                                 .map(|p| p.chars().take(500).collect()),
+                            progress: e.progress.clone(),
                         },
                         format!("Subagent error: {}", msg),
                         Some(msg),
@@ -1325,6 +1341,20 @@ impl Tool for TaskTool {
                 serde_json::json!(true),
             );
         }
+        // Report this-call retry overrides so the acknowledgement reflects the
+        // effective limits (the values are never persisted to settings).
+        if input.get("max_rounds_override").is_some() {
+            metadata.insert(
+                "max_rounds_override".to_string(),
+                serde_json::json!(max_rounds),
+            );
+        }
+        if input.get("timeout_secs_override").is_some() {
+            metadata.insert(
+                "timeout_secs_override".to_string(),
+                serde_json::json!(timeout_secs),
+            );
+        }
         // Compatibility: report the legacy `background` switch as ignored when
         // the model supplies it, instead of branching on its value.
         if background_supplied {
@@ -1355,6 +1385,29 @@ const MUTATING_FS_TOOLS: &[&str] = &["file_write", "file_edit", "apply_patch"];
 /// `GeneralPurpose`, matching the pre-change `unwrap_or("general-purpose")`
 /// behavior. The model JSON is never injected directly into `SpawnChildRequest`;
 /// it always passes through this trusted dispatch-layer mapping.
+/// Resolve this-call spawn limits: model-supplied retry overrides win when
+/// present and positive; otherwise the session settings apply. Returned in
+/// `(max_rounds, timeout_secs)` order. Overrides affect only this spawn —
+/// callers never write them back to `settings.json`.
+fn resolve_spawn_limits(
+    input: &serde_json::Value,
+    settings_max_rounds: usize,
+    settings_timeout_secs: u64,
+) -> (usize, u64) {
+    let max_rounds = input
+        .get("max_rounds_override")
+        .and_then(|v| v.as_u64())
+        .filter(|&v| v > 0)
+        .map(|v| v as usize)
+        .unwrap_or(settings_max_rounds);
+    let timeout_secs = input
+        .get("timeout_secs_override")
+        .and_then(|v| v.as_u64())
+        .filter(|&v| v > 0)
+        .unwrap_or(settings_timeout_secs);
+    (max_rounds, timeout_secs)
+}
+
 fn parse_node_type(s: &str) -> crate::org_graph::NodeType {
     use crate::org_graph::NodeType;
     match s {

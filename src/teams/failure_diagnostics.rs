@@ -32,6 +32,19 @@ pub struct FailedRoundContext {
     pub final_tool_output: String,
 }
 
+/// 失败子代理的进度/产物快照，供主 agent 重试或接管时参考。
+///
+/// `completed_steps` 是已成功完成的工具调用序列（`tool: params`，有序）；
+/// `artifacts` 是写/改过的文件路径（从 `file_write`/`file_edit` 等写类工具的
+/// 参数摘要启发式提取，尽力而为、可能漏/多）。两个列表都有长度上限。
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct SubagentProgressSnapshot {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub completed_steps: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artifacts: Vec<String>,
+}
+
 /// 单次重试的结果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

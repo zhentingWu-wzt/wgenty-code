@@ -133,6 +133,7 @@ mod tests {
             summary: String::new(),
             error_code: code.map(String::from),
             partial_result: None,
+            failure: None,
         }
     }
 
