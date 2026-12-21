@@ -118,6 +118,32 @@ pub struct TeamMember {
     pub status: String, // "idle", "working", "closed"
 }
 
+/// Restrict mailbox file names to a safe subset (agent ids are UUIDs, but be
+/// defensive).
+pub fn sanitize_mailbox_name(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// Path to `agent_id`'s inbox under the current working directory
+/// (`.team/inbox/{sanitized}.jsonl`), the same location `MailboxInbox::drain`
+/// reads from.
+pub fn agent_inbox_path(agent_id: &str) -> Option<std::path::PathBuf> {
+    let cwd = std::env::current_dir().ok()?;
+    Some(
+        cwd.join(".team")
+            .join("inbox")
+            .join(format!("{}.jsonl", sanitize_mailbox_name(agent_id))),
+    )
+}
+
 /// A JSONL mailbox for a team member
 pub struct Mailbox {
     path: PathBuf,

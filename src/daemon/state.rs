@@ -2207,6 +2207,50 @@ impl DaemonState {
         sessions_of(&self.session_workdirs, path)
     }
 
+    /// Clear every session's worktree binding pointing at `path` (in-memory map
+    /// and persisted `metadata["worktree"]`). Used when the worktree directory
+    /// is removed (e.g. `DELETE /worktrees` or an agent running
+    /// `git worktree remove`): bound sessions return to their project root.
+    pub async fn unbind_sessions_for_worktree(&self, path: &std::path::Path) {
+        let mut managers = vec![self.session_manager.clone()];
+        for root in self.projects.registered_roots() {
+            managers.push(self.session_manager_for_project(&root).await);
+        }
+        for mgr in managers {
+            if let Ok(sessions) = mgr.list().await {
+                for info in sessions {
+                    let Some(wt) = info.worktree else { continue };
+                    if Path::new(&wt.path) == path {
+                        let _ = mgr.set_metadata(&info.id, "worktree", None).await;
+                        self.unbind_session_worktree(&info.id);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Drop worktree bindings whose directory no longer exists on disk (e.g.
+    /// removed out-of-band by the agent via `git worktree remove` or a shell
+    /// command). Mutates the caller's session list in place so the response
+    /// reflects the cleared binding, and persists the unbind so the heal is
+    /// one-time.
+    pub async fn prune_missing_worktrees(
+        &self,
+        mgr: &MemorySessionManager,
+        sessions: &mut [crate::context::memory_session::SessionInfo],
+    ) {
+        for s in sessions.iter_mut() {
+            let Some(wt) = s.worktree.clone() else {
+                continue;
+            };
+            if !Path::new(&wt.path).exists() {
+                let _ = mgr.set_metadata(&s.id, "worktree", None).await;
+                self.unbind_session_worktree(&s.id);
+                s.worktree = None;
+            }
+        }
+    }
+
     /// The session's event sequence counter (get-or-create, starts at 1).
     ///
     /// Shared by every `DaemonEventSink` the session spawns, so `SessionEvent`

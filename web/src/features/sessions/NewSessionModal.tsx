@@ -26,10 +26,14 @@ export function NewSessionModal({
   client,
   onClose,
   preset,
+  onCreated,
 }: {
   client: DaemonClient;
   onClose: () => void;
   preset?: NewSessionPreset;
+  /** Called after a successful create so the caller can refresh the tree
+   *  (new worktrees or daemon sessions otherwise stay invisible until reload). */
+  onCreated?: () => void;
 }) {
   const [name, setName] = useState("");
   const [mode, setMode] = useState<Mode>(preset?.mode ?? "main");
@@ -74,6 +78,7 @@ export function NewSessionModal({
             projectPath: project,
           });
         }
+        onCreated?.();
         onClose();
         return;
       }
@@ -103,15 +108,20 @@ export function NewSessionModal({
         name: name.trim() || undefined,
         ...(project ? { project_path: project } : {}),
       });
-      await client.bindWorktree(created.id, wt);
+      const bound = await client.bindWorktree(created.id, wt);
+      // Prefer the daemon's canonical worktree path (relative create paths are
+      // resolved against the project root server-side); it is what
+      // `listWorktrees` later returns, so path matching stays exact.
+      const boundWt = bound?.worktree ?? wt;
       // Leave the local entry unnamed so the placeholder shows until the
       // daemon auto-title is mirrored back after the first turn.
       useSessionManager.getState().createLocalSession(name.trim() || undefined, {
         id: created.id,
         daemonId: created.id,
-        worktree: wt,
+        worktree: boundWt,
         projectPath: project ?? null,
       });
+      onCreated?.();
       onClose();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));

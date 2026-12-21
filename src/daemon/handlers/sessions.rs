@@ -38,12 +38,18 @@ pub(super) fn fill_project(
 pub async fn list_sessions(
     State(state): State<Arc<DaemonState>>,
 ) -> Result<Json<Vec<SessionInfoResponse>>, StatusCode> {
-    // Aggregate the main project and every registered project.
+    // Aggregate the main project and every registered project. If a worktree
+    // was deleted out-of-band (agent tool / shell `git worktree remove`), the
+    // bound sessions heal back to their project root here so they stay visible
+    // (under the main checkout) instead of vanishing with the worktree node.
     let mut sessions = state
         .session_manager
         .list()
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    state
+        .prune_missing_worktrees(&state.session_manager, &mut sessions)
+        .await;
     for root in state.projects.registered_roots() {
         let mgr = state.session_manager_for_project(&root).await;
         let mut project_sessions = mgr
@@ -51,6 +57,9 @@ pub async fn list_sessions(
             .await
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         fill_project(&root, &mut project_sessions);
+        state
+            .prune_missing_worktrees(&mgr, &mut project_sessions)
+            .await;
         sessions.extend(project_sessions);
     }
 

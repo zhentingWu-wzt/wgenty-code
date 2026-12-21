@@ -400,10 +400,175 @@ describe("ProjectTree", () => {
     await waitFor(() => {
       expect(useSessionManager.getState().entries["older-1"]).toBeDefined();
       expect(useSessionManager.getState().activeId).toBe("older-1");
-      expect(
-        useSessionManager.getState().entries["older-1"].store.getState().sessionUsage,
-      ).toEqual(SHOW_MORE_USAGE);
+      expect(useSessionManager.getState().entries["older-1"].store.getState().sessionUsage).toEqual(
+        SHOW_MORE_USAGE,
+      );
     });
     expect(spy.mock.calls.some(([u]) => String(u) === "/api/v1/sessions/older-1")).toBe(true);
+  });
+});
+
+describe("ProjectTree worktree refresh", () => {
+  beforeEach(reset);
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("creating a new worktree from the session modal refreshes the tree without reload", async () => {
+    let createdWt: { path: string; head: string; branch: string; is_main: boolean } | null = null;
+    const spy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const json = (p: unknown, status = 200) => new Response(JSON.stringify(p), { status });
+      if (url === "/api/v1/projects" && method === "GET") return json(PROJECTS);
+      if (url.startsWith("/api/v1/worktrees") && method === "GET") {
+        return json(createdWt ? [...WORKTREES, createdWt] : WORKTREES);
+      }
+      if (url === "/api/v1/worktrees" && method === "POST") {
+        createdWt = {
+          path: "/repo/wgenty-code/.worktrees/feat-y",
+          head: "c",
+          branch: "feat-y",
+          is_main: false,
+        };
+        return new Response(null, { status: 201 });
+      }
+      if (url === "/api/v1/sessions" && method === "POST") {
+        return json({
+          id: "d9",
+          name: "d9",
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+          messages: [],
+          ui_messages: [],
+        });
+      }
+      if (url.endsWith("/worktree") && method === "PUT") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          path?: string;
+          branch?: string;
+        };
+        return json({
+          session_id: "d9",
+          worktree: {
+            path: `/repo/wgenty-code/${body.path ?? ""}`,
+            branch: body.branch ?? "",
+          },
+        });
+      }
+      if (url === "/api/v1/sessions" && method === "GET") return json([]);
+      return new Response("not found", { status: 404 });
+    });
+    vi.stubGlobal("fetch", spy);
+
+    const user = userEvent.setup();
+    render(<ProjectTree client={client} />);
+
+    await user.click(await screen.findByRole("button", { name: "New session" }));
+    await screen.findByRole("dialog", { name: "New session" });
+    await user.click(screen.getByRole("radio", { name: /new worktree/i }));
+    await user.type(screen.getByPlaceholderText(/branch name/i), "feat-y");
+    await user.click(screen.getByRole("button", { name: "Create" }));
+
+    // The new worktree node appears without a page reload.
+    expect(await screen.findByText("feat-y")).toBeInTheDocument();
+    const wtGets = spy.mock.calls.filter(
+      ([u, i]) => String(u).startsWith("/api/v1/worktrees") && (i?.method ?? "GET") === "GET",
+    );
+    expect(wtGets.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("sessions from the daemon are grouped under their worktree even when a local entry is absent", async () => {
+    const spy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const json = (p: unknown, status = 200) => new Response(JSON.stringify(p), { status });
+      if (url === "/api/v1/projects" && method === "GET") return json(PROJECTS);
+      if (url.startsWith("/api/v1/worktrees") && method === "GET") return json(WORKTREES);
+      if (url === "/api/v1/sessions" && method === "GET") {
+        return json([
+          {
+            id: "wt-sess",
+            name: "worktree chat",
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-01T00:00:00Z",
+            message_count: 1,
+            status: "Active",
+            project_path: "/repo/wgenty-code",
+            worktree: {
+              path: "/repo/wgenty-code/.worktrees/feat-x",
+              branch: "feat-x",
+            },
+          },
+        ]);
+      }
+      return new Response("not found", { status: 404 });
+    });
+    vi.stubGlobal("fetch", spy);
+
+    render(<ProjectTree client={client} />);
+
+    // The worktree session is listed under the feat-x "Show more" node, and
+    // the main checkout node has no unbound session count for it.
+    const more = await screen.findByRole("button", { name: /show more/i });
+    expect(more).toHaveTextContent("1");
+  });
+});
+
+describe("ProjectTree deleted worktree reconciliation", () => {
+  beforeEach(reset);
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("keeps a locally-bound session visible under main when its worktree disappeared", async () => {
+    vi.stubGlobal("fetch", stubFetch());
+    const m = useSessionManager.getState();
+    m.createLocalSession("orphan chat", {
+      id: "d-orphan",
+      daemonId: "d-orphan",
+      worktree: { path: "/repo/wgenty-code/.worktrees/gone", branch: "gone" },
+    });
+
+    render(<ProjectTree client={client} />);
+
+    // The stale binding doesn't hide the session: it falls back to main.
+    expect(await screen.findByText("orphan chat")).toBeInTheDocument();
+  });
+
+  it("syncs a local entry back to main when the daemon reports the worktree unbound", async () => {
+    const spy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const json = (p: unknown, status = 200) => new Response(JSON.stringify(p), { status });
+      if (url === "/api/v1/projects" && method === "GET") return json(PROJECTS);
+      if (url.startsWith("/api/v1/worktrees") && method === "GET") return json(WORKTREES);
+      if (url === "/api/v1/sessions" && method === "GET") {
+        // Daemon healed the binding after the worktree was removed.
+        return json([
+          {
+            id: "d-heal",
+            name: "healed chat",
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-01T00:00:00Z",
+            message_count: 1,
+            status: "Active",
+            project_path: "/repo/wgenty-code",
+          },
+        ]);
+      }
+      return new Response("not found", { status: 404 });
+    });
+    vi.stubGlobal("fetch", spy);
+    const m = useSessionManager.getState();
+    m.createLocalSession("healed chat", {
+      id: "d-heal",
+      daemonId: "d-heal",
+      projectPath: "/repo/wgenty-code",
+      worktree: { path: "/repo/wgenty-code/.worktrees/feat-x", branch: "feat-x" },
+    });
+
+    render(<ProjectTree client={client} />);
+
+    await waitFor(() => {
+      expect(useSessionManager.getState().entries["d-heal"].worktree).toBeUndefined();
+    });
+    expect(screen.getByText("healed chat")).toBeInTheDocument();
   });
 });

@@ -2,10 +2,11 @@
  * SubagentDetailPanel 重试按钮测试：失败态子代理显示"重试"按钮，点击后调用
  * POST /sessions/:id/subagents/:nodeId/retry 并展示结果提示；非失败态不显示。
  */
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { DaemonClient } from "../../api/client";
+import type { ChatMessage } from "../../api/types";
 import { useSubagentDirectoryStore } from "../../state/subagentDirectoryStore";
 import { useSubagentTraceStore } from "../../state/subagentTraceStore";
 import { SubagentDetailPanel } from "./SubagentDetailPanel";
@@ -167,14 +168,10 @@ describe("SubagentDetailPanel retry button", () => {
     await userEvent.click(button);
 
     await waitFor(() => {
-      expect(
-        screen.getByText(/已带上之前尝试的进度上下文/),
-      ).toBeInTheDocument();
+      expect(screen.getByText(/已带上之前尝试的进度上下文/)).toBeInTheDocument();
     });
     expect(postCalls).toHaveLength(1);
-    expect(postCalls[0].url).toContain(
-      `/api/v1/sessions/${SESSION_ID}/subagents/${NODE_ID}/retry`,
-    );
+    expect(postCalls[0].url).toContain(`/api/v1/sessions/${SESSION_ID}/subagents/${NODE_ID}/retry`);
   });
 
   it("已完成子代理不显示重试按钮", async () => {
@@ -330,10 +327,301 @@ describe("SubagentDetailPanel live text 折叠/展开", () => {
     expect(
       screen.getByText(
         (_content, el) =>
-          el?.tagName === "PRE" &&
-          (el.textContent ?? "").replace(/\s+/g, " ") === "S1 S2",
+          el?.tagName === "PRE" && (el.textContent ?? "").replace(/\s+/g, " ") === "S1 S2",
       ),
     ).toBeInTheDocument();
     expect(screen.queryByText(/展开完整流/)).not.toBeInTheDocument();
+  });
+});
+
+function jsonResponse(payload: unknown, status = 200): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+/** Stub fetch that returns a configurable child transcript (messages) and can
+ *  record message POSTs. */
+function stubFetchRich(opts: {
+  status: string;
+  messages: ChatMessage[];
+  postCalls?: { url: string; body: unknown }[];
+}) {
+  return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes("/__daemon-info")) return new Response("nf", { status: 404 });
+    if (url.includes("/api/v1/ui/viewers")) {
+      return jsonResponse({ viewer_token: "vt-test" });
+    }
+    if (url.includes("/api/v1/agents/children/nav-1/message") && init?.method === "POST") {
+      opts.postCalls?.push({
+        url,
+        body: JSON.parse(String(init.body ?? "{}")),
+      });
+      return jsonResponse({ queued: true });
+    }
+    if (url.includes("/api/v1/agents/children/nav-1")) {
+      return jsonResponse({
+        self_view: {
+          agent_id: NODE_ID,
+          status: opts.status,
+          label: "task: analyze the auth flow",
+          text_snapshot: null,
+          cumulative_tokens: 500,
+          started_at: 1,
+          elapsed_ms: 1000,
+          round: 2,
+          max_rounds: 100,
+          messages: opts.messages,
+        },
+        children: [],
+      });
+    }
+    if (url.includes("/api/v1/agents/self")) {
+      return jsonResponse({
+        self_view: {
+          agent_id: "root-agent",
+          status: "Running",
+          label: "root",
+          text_snapshot: null,
+          cumulative_tokens: 0,
+          started_at: 1,
+          elapsed_ms: 1,
+          round: null,
+          max_rounds: null,
+          messages: [],
+        },
+        children: [
+          {
+            agent_id: NODE_ID,
+            status: opts.status,
+            label: "task: analyze the auth flow",
+            summary: null,
+            navigation_capability: "nav-1",
+            text_snapshot: null,
+            cumulative_tokens: 500,
+            started_at: 1,
+            elapsed_ms: 1000,
+            round: 2,
+            max_rounds: 100,
+            messages: [],
+          },
+        ],
+      });
+    }
+    return new Response("not found", { status: 404 });
+  });
+}
+
+function seedDirectory(status: string) {
+  useSubagentDirectoryStore.setState({
+    bySession: {
+      [SESSION_ID]: {
+        tree: directoryTree(status).root,
+        fetchedAt: Date.now(),
+        stale: false,
+      },
+    },
+  });
+}
+
+describe("SubagentDetailPanel message rendering", () => {
+  beforeEach(resetStores);
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("渲染 user/assistant 消息与工具卡片，并过滤 system 消息", async () => {
+    const messages: ChatMessage[] = [
+      { role: "system", content: "SYSTEM PROMPT SHOULD BE HIDDEN" },
+      { role: "user", content: "find the auth flow" },
+      {
+        role: "assistant",
+        content: "Let me search.",
+        tool_calls: [
+          {
+            id: "tc-1",
+            type: "function",
+            function: { name: "grep", arguments: '{"pattern":"auth"}' },
+          },
+        ],
+      },
+      { role: "tool", tool_call_id: "tc-1", content: '{"success":true,"content":"auth.rs"}' },
+      { role: "assistant", content: "Found it in auth.rs." },
+    ];
+    vi.stubGlobal("fetch", stubFetchRich({ status: "Completed", messages }));
+    seedDirectory("Completed");
+
+    renderPanel();
+
+    expect(await screen.findByText("find the auth flow")).toBeInTheDocument();
+    expect(screen.getByText("Found it in auth.rs.")).toBeInTheDocument();
+    expect(screen.getByText("grep")).toBeInTheDocument();
+    expect(screen.queryByText("SYSTEM PROMPT SHOULD BE HIDDEN")).not.toBeInTheDocument();
+  });
+
+  it("未配对的 tool 结果也渲染为工具卡片，不丢消息", async () => {
+    const messages: ChatMessage[] = [
+      { role: "user", content: "go" },
+      { role: "tool", tool_call_id: "orphan-1", content: "orphan output" },
+    ];
+    vi.stubGlobal("fetch", stubFetchRich({ status: "Completed", messages }));
+    seedDirectory("Completed");
+
+    renderPanel();
+
+    expect(await screen.findByText("go")).toBeInTheDocument();
+    expect(screen.getByText("orphan output")).toBeInTheDocument();
+  });
+});
+
+describe("SubagentDetailPanel send message", () => {
+  beforeEach(resetStores);
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("运行中子代理可发送消息，POST 到 capability message 端点", async () => {
+    const postCalls: { url: string; body: unknown }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      stubFetchRich({
+        status: "Running",
+        messages: [{ role: "user", content: "initial" }],
+        postCalls,
+      }),
+    );
+    seedDirectory("Running");
+
+    renderPanel();
+
+    const textarea = await screen.findByLabelText("给子代理发消息");
+    await userEvent.type(textarea, "please also check tests");
+    await userEvent.click(screen.getByRole("button", { name: "发送" }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/消息已发送/)).toBeInTheDocument();
+    });
+    expect(postCalls).toHaveLength(1);
+    expect(postCalls[0].url).toContain(
+      `/api/v1/agents/children/nav-1/message?session_id=${SESSION_ID}`,
+    );
+    expect(postCalls[0].body).toEqual({ content: "please also check tests" });
+  });
+
+  it("终态子代理不显示消息输入框", async () => {
+    vi.stubGlobal(
+      "fetch",
+      stubFetchRich({ status: "Completed", messages: [{ role: "user", content: "done" }] }),
+    );
+    seedDirectory("Completed");
+
+    renderPanel();
+
+    await screen.findByText("done");
+    expect(screen.queryByLabelText("给子代理发消息")).toBeNull();
+  });
+});
+
+describe("SubagentDetailPanel scroll pinning", () => {
+  beforeEach(resetStores);
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("用户上滚后新消息不会把视图拉回底部", async () => {
+    let messages: ChatMessage[] = [{ role: "user", content: "first" }];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/__daemon-info")) return new Response("nf", { status: 404 });
+      if (url.includes("/api/v1/ui/viewers")) return jsonResponse({ viewer_token: "vt" });
+      if (url.includes("/api/v1/agents/children/nav-1")) {
+        return jsonResponse({
+          self_view: {
+            agent_id: NODE_ID,
+            status: "Running",
+            label: "child",
+            text_snapshot: null,
+            cumulative_tokens: 0,
+            started_at: 1,
+            elapsed_ms: 1,
+            round: 1,
+            max_rounds: 10,
+            messages,
+          },
+          children: [],
+        });
+      }
+      if (url.includes("/api/v1/agents/self")) {
+        return jsonResponse({
+          self_view: {
+            agent_id: "root-agent",
+            status: "Running",
+            label: "root",
+            text_snapshot: null,
+            cumulative_tokens: 0,
+            started_at: 1,
+            elapsed_ms: 1,
+            round: null,
+            max_rounds: null,
+            messages: [],
+          },
+          children: [
+            {
+              agent_id: NODE_ID,
+              status: "Running",
+              label: "child",
+              summary: null,
+              navigation_capability: "nav-1",
+              text_snapshot: null,
+              cumulative_tokens: 0,
+              started_at: 1,
+              elapsed_ms: 1,
+              round: 1,
+              max_rounds: 10,
+              messages: [],
+            },
+          ],
+        });
+      }
+      return new Response("not found", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    seedDirectory("Running");
+
+    render(
+      <main data-testid="scroller">
+        <SubagentDetailPanel
+          client={new DaemonClient()}
+          nodeId={NODE_ID}
+          rootSessionId={SESSION_ID}
+          label="child"
+        />
+      </main>,
+    );
+
+    const scroller = screen.getByTestId("scroller");
+    Object.defineProperties(scroller, {
+      scrollHeight: { value: 1000, configurable: true },
+      clientHeight: { value: 500, configurable: true },
+      scrollTop: { value: 0, writable: true, configurable: true },
+    });
+    scroller.scrollTo = vi.fn(({ top }: ScrollToOptions) => {
+      scroller.scrollTop = top ?? 0;
+    }) as unknown as typeof scroller.scrollTo;
+
+    expect(await screen.findByText("first")).toBeInTheDocument();
+    // Initial load pins to the bottom.
+    await waitFor(() => expect(scroller.scrollTop).toBe(1000));
+
+    // User scrolls up (not pinned anymore).
+    scroller.scrollTop = 0;
+    fireEvent.scroll(scroller);
+
+    // A new message arrives and the panel polls/refreshes.
+    messages = [...messages, { role: "assistant", content: "second" }];
+    await userEvent.click(screen.getByRole("button", { name: /刷新/ }));
+    expect(await screen.findByText("second")).toBeInTheDocument();
+    expect(scroller.scrollTop).toBe(0);
+
+    // Jump-to-bottom button appears and re-pins.
+    const jump = screen.getByRole("button", { name: "滚动到底部" });
+    await userEvent.click(jump);
+    expect(scroller.scrollTop).toBe(1000);
   });
 });

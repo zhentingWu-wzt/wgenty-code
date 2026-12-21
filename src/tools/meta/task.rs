@@ -315,7 +315,16 @@ impl TaskTool {
             let sid = session_id.clone();
             tokio::spawn(async move {
                 let mut store = store.write().await;
-                store.entry(sid).or_default().insert(node_id, progress);
+                let session = store.entry(sid).or_default();
+                // Callback writes are spawned tasks that may land out of order:
+                // never let a non-terminal snapshot overwrite a terminal one.
+                let regress = session
+                    .get(&node_id)
+                    .map(|existing| existing.status.is_terminal() && !progress.status.is_terminal())
+                    .unwrap_or(false);
+                if !regress {
+                    session.insert(node_id, progress);
+                }
             });
         })
     }

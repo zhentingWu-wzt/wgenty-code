@@ -564,6 +564,20 @@ pub struct ResetAgentGenerationRequest {
     pub session_id: String,
 }
 
+/// `POST /api/v1/agents/children/:capability/message` -- inject a user message
+/// into a running direct child. The message lands in the child's mailbox and
+/// is drained at its next round boundary.
+#[derive(Debug, Deserialize)]
+pub struct SendChildMessageRequest {
+    pub content: String,
+}
+
+/// `POST /api/v1/agents/children/:capability/message` response.
+#[derive(Debug, Serialize)]
+pub struct SendChildMessageResponse {
+    pub queued: bool,
+}
+
 #[derive(Debug, Serialize)]
 pub struct ResetAgentGenerationResponse {
     pub generation: u64,

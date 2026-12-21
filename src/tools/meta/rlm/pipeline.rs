@@ -83,7 +83,16 @@ async fn build_sub_progress(
         let nid = nid.clone();
         tokio::spawn(async move {
             let mut s = store.write().await;
-            s.entry(sid).or_default().insert(nid, progress);
+            let session = s.entry(sid).or_default();
+            // Callback writes are spawned tasks that may land out of order:
+            // never let a non-terminal snapshot overwrite a terminal one.
+            let regress = session
+                .get(&nid)
+                .map(|existing| existing.status.is_terminal() && !progress.status.is_terminal())
+                .unwrap_or(false);
+            if !regress {
+                session.insert(nid, progress);
+            }
         });
     }))
 }

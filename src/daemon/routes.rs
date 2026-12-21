@@ -47,6 +47,10 @@ pub(crate) fn agent_routes() -> Router<Arc<DaemonState>> {
             post(handlers::cancel_child),
         )
         .route(
+            "/api/v1/agents/children/:capability/message",
+            post(handlers::send_child_message),
+        )
+        .route(
             "/api/v1/agents/task-groups/claim",
             post(handlers::claim_task_group),
         )

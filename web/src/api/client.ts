@@ -694,6 +694,26 @@ export class DaemonClient {
     }
   }
 
+  /** `POST /agents/children/:capability/message?session_id=<id>` -- inject a
+   *  user message into a running child. The message is drained at its next
+   *  round boundary. 409 when the child is already terminal. */
+  async sendChildMessage(
+    sessionId: string,
+    capability: string,
+    content: string,
+  ): Promise<{ queued: boolean }> {
+    return jsonOrThrow(
+      await this.scopedFetch(
+        `${this.base}/agents/children/${encodeURIComponent(capability)}/message?session_id=${encodeURIComponent(sessionId)}`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ content }),
+        },
+      ),
+    );
+  }
+
   /** `POST /sessions/:id/subagents/:nodeId/retry` — re-dispatch a failed
    *  subagent. The daemon injects a retry turn into the session; the parent
    *  agent re-invokes the task tool itself. 202 either starts the turn now
@@ -927,8 +947,11 @@ export class DaemonClient {
 
   // ── Worktree binding / archive (project v1) ────────────────────────────────
 
-  async bindWorktree(sessionId: string, req: WorktreeBinding): Promise<void> {
-    await jsonOrThrow(
+  async bindWorktree(
+    sessionId: string,
+    req: WorktreeBinding,
+  ): Promise<{ session_id: string; worktree: WorktreeBinding }> {
+    return jsonOrThrow(
       await this.authedFetch(`${this.base}/sessions/${encodeURIComponent(sessionId)}/worktree`, {
         method: "PUT",
         headers: { "content-type": "application/json" },
