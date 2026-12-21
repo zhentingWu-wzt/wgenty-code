@@ -439,13 +439,23 @@ impl EventSink for DaemonEventSink {
                     serde_json::json!({ "phase": "compacting" }),
                 );
             }
-            RuntimeEvent::ContextCompacted { .. } => {
+            RuntimeEvent::ContextCompacted {
+                summary_chars,
+                compressed_len,
+            } => {
                 // Compaction finished; the loop resumes with the next LLM
                 // round. Publishing "thinking" un-sticks a client that
-                // entered its compacting state.
+                // entered its compacting state; the compacted payload lets
+                // observers surface an inline "context compacted" notice
+                // (auto-compaction has no HTTP response to piggyback on).
                 self.publish(
                     SessionEventKind::PhaseChanged,
-                    serde_json::json!({ "phase": "thinking" }),
+                    serde_json::json!({
+                        "phase": "thinking",
+                        "compacted": true,
+                        "summary_chars": summary_chars,
+                        "compressed_len": compressed_len,
+                    }),
                 );
             }
             // v1: background-task noise and UI-only signals are not broadcast.
@@ -1951,9 +1961,16 @@ pub(crate) async fn post_compact(
     let outcome = run_compaction_turn(&state, &id, &run_id, cancel).await;
     state.session_runs.finish(&id, &run_id);
 
-    let (compacted, summary_chars, context_tokens, error) = match outcome {
-        Ok(o) => (o.compacted, o.summary_chars, o.context_tokens, None),
-        Err(message) => (false, 0, None, Some(message)),
+    let (compacted, summary_chars, compressed_len, context_tokens, reason, error) = match outcome {
+        Ok(o) => (
+            o.compacted,
+            o.summary_chars,
+            o.compressed_len,
+            o.context_tokens,
+            o.reason,
+            None,
+        ),
+        Err(message) => (false, 0, 0, None, Some("history_io_failed"), Some(message)),
     };
     let mut body = serde_json::json!({
         "run_id": run_id,
@@ -1961,7 +1978,15 @@ pub(crate) async fn post_compact(
         "compacted": compacted,
         "summary_chars": summary_chars,
         "context_tokens": context_tokens,
+        // Absent on success; explains a `compacted: false` outcome
+        // (empty_history / no_summarizable_prefix / summary_failed /
+        // history_io_failed).
+        "reason": reason,
     });
+    if compacted {
+        // Messages the summary replaced — the web inline notice shows it.
+        body["compressed_len"] = serde_json::json!(compressed_len);
+    }
     let status = match error {
         Some(message) => {
             if let serde_json::Value::Object(ref mut map) = body {
@@ -1976,14 +2001,23 @@ pub(crate) async fn post_compact(
 
 /// Whether [`run_compaction_turn`] persisted a compacted request-view state,
 /// the size of the summary it produced (`0` when compaction was a no-op), and
-/// the estimated context occupancy of the compacted view.
+/// the estimated context occupancy of the compacted view. `reason` explains a
+/// `compacted: false` outcome so clients can tell "nothing to compact" apart
+/// from "the summarizer failed" (both are HTTP 200).
 struct CompactionOutcome {
     compacted: bool,
     summary_chars: usize,
+    /// Number of raw messages the summary replaced (= the new boundary).
+    /// Meaningful only when `compacted` is true.
+    compressed_len: usize,
     /// Estimated context occupancy of the compacted request view. `None` when
     /// nothing was compacted; the web client uses it to refresh its context
     /// bar without waiting for a live `usage_update` on the ws channel.
     context_tokens: Option<usize>,
+    /// Why compaction did not happen (`None` on success). `empty_history` /
+    /// `no_summarizable_prefix` are benign no-ops; `summary_failed` means the
+    /// summarizer produced no usable summary (history kept intact).
+    reason: Option<&'static str>,
 }
 
 /// Body of the compaction-only turn spawned by [`post_compact`]. Publishes
@@ -2014,7 +2048,9 @@ async fn run_compaction_turn(
         return Ok(CompactionOutcome {
             compacted: false,
             summary_chars: 0,
+            compressed_len: 0,
             context_tokens: None,
+            reason: Some("empty_history"),
         });
     }
     // Nothing precedes the last assistant message => there is no summarized
@@ -2023,7 +2059,9 @@ async fn run_compaction_turn(
         return Ok(CompactionOutcome {
             compacted: false,
             summary_chars: 0,
+            compressed_len: 0,
             context_tokens: None,
+            reason: Some("no_summarizable_prefix"),
         });
     }
 
@@ -2112,7 +2150,9 @@ async fn run_compaction_turn(
         return Ok(CompactionOutcome {
             compacted: false,
             summary_chars: 0,
+            compressed_len: 0,
             context_tokens: None,
+            reason: Some("summary_failed"),
         });
     };
 
@@ -2153,7 +2193,11 @@ async fn run_compaction_turn(
     });
     sink.publish(
         SessionEventKind::PhaseChanged,
-        serde_json::json!({ "phase": "thinking" }),
+        serde_json::json!({
+            "phase": "thinking",
+            "compacted": true,
+            "summary_chars": summary.chars().count(),
+        }),
     );
     sink.publish(
         SessionEventKind::TurnDone,
@@ -2167,7 +2211,9 @@ async fn run_compaction_turn(
     Ok(CompactionOutcome {
         compacted: true,
         summary_chars: summary.chars().count(),
+        compressed_len: boundary,
         context_tokens: Some(context_tokens),
+        reason: None,
     })
 }
 

@@ -208,6 +208,52 @@ describe("runSessionTurn (server-side observer)", () => {
     expect(connectingInfo).toMatchObject({ phase: "connecting", attempt: 2, maxRetries: 3 });
   });
 
+  it("auto-compaction success appends one inline compacted notice card", async () => {
+    // Daemon-truth: after a mid-turn auto-compaction the loop emits
+    // phase_changed thinking with `compacted: true` (+ summary_chars). The
+    // observer surfaces a display-only notice card; nothing else in the
+    // timeline changes.
+    const client = fakeClient({
+      events: [
+        makeEvent(1, "content_delta", { text: "working…" }),
+        makeEvent(2, "phase_changed", { phase: "compacting" }),
+        makeEvent(3, "phase_changed", {
+          phase: "thinking",
+          compacted: true,
+          summary_chars: 900,
+          compressed_len: 42,
+        }),
+        makeEvent(4, "turn_done", { finish_reason: "stop" }),
+      ],
+    });
+    const id = useSessionManager.getState().createLocalSession("s1");
+    await runSessionTurn(client as unknown as DaemonClient, id, "go");
+
+    const messages = useSessionManager.getState().entries[id].store.getState().messages;
+    const notices = messages.filter((m) => m.runtimeNotice);
+    expect(notices).toHaveLength(1);
+    expect(notices[0].runtimeNotice).toMatchObject({
+      kind: "continuation",
+      title: "上下文已压缩",
+      body: "Summary ~900 chars · 42 messages summarized",
+    });
+  });
+
+  it("plain phase_changed thinking (no compacted flag) adds no notice", async () => {
+    const client = fakeClient({
+      events: [
+        makeEvent(1, "content_delta", { text: "hi" }),
+        makeEvent(2, "phase_changed", { phase: "thinking" }),
+        makeEvent(3, "turn_done", { finish_reason: "stop" }),
+      ],
+    });
+    const id = useSessionManager.getState().createLocalSession("s1");
+    await runSessionTurn(client as unknown as DaemonClient, id, "go");
+
+    const messages = useSessionManager.getState().entries[id].store.getState().messages;
+    expect(messages.filter((m) => m.runtimeNotice)).toHaveLength(0);
+  });
+
   it("warns on turn_done finish_reason length (silent truncation regression)", async () => {
     // Reasoning models can burn the whole max_tokens budget on
     // reasoning_content: the provider answers finish_reason "length"
@@ -832,10 +878,16 @@ describe("compactSessionTurn", () => {
     const store = entry.store.getState();
     expect(store.isRunning).toBe(false);
     // The local list is replaced with the daemon's stored history — the raw
-    // transcript is authoritative (the compacted request view is metadata).
+    // transcript is authoritative (the compacted request view is metadata) —
+    // followed by one display-only "context compacted" notice card.
     expect(store.messages.map((m) => m.content)).toEqual([
       "Conversation history was just compacted…",
+      "",
     ]);
+    expect(store.messages.at(-1)?.runtimeNotice).toMatchObject({
+      kind: "continuation",
+      title: "上下文已压缩",
+    });
     // The response's estimate refreshes the StatusBar occupancy immediately,
     // without waiting for a live usage_update event.
     expect(store.contextTokens).toBe(12_345);

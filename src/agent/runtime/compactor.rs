@@ -5,12 +5,13 @@
 //! cannot answer with a tool_call (which would leave content empty).
 
 use super::compaction::{micro_compact_messages, request_size_chars, split_for_compaction};
-use super::ports::{Compactor, HistoryStore, LlmPort};
+use super::ports::{ChatCompletion, Compactor, HistoryStore, LlmPort};
 use crate::api::ChatMessage;
 use crate::context::{MemoryEntry, MemoryManager, MemoryOrigin, MemoryType};
 use async_trait::async_trait;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Soft cap on summarizer transcript text (characters).
 ///
@@ -361,6 +362,28 @@ impl ApiCompactor {
     }
 }
 
+/// Single retry on the summarizer request. Compaction runs at the worst
+/// moment (context near full), where providers intermittently fail with
+/// transient context-limit/timeout errors; one retry recovers most of those
+/// without masking a genuinely oversized transcript.
+async fn summarize_once(
+    llm: &dyn LlmPort,
+    messages: Vec<ChatMessage>,
+) -> Result<ChatCompletion, anyhow::Error> {
+    match llm.chat_completion(messages.clone(), None).await {
+        Ok(c) => Ok(c),
+        Err(first) => {
+            tracing::warn!(error = %first, "compaction summary request failed; retrying once");
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let second = llm.chat_completion(messages, None);
+            second.await.map_err(|err| {
+                tracing::warn!(error = %err, "compaction summary retry failed");
+                anyhow::anyhow!("{err}")
+            })
+        }
+    }
+}
+
 #[async_trait]
 impl Compactor for ApiCompactor {
     async fn compact(&self, history: &dyn HistoryStore) -> Option<String> {
@@ -378,7 +401,7 @@ impl Compactor for ApiCompactor {
         ];
 
         // No tools — same intent as TUI plan_mode=true on the daemon path.
-        let completion = match self.llm.chat_completion(summary_messages, None).await {
+        let completion = match summarize_once(self.llm.as_ref(), summary_messages).await {
             Ok(c) => c,
             Err(e) => {
                 tracing::warn!(error = %e, "compaction summary request failed");
