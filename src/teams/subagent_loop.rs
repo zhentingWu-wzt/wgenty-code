@@ -20,6 +20,7 @@ use crate::progress::{
     ErrorInfo, ErrorType, ProgressCallback, SubagentEvent, SubagentEventType, SubagentMetadata,
     SubagentProgress, SubagentStatus,
 };
+use crate::teams::agent_background_results::AgentBackgroundResults;
 use crate::teams::approval_registry;
 use crate::teams::failure_diagnostics::{
     redact_params, truncate_char_safe, FailedRoundContext, FailureRootCause, RetryAttempt,
@@ -31,6 +32,7 @@ use crate::teams::guarding_tool_port::{
 use crate::teams::mailbox::{Mailbox, TeamMessage};
 use crate::teams::subagent_health::{FailureMode, FailureSignals};
 use crate::teams::trace_sink::{compose_progress_callback, TraceSink};
+use crate::tools::execution::background::BackgroundManager;
 use crate::tools::meta::task::transcript::{new_transcript_id, save_minimal_transcript};
 use crate::tools::ToolRegistry;
 use crate::utils::stuck_detector::StuckDetector;
@@ -868,6 +870,7 @@ impl SubagentSynthesis {
             Arc::new(fallback_settings),
             self.transcript_store.clone(),
             None, // interception-2 ghost has no root turn id
+            None, // ghost 有自己的 agent_id，不继承父 agent 的 background 结果归属
         )
         .await;
 
@@ -1251,6 +1254,19 @@ impl MailboxInbox {
     }
 }
 
+#[cfg(test)]
+impl MailboxInbox {
+    /// 仅测试用：在显式路径上打开 mailbox，避免触碰进程 cwd 下的 `.team/inbox`。
+    fn for_test(path: std::path::PathBuf) -> Self {
+        Self {
+            mailbox: Mailbox::new(path),
+            name: "test".to_string(),
+            cancellation: tokio_util::sync::CancellationToken::new(),
+            pending_approvals: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+}
+
 #[async_trait]
 impl InboxPort for MailboxInbox {
     async fn drain(&self) -> Vec<crate::api::ChatMessage> {
@@ -1357,6 +1373,50 @@ You received {} message(s) from teammates:
     }
 }
 
+/// subagent loop 的组合 inbox：先 drain 同级 mailbox，再认领该 agent 自己的
+/// background 结果（`BackgroundManager::format_notification` 格式化）。
+///
+/// 与 root 侧的 background continuation 注入同构（`user` 角色消息），但严格
+/// 限定在 `(session_id, agent_id)` 分区内，兄弟 agent 与 root 都看不到。
+struct SubagentInbox {
+    mailbox: Option<MailboxInbox>,
+    background: Option<Arc<dyn AgentBackgroundResults>>,
+    session_id: String,
+    agent_id: String,
+}
+
+#[async_trait]
+impl InboxPort for SubagentInbox {
+    async fn drain(&self) -> Vec<crate::api::ChatMessage> {
+        let mut out = match &self.mailbox {
+            Some(mailbox) => mailbox.drain().await,
+            None => Vec::new(),
+        };
+        if let Some(source) = &self.background {
+            let results = source.claim(&self.session_id, &self.agent_id).await;
+            if let Some(note) = BackgroundManager::format_notification(&results) {
+                out.push(crate::api::ChatMessage::user(note));
+            }
+        }
+        out
+    }
+}
+
+/// subagent 退出（正常结束 / 取消 / 超时 / 失败）时清理它的 background 足迹：
+/// 终止仍在运行的后台任务，再丢弃未消费结果（先取消再丢弃，避免取消前
+/// 落地的新结果被留下）。未注入来源时为空操作。
+async fn cleanup_agent_background(
+    source: Option<Arc<dyn AgentBackgroundResults>>,
+    session_id: &str,
+    agent_id: &str,
+) {
+    let Some(source) = source else {
+        return;
+    };
+    source.cancel_tasks(agent_id).await;
+    source.discard(session_id, agent_id).await;
+}
+
 /// Restrict mailbox file names to a safe subset (agent ids are UUIDs, but be defensive).
 fn sanitize_mailbox_name(name: &str) -> String {
     name.chars()
@@ -1431,6 +1491,7 @@ pub async fn run_subagent_loop_with_permissions(
     settings: Arc<crate::config::Settings>,
     transcript_store: Option<Arc<crate::transcript::SubagentTranscriptStore>>,
     origin_turn_id: Option<String>,
+    background_result_source: Option<Arc<dyn crate::teams::AgentBackgroundResults>>,
 ) -> Result<String, SubagentError> {
     let timeout_duration = Duration::from_secs(timeout_secs);
     static SUBAGENT_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -1570,11 +1631,17 @@ pub async fn run_subagent_loop_with_permissions(
     // ApprovalResponse messages drain-observed here resolve its waiter.
     let pending_approvals: Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>> =
         approval_registry::register_agent(context.agent_id.as_str());
-    let inbox = MailboxInbox::for_agent(
+    let mailbox = MailboxInbox::for_agent(
         context.agent_id.as_str(),
         context.cancellation.clone(),
         pending_approvals.clone(),
     );
+    let inbox = SubagentInbox {
+        mailbox,
+        background: background_result_source.clone(),
+        session_id: context.session_id.as_str().to_string(),
+        agent_id: context.agent_id.as_str().to_string(),
+    };
     let mut state = LoopTurnState::default();
     let mut stuck = StuckDetector::new();
 
@@ -1598,7 +1665,7 @@ pub async fn run_subagent_loop_with_permissions(
             synthesis: Some(&synthesis),
             observer: Some(observer.as_ref()),
             task_progress: None,
-            inbox: inbox.as_ref().map(|i| i as &dyn InboxPort),
+            inbox: Some(&inbox as &dyn InboxPort),
             session: None,
         },
         system_messages: &system_messages,
@@ -1741,6 +1808,15 @@ pub async fn run_subagent_loop_with_permissions(
         },
     };
 
+    // subagent 终止（正常/取消/超时/失败）：清理它的 background 足迹，
+    // 未消费结果一律丢弃，绝不泄漏到父 session 的后续 turn。
+    cleanup_agent_background(
+        background_result_source,
+        context.session_id.as_str(),
+        context.agent_id.as_str(),
+    )
+    .await;
+
     if let Some(sink) = trace_sink {
         if let Err(e) = sink.shutdown().await {
             tracing::warn!(target: "wgenty::trace_sink", error = %e, "trace sink shutdown failed");
@@ -1761,6 +1837,7 @@ mod tests {
 
     use crate::teams::failure_diagnostics::FailureRootCause;
     use crate::teams::failure_diagnostics::RetryOutcome;
+    use crate::tools::execution::background::BackgroundResult;
 
     #[test]
     fn delta_throttle_flushes_on_char_threshold() {
@@ -2443,5 +2520,182 @@ mod tests {
             "ghost at depth 2 must not error; got: {:?}",
             result.err()
         );
+    }
+
+    /// 记录型 `AgentBackgroundResults` 替身：固定结果表 + 调用顺序日志。
+    #[derive(Default)]
+    struct RecordingBackgroundResults {
+        results: Mutex<HashMap<(String, String), Vec<BackgroundResult>>>,
+        calls: Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl crate::teams::AgentBackgroundResults for RecordingBackgroundResults {
+        async fn claim(&self, session_id: &str, agent_id: &str) -> Vec<BackgroundResult> {
+            self.calls
+                .lock()
+                .expect("calls lock")
+                .push(format!("claim:{session_id}:{agent_id}"));
+            self.results
+                .lock()
+                .expect("results lock")
+                .get(&(session_id.to_string(), agent_id.to_string()))
+                .cloned()
+                .unwrap_or_default()
+        }
+
+        async fn cancel_tasks(&self, agent_id: &str) {
+            self.calls
+                .lock()
+                .expect("calls lock")
+                .push(format!("cancel:{agent_id}"));
+        }
+
+        async fn discard(&self, session_id: &str, agent_id: &str) {
+            self.calls
+                .lock()
+                .expect("calls lock")
+                .push(format!("discard:{session_id}:{agent_id}"));
+        }
+    }
+
+    fn bg_result(task_id: &str, agent_id: Option<&str>) -> BackgroundResult {
+        BackgroundResult {
+            task_id: task_id.to_string(),
+            session_id: Some("session-a".to_string()),
+            agent_id: agent_id.map(str::to_string),
+            result_type: "command".to_string(),
+            command: "sleep 1".to_string(),
+            stdout: format!("output of {task_id}"),
+            stderr: String::new(),
+            exit_code: Some(0),
+            success: true,
+            duration_ms: None,
+            sandbox_bypassed: false,
+            permission_mode: None,
+            sandbox_level: None,
+        }
+    }
+
+    /// subagent 的 inbox 只注入自己的 background 结果，兄弟 agent 拿不到。
+    #[tokio::test]
+    async fn subagent_inbox_injects_only_its_own_background_results() {
+        let source = Arc::new(RecordingBackgroundResults::default());
+        source.results.lock().expect("results lock").insert(
+            ("session-a".to_string(), "child-1".to_string()),
+            vec![bg_result("bg_1", Some("child-1"))],
+        );
+
+        let own = SubagentInbox {
+            mailbox: None,
+            background: Some(source.clone()),
+            session_id: "session-a".to_string(),
+            agent_id: "child-1".to_string(),
+        };
+        let messages = own.drain().await;
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].role, "user");
+        let body = messages[0]
+            .content
+            .clone()
+            .expect("background note content");
+        assert!(body.contains("bg_1"), "note must name the task: {body}");
+
+        let sibling = SubagentInbox {
+            mailbox: None,
+            background: Some(source.clone()),
+            session_id: "session-a".to_string(),
+            agent_id: "child-2".to_string(),
+        };
+        assert!(
+            sibling.drain().await.is_empty(),
+            "同 session 的兄弟 agent 不得看到 child-1 的结果"
+        );
+        assert_eq!(
+            source.calls.lock().expect("calls lock").as_slice(),
+            &[
+                "claim:session-a:child-1".to_string(),
+                "claim:session-a:child-2".to_string()
+            ]
+        );
+    }
+
+    /// 没有 mailbox 也没有结果时不注入任何消息（不污染 history）。
+    #[tokio::test]
+    async fn subagent_inbox_is_silent_without_mailbox_and_results() {
+        let source = Arc::new(RecordingBackgroundResults::default());
+        let inbox = SubagentInbox {
+            mailbox: None,
+            background: Some(source),
+            session_id: "session-a".to_string(),
+            agent_id: "child-1".to_string(),
+        };
+        assert!(inbox.drain().await.is_empty());
+    }
+
+    /// mailbox 消息先注入，background 结果随后（顺序稳定且都来自组合 inbox）。
+    #[tokio::test]
+    async fn subagent_inbox_returns_mailbox_messages_before_background_results() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("child-1.jsonl");
+        Mailbox::new(path.clone())
+            .send(&TeamMessage::Message {
+                from: "peer".to_string(),
+                to: "child-1".to_string(),
+                content: "ping".to_string(),
+                timestamp: chrono::Utc::now().to_rfc3339(),
+            })
+            .await
+            .expect("seed mailbox");
+
+        let source = Arc::new(RecordingBackgroundResults::default());
+        source.results.lock().expect("results lock").insert(
+            ("session-a".to_string(), "child-1".to_string()),
+            vec![bg_result("bg_7", Some("child-1"))],
+        );
+
+        let inbox = SubagentInbox {
+            mailbox: Some(MailboxInbox::for_test(path)),
+            background: Some(source),
+            session_id: "session-a".to_string(),
+            agent_id: "child-1".to_string(),
+        };
+        let messages = inbox.drain().await;
+        assert_eq!(messages.len(), 2);
+        assert!(messages[0]
+            .content
+            .as_deref()
+            .expect("mailbox note")
+            .contains("team-inbox"));
+        assert!(messages[1]
+            .content
+            .as_deref()
+            .expect("bg note")
+            .contains("bg_7"));
+    }
+
+    /// 退出清理：先取消该 agent 的运行中任务，再丢弃未消费结果（顺序敏感）。
+    #[tokio::test]
+    async fn exit_cleanup_cancels_then_discards_agent_background_state() {
+        let source = Arc::new(RecordingBackgroundResults::default());
+        cleanup_agent_background(
+            Some(source.clone() as Arc<dyn crate::teams::AgentBackgroundResults>),
+            "session-a",
+            "child-1",
+        )
+        .await;
+        assert_eq!(
+            source.calls.lock().expect("calls lock").as_slice(),
+            &[
+                "cancel:child-1".to_string(),
+                "discard:session-a:child-1".to_string()
+            ]
+        );
+    }
+
+    /// 未注入来源（headless / 测试）时清理是空操作，不得 panic 或改名任何参数。
+    #[tokio::test]
+    async fn exit_cleanup_is_a_noop_without_injected_source() {
+        cleanup_agent_background(None, "session-a", "child-1").await;
     }
 }

@@ -131,6 +131,8 @@ pub struct TaskTool {
     /// When absent (tests / headless construction), subagents snapshot the
     /// per-project store entry as before.
     session_permission_resolver: Option<SessionPermissionResolver>,
+    /// daemon 注入的 subagent background 结果来源（`None` = 未注入，退回仅 mailbox）。
+    agent_background_results: Option<Arc<dyn crate::teams::AgentBackgroundResults>>,
 }
 
 impl TaskTool {
@@ -158,6 +160,7 @@ impl TaskTool {
             root_cause_runtime: crate::exec_session::root_cause_runtime_handle(),
             permission_modes: PermissionModeStore::new(),
             session_permission_resolver: None,
+            agent_background_results: None,
         }
     }
 
@@ -235,6 +238,15 @@ impl TaskTool {
         runtime: crate::exec_session::RootCauseRuntimeHandle,
     ) -> Self {
         self.root_cause_runtime = runtime;
+        self
+    }
+
+    /// 注入 daemon 的 subagent background 结果来源（agent 分区认领 + 退出清理）。
+    pub fn with_agent_background_results(
+        mut self,
+        source: Arc<dyn crate::teams::AgentBackgroundResults>,
+    ) -> Self {
+        self.agent_background_results = Some(source);
         self
     }
 
@@ -446,6 +458,7 @@ impl TaskTool {
             Arc::new(settings.clone()),
             self.transcript_store.clone(),
             context.origin_turn_id.map(|s| s.to_string()),
+            self.agent_background_results.clone(),
         )
         .await;
 
@@ -1037,6 +1050,7 @@ impl Tool for TaskTool {
         };
         let root_cause_session_bg = child_context.session_id.clone();
         let root_cause_child_id_bg = child_id.as_str().to_string();
+        let agent_background_results_bg = self.agent_background_results.clone();
 
         let handle = tokio::spawn(async move {
             let _worktree_guard = worktree_guard_bg;
@@ -1064,6 +1078,7 @@ impl Tool for TaskTool {
                     Arc::new(settings_bg.clone()),
                     transcript_store_bg.clone(),
                     origin_turn_id_bg,
+                    agent_background_results_bg,
                 )
                 .await
             };

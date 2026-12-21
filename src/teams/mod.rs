@@ -4,6 +4,7 @@
 //! Corresponds to harness mechanisms s04, s09-s12 (subagents, agent teams,
 //! team protocols, autonomous agents, worktree isolation).
 
+pub mod agent_background_results;
 pub mod approval_registry;
 pub mod failure_diagnostics;
 pub mod guarding_tool_port;
@@ -18,6 +19,7 @@ pub mod subagent_trace;
 pub mod trace_sink;
 pub mod worktree;
 
+pub use agent_background_results::AgentBackgroundResults;
 pub use guarding_tool_port::{
     format_permission_summary, GuardingToolPort, SubagentPermissionContext,
 };

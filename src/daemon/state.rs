@@ -986,6 +986,13 @@ impl DaemonState {
             });
         }
 
+        // daemon → subagent loop 的 background 结果来源（`TaskTool` 持有并透传）。
+        let agent_background_results: Arc<dyn crate::teams::AgentBackgroundResults> =
+            Arc::new(DaemonAgentBackgroundResults {
+                inbox: background_result_inbox.clone(),
+                background_manager: bg_manager.clone(),
+            });
+
         // Load team manager if .team/config.json exists
         let team_manager = {
             let root = &app_state.settings.storage.working_dir;
@@ -1321,7 +1328,8 @@ impl DaemonState {
             .with_root_mode(root_mode.clone())
             .with_effective_mode(effective_mode.clone())
             .with_root_cause_runtime(root_cause_runtime_handle.clone())
-            .with_permission_modes(permission_modes.clone());
+            .with_permission_modes(permission_modes.clone())
+            .with_agent_background_results(agent_background_results.clone());
             registry.register(Box::new(task_tool));
 
             // Register subagent trace tool (read-only visualization for subagent transcripts)
@@ -1646,7 +1654,9 @@ impl DaemonState {
     }
 
     /// 认领某个 subagent 名下已完成的 background 结果（认领即移除）。
-    // Task 3 的 subagent loop 消费者尚未接入；提前暴露该 seam。
+    // subagent loop 的消费者是 [`DaemonAgentBackgroundResults`]（直接持有 inbox，
+    // 因为构造期 `DaemonState` 尚未成形）；此处保留 `DaemonState` 侧的转发 seam，
+    // 仅测试代码间接使用，故仍需 `allow(dead_code)`。
     #[allow(dead_code)]
     pub(crate) async fn claim_agent_background_results(
         &self,
@@ -1660,7 +1670,8 @@ impl DaemonState {
     }
 
     /// 丢弃某个 subagent 未消费的结果，并阻断其迟到结果（退出清理用）。
-    // Task 4 的 subagent 退出清理尚未接入；提前暴露该 seam。
+    // subagent loop 的退出清理走 [`DaemonAgentBackgroundResults`]（直接持有
+    // inbox）；此处保留 `DaemonState` 侧的转发 seam，当前无调用方。
     #[allow(dead_code)]
     pub(crate) async fn discard_agent_background_results(
         &self,
@@ -2094,6 +2105,37 @@ enum ResultRoute {
     Agent,
 }
 
+/// daemon 侧的 [`AgentBackgroundResults`](crate::teams::AgentBackgroundResults)
+/// 实现：认领/丢弃 daemon inbox 的 agent 分区，并终止该 agent 的后台任务。
+///
+/// 直接持有 inbox 与 `BackgroundManager`（而不是 `DaemonState`），这样在
+/// `DaemonState::new` 构造工具注册表时（`DaemonState` 尚未成形）即可注入。
+pub(crate) struct DaemonAgentBackgroundResults {
+    inbox: Arc<RwLock<BackgroundResultInbox>>,
+    background_manager: Arc<BackgroundManager>,
+}
+
+#[async_trait::async_trait]
+impl crate::teams::AgentBackgroundResults for DaemonAgentBackgroundResults {
+    async fn claim(&self, session_id: &str, agent_id: &str) -> Vec<BackgroundResult> {
+        self.inbox
+            .write()
+            .await
+            .claim_agent_background_results(session_id, agent_id)
+    }
+
+    async fn cancel_tasks(&self, agent_id: &str) {
+        self.background_manager.cancel_agent_tasks(agent_id);
+    }
+
+    async fn discard(&self, session_id: &str, agent_id: &str) {
+        self.inbox
+            .write()
+            .await
+            .discard_agent_background_results(session_id, agent_id);
+    }
+}
+
 /// Enqueue-then-broadcast core shared by [`DaemonState::record_background_result`]
 /// and the tool-layer manager hook installed in [`DaemonState::new`] (which
 /// runs before the `DaemonState` itself exists). Enqueue MUST complete before
@@ -2510,6 +2552,34 @@ mod background_inbox_lifecycle_tests {
             }
             other => panic!("root 结果必须发送 ResultReady，实际: {other:?}"),
         }
+    }
+
+    /// daemon 注入实现：按 (session, agent) 认领/丢弃，且 root 快照看不到。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn daemon_agent_background_results_claim_is_scoped() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut settings = crate::config::Settings::default();
+        settings.storage.working_dir = temp.keep();
+        let state = DaemonState::new(AppState::new(settings)).await;
+        let source = DaemonAgentBackgroundResults {
+            inbox: state.background_result_inbox.clone(),
+            background_manager: state.background_manager.clone(),
+        };
+
+        state
+            .record_background_result(result_for_agent("bg_child", "session-a", "child-1"))
+            .await;
+
+        use crate::teams::AgentBackgroundResults as _;
+        let claimed = source.claim("session-a", "child-1").await;
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed[0].task_id, "bg_child");
+        assert!(source.claim("session-a", "child-2").await.is_empty());
+        assert!(state
+            .background_results_snapshot_for_session("session-a")
+            .await
+            .is_empty());
     }
 }
 

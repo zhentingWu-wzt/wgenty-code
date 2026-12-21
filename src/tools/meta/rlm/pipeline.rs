@@ -382,6 +382,7 @@ pub async fn run_rlm_pipeline(
                             sub_settings.clone(),
                             sub_transcript_store.clone(),
                             None,
+                            None,
                         )
                         .await;
                         if let Some(ref store) = sub_transcript_store {
@@ -463,6 +464,7 @@ pub async fn run_rlm_pipeline(
                     permission,
                     sub_settings.clone(),
                     sub_transcript_store.clone(),
+                    None,
                     None,
                 )
                 .await;
@@ -747,6 +749,7 @@ pub async fn run_rlm_pipeline(
                         permission,
                         sub_settings.clone(),
                         sub_transcript_store.clone(),
+                        None,
                         None,
                     )
                     .await;
