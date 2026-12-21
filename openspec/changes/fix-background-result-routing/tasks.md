@@ -19,7 +19,7 @@
 
 ## 4. subagent 终止时清理 background 任务
 
-- [ ] 4.1 `BackgroundManager` 跟踪 task→agent 归属；提供按 agent 取消/终止的运行中任务接口
+- [x] 4.1 `BackgroundManager` 跟踪 task→agent 归属；提供按 agent 取消/终止的运行中任务接口
 - [ ] 4.2 `subagent_loop` 在退出/取消/失败路径调用清理，丢弃其未消费结果；确保不再注入父 session
 - [ ] 4.3 单测：subagent 取消后其 background 任务被终止且无结果泄漏
 

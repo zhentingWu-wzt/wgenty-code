@@ -893,7 +893,7 @@ git commit -m "feat(daemon): partition background results by (session, agent)"
   - 供 Task 4 消费：`AgentBackgroundResults::cancel_tasks` 的实现体 `self.background_manager.cancel_agent_tasks(agent_id);`
 - 进程组辅助：`#[cfg(unix)] fn kill_process_group(pgid: i32)`（私有）— 仅当 `pgid > 0` 且不等于当前进程组时发 `libc::kill(-pgid, SIGKILL)`。
 
-- [ ] **Step 1: 写失败测试（cancel_agent_tasks 3 个）**
+- [x] **Step 1: 写失败测试（cancel_agent_tasks 3 个）**
 
 在 `src/tools/execution/background.rs` 的 `mod tests` 末尾追加：
 
@@ -996,12 +996,12 @@ git commit -m "feat(daemon): partition background results by (session, agent)"
     }
 ```
 
-- [ ] **Step 2: 运行测试确认失败（cancel_agent_tasks RED）**
+- [x] **Step 2: 运行测试确认失败（cancel_agent_tasks RED）**
 
 Run: `cargo test --lib tools::execution::background::tests::cancel_agent_tasks -- --nocapture`
 Expected: 编译失败 —— 无 `cancel_agent_tasks`。
 
-- [ ] **Step 3: 实现任务跟踪与取消**
+- [x] **Step 3: 实现任务跟踪与取消**
 
 3a. 新增结构（放在 `ResultHook` 类型别名之后）：
 
@@ -1120,7 +1120,7 @@ struct AgentTaskHandle {
   - 注意安全：PGID 可能已被系统复用（进程已退出且 pid 被复用）。只在任务尚未 `is_finished()` 时 kill 组；若任务已结束只回收条目不 kill。记录 pgid 时同时记录 `abort.is_finished()` 检查，减少窗口。
 - 更新注释：`cancel_agent_tasks` 文档说明 Unix 上终止整个进程组、Windows 上依赖直接子进程 kill（已知限制）。
 
-- [ ] **Step 4: 运行测试确认通过（cancel_agent_tasks GREEN）**
+- [x] **Step 4: 运行测试确认通过（cancel_agent_tasks GREEN）**
 
 Run: `cargo test --lib tools::execution::background::tests -- --nocapture`
 Expected: PASS（新增 3 个 + 既有用例）。
@@ -1128,7 +1128,7 @@ Expected: PASS（新增 3 个 + 既有用例）。
 Run: `cargo test --lib tools::execution`
 Expected: 全 PASS。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/tools/execution/background.rs
