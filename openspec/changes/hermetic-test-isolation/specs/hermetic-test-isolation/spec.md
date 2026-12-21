@@ -40,12 +40,16 @@
 
 ### Requirement: settings 写入兜底拒绝（机制性防线）
 
-测试编译产物 MUST 实现写入前校验：在测试编译产物（`#[cfg(test)]`）中，`Settings::save` 必须在写入前校验目标目录持有测试哨兵文件；测试进程对无哨兵目录（即真实 `~/.wgenty-code/`）的 settings 写入必须被拒绝并 panic。该兜底独立于路径注入纪律生效——任何遗漏迁移的调用点、未来新增的绕过注入的代码，在测试中写入真实配置时都会直接失败。生产编译产物（`#[cfg(not(test))]`）不含此检查，行为零变化。
+测试编译产物 MUST 实现真实路径判定拦截：在测试编译产物（`#[cfg(test)]`）中，`Settings::save` 必须在创建目标目录前校验目标路径——若目标路径等于绕过 `WGENTY_HOME` 的默认解析路径（`dirs::home_dir()/.wgenty-code/settings.json`）且该文件已存在，写入必须被拒绝并 panic（信息含目标路径）。该兜底独立于路径注入纪律生效——任何遗漏迁移的调用点、未来新增的绕过注入的代码，在测试中写入真实配置时都会直接失败；`WGENTY_HOME` 已设置（指向任意测试目录）时解析路径偏离默认路径，天然放行。生产编译产物（`#[cfg(not(test))]`）不含此检查，行为零变化。
 
 #### Scenario: 未隔离调用点被兜底拦截
-- **WHEN** 任一测试路径（含遗漏迁移的调用点）在无哨兵目录上触发 `Settings::save`
+- **WHEN** 测试进程未设置 `WGENTY_HOME`，任一代码路径触发 `Settings::save`，且默认解析路径上的 `settings.json` 已存在
 - **THEN** 写入被拒绝、测试 panic，panic 信息包含被拒绝的目标路径；真实 settings.json 未被修改
+
+#### Scenario: 测试目标目录正常写入
+- **WHEN** 测试通过 RAII guard 设置 `WGENTY_HOME` 指向 tempdir 后触发 `Settings::save`（含同一 tempdir 内的重复写入）
+- **THEN** 写入正常完成，解析路径偏离默认路径，不触发拦截
 
 #### Scenario: 生产路径不受兜底影响
 - **WHEN** 生产二进制执行 `wgenty-code config set ...`（`#[cfg(not(test))]`）
-- **THEN** 写入行为与改动前完全一致，无哨兵检查开销
+- **THEN** 写入行为与改动前完全一致，无拦截检查开销

@@ -25,11 +25,11 @@
 注入是第一道防线；**机制性兜底是第二道、也是不可绕过的防线**：无论调用点遗漏多少、未来代码如何绕过注入，测试进程绝不能修改真实的 `~/.wgenty-code/settings.json`。
 
 实现（两层互补）：
-1. **进程级写入前哨兵**：测试专用 `cargo test` cfg 下（`#[cfg(test)]` 编译进 lib test crate），`Settings::save`/`save_to` 在解析出目标路径后检查哨兵——测试运行期由测试 harness 入口（`fn main` of test harness 或首个 serial guard）在 tempdir 写入 `.wgenty-test-sentinel`，`Settings::save` 发现目标目录无哨兵即拒绝写入并 panic（测试中 panic = 测试失败，信息含真实路径）。生产二进制（`#[cfg(not(test))]`）零开销、零行为变化。
-   - 注意覆盖面：`Settings::save` 是所有 settings 落盘的必经收口（proposal 里 13 个调用点全部经它），单点拦截即可全覆盖
-2. **验收期 hash 断言**（tasks 4.1 既有项）：机制层的进程内断言 + CI/本地验收的进程外 byte 级比对，双保险
+1. **真实路径判定拦截（D0 定稿机制）**：`#[cfg(test)]` 下，`Settings::save` 在 `create_dir_all` 之前检查目标路径：若 == 绕过 `WGENTY_HOME` 的默认解析路径（`dirs::home_dir()/.wgenty-code/settings.json`）**且**该文件已存在 → 拒绝写入并 panic（信息含目标路径）。其余一切放行（`WGENTY_HOME` 已设置时 `config_path()` 解析偏离默认路径，天然放行；含同一 tempdir 的重复 save）。生产二进制（`#[cfg(not(test))]`)零开销、零行为变化。
+   - 覆盖面：`Settings::save` 是所有 settings 落盘的必经收口（12 个调用点全部经它），单点拦截即可全覆盖；无 `save_to` 等旁路
+2. **验收期 hash 断言**（tasks 5.1 既有项）：机制层的进程内断言 + CI/本地验收的进程外 byte 级比对，双保险
 
-风险与取舍：`save` 拒绝会导致依赖"测试写真实文件"的既有测试失败——这正是目的（暴露漏网者），迁移清单以编译+测试失败为准绳机械推进；非 daemon 的 `config_dir()` 读路径（logs/discovery/migration）本次只读不写，不在哨兵范围，在 tasks 中列为检查项而非阻塞项。
+风险与取舍：`save` 拒绝会导致依赖"测试写真实文件"的既有测试失败——这正是目的（暴露漏网者），迁移清单以编译+测试失败为准绳机械推进；非 daemon 的 `config_dir()` 读路径（logs/discovery/migration）本次只读不写，不在拦截范围，在 tasks 中列为检查项而非阻塞项。
 
 ### D1: `AppState` 增加 `paths: TestPaths` 字段（默认生产路径）
 

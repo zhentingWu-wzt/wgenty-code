@@ -92,4 +92,3 @@
 
 - `openspec/changes/hermetic-test-isolation/`（proposal/design/tasks/specs）是 canonical spec；本文件是 Superpowers 侧实现设计，不重复需求定义
 - 实现顺序遵循 tasks.md：1 AppPaths → 2 迁移 → 3 加固 → 4 兜底（tasks 4.x 对应本文件 §0）→ 5 验收
-- 注：tasks 4.1 描述仍用"哨兵"字样，实现以本文件 §0 的"真实路径判定"为准（语义等价、实现更简）
