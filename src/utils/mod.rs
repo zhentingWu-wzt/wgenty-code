@@ -28,6 +28,23 @@ pub fn home_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// Injected user-level paths for the daemon construction chain.
+///
+/// `from_env()` reproduces the legacy `home_dir()` resolution (WGENTY_HOME
+/// override, else dirs::home_dir(), else "."). Tests construct explicit
+/// values via `AppState::with_paths` so no test ever derives paths from the
+/// developer's real home directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppPaths {
+    pub config_dir: PathBuf,
+}
+
+impl AppPaths {
+    pub fn from_env() -> Self {
+        Self { config_dir: home_dir().join(".wgenty-code") }
+    }
+}
+
 /// Get the config directory
 pub fn config_dir() -> PathBuf {
     home_dir().join(".wgenty-code")
@@ -271,5 +288,23 @@ mod project_local_path_tests {
             project_local_dir(root),
             Path::new("relative/path/.wgenty-code")
         );
+    }
+}
+
+#[cfg(test)]
+mod app_paths_tests {
+    use super::*;
+
+    #[test]
+    fn app_paths_from_env_respects_wgenty_home() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let prev = std::env::var_os("WGENTY_HOME");
+        std::env::set_var("WGENTY_HOME", dir.path());
+        let p = AppPaths::from_env();
+        match prev {
+            Some(v) => std::env::set_var("WGENTY_HOME", v),
+            None => std::env::remove_var("WGENTY_HOME"),
+        }
+        assert_eq!(p.config_dir, dir.path().join(".wgenty-code"));
     }
 }

@@ -20,6 +20,8 @@ pub struct AppState {
     pub memory_state: Arc<RwLock<MemoryState>>,
     /// Running flag
     pub running: Arc<RwLock<bool>>,
+    /// Injected user-level paths (hermetic-test foundation)
+    pub paths: crate::utils::AppPaths,
 }
 
 /// A session entry in history
@@ -131,7 +133,16 @@ impl AppState {
             tool_registry: Arc::new(RwLock::new(ToolRegistryState::default())),
             memory_state: Arc::new(RwLock::new(MemoryState::default())),
             running: Arc::new(RwLock::new(true)),
+            paths: crate::utils::AppPaths::from_env(),
         }
+    }
+
+    /// Test constructor: inject explicit user-level paths (tempdir-backed) so
+    /// the daemon construction chain never touches the real ~/.wgenty-code/.
+    pub fn with_paths(settings: Settings, paths: crate::utils::AppPaths) -> Self {
+        let mut state = Self::new(settings);
+        state.paths = paths;
+        state
     }
 
     /// Add a message to the current conversation
