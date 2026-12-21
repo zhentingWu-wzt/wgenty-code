@@ -25,5 +25,5 @@
 
 ## 5. 收尾
 
-- [ ] 5.1 `openspec validate fix-background-result-routing --strict` 通过
-- [ ] 5.2 `cargo build` + `cargo test --lib` + `cargo clippy --all-targets -- -D warnings` 通过
+- [x] 5.1 `openspec validate fix-background-result-routing --strict` 通过
+- [x] 5.2 `cargo build` + `cargo test --lib` + `cargo clippy --all-targets -- -D warnings` 通过

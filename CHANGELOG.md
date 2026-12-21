@@ -247,6 +247,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   （`kill -0` / `tasklist`），否则照常升级强杀。
 
 ### Fixed (Subagent 结果回传)
+- **subagent 的后台命令结果泄漏到主 agent**：`background` 工具在 subagent
+  上下文里只带父 session、不带发起者身份，结果被注入父 session 的主 loop，
+  subagent 自己永远看不到，且 subagent 结束后其后台任务仍在跑。现 `BackgroundResult`
+  增加可选 `agent_id`（root 为 `None`，旧记录向后兼容），daemon 按
+  `(session_id, agent_id)` 分区并只对 root 结果触发 continuation；subagent 在
+  每轮顶部的组合 inbox 中认领自己的结果（`format_notification` 格式化注入），
+  退出时 `cancel_agent_tasks` 终止其运行中任务（Unix 上按进程组 SIGKILL 整棵树）
+  并丢弃未消费结果。
 
 - **subagent 结果不实时通知主 agent（web 场景）**：`task` 工具是异步派发，
   子代理终态结果汇入 coordinator 的 task-group 后，此前只有 TUI 客户端
