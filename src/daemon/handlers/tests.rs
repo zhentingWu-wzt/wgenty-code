@@ -3833,6 +3833,7 @@ fn sample_bg_result(
     crate::tools::execution::background::BackgroundResult {
         task_id: task_id.to_string(),
         session_id: session_id.map(str::to_string),
+        agent_id: None,
         result_type: "command".to_string(),
         command: "true".to_string(),
         stdout: String::new(),
@@ -4012,6 +4013,7 @@ async fn background_manager_results_flow_into_retained_queue() {
             crate::sandbox::EffectiveMode::Yolo,
             None,
             Some("session-a".to_string()),
+            None,
         )
         .await
         .expect("background command starts");
@@ -4438,4 +4440,105 @@ async fn catalog_entry_global_switch_persists_resolvable_model() {
         None => std::env::remove_var("WGENTY_HOME"),
     }
     run
+}
+
+#[tokio::test]
+async fn root_context_redispatches_recovered_root_cause_with_trusted_turn_id() {
+    use crate::config::Settings;
+    use crate::state::AppState;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct RecordTurnIdTaskProbe {
+        seen_turn_id: Arc<std::sync::Mutex<Option<String>>>,
+        invoked: Arc<AtomicBool>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::tools::Tool for RecordTurnIdTaskProbe {
+        fn name(&self) -> &str {
+            "task"
+        }
+
+        fn description(&self) -> &str {
+            "records the trusted turn id passed by root-cause recovery"
+        }
+
+        fn input_schema(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object"})
+        }
+
+        async fn execute(
+            &self,
+            _input: serde_json::Value,
+        ) -> Result<crate::tools::ToolOutput, crate::tools::ToolError> {
+            Err(crate::tools::ToolError {
+                message: "task requires a trusted context".into(),
+                code: Some("missing_agent_context".into()),
+                exit_code: None,
+            })
+        }
+
+        async fn execute_with_context(
+            &self,
+            context: &crate::agent::ToolContext<'_>,
+            _input: serde_json::Value,
+        ) -> Result<crate::tools::ToolOutput, crate::tools::ToolError> {
+            *self.seen_turn_id.lock().expect("turn-id lock") =
+                context.origin_turn_id.map(str::to_owned);
+            self.invoked.store(true, Ordering::SeqCst);
+            Ok(crate::tools::ToolOutput {
+                output_type: "json".into(),
+                content: "{}".into(),
+                metadata: HashMap::from([
+                    ("child_id".into(), serde_json::json!("recovered-child")),
+                    ("root_cause_route_bound".into(), serde_json::json!(true)),
+                ]),
+            })
+        }
+    }
+
+    let temp = tempfile::tempdir().expect("temp directory");
+    let mut settings = Settings::default();
+    settings.storage.working_dir = temp.path().to_path_buf();
+    let state = DaemonState::new(AppState::new(settings)).await;
+    let session_id = "recovered-root-cause-trusted-turn";
+
+    state
+        .work_graph_runtime_store
+        .ensure_turn(&crate::agent::SessionId::new(session_id))
+        .expect("start graph turn");
+    state
+        .work_graph_runtime_store
+        .runtime_for(&crate::agent::SessionId::new(session_id))
+        .expect("resolve runtime")
+        .begin_node("diagnose".into(), Vec::new(), Vec::new())
+        .await
+        .expect("start graph node");
+    state
+        .work_graph_runtime_store
+        .seed_root_cause_route_for_test(&crate::agent::SessionId::new(session_id));
+
+    let seen_turn_id = Arc::new(std::sync::Mutex::new(None));
+    let invoked = Arc::new(AtomicBool::new(false));
+    state
+        .tool_registry
+        .register(Box::new(RecordTurnIdTaskProbe {
+            seen_turn_id: seen_turn_id.clone(),
+            invoked: invoked.clone(),
+        }));
+
+    state
+        .root_context(session_id)
+        .await
+        .expect("root context recovers the root-cause route");
+
+    assert!(
+        invoked.load(Ordering::SeqCst),
+        "recovery must invoke the registered task tool"
+    );
+    assert_eq!(
+        seen_turn_id.lock().expect("turn-id lock").as_deref(),
+        Some("turn-0"),
+        "recovery must propagate the coordinator's trusted active turn id"
+    );
 }

@@ -446,7 +446,12 @@ export async function compactSessionTurn(client: DaemonClient, sessionId: string
     toast.error(`${entry.name}: start a conversation first`);
     return;
   }
-  if (store.getState().isRunning) return; // guarded upstream too; belt and braces
+  if (store.getState().isRunning) {
+    // Visible feedback instead of a silent return: the daemon would answer
+    // 409 anyway, so explain why the command did nothing.
+    toast.info(`${entry.name}: a turn is running — stop it before compacting`);
+    return;
+  }
 
   store.getState().setError(null);
   store.getState().setRunning(true);
@@ -458,6 +463,10 @@ export async function compactSessionTurn(client: DaemonClient, sessionId: string
     const resp = await client.compactSession(daemonId);
     if (resp.compacted) {
       toast.success(`${entry.name}: context compacted (~${resp.summary_chars} char summary)`);
+    } else if (resp.reason === "summary_failed") {
+      // The daemon answers 200 for a failed summarizer; surface it as the
+      // failure it is instead of the old blanket "nothing to compact".
+      toast.error(`${entry.name}: compact failed — the summarizer produced no summary`);
     } else {
       toast.info(`${entry.name}: nothing to compact`);
     }
@@ -469,6 +478,12 @@ export async function compactSessionTurn(client: DaemonClient, sessionId: string
     store.getState().replaceMessages(sessionMessagesToDisplay(full.messages ?? []));
     if (resp.compacted && typeof resp.context_tokens === "number") {
       store.getState().setContextTokens(resp.context_tokens);
+    }
+    // Inline result card. This path has no ws listener (the daemon's
+    // phase_changed compacted:true events go unread here), so append the
+    // notice directly after the authoritative reload.
+    if (resp.compacted) {
+      pushCompactionNotice(store, resp.summary_chars, resp.compressed_len);
     }
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
@@ -486,6 +501,29 @@ export async function compactSessionTurn(client: DaemonClient, sessionId: string
       useSessionManager.getState().setStatus(sessionId, "idle");
     }
   }
+}
+
+/** Inline "context compacted" notice appended to the live timeline after a
+ *  successful compaction (user-initiated or mid-turn auto). Mirrors the
+ *  replayed `parseRuntimeNotice` "continuation" card so both paths read the
+ *  same. Display-only: nothing is written to the daemon history. */
+function pushCompactionNotice(
+  store: SessionStore,
+  summaryChars: number,
+  compressedLen?: number,
+): void {
+  const parts = [`Summary ~${summaryChars} chars`];
+  if (typeof compressedLen === "number") parts.push(`${compressedLen} messages summarized`);
+  store.getState().pushLoadedMessage({
+    id: `compact-notice-${Date.now()}`,
+    role: "user",
+    content: "",
+    runtimeNotice: {
+      kind: "continuation",
+      title: "上下文已压缩",
+      body: parts.join(" · "),
+    },
+  });
 }
 
 /**
@@ -853,6 +891,20 @@ function handleEvent(
               }
             : {}),
         });
+      }
+      // A successful compaction (mid-turn auto, or the daemon-driven /compact
+      // turn) always rides phase_changed back to "thinking" with
+      // `compacted: true` — surface one inline notice card (display-only,
+      // nothing is written to the daemon history). Older daemons omit the
+      // field and simply show no card.
+      if (phase === "thinking" && ev.data.compacted === true) {
+        const summaryChars = Number(ev.data.summary_chars);
+        const compressedLen = Number(ev.data.compressed_len);
+        pushCompactionNotice(
+          store,
+          Number.isFinite(summaryChars) ? summaryChars : 0,
+          Number.isFinite(compressedLen) ? compressedLen : undefined,
+        );
       }
       break;
     }

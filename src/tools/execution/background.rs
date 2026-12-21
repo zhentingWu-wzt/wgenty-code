@@ -13,6 +13,7 @@ use crate::tools::execution::sandbox_exec::{
 use crate::tools::{Tool, ToolError, ToolOutput};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -22,6 +23,11 @@ pub struct BackgroundResult {
     pub task_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// 发起该后台命令的 agent 身份。`None` 表示 root agent（或缺失该字段的
+    /// 旧记录）——沿用按 session 注入的既有路径。`Some(_)` 的结果只会被该
+    /// agent 自己的 subagent loop 认领，绝不注入父 session 的主 agent。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
     pub result_type: String,
     pub command: String,
     pub stdout: String,
@@ -60,9 +66,80 @@ impl BackgroundResult {
     }
 }
 
+/// 采集「发起 background 命令的 agent」身份。
+///
+/// subagent（`depth > 0` 或绑定了 parent）拥有自己的结果；root（depth=0 且
+/// 无 parent）返回 `None`，保持变更前的 session 级行为。
+fn initiating_agent_id(agent: &crate::tools::context::AgentExecutionContext) -> Option<String> {
+    if agent.depth > 0 || agent.parent_id.is_some() {
+        Some(agent.agent_id.as_str().to_string())
+    } else {
+        None
+    }
+}
+
 /// Delivery hook for completed results. When installed (daemon retained-queue
 /// path), results go to the hook instead of the internal drain queue.
 type ResultHook = Arc<dyn Fn(BackgroundResult) + Send + Sync>;
+
+/// 记录 background 任务的 PID（Unix 上即 PGID，因为 spawn 前设置了
+/// `process_group(0)`），供 `cancel_agent_tasks` 按进程组杀整棵树。
+///
+/// 非 Unix 平台没有进程组语义，保持 `None`：`abort()` 只杀直接子进程（已知限制）。
+#[cfg(unix)]
+fn record_pgid(slot: &Arc<std::sync::Mutex<Option<i32>>>, pid: Option<u32>) {
+    if let Some(pid) = pid {
+        *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(pid as i32);
+    }
+}
+
+/// 非 Unix 存根：不记录 PGID。
+#[cfg(not(unix))]
+fn record_pgid(_slot: &Arc<std::sync::Mutex<Option<i32>>>, _pid: Option<u32>) {}
+
+/// 按进程组终止整棵进程树（Unix）。
+///
+/// 为什么需要它：`abort()` 取消 tokio 任务后 `Child` 被 drop，`kill_on_drop`
+/// 只向直接子进程（`sh` / 沙箱包装进程）发 SIGKILL，真正的命令是孙进程，会被
+/// reparent 到 PID 1 继续运行。所有 background 路径都在 spawn 前设置了
+/// `process_group(0)`，所以直接子进程是新的进程组组长（PGID == 子进程 PID），
+/// 向 `-pgid` 发信号即可带走整棵树。
+///
+/// 安全性说明：`libc::kill` 是 unsafe 的外部 C 调用。这里保证：
+/// - `pgid > 0`，且不等于本进程所在进程组（`getpgrp()`），所以既不会向自身
+///   进程组发信号，也不会用到 `kill` 的非法/广播语义（pid 参数 <= 0 的特例）；
+/// - 调用方只在任务尚未 `is_finished()` 时调用，尽量避开 PGID 被系统复用的窗口。
+#[cfg(unix)]
+fn kill_process_group(pgid: i32) {
+    if pgid <= 0 {
+        return;
+    }
+    // SAFETY: `getpgrp()` 无参数、无副作用，任何上下文调用都安全。
+    let own_pgrp = unsafe { libc::getpgrp() };
+    if pgid == own_pgrp {
+        return;
+    }
+    // SAFETY: 见函数级说明——只针对自己 child 的进程组，且已排除自身进程组。
+    unsafe {
+        libc::kill(-pgid, libc::SIGKILL);
+    }
+}
+
+/// 一个运行中的 background 任务：归属 agent、abort 句柄与进程组。
+///
+/// 只有 subagent 归属的任务（`agent_id = Some(_)`）才登记：root 任务永远不会
+/// 被取消，无需跟踪。每个 subagent 退出时都会调用 `cancel_agent_tasks`，因此
+/// 极端情况下残留的已完成条目也一定会被回收。
+struct AgentTaskHandle {
+    agent_id: String,
+    abort: tokio::task::AbortHandle,
+    /// 子进程 PID，也即它的 PGID（Unix 上 spawn 前设置了 `process_group(0)`）。
+    ///
+    /// 由任务体在 spawn 成功后写入，因此用 `Arc<Mutex<..>>` 与外部共享。
+    /// 非 Unix 平台恒为 `None`：`abort()` 只杀直接子进程（已知限制，
+    /// Windows 上只有 WindowsBackend 使用 Job Object，直连路径没有）。
+    pgid: Arc<std::sync::Mutex<Option<i32>>>,
+}
 
 /// Manages background command execution and notification delivery.
 pub struct BackgroundManager {
@@ -73,6 +150,9 @@ pub struct BackgroundManager {
     /// `.await`.
     result_hook: Arc<std::sync::RwLock<Option<ResultHook>>>,
     next_id: Arc<Mutex<u64>>,
+    /// 运行中的 subagent 归属任务：task_id -> (agent, abort handle)。
+    /// std::sync::Mutex：仅在登记/取消/自清理时短暂持有，不跨 `.await`。
+    running_tasks: Arc<std::sync::Mutex<HashMap<String, AgentTaskHandle>>>,
     /// Shared with shell tools when attached via [`with_sandbox`](Self::with_sandbox).
     pub(crate) sandbox: Option<Arc<SandboxManager>>,
 }
@@ -83,6 +163,7 @@ impl BackgroundManager {
             results: Arc::new(Mutex::new(Vec::new())),
             result_hook: Arc::new(std::sync::RwLock::new(None)),
             next_id: Arc::new(Mutex::new(1)),
+            running_tasks: Arc::new(std::sync::Mutex::new(HashMap::new())),
             sandbox: None,
         }
     }
@@ -133,7 +214,7 @@ impl BackgroundManager {
         mode: EffectiveMode,
         workdir: Option<&std::path::Path>,
     ) -> Result<String, ToolError> {
-        self.spawn_for_session(command, timeout_secs, mode, workdir, None)
+        self.spawn_for_session(command, timeout_secs, mode, workdir, None, None)
             .await
     }
 
@@ -142,6 +223,10 @@ impl BackgroundManager {
     /// Session-aware tool execution uses this entry point so retained results
     /// can be delivered only to the owning session. Library callers that do
     /// not have a session continue to use [`Self::spawn`].
+    ///
+    /// `agent_id` records the initiating subagent, letting its own loop claim
+    /// the result instead of injecting it into the parent session's root agent.
+    /// `None` means the root agent (or a context-free caller).
     pub async fn spawn_for_session(
         &self,
         command: &str,
@@ -149,6 +234,7 @@ impl BackgroundManager {
         mode: EffectiveMode,
         workdir: Option<&std::path::Path>,
         session_id: Option<String>,
+        agent_id: Option<String>,
     ) -> Result<String, ToolError> {
         let mut id_lock = self.next_id.lock().await;
         let task_id = format!("bg_{}", *id_lock);
@@ -183,6 +269,7 @@ impl BackgroundManager {
 
         let task_id_clone = task_id.clone();
         let session_id_clone = session_id.clone();
+        let agent_id_clone = agent_id.clone();
         let command_clone = command.to_string();
         let results = self.results.clone();
         let result_hook = self.result_hook.clone();
@@ -194,8 +281,15 @@ impl BackgroundManager {
         let mode_str = mode.as_str().to_string();
         let level_str = level.as_str().to_string();
         let workdir_owned = workdir.map(|p| p.to_path_buf());
+        let running_tasks = self.running_tasks.clone();
+        let task_id_for_cleanup = task_id.clone();
+        let tracked_agent_id = agent_id.clone();
+        // PGID 槽：任务体在子进程 spawn 成功后写入，`cancel_agent_tasks` 读取后
+        // 用它杀整个进程组。Arc 共享是因为子进程在独占的 tokio task 里才诞生。
+        let pgid_slot: Arc<std::sync::Mutex<Option<i32>>> = Arc::new(std::sync::Mutex::new(None));
+        let pgid_for_task = pgid_slot.clone();
 
-        tokio::spawn(async move {
+        let handle = tokio::spawn(async move {
             let timeout = std::time::Duration::from_secs(timeout_secs.max(300));
             let cmd_inner = command_clone.clone();
             let started_at = std::time::Instant::now();
@@ -204,7 +298,13 @@ impl BackgroundManager {
                 // Prefer sandboxed execute when enabled and manager present.
                 if enabled {
                     if let Some(ref sb) = sandbox {
-                        match sb.execute(&cmd_inner, &profile).await {
+                        // 用 execute_with_pid 传出子进程 PID（= PGID），供取消时
+                        // 按进程组杀整棵树。
+                        let on_spawn = |pid: u32| record_pgid(&pgid_for_task, Some(pid));
+                        match sb
+                            .execute_with_pid(&cmd_inner, &profile, Some(&on_spawn))
+                            .await
+                        {
                             Ok(out) => {
                                 return background_from_sandbox(
                                     &task_id_clone,
@@ -214,6 +314,7 @@ impl BackgroundManager {
                                     &mode_str,
                                     &level_str,
                                     session_id_clone.clone(),
+                                    agent_id_clone.clone(),
                                     started_at.elapsed().as_millis() as u64,
                                 );
                             }
@@ -231,6 +332,7 @@ impl BackgroundManager {
                                         &mode_str,
                                         &level_str,
                                         session_id_clone.clone(),
+                                        agent_id_clone.clone(),
                                         started_at.elapsed().as_millis() as u64,
                                     );
                                 }
@@ -250,21 +352,46 @@ impl BackgroundManager {
                 if let Some(ref dir) = workdir_owned {
                     cmd.current_dir(dir);
                 }
-                match cmd.output().await {
-                    Ok(out) => BackgroundResult {
-                        task_id: task_id_clone.clone(),
-                        session_id: session_id_clone.clone(),
-                        result_type: "command".to_string(),
-                        command: cmd_inner.clone(),
-                        stdout: String::from_utf8_lossy(&out.stdout).to_string(),
-                        stderr: String::from_utf8_lossy(&out.stderr).to_string(),
-                        exit_code: out.status.code(),
-                        success: out.status.success(),
-                        duration_ms: Some(started_at.elapsed().as_millis() as u64),
-                        sandbox_bypassed: true,
-                        permission_mode: Some(mode_str.clone()),
-                        sandbox_level: Some(level_str.clone()),
-                    },
+                // 独立进程组：取消时可按 PGID 杀整棵进程树（含孙进程）。
+                // 只在此处加，不改 `shell_command_captured`，避免改变
+                // run_shell_command / session_manager 的进程组语义。
+                #[cfg(unix)]
+                cmd.process_group(0);
+                // 这里必须用 spawn() + wait_with_output()（而不是 output()），
+                // 因为要在等待前拿到 child.id() 记录 PGID。wait_with_output 会
+                // 并发读完 stdout/stderr 管道后返回同样的 Output，捕获行为不变。
+                match cmd.spawn() {
+                    Ok(child) => {
+                        record_pgid(&pgid_for_task, child.id());
+                        match child.wait_with_output().await {
+                            Ok(out) => BackgroundResult {
+                                task_id: task_id_clone.clone(),
+                                session_id: session_id_clone.clone(),
+                                agent_id: agent_id_clone.clone(),
+                                result_type: "command".to_string(),
+                                command: cmd_inner.clone(),
+                                stdout: String::from_utf8_lossy(&out.stdout).to_string(),
+                                stderr: String::from_utf8_lossy(&out.stderr).to_string(),
+                                exit_code: out.status.code(),
+                                success: out.status.success(),
+                                duration_ms: Some(started_at.elapsed().as_millis() as u64),
+                                sandbox_bypassed: true,
+                                permission_mode: Some(mode_str.clone()),
+                                sandbox_level: Some(level_str.clone()),
+                            },
+                            Err(e) => failed_result(
+                                &task_id_clone,
+                                &cmd_inner,
+                                format!("Failed to execute: {}", e),
+                                true,
+                                &mode_str,
+                                &level_str,
+                                session_id_clone.clone(),
+                                agent_id_clone.clone(),
+                                started_at.elapsed().as_millis() as u64,
+                            ),
+                        }
+                    }
                     Err(e) => failed_result(
                         &task_id_clone,
                         &cmd_inner,
@@ -273,6 +400,7 @@ impl BackgroundManager {
                         &mode_str,
                         &level_str,
                         session_id_clone.clone(),
+                        agent_id_clone.clone(),
                         started_at.elapsed().as_millis() as u64,
                     ),
                 }
@@ -291,12 +419,40 @@ impl BackgroundManager {
                     &mode_str,
                     &level_str,
                     session_id_clone,
+                    agent_id_clone,
                     started_at.elapsed().as_millis() as u64,
                 ),
             };
 
+            // 自清理：先移除跟踪条目，再投递结果，这样结果可见时条目一定已消失。
+            if tracked_agent_id.is_some() {
+                running_tasks
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .remove(&task_id_for_cleanup);
+            }
             Self::deliver_result(&results, &result_hook, final_result).await;
         });
+
+        // 登记到 agent 跟踪表：只有 subagent 归属的任务会被取消。已结束的任务
+        // 不登记（其结果路径已越过自清理）。
+        if let Some(agent_id) = agent_id {
+            let abort = handle.abort_handle();
+            let mut tasks = self
+                .running_tasks
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !abort.is_finished() {
+                tasks.insert(
+                    task_id.clone(),
+                    AgentTaskHandle {
+                        agent_id,
+                        abort,
+                        pgid: pgid_slot.clone(),
+                    },
+                );
+            }
+        }
 
         Ok(task_id)
     }
@@ -314,6 +470,7 @@ impl BackgroundManager {
             BackgroundResult {
                 task_id,
                 session_id: None,
+                agent_id: None,
                 result_type: "subagent".to_string(),
                 command: description.to_string(),
                 stdout: stdout.to_string(),
@@ -327,6 +484,55 @@ impl BackgroundManager {
             },
         )
         .await;
+    }
+
+    /// 终止 `agent_id` 名下仍在运行的 background 任务，返回被 abort 的任务数。
+    ///
+    /// 已完成（`is_finished`）的条目只回收不计数；它们的 future 已经越过
+    /// 提交结果的路径，abort 不再有意义。abort 掉的 future 不会走到
+    /// `deliver_result`，因此不会产生结果。
+    ///
+    /// 终止语义：
+    /// - **Unix**：先 `abort()` 取消 tokio 任务，再按记录的 PGID 对**整个进程组**
+    ///   发 SIGKILL（`kill(-pgid, SIGKILL)`），所以 `sh` / 沙箱包装进程派生的
+    ///   孙进程（真正的命令）也会一起被杀，不会残留成 PPID=1 的孤儿。
+    /// - **Windows**：只有 `abort()` + `kill_on_drop`，即仅终止直接子进程；
+    ///   孙进程可能存活（已知限制——直连路径没有 Job Object）。
+    ///
+    /// 已 `is_finished()` 的任务不参与任何 kill（避免 PGID 已被系统复用的误杀）；
+    /// `kill_on_drop` 仍作为兜底保留。
+    pub fn cancel_agent_tasks(&self, agent_id: &str) -> usize {
+        let mut aborted = 0;
+        let mut tasks = self
+            .running_tasks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let owned: Vec<String> = tasks
+            .iter()
+            .filter(|(_, handle)| handle.agent_id == agent_id)
+            .map(|(task_id, _)| task_id.clone())
+            .collect();
+        for task_id in owned {
+            if let Some(handle) = tasks.remove(&task_id) {
+                if handle.abort.is_finished() {
+                    continue;
+                }
+                // 先读 PGID 再 abort：abort 之后任务体可能已完成或被取消。
+                let pgid = *handle
+                    .pgid
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                handle.abort.abort();
+                #[cfg(unix)]
+                if let Some(pgid) = pgid {
+                    kill_process_group(pgid);
+                }
+                #[cfg(not(unix))]
+                let _ = pgid;
+                aborted += 1;
+            }
+        }
+        aborted
     }
 
     /// Drain all completed results from the queue.
@@ -380,6 +586,7 @@ fn background_from_sandbox(
     mode: &str,
     level: &str,
     session_id: Option<String>,
+    agent_id: Option<String>,
     duration_ms: u64,
 ) -> BackgroundResult {
     let success = out.exit_code == 0 && !out.killed_by_sandbox;
@@ -391,6 +598,7 @@ fn background_from_sandbox(
     BackgroundResult {
         task_id: task_id.to_string(),
         session_id,
+        agent_id,
         result_type: "command".to_string(),
         command: command.to_string(),
         stdout: out.stdout,
@@ -416,11 +624,13 @@ fn failed_result(
     mode: &str,
     level: &str,
     session_id: Option<String>,
+    agent_id: Option<String>,
     duration_ms: u64,
 ) -> BackgroundResult {
     BackgroundResult {
         task_id: task_id.to_string(),
         session_id,
+        agent_id,
         result_type: "command".to_string(),
         command: command.to_string(),
         stdout: String::new(),
@@ -488,7 +698,8 @@ impl Tool for BackgroundTool {
     }
 
     async fn execute(&self, input: serde_json::Value) -> Result<ToolOutput, ToolError> {
-        self.run(input, EffectiveMode::default(), None, None).await
+        self.run(input, EffectiveMode::default(), None, None, None)
+            .await
     }
 
     async fn execute_with_context(
@@ -496,23 +707,28 @@ impl Tool for BackgroundTool {
         context: &ToolContext<'_>,
         input: serde_json::Value,
     ) -> Result<ToolOutput, ToolError> {
+        let agent_id = initiating_agent_id(context.agent);
         self.run(
             input,
             context.effective_mode,
             context.workdir,
             Some(context.agent.session_id.as_str()),
+            agent_id.as_deref(),
         )
         .await
     }
 }
 
 impl BackgroundTool {
+    /// Runs the background tool body, threading the caller's session and the
+    /// initiating agent (if any) into the spawned task's result.
     async fn run(
         &self,
         input: serde_json::Value,
         mode: EffectiveMode,
         workdir: Option<&std::path::Path>,
         session_id: Option<&str>,
+        agent_id: Option<&str>,
     ) -> Result<ToolOutput, ToolError> {
         let command = input["command"].as_str().unwrap_or("");
         if command.is_empty() {
@@ -549,6 +765,7 @@ impl BackgroundTool {
                 mode,
                 workdir,
                 session_id.map(str::to_string),
+                agent_id.map(str::to_string),
             )
             .await?;
 
@@ -741,5 +958,230 @@ mod tests {
         let mgr = BackgroundManager::new();
         mgr.push_subagent_result("desc", "out", true).await;
         assert_eq!(mgr.drain_results().await.len(), 1);
+    }
+
+    /// 旧记录（无 `agent_id` 字段）必须仍可反序列化，并被视为 root 结果。
+    #[test]
+    fn legacy_serialized_result_without_agent_id_is_root_owned() {
+        let json = r#"{
+            "task_id": "bg_1",
+            "session_id": "session-a",
+            "result_type": "command",
+            "command": "true",
+            "stdout": "ok",
+            "stderr": "",
+            "exit_code": 0,
+            "success": true
+        }"#;
+        let result: BackgroundResult =
+            serde_json::from_str(json).expect("legacy result must still deserialize");
+        assert_eq!(result.agent_id, None);
+        assert_eq!(result.session_id.as_deref(), Some("session-a"));
+    }
+
+    /// root 归属的结果不序列化 `agent_id` 字段（线上格式与变更前一致）。
+    #[test]
+    fn root_owned_result_omits_agent_id_on_the_wire() {
+        let mut result = BackgroundResult {
+            task_id: "bg_1".to_string(),
+            session_id: Some("session-a".to_string()),
+            agent_id: None,
+            result_type: "command".to_string(),
+            command: "true".to_string(),
+            stdout: String::new(),
+            stderr: String::new(),
+            exit_code: Some(0),
+            success: true,
+            duration_ms: None,
+            sandbox_bypassed: false,
+            permission_mode: None,
+            sandbox_level: None,
+        };
+        assert!(!serde_json::to_string(&result)
+            .expect("serialize")
+            .contains("agent_id"));
+        result.agent_id = Some("child-1".to_string());
+        assert!(serde_json::to_string(&result)
+            .expect("serialize")
+            .contains("\"agent_id\":\"child-1\""));
+    }
+
+    /// subagent 上下文启动的后台命令，其结果携带发起者 agent_id。
+    #[tokio::test]
+    async fn subagent_context_result_carries_initiating_agent_id() {
+        let manager = Arc::new(BackgroundManager::new());
+        let tool = BackgroundTool::new(manager.clone());
+        let root = AgentExecutionContext::root(SessionId::new("session-a"));
+        let child = root.child(crate::tools::context::AgentId::new("child-1"));
+        let context = ToolContext {
+            agent: &child,
+            invocation_id: ToolInvocationId::new("inv"),
+            origin_turn_id: None,
+            workdir: None,
+            effective_mode: EffectiveMode::Yolo,
+            checkpoint: None,
+        };
+
+        tool.execute_with_context(&context, json!({"command": "echo hi"}))
+            .await
+            .expect("background command should start");
+
+        let result = wait_for_result(&manager).await;
+        assert_eq!(result.session_id.as_deref(), Some("session-a"));
+        assert_eq!(result.agent_id.as_deref(), Some("child-1"));
+    }
+
+    /// root 上下文（depth=0, parent_id=None）的结果 agent_id 为 None。
+    #[tokio::test]
+    async fn root_context_result_has_no_agent_id() {
+        let manager = Arc::new(BackgroundManager::new());
+        let tool = BackgroundTool::new(manager.clone());
+        let root = AgentExecutionContext::root(SessionId::new("session-root"));
+        let context = ToolContext {
+            agent: &root,
+            invocation_id: ToolInvocationId::new("inv"),
+            origin_turn_id: None,
+            workdir: None,
+            effective_mode: EffectiveMode::Yolo,
+            checkpoint: None,
+        };
+
+        tool.execute_with_context(&context, json!({"command": "echo hi"}))
+            .await
+            .expect("background command should start");
+
+        let result = wait_for_result(&manager).await;
+        assert_eq!(result.agent_id, None);
+    }
+
+    /// 取消某 agent 的运行中任务：只 abort 它的，兄弟 agent 的继续运行，
+    /// 且被 abort 的命令（含孙进程）真的被终止、不投递结果。
+    #[tokio::test]
+    async fn cancel_agent_tasks_aborts_only_that_agents_tasks() {
+        let manager = Arc::new(BackgroundManager::new());
+        let marker_dir = tempfile::tempdir().expect("tempdir");
+        let marker = marker_dir.path().join("child-1-survived");
+        // 就绪标记：由子 shell（真正的孙进程）写入，证明孙进程已经跑起来，
+        // 避免「abort 发生在 sh 还没 fork 子 shell 之前」的竞态让断言假绿。
+        let ready = marker_dir.path().join("child-1-ready");
+        // 命令写一个标记文件：若 abort 只杀了 sh 而孙进程继续跑，标记文件会出现。
+        // 必须用子 shell `( ... )`：裸写 `sleep 1; touch ...` 时 `touch` 由被 kill 的
+        // sh 自己执行，标记永远不会出现，无法区分「只杀 sh」与「杀整组」。
+        let cmd = format!(
+            "(touch {}; sleep 1; touch {})",
+            ready.display(),
+            marker.display()
+        );
+        manager
+            .spawn_for_session(
+                &cmd,
+                30,
+                EffectiveMode::Yolo,
+                None,
+                Some("session-a".to_string()),
+                Some("child-1".to_string()),
+            )
+            .await
+            .expect("spawn child-1 task");
+        manager
+            .spawn_for_session(
+                "sleep 30",
+                30,
+                EffectiveMode::Yolo,
+                None,
+                Some("session-a".to_string()),
+                Some("child-2".to_string()),
+            )
+            .await
+            .expect("spawn child-2 task");
+
+        // 等孙进程就绪（最多 5 秒），确保取消时整条进程树已经建立。
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !ready.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("子 shell（孙进程）应在 5 秒内写下就绪标记");
+
+        assert_eq!(manager.cancel_agent_tasks("child-1"), 1);
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        assert!(
+            !marker.exists(),
+            "被取消的命令（含孙进程）必须真的被终止，而不是只杀掉 sh 包装进程"
+        );
+        assert!(
+            manager.drain_results().await.is_empty(),
+            "被 abort 的任务不得投递结果"
+        );
+        assert_eq!(
+            manager.cancel_agent_tasks("child-1"),
+            0,
+            "取消后跟踪条目必须已移除"
+        );
+        // 兄弟 agent 的任务未受影响，仍在跟踪中。
+        assert_eq!(manager.cancel_agent_tasks("child-2"), 1);
+    }
+
+    /// root 任务（agent_id = None）不进入 agent 跟踪表，取消任何 agent 都不影响它。
+    #[tokio::test]
+    async fn cancel_agent_tasks_never_touches_root_tasks() {
+        let manager = Arc::new(BackgroundManager::new());
+        manager
+            .spawn_for_session(
+                "echo root",
+                30,
+                EffectiveMode::Yolo,
+                None,
+                Some("session-a".to_string()),
+                None,
+            )
+            .await
+            .expect("spawn root task");
+
+        assert_eq!(manager.cancel_agent_tasks("child-1"), 0);
+        let result = wait_for_result(&manager).await;
+        assert_eq!(result.agent_id, None);
+    }
+
+    /// 完成的 agent 任务会自行移除跟踪条目（不会留下已完成句柄）。
+    #[tokio::test]
+    async fn finished_agent_task_releases_its_tracking_entry() {
+        let manager = Arc::new(BackgroundManager::new());
+        // 用 `sleep 0.2` 保证任务确实已经登记进跟踪表（而不是在登记前就结束），
+        // 从而真正覆盖「完成后自清理」这条路径。
+        manager
+            .spawn_for_session(
+                "sleep 0.2; echo done",
+                30,
+                EffectiveMode::Yolo,
+                None,
+                Some("session-a".to_string()),
+                Some("child-1".to_string()),
+            )
+            .await
+            .expect("spawn");
+        // 兄弟 agent 的长任务，用来证明此刻跟踪表本身是活的、可命中的。
+        manager
+            .spawn_for_session(
+                "sleep 30",
+                30,
+                EffectiveMode::Yolo,
+                None,
+                Some("session-a".to_string()),
+                Some("child-2".to_string()),
+            )
+            .await
+            .expect("spawn sibling");
+
+        let result = wait_for_result(&manager).await;
+        assert_eq!(result.agent_id.as_deref(), Some("child-1"));
+        assert_eq!(
+            manager.cancel_agent_tasks("child-1"),
+            0,
+            "已完成的任务不应再被跟踪"
+        );
+        // 跟踪表此刻仍能命中未完成的任务，说明上面的 0 不是「表空了」的假象。
+        assert_eq!(manager.cancel_agent_tasks("child-2"), 1);
     }
 }

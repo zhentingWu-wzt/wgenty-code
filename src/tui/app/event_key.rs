@@ -1241,6 +1241,7 @@ mod tests {
         app.handle_event(AppEvent::BackgroundTaskCompleted(BackgroundResult {
             task_id: "session-a-result".to_string(),
             session_id: Some("test-esc".to_string()),
+            agent_id: None,
             result_type: "command".to_string(),
             command: "true".to_string(),
             stdout: "done".to_string(),

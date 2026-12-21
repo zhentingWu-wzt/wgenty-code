@@ -19,8 +19,8 @@ base-ref: f9415be090a9b0176df793dd9e8b5f810de6273f
 - **root 行为零变化**：`agent_id == None` 的结果必须完全沿用现有 `by_session` / `claim_for_session` / `ResultReady` / `prepare_background_continuation` 路径，现有 background/daemon/teams 测试必须全绿。
 - **向后兼容**：`BackgroundResult.agent_id` 必须 `#[serde(default, skip_serializing_if = "Option::is_none")]`；缺失该字段的旧记录/旧 JSON 视为 root 结果。
 - **精确匹配**：subagent 只能看到 `(session_id, agent_id)` 完全一致的结果，同 session 的兄弟 agent 与 root 都看不到。
-- **不触发 root continuation**：带 `agent_id` 的结果不得向 `background_scheduler_tx` 发送 `BackgroundSchedulerEvent::ResultReady`。
-- **不改** `background` 工具的参数、超时、沙箱语义；**不改** TUI/web 展示协议；**不引入**持久化 schema 变更，无 migration。
+- **不触发 root continuation 且不进入 UI 通道**：带 `agent_id` 的结果不得向 `background_scheduler_tx` 发送 `BackgroundSchedulerEvent::ResultReady`，也不得广播 `background_result` 全局事件或进入 `snapshot_all` / `snapshot_for_session`（这些通道的消费者只按 session_id 过滤，会把 subagent 结果误当成 root continuation / root 任务）。
+- **不改** `background` 工具的参数、超时、沙箱隔离语义（sandbox profile / env / cwd 不变）；**不改** TUI/web 展示协议；**不引入**持久化 schema 变更，无 migration。**例外（Task 3 人类裁决）**：允许为 background 任务及其沙箱子进程设置独立进程组并在取消时对整组 kill，以真正终止被取消的命令（不再只杀 `sh` 留下孤儿孙进程）。
 - 遵循 `AGENTS.md`：模块依赖上 `tools/` 不得依赖 `agent/`（用 `crate::tools::context::AgentExecutionContext`）；公开 API 补 `///` 文档注释；`cargo fmt` + `cargo clippy --all-targets -- -D warnings` 零 warning。
 - 提交信息使用英文 Conventional Commits；计划/文档/注释说明使用中文。
 - 所有路径相对于 worktree 根 `.worktrees/tool-call-fail-analysis/`（本计划中路径省略该前缀）。
@@ -63,7 +63,7 @@ base-ref: f9415be090a9b0176df793dd9e8b5f810de6273f
   - `fn initiating_agent_id(agent: &crate::tools::context::AgentExecutionContext) -> Option<String>`（模块私有）
   - 任务跟踪（`running_tasks` / `AgentTaskHandle` / `cancel_agent_tasks`）不在本任务实现，见 Task 3
 
-- [ ] **Step 1: 写失败测试（3 个）**
+- [x] **Step 1: 写失败测试（3 个）**
 
 在 `src/tools/execution/background.rs` 的 `mod tests` 末尾追加（`use super::*;` 已存在，`AgentId` 需通过全路径引用）：
 
@@ -163,12 +163,12 @@ base-ref: f9415be090a9b0176df793dd9e8b5f810de6273f
     }
 ```
 
-- [ ] **Step 2: 运行测试确认失败（RED）**
+- [x] **Step 2: 运行测试确认失败（RED）**
 
 Run: `cargo test --lib tools::execution::background::tests -- --nocapture`
 Expected: 编译失败 —— `BackgroundResult` 无 `agent_id` 字段（unknown field `agent_id` / no field `agent_id`）。
 
-- [ ] **Step 3: 加字段 + 采集函数 + 透传**
+- [x] **Step 3: 加字段 + 采集函数 + 透传**
 
 3a. `BackgroundResult` 增加字段（紧随 `session_id` 之后）：
 
@@ -274,7 +274,7 @@ fn initiating_agent_id(agent: &crate::tools::context::AgentExecutionContext) -> 
     }
 ```
 
-- [ ] **Step 4: 补齐所有 `BackgroundResult` 字面量与 `spawn_for_session` 调用点**
+- [x] **Step 4: 补齐所有 `BackgroundResult` 字面量与 `spawn_for_session` 调用点**
 
 定位命令：`grep -rn "BackgroundResult {" src tests` 与 `grep -rn "spawn_for_session" src tests`
 
@@ -290,7 +290,7 @@ fn initiating_agent_id(agent: &crate::tools::context::AgentExecutionContext) -> 
 Run: `cargo build --all-targets`
 Expected: 编译通过（`--all-targets` 覆盖测试字面量）。
 
-- [ ] **Step 5: 运行测试确认通过（GREEN）**
+- [x] **Step 5: 运行测试确认通过（GREEN）**
 
 Run: `cargo test --lib tools::execution::background::tests -- --nocapture`
 Expected: PASS（含既有 `legacy_four_argument_spawn_remains_source_compatible`、`contextual_execution_scopes_result_to_originating_session`）。
@@ -298,7 +298,7 @@ Expected: PASS（含既有 `legacy_four_argument_spawn_remains_source_compatible
 Run: `cargo test --lib tools::execution`
 Expected: 全 PASS。
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add src/tools/execution/background.rs src/tui/app/turn.rs src/tui/app/event_key.rs \
@@ -326,7 +326,7 @@ git commit -m "feat(background): record the initiating agent on background resul
   - `enum ResultRoute { Root, Agent }`（私有）与 `retain_and_broadcast_background_result(...) -> Option<ResultRoute>`（返回值由 `bool` 改为 `Option<ResultRoute>`）
   - `pub const BACKGROUND_AGENT_TOMBSTONE_CAPACITY: usize = 256;`
 
-- [ ] **Step 1: 写失败测试（inbox 层）**
+- [x] **Step 1: 写失败测试（inbox 层）**
 
 在 `src/daemon/state.rs` 的 `mod background_inbox_lifecycle_tests` 内、`result_for_session` 辅助函数之后追加辅助函数与测试：
 
@@ -405,9 +405,10 @@ git commit -m "feat(background): record the initiating agent on background resul
         assert!(inbox.enqueue(result_for_agent("bg_other", "session-a", "child-2")));
     }
 
-    /// 全局快照（UI 的 GET /background/results）仍能观察保留的 agent 结果。
+    /// 全局快照（UI 的 GET /background/results）只暴露 root 结果；
+    /// agent 结果不出现在任何 UI 可查询的快照中。
     #[test]
-    fn snapshot_all_keeps_agent_results_visible() {
+    fn snapshot_all_excludes_agent_results() {
         let mut inbox = BackgroundResultInbox::default();
         assert!(inbox.enqueue(result_for_session("bg_root", "session-a")));
         assert!(inbox.enqueue(result_for_agent("bg_child", "session-a", "child-1")));
@@ -417,8 +418,7 @@ git commit -m "feat(background): record the initiating agent on background resul
             .into_iter()
             .map(|r| r.task_id)
             .collect();
-        assert!(all.contains(&"bg_root".to_string()));
-        assert!(all.contains(&"bg_child".to_string()));
+        assert_eq!(all, vec!["bg_root".to_string()]);
     }
 
     /// 路由判定：root 结果可唤醒 session continuation，agent 结果不可。
@@ -451,9 +451,50 @@ git commit -m "feat(background): record the initiating agent on background resul
     }
 ```
 
+```rust
+    /// agent 结果不广播全局事件；root 结果必须广播（防止两边都不发的假绿）。
+    #[tokio::test]
+    async fn agent_result_is_not_broadcast_to_global_hub() {
+        let inbox = RwLock::new(BackgroundResultInbox::default());
+        let hub = crate::daemon::global_events::new_global_event_hub();
+        let mut rx = hub.subscribe();
+        let seq = AtomicU64::new(1);
+
+        assert_eq!(
+            retain_and_broadcast_background_result(
+                &inbox,
+                &hub,
+                &seq,
+                result_for_agent("bg_child", "session-a", "child-1"),
+            )
+            .await,
+            Some(ResultRoute::Agent)
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "subagent 结果不得广播到全局事件流（UI 消费端只按 session_id 过滤）"
+        );
+
+        assert_eq!(
+            retain_and_broadcast_background_result(
+                &inbox,
+                &hub,
+                &seq,
+                result_for_session("bg_root", "session-a"),
+            )
+            .await,
+            Some(ResultRoute::Root)
+        );
+        assert!(
+            rx.try_recv().is_ok(),
+            "root 结果必须广播（UI continuation observer 依赖它）"
+        );
+    }
+```
+
 > 注意：`retain_and_broadcast_background_result` 与 `ResultRoute` 是 `state.rs` 模块私有项，测试模块同文件可直接引用；`result_for_session` / `result_for_agent` 返回 `BackgroundResult`，`PartialEq` 需要给 `ResultRoute` 加 `#[derive(Debug, Clone, Copy, PartialEq, Eq)]`。
 
-- [ ] **Step 2: 写失败测试（continuation 层）**
+- [x] **Step 2: 写失败测试（continuation 层）**
 
 在 `src/daemon/run_loop.rs` 的 `mod tests` 内，`background_result` 辅助函数之后追加：
 
@@ -537,12 +578,12 @@ git commit -m "feat(background): record the initiating agent on background resul
     }
 ```
 
-- [ ] **Step 3: 运行测试确认失败（RED）**
+- [x] **Step 3: 运行测试确认失败（daemon inbox RED）**
 
 Run: `cargo test --lib daemon::state::background_inbox_lifecycle_tests -- --nocapture`
 Expected: 编译失败 —— `agent_id` 字段缺失之外，还缺 `claim_agent_background_results` / `discard_agent_background_results` / `ResultRoute`。
 
-- [ ] **Step 4: 实现 inbox 的 agent 分区**
+- [x] **Step 4: 实现 inbox 的 agent 分区**
 
 4a. 在 `BACKGROUND_RESULT_TOMBSTONE_CAPACITY` 之后新增常量：
 
@@ -676,30 +717,18 @@ struct BackgroundResultInbox {
 
 > agent_id 是进程内 UUID（`AgentExecutionContext`），全局唯一，因此墓碑只看 `agent_id`，不复合 session。
 
-4e. `snapshot_all` 追加 agent 分区（`snapshot_for_session` **不改**，它必须只暴露 root 结果）：
+4e. `snapshot_all` 与 `snapshot_for_session` 都**只暴露 root 结果**：agent 结果不进入任何 UI 可查询的快照（`GET /api/v1/background/results` 只服务 root session 的 UI 展示；UI 协议保持不变，不新增 agent 字段）：
 
 ```rust
-    fn snapshot_all(&self) -> Vec<BackgroundResult> {
-        let mut out: Vec<BackgroundResult> = self
-            .arrival_order
-            .iter()
-            .filter_map(|(session_id, task_id)| {
-                self.by_session
-                    .get(session_id)
-                    .and_then(|session| session.by_task_id.get(task_id))
-                    .cloned()
-            })
-            .collect();
-        out.extend(self.agent_arrival_order.iter().filter_map(|(s, a, t)| {
-            self.agent_partitions
-                .get(&(s.clone(), a.clone()))
-                .and_then(|partition| partition.iter().find(|r| &r.task_id == t).cloned())
-        }));
-        out
-    }
+    // snapshot_all / snapshot_for_session 维持既有实现（只读 by_session / arrival_order），
+    // 不追加 agent_partitions。
 ```
 
-- [ ] **Step 5: 实现路由判定并改两个 `ResultReady` 发送点**
+5f. 测试必须钉住「agent 结果不得发送 `ResultReady`」这条全局约束（当前 tests 只覆盖了 `prepare_background_continuation`，闸门失效也不会变红）：
+- 在 `src/daemon/state.rs` 的 `background_inbox_lifecycle_tests` 中新增测试：构造 `DaemonState`（或直接取 `background_scheduler_rx`），`record_background_result(agent_result)` 后从 `background_scheduler_rx` 的 receiver `try_recv()` 断言队列为空；对 root 结果断言收到 `BackgroundSchedulerEvent::ResultReady`。
+- 若 `DaemonState::new` 已把 receiver 存在 `background_scheduler_rx: Mutex<Option<...>>`，测试可直接 `state.background_scheduler_rx.lock().unwrap().take()` 后调用 `state.record_background_result(...)`，再 `try_recv()`；注意 `start_background_continuation_scheduler` 若已启动会消费该 receiver，测试中不要启动 scheduler。
+
+- [x] **Step 5: 实现路由判定并改两个 `ResultReady` 发送点**
 
 5a. 在 `retain_and_broadcast_background_result` 上方新增：
 
@@ -723,7 +752,13 @@ async fn retain_and_broadcast_background_result(
     seq_counter: &AtomicU64,
     result: BackgroundResult,
 ) -> Option<ResultRoute> {
-    let route = if result.agent_id.is_some() {
+    // 路由判定必须与 `BackgroundResultInbox::enqueue` 的分区判定一致：空 agent_id
+    // 视为未填写归属（root）。
+    let route = if result
+        .agent_id
+        .as_deref()
+        .is_some_and(|agent_id| !agent_id.is_empty())
+    {
         ResultRoute::Agent
     } else {
         ResultRoute::Root
@@ -731,13 +766,19 @@ async fn retain_and_broadcast_background_result(
     if !inbox.write().await.enqueue(result.clone()) {
         return None;
     }
-    let event = crate::daemon::global_events::GlobalEvent {
-        seq: seq_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-        kind: crate::daemon::global_events::GlobalEventKind::BackgroundResult,
-        data: serde_json::json!({ "result": result }),
-    };
-    // No subscribers is normal; ignore the error (same as broadcast_global).
-    let _ = hub.send(event);
+    // 只有 root 结果才广播：全局 `background_result` 事件与 `/api/v1/background/results`
+    // 快照的消费端（web continuation observer、TUI 通知、session 任务面板）都按
+    // session_id 过滤，subagent 结果发给它们会让 root session 被误当成有 continuation。
+    // agent 结果只留在 agent 分区里，由该 subagent 自己的 loop 认领。
+    if route == ResultRoute::Root {
+        let event = crate::daemon::global_events::GlobalEvent {
+            seq: seq_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            kind: crate::daemon::global_events::GlobalEventKind::BackgroundResult,
+            data: serde_json::json!({ "result": result }),
+        };
+        // No subscribers is normal; ignore the error (same as broadcast_global).
+        let _ = hub.send(event);
+    }
     Some(route)
 }
 ```
@@ -816,7 +857,7 @@ async fn retain_and_broadcast_background_result(
 
 > `prepare_background_continuation` **不修改**：它依赖 `has_pending_background_results` / `claim_background_results_for_session`，二者只见 `by_session`（root）。
 
-- [ ] **Step 6: 运行测试确认通过（GREEN）**
+- [x] **Step 6: 运行测试确认通过（GREEN）**
 
 Run: `cargo test --lib daemon::state::background_inbox_lifecycle_tests -- --nocapture`
 Expected: PASS（新旧用例全绿）。
@@ -827,7 +868,7 @@ Expected: PASS（含新增 2 个 + 既有 continuation 用例）。
 Run: `cargo test --lib daemon`
 Expected: 全 PASS。
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add src/daemon/state.rs src/daemon/run_loop.rs
@@ -839,28 +880,36 @@ git commit -m "feat(daemon): partition background results by (session, agent)"
 ### Task 3: BackgroundManager 任务跟踪与 cancel_agent_tasks
 
 **Files:**
-- Modify: `src/tools/execution/background.rs`（`AgentTaskHandle`、`BackgroundManager.running_tasks`、`spawn_for_session` 注册/自清理、`cancel_agent_tasks`、测试）
+- Modify: `src/tools/execution/background.rs`（`AgentTaskHandle`、`BackgroundManager.running_tasks`、`spawn_for_session` 注册/自清理、`cancel_agent_tasks`、进程组终止、测试）
+- Modify: `src/sandbox/mod.rs`（`SandboxManager::execute` 改为在独立进程组中运行，取消/abort 时对整组 kill）
+- Modify: `src/sandbox/backends/{macos,linux,none,windows}.rs` 与 `backends/mod.rs`（spawn 的子进程设置独立进程组；Windows 用 Job Object 已有机制或保持直接子进程语义）
+- Modify: `src/sandbox/backends/mod.rs`（`shell_command_captured` / 直连路径：background 任务需要独立进程组）
 
 **Interfaces:**
 - Consumes: `spawn_for_session(..., agent_id: Option<String>)`（Task 1）
 - Produces:
-  - `struct AgentTaskHandle { agent_id: String, abort: tokio::task::AbortHandle }`（私有）
-  - `BackgroundManager.cancel_agent_tasks(&self, agent_id: &str) -> usize`（返回被 abort 的任务数）
+  - `struct AgentTaskHandle { agent_id: String, abort: tokio::task::AbortHandle, pgid: Arc<std::sync::Mutex<Option<i32>>> }`（私有；`pgid` 在 Unix 上为子进程 PID/PGID，其他平台为 `None`）
+  - `BackgroundManager.cancel_agent_tasks(&self, agent_id: &str) -> usize`（返回被 abort 的任务数；Unix 上同时 `kill(-pgid, SIGKILL)` 终止整组）
   - 供 Task 4 消费：`AgentBackgroundResults::cancel_tasks` 的实现体 `self.background_manager.cancel_agent_tasks(agent_id);`
+- 进程组辅助：`#[cfg(unix)] fn kill_process_group(pgid: i32)`（私有）— 仅当 `pgid > 0` 且不等于当前进程组时发 `libc::kill(-pgid, SIGKILL)`。
 
-- [ ] **Step 1: 写失败测试（3 个）**
+- [ ] **Step 1: 写失败测试（cancel_agent_tasks 3 个）**
 
 在 `src/tools/execution/background.rs` 的 `mod tests` 末尾追加：
 
 ```rust
     /// 取消某 agent 的运行中任务：只 abort 它的，兄弟 agent 的继续运行，
-    /// 且被 abort 的任务不投递结果。
+    /// 且被 abort 的命令（含孙进程）真的被终止、不投递结果。
     #[tokio::test]
     async fn cancel_agent_tasks_aborts_only_that_agents_tasks() {
         let manager = Arc::new(BackgroundManager::new());
+        let marker_dir = tempfile::tempdir().expect("tempdir");
+        let marker = marker_dir.path().join("child-1-survived");
+        // 命令写一个标记文件：若 abort 只杀了 sh 而孙进程继续跑，标记文件会出现。
+        let cmd = format!("sleep 1; touch {}", marker.display());
         manager
             .spawn_for_session(
-                "sleep 30",
+                &cmd,
                 30,
                 EffectiveMode::Yolo,
                 None,
@@ -882,7 +931,11 @@ git commit -m "feat(daemon): partition background results by (session, agent)"
             .expect("spawn child-2 task");
 
         assert_eq!(manager.cancel_agent_tasks("child-1"), 1);
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        assert!(
+            !marker.exists(),
+            "被取消的命令（含孙进程）必须真的被终止，而不是只杀掉 sh 包装进程"
+        );
         assert!(
             manager.drain_results().await.is_empty(),
             "被 abort 的任务不得投递结果"
@@ -943,7 +996,7 @@ git commit -m "feat(daemon): partition background results by (session, agent)"
     }
 ```
 
-- [ ] **Step 2: 运行测试确认失败（RED）**
+- [ ] **Step 2: 运行测试确认失败（cancel_agent_tasks RED）**
 
 Run: `cargo test --lib tools::execution::background::tests::cancel_agent_tasks -- --nocapture`
 Expected: 编译失败 —— 无 `cancel_agent_tasks`。
@@ -1050,7 +1103,24 @@ struct AgentTaskHandle {
 ```
 
 3e. 无需改动 `src/daemon/state.rs`：`DaemonAgentBackgroundResults::cancel_tasks` 会在 Task 4 Step 6 直接委托给本任务的 `cancel_agent_tasks`（Task 3 先落地，委托一写即通）。
-- [ ] **Step 4: 运行测试确认通过（GREEN）**
+3f. **进程组级终止（人类裁决扩展范围）**：`abort()` 只取消 tokio 任务并 drop `Child`，`kill_on_drop` 的 `Child::kill` 只对直接子进程（`sh` / 沙箱包装进程）发 SIGKILL，真正的命令是孙进程，会被 reparent 到 PID 1 继续运行。必须在 Unix 上把每个 background 任务放进自己的进程组，取消时对整组 kill：
+
+- 直连路径（`src/tools/execution/background.rs` 的 `shell_command_captured(&cmd_inner)` 之后）：
+  ```rust
+  #[cfg(unix)]
+  cmd.process_group(0);
+  ```
+  `process_group(0)` 使 `sh` 成为新进程组组长（PGID = 子进程 PID），其派生的所有孙进程继承同一 PGID。
+- 沙箱后端 spawn（`src/sandbox/backends/{macos,linux,none}.rs` 的 `cmd.spawn()` 之前，以及 `backends/windows.rs` 的 `#[cfg(not(windows))]` 分支）：同样加 `#[cfg(unix)] cmd.process_group(0);`。不要在 `shell_command_captured` 里统一加——那会改变所有 shell 调用（含 run_shell_command / session_manager）的进程组语义，超出本任务范围。只在 background 直连路径 + 沙箱 spawn 这些 background 会用到的路径加。
+  - 但直连路径 `background.rs:292` 使用 `shell_command_captured` 返回的 Command；在调用处 `#[cfg(unix)] cmd.process_group(0);` 即可，无需改 `shell_command_captured`。
+- 记录 PGID：`AgentTaskHandle` 增加字段 `pgid: Option<i32>`（Unix 上为 spawn 时取到的 `child_pid`，即 PGID；其他平台 `None`）。由于 `tokio::spawn` 之后 task 内部才 spawn 子进程，PGID 在任务体内部捕获，因此需要与外部共享：用 `Arc<std::sync::Mutex<Option<i32>>>` 或把 `AgentTaskHandle` 拆成外层注册 + 内层更新。最小方案：给 `spawn_for_session` 的 task 体传入一个 `Arc<std::sync::Mutex<Option<i32>>>`（`pgid_slot`），在子进程 spawn 成功后写入 `child.id() as i32`；`AgentTaskHandle` 持有这个 `Arc`，`cancel_agent_tasks` 读取它。
+  - 沙箱路径 `SandboxManager::execute` 内部 `spawn` 后丢弃了 `SandboxedChild`；为拿到 PID 需给 `SandboxManager`/`SandboxedChild` 增加可访问的 pid 或在 `execute` 期间回调/返回。**最小侵入**：给 `SandboxManager::spawn` 已有返回 `SandboxedChild { child }`，`execute()` 内部 `child.child.id()` 可直接拿到；在 `SandboxManager::execute` 中把 pid 通过一个可选 `on_spawn: Option<&(dyn Fn(u32) + Send + Sync)>` 回调传出，或新增 `execute_with_pid`。选择改动面最小的方式，但不得改变 `execute` 既有调用点的签名行为（可用新方法 `execute_with_pid`，`execute` 委托它传 `None`）。
+  - Windows：不实现进程组（Job Object 已有 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`，但仅在 WindowsBackend 使用且 background 直连路径无 Job）；`cancel_agent_tasks` 在 Windows 保持现有 `abort()` 行为（`pgid = None`），注释说明限制。
+- `cancel_agent_tasks` 取消时：先 `abort.abort()`，再对已记录的 PGID 发 `libc::kill(-pgid, libc::SIGKILL)`（Unix，`#[cfg(unix)]`，且 `pgid > 0`，`pgid != 自身进程组`，避免误杀父进程组）。也保留 `Child::kill` 由 `kill_on_drop` 兜底。
+  - 注意安全：PGID 可能已被系统复用（进程已退出且 pid 被复用）。只在任务尚未 `is_finished()` 时 kill 组；若任务已结束只回收条目不 kill。记录 pgid 时同时记录 `abort.is_finished()` 检查，减少窗口。
+- 更新注释：`cancel_agent_tasks` 文档说明 Unix 上终止整个进程组、Windows 上依赖直接子进程 kill（已知限制）。
+
+- [ ] **Step 4: 运行测试确认通过（cancel_agent_tasks GREEN）**
 
 Run: `cargo test --lib tools::execution::background::tests -- --nocapture`
 Expected: PASS（新增 3 个 + 既有用例）。
@@ -1297,7 +1367,7 @@ pub use agent_background_results::AgentBackgroundResults;
     }
 ```
 
-- [ ] **Step 3: 运行测试确认失败（RED）**
+- [ ] **Step 3: 运行测试确认失败（subagent inbox RED）**
 
 Run: `cargo test --lib teams::subagent_loop::tests::subagent_inbox -- --nocapture`
 Expected: 编译失败 —— 无 `SubagentInbox`、`MailboxInbox::for_test`、`cleanup_agent_background`。
@@ -1460,7 +1530,7 @@ impl MailboxInbox {
 - `src/tools/meta/rlm/pipeline.rs:368`、`:450`、`:734`
 - `src/teams/subagent_loop.rs:854`（interception-2 模型回退的 ghost leaf：`None`——ghost 有自己的 agent_id，不继承父 agent 的结果归属）
 
-- [ ] **Step 5: 运行测试确认通过（GREEN）**
+- [ ] **Step 5: 运行测试确认通过（subagent inbox GREEN）**
 
 Run: `cargo test --lib teams::subagent_loop::tests -- --nocapture`
 Expected: PASS（新增 5 个 + 既有用例）。

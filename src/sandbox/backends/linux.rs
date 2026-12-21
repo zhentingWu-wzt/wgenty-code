@@ -513,6 +513,11 @@ impl SandboxBackend for LinuxBackend {
         // Keep child output off the parent TUI console.
         super::configure_captured_stdio(&mut cmd);
 
+        // 独立进程组：background 任务取消时按 PGID 杀整棵进程树，
+        // 避免只杀掉直接子进程而孙进程被 reparent 到 PID 1 继续跑。
+        #[cfg(unix)]
+        cmd.process_group(0);
+
         // Apply working directory
         if let Some(dir) = workdir.or(profile.workdir.as_deref()) {
             cmd.current_dir(dir);

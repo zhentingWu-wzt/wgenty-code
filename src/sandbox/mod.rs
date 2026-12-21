@@ -195,7 +195,27 @@ impl SandboxManager {
         command: &str,
         profile: &SandboxProfile,
     ) -> Result<SandboxOutput, SandboxError> {
+        self.execute_with_pid(command, profile, None).await
+    }
+
+    /// 同 [`Self::execute`]，但允许调用方在子进程 spawn 成功后立即拿到其 PID。
+    ///
+    /// 存在的理由：background 任务取消时需要按进程组杀整棵树（`kill(-pgid,
+    /// SIGKILL)`），而 PGID 必须由调用方在 spawn 之后、等待之前记录。Unix 上
+    /// 后端在 spawn 前设置了 `process_group(0)`，所以子进程 PID 即 PGID。
+    ///
+    /// `on_spawn` 以 `child.child.id()` 为参数同步调用一次（仅在拿到 PID 时）。
+    /// `execute` 只是本方法传 `None` 的委托，因此既有调用点行为完全不变。
+    pub async fn execute_with_pid(
+        &self,
+        command: &str,
+        profile: &SandboxProfile,
+        on_spawn: Option<&(dyn Fn(u32) + Send + Sync)>,
+    ) -> Result<SandboxOutput, SandboxError> {
         let child = self.spawn(command, profile)?;
+        if let (Some(cb), Some(pid)) = (on_spawn, child.child.id()) {
+            cb(pid);
+        }
         child.wait_with_output().await
     }
 

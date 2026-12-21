@@ -988,11 +988,14 @@ export class DaemonClient {
    *  request-view compaction state (the raw history is kept intact), and
    *  answers once done with the shrunk context-token estimate. `compacted`
    *  is false when there was nothing to compact (or the summary failed) —
-   *  history stays intact either way. 409 while a turn is active. */
+   *  check `reason` to tell the two apart. History stays intact either way.
+   *  409 while a turn is active. A 90s watchdog bounds the wait: a summarizer
+   *  that never answers must surface as an error, not pin "compacting". */
   async compactSession(sessionId: string): Promise<CompactResponse> {
     return jsonOrThrow(
       await this.authedFetch(`${this.base}/sessions/${encodeURIComponent(sessionId)}/compact`, {
         method: "POST",
+        signal: AbortSignal.timeout(90_000),
       }),
     );
   }
