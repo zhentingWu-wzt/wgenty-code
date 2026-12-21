@@ -1157,7 +1157,7 @@ git commit -m "feat(background): abort a subagent's running background tasks on 
   - `TaskTool::with_agent_background_results(mut self, source: Arc<dyn AgentBackgroundResults>) -> Self`
   - `async fn cleanup_agent_background(source: Option<Arc<dyn AgentBackgroundResults>>, session_id: &str, agent_id: &str)`（模块私有）
 
-- [ ] **Step 1: 创建 trait 文件**
+- [x] **Step 1: 创建 trait 文件**
 
 `src/teams/agent_background_results.rs`：
 
@@ -1191,7 +1191,7 @@ pub trait AgentBackgroundResults: Send + Sync {
 pub use agent_background_results::AgentBackgroundResults;
 ```
 
-- [ ] **Step 2: 写失败测试（SubagentInbox + 退出清理）**
+- [x] **Step 2: 写失败测试（SubagentInbox + 退出清理）**
 
 在 `src/teams/subagent_loop.rs` 的 `mod tests` 内追加（`use super::*;` 已存在）：
 
@@ -1367,12 +1367,12 @@ pub use agent_background_results::AgentBackgroundResults;
     }
 ```
 
-- [ ] **Step 3: 运行测试确认失败（subagent inbox RED）**
+- [x] **Step 3: 运行测试确认失败（subagent inbox RED）**
 
 Run: `cargo test --lib teams::subagent_loop::tests::subagent_inbox -- --nocapture`
 Expected: 编译失败 —— 无 `SubagentInbox`、`MailboxInbox::for_test`、`cleanup_agent_background`。
 
-- [ ] **Step 4: 实现 SubagentInbox / cleanup / 装配**
+- [x] **Step 4: 实现 SubagentInbox / cleanup / 装配**
 
 4a. 顶部 import 追加（`BackgroundResult` 仅在测试模块用到，放测试模块内以免 non-test 构建出现 unused import 触发 `clippy -D warnings`）：
 
@@ -1530,7 +1530,7 @@ impl MailboxInbox {
 - `src/tools/meta/rlm/pipeline.rs:368`、`:450`、`:734`
 - `src/teams/subagent_loop.rs:854`（interception-2 模型回退的 ghost leaf：`None`——ghost 有自己的 agent_id，不继承父 agent 的结果归属）
 
-- [ ] **Step 5: 运行测试确认通过（subagent inbox GREEN）**
+- [x] **Step 5: 运行测试确认通过（subagent inbox GREEN）**
 
 Run: `cargo test --lib teams::subagent_loop::tests -- --nocapture`
 Expected: PASS（新增 5 个 + 既有用例）。
@@ -1538,7 +1538,7 @@ Expected: PASS（新增 5 个 + 既有用例）。
 Run: `cargo build --all-targets`
 Expected: 编译通过（`None` 已补齐）。
 
-- [ ] **Step 6: 写 daemon 注入实现 + 失败测试**
+- [x] **Step 6: 写 daemon 注入实现 + 失败测试**
 
 6a. 先写测试。**必须**追加到 `src/daemon/state.rs` 的 `mod background_inbox_lifecycle_tests`（该模块已提供 `result_for_agent` / `result_for_session` 辅助函数与 `use super::*`）：
 
@@ -1629,7 +1629,7 @@ impl crate::teams::AgentBackgroundResults for DaemonAgentBackgroundResults {
             .with_agent_background_results(agent_background_results.clone())
 ```
 
-- [ ] **Step 7: 运行测试确认通过（GREEN）**
+- [x] **Step 7: 运行测试确认通过（GREEN）**
 
 Run: `cargo test --lib daemon::state::daemon_agent_background_results_claim_is_scoped -- --nocapture`
 Expected: PASS。
@@ -1637,7 +1637,7 @@ Expected: PASS。
 Run: `cargo test --lib teams daemon`
 Expected: 全 PASS。
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add src/teams/agent_background_results.rs src/teams/mod.rs src/teams/subagent_loop.rs \

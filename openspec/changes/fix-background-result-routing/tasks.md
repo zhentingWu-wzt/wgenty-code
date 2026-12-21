@@ -14,14 +14,14 @@
 
 ## 3. subagent 接收自身 background 结果
 
-- [ ] 3.1 在 subagent loop（`src/teams/subagent_loop.rs`）增加读取自身 background 结果的 seam：按 `(session_id, agent_id)` 查询/claim 已完成结果并注入其上下文/回合
-- [ ] 3.2 单测：subagent 的 background 结果被该 subagent 消费；不会送给同 session 的其他 agent
+- [x] 3.1 在 subagent loop（`src/teams/subagent_loop.rs`）增加读取自身 background 结果的 seam：按 `(session_id, agent_id)` 查询/claim 已完成结果并注入其上下文/回合
+- [x] 3.2 单测：subagent 的 background 结果被该 subagent 消费；不会送给同 session 的其他 agent
 
 ## 4. subagent 终止时清理 background 任务
 
 - [x] 4.1 `BackgroundManager` 跟踪 task→agent 归属；提供按 agent 取消/终止的运行中任务接口
-- [ ] 4.2 `subagent_loop` 在退出/取消/失败路径调用清理，丢弃其未消费结果；确保不再注入父 session
-- [ ] 4.3 单测：subagent 取消后其 background 任务被终止且无结果泄漏
+- [x] 4.2 `subagent_loop` 在退出/取消/失败路径调用清理，丢弃其未消费结果；确保不再注入父 session
+- [x] 4.3 单测：subagent 取消后其 background 任务被终止且无结果泄漏
 
 ## 5. 收尾
 
