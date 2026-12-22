@@ -293,6 +293,32 @@ describe("runSessionTurn (server-side observer)", () => {
     expect(tool.toolExec?.response.content).toBe("ok");
   });
 
+  it("ask_user_question tool_start/tool_result pair renders as a tool card with the question args", async () => {
+    const args = { question: "选哪个？", options: [{ label: "A", description: "a" }] };
+    const client = fakeClient({
+      events: [
+        makeEvent(1, "tool_start", { name: "ask_user_question", args }),
+        makeEvent(2, "tool_result", {
+          name: "ask_user_question",
+          args,
+          content: JSON.stringify({ selected: ["A"] }),
+        }),
+        makeEvent(3, "turn_done", { finish_reason: "stop" }),
+      ],
+    });
+    const id = useSessionManager.getState().createLocalSession("s1");
+    await runSessionTurn(client as unknown as DaemonClient, id, "ask me");
+
+    const store = useSessionManager.getState().entries[id].store.getState();
+    const tool = store.messages.find((m) => m.role === "tool")!;
+    expect(tool.toolExec?.call.function.name).toBe("ask_user_question");
+    // Args survive the pendingTools pairing (feeds Task 6's card section).
+    expect(tool.toolExec?.call.function.arguments).toBe(JSON.stringify(args));
+    expect(tool.toolExec?.response.content).toBe(JSON.stringify({ selected: ["A"] }));
+    // The running placeholder is resolved (not stuck streaming).
+    expect(tool.streaming ?? false).toBe(false);
+  });
+
   it("background tool_start/tool_result tracks a running task bound to the card", async () => {
     const client = fakeClient({
       events: [
