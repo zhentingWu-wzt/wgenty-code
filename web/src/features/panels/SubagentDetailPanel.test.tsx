@@ -243,6 +243,7 @@ function seedTraceNode(overrides: Record<string, unknown> = {}) {
           round: 2,
           currentTool: null,
           liveText: LIVE_LINES.join("\n"),
+          liveReasoning: "",
           resultText: null,
           elapsedMs: 1000,
           cumulativeTokens: 500,

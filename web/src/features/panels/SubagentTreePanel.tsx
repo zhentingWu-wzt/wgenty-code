@@ -110,6 +110,7 @@ function toSubagentNode(
     round: entry.round ?? null,
     currentTool: trace ? trace.currentTool : null,
     liveText: trace ? trace.liveText : "",
+    liveReasoning: trace ? trace.liveReasoning : "",
     resultText: trace ? trace.resultText : null,
     elapsedMs: entry.elapsed_ms,
     cumulativeTokens: entry.cumulative_tokens,
