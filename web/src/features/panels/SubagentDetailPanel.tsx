@@ -18,6 +18,7 @@ import {
   useSubagentDirectoryStore,
 } from "../../state/subagentDirectoryStore";
 import { useUiStore } from "../../state/uiStore";
+import { useSubagentComposerStore } from "../../state/subagentComposerStore";
 import { cn } from "../../lib/utils";
 import { Button } from "../../components/ui/button";
 import { RunningToolCard, ToolCallCard } from "../chat/ToolCallCard";
@@ -78,9 +79,6 @@ export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Pr
   const [cancelling, setCancelling] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [retryNotice, setRetryNotice] = useState<string | null>(null);
-  const [replyText, setReplyText] = useState("");
-  const [sendingReply, setSendingReply] = useState(false);
-  const [replyNotice, setReplyNotice] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   // The scroll container is the <main> wrapper in App.tsx (overflow-y-auto);
   // discovered from the bottom sentinel via closest(). Unlike the main chat
@@ -174,6 +172,14 @@ export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Pr
     return () => clearInterval(t);
   }, [load, status]);
 
+  // Publish the Composer routing target for the App-level Composer (the
+  // panel's in-panel textarea is gone; the shared Composer owns send/stop).
+  const terminalNow = isTerminal(status);
+  useEffect(() => {
+    useSubagentComposerStore.getState().setTarget(targetCap, rootSessionId, terminalNow);
+    return () => useSubagentComposerStore.getState().clear();
+  }, [targetCap, rootSessionId, terminalNow]);
+
   const loadTranscript = async () => {
     if (!targetCap) return;
     setTranscriptLoading(true);
@@ -218,26 +224,6 @@ export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Pr
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setCancelling(false);
-    }
-  };
-
-  const sendReply = async () => {
-    const trimmed = replyText.trim();
-    if (!trimmed || !targetCap) return;
-    setSendingReply(true);
-    setReplyNotice(null);
-    try {
-      await client.sendChildMessage(rootSessionId, targetCap, trimmed);
-      setReplyText("");
-      setReplyNotice("消息已发送，子代理将在下一轮开始时收到。");
-      // A fresh user message re-pins the view (same contract as ChatView).
-      pinnedRef.current = true;
-      const el = scrollerRef.current;
-      if (el) el.scrollTop = el.scrollHeight;
-    } catch (e) {
-      setReplyNotice(`发送失败：${e instanceof Error ? e.message : String(e)}`);
-    } finally {
-      setSendingReply(false);
     }
   };
 
@@ -380,44 +366,6 @@ export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Pr
             <pre className="max-h-96 overflow-auto border-t border-border px-3 py-2 text-[11px] whitespace-pre-wrap">
               {typeof transcript === "string" ? transcript : JSON.stringify(transcript, null, 2)}
             </pre>
-          )}
-        </div>
-      )}
-      {/* Direct message to the running subagent. The daemon appends it to the
-          child's inbox; the subagent consumes it at its next round boundary. */}
-      {targetCap && !terminal && (
-        <div className="rounded-md border border-border bg-card">
-          <div className="flex items-center gap-2 px-3 py-2 text-[12px] font-semibold text-muted-foreground">
-            给子代理发消息
-          </div>
-          <div className="flex items-end gap-2 border-t border-border p-2">
-            <textarea
-              aria-label="给子代理发消息"
-              className="min-h-[36px] flex-1 resize-y rounded-md border border-border bg-background px-2 py-1.5 text-[13px] text-foreground focus:outline-none"
-              rows={2}
-              placeholder="输入消息，子代理将在下一轮开始时收到…"
-              value={replyText}
-              onChange={(e) => setReplyText(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  void sendReply();
-                }
-              }}
-              disabled={sendingReply}
-            />
-            <Button
-              size="sm"
-              disabled={sendingReply || replyText.trim().length === 0}
-              onClick={() => void sendReply()}
-            >
-              {sendingReply ? "发送中…" : "发送"}
-            </Button>
-          </div>
-          {replyNotice && (
-            <div className="border-t border-border px-3 py-1.5 text-[12px] text-muted-foreground">
-              {replyNotice}
-            </div>
           )}
         </div>
       )}

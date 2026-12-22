@@ -8,6 +8,7 @@ import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { DaemonClient } from "../../api/client";
 import type { ChatMessage } from "../../api/types";
 import { useSubagentDirectoryStore } from "../../state/subagentDirectoryStore";
+import { useSubagentComposerStore } from "../../state/subagentComposerStore";
 import { useSubagentTraceStore } from "../../state/subagentTraceStore";
 import { SubagentDetailPanel } from "./SubagentDetailPanel";
 
@@ -478,49 +479,42 @@ describe("SubagentDetailPanel message rendering", () => {
   });
 });
 
-describe("SubagentDetailPanel send message", () => {
+describe("SubagentDetailPanel composer handoff", () => {
   beforeEach(resetStores);
   afterEach(() => vi.unstubAllGlobals());
 
-  it("运行中子代理可发送消息，POST 到 capability message 端点", async () => {
-    const postCalls: { url: string; body: unknown }[] = [];
+  it("no in-panel textarea; cancel button stays for a running child", async () => {
     vi.stubGlobal(
       "fetch",
-      stubFetchRich({
-        status: "Running",
-        messages: [{ role: "user", content: "initial" }],
-        postCalls,
-      }),
+      stubFetchRich({ status: "Running", messages: [{ role: "user", content: "initial" }] }),
     );
     seedDirectory("Running");
 
     renderPanel();
 
-    const textarea = await screen.findByLabelText("给子代理发消息");
-    await userEvent.type(textarea, "please also check tests");
-    await userEvent.click(screen.getByRole("button", { name: "发送" }));
-
-    await waitFor(() => {
-      expect(screen.getByText(/消息已发送/)).toBeInTheDocument();
-    });
-    expect(postCalls).toHaveLength(1);
-    expect(postCalls[0].url).toContain(
-      `/api/v1/agents/children/nav-1/message?session_id=${SESSION_ID}`,
-    );
-    expect(postCalls[0].body).toEqual({ content: "please also check tests" });
+    expect(await screen.findByText("initial")).toBeInTheDocument();
+    expect(screen.queryByLabelText("给子代理发消息")).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "取消" })).toBeInTheDocument();
   });
 
-  it("终态子代理不显示消息输入框", async () => {
+  it("publishes targetCap to the composer store on mount and clears on unmount", async () => {
     vi.stubGlobal(
       "fetch",
-      stubFetchRich({ status: "Completed", messages: [{ role: "user", content: "done" }] }),
+      stubFetchRich({ status: "Running", messages: [{ role: "user", content: "initial" }] }),
     );
-    seedDirectory("Completed");
+    seedDirectory("Running");
+    useSubagentComposerStore.getState().clear();
 
-    renderPanel();
+    const { unmount } = renderPanel();
 
-    await screen.findByText("done");
-    expect(screen.queryByLabelText("给子代理发消息")).toBeNull();
+    await waitFor(() => {
+      expect(useSubagentComposerStore.getState().targetCap).toBe("nav-1");
+    });
+    expect(useSubagentComposerStore.getState().rootSessionId).toBe(SESSION_ID);
+    expect(useSubagentComposerStore.getState().terminal).toBe(false);
+    unmount();
+    expect(useSubagentComposerStore.getState().targetCap).toBeNull();
   });
 });
 
