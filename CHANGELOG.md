@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added (Test isolation)
+
+- **hermetic-test-isolation**：测试与开发者真实 `~/.wgenty-code/` 完全隔离。
+  - **路径注入（第一道防线）**：`AppPaths { config_dir }` 注入 `AppState`
+    （新增 `with_paths` 构造器），daemon 构造链的 projects.json /
+    permission-modes.json / global memory 全部派生自注入值；56 个测试
+    调用点迁移完成，`global_event_test_state` 的构造后 ProjectRegistry
+    替换补丁删除。
+  - **D0 兜底（机制性防线）**：`#[cfg(test)]` 下 `Settings::save` 在
+    `create_dir_all` 之前校验——目标 == 绕过 `WGENTY_HOME` 的默认解析
+    路径且该文件存在（即开发者真实配置）→ panic 并携带路径。独立于
+    注入纪律生效，漏网调用点当场失败；生产构建零检查、零开销。
+  - **config 测试加固**：`WgentyHomeGuard` RAII（Drop 恢复、panic-safe）
+    替代手工 set/remove；全部 WGENTY_HOME 触碰测试 serial 化。
+  - **验收**：全量 `cargo test` 前后真实 settings.json / projects.json /
+    permission-modes.json byte 级不变（sha256 三连 OK）；连续 3 次全量
+    2333 passed 稳定；`wgenty-code config set` 生产写入回归通过。
+
 ### Added (Subagent failure recovery)
 
 - **失败诊断随 `<child-results>` 交付**：失败子代理的结果新增
