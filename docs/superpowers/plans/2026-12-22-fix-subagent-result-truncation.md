@@ -36,7 +36,7 @@ base-ref: 8bdf5bbcc25b3638b467dd8aa4515b9d4e57acb0
 - Consumes: `MAX_INLINE_RESULT_LEN`、`MAX_FULL_INLINE_LEN`、`SUMMARY_HEAD_LEN`（本文件既有常量）；`self.store(subagent_type, description, session_id, content) -> io::Result<PathBuf>`
 - Produces: `pub fn tiered_summary(&self, subagent_type: &str, description: &str, session_id: &str, content: &str) -> String`——后续 4 个接线任务消费的稳定签名
 
-- [ ] **Step 1: 写失败测试（4 例）**
+- [x] **Step 1: 写失败测试（4 例）**
 
 在 `mod tests` 追加（沿用现有测试的 `SubagentResultMailbox::new(std::env::temp_dir().join("…"))` 模式）：
 
@@ -87,12 +87,12 @@ fn tiered_summary_disk_failure_degrades_to_full_inline() {
 
 `find_latest_mailbox_entry` 是测试辅助：扫描 mailbox 根下 `{subagent_type}/` 目录最新 JSONL，读回 `StoredResult.content`。若现有 tests 模块已有等价辅助直接复用；没有则在 `mod tests` 内新增（约 15 行，用 `std::fs::read_dir` + `serde_json::from_str`）。
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
 Run: `cargo test -p wgenty-code --lib teams::subagent_mailbox::tests::tiered_ -- --nocapture`
 Expected: 编译失败（`tiered_summary` 方法不存在）
 
-- [ ] **Step 3: 实现 `tiered_summary`**
+- [x] **Step 3: 实现 `tiered_summary`**
 
 ```rust
 /// Tier a terminal-summary string for the `<child-results>` channel.
@@ -143,7 +143,7 @@ pub fn tiered_summary(
 
 注意：若 `len > MAX_INLINE_RESULT_LEN` 但字节数判定与现有 `offload_if_large` 的 `content.len()`（字节）不一致，以本方法注释为准（chars 计数），两方法独立不共享判定。
 
-- [ ] **Step 4: 跑测试确认通过**
+- [x] **Step 4: 跑测试确认通过**
 
 Run: `cargo test -p wgenty-code --lib teams::subagent_mailbox::tests::tiered_ -- --nocapture`
 Expected: 4 PASS

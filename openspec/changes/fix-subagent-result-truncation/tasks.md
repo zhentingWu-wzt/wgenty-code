@@ -1,7 +1,7 @@
 ## 1. Mailbox summary 通道入口
 
-- [ ] 1.1 在 `SubagentResultMailbox` 新增 `tiered_summary` 方法：复用三档阈值（4000/8000/`SUMMARY_HEAD_LEN`），`Summarized` 档返回「头部摘要 + `…[truncated at N chars — full result at PATH; read with file_read]`」标记块，`Offloaded`/`Inline` 返回全量；落盘失败降级全量 inline + warn 日志。带单元测试覆盖三档 + 降级
-- [ ] 1.2 固化不变式测试：`Summarized` 档产出的标记块总长度 ≤ `MAX_INLINE_RESULT_LEN`（保证下游 `sanitize_child_result` 4000 截断永不触发）
+- [x] 1.1 在 `SubagentResultMailbox` 新增 `tiered_summary` 方法：复用三档阈值（4000/8000/`SUMMARY_HEAD_LEN`），`Summarized` 档返回「头部摘要 + `…[truncated at N chars — full result at PATH; read with file_read]`」标记块，`Offloaded`/`Inline` 返回全量；落盘失败降级全量 inline + warn 日志。带单元测试覆盖三档 + 降级
+- [x] 1.2 固化不变式测试：`Summarized` 档产出的标记块总长度 ≤ `MAX_INLINE_RESULT_LEN`（保证下游 `sanitize_child_result` 4000 截断永不触发）
 
 ## 2. 四个构造点接线
 
