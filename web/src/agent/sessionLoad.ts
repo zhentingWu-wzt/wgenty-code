@@ -148,6 +148,23 @@ function parseToolResponse(raw: unknown): ExecuteToolResponse {
       const parsed = JSON.parse(raw) as unknown;
       if (parsed !== null && typeof parsed === "object") {
         const o = parsed as Record<string, unknown>;
+        // Bare-answer JSON shape (e.g. `{"selected":["A"]}` from
+        // ask_user_question, persisted by loop_.rs without the
+        // ExecuteToolResponse wrapper): neither `content` nor `success` exists.
+        // Spreading alone would coerce content to undefined (toText of a
+        // missing key), losing the answer on replay — keep the original string
+        // as `content` so replay matches the live path (sessionRunner.ts
+        // stores the raw answer JSON string in response.content).
+        // Objects WITH `content`/`success`/`error` fields (including
+        // `{"success":true,"task_id":…}` from background) keep the original
+        // spread-based logic; `{content: null}` still maps to undefined
+        // (toText(null) — existing behavior).
+        const hasContent = "content" in o;
+        const hasSuccess = "success" in o;
+        const hasError = "error" in o;
+        if (!hasContent && !hasSuccess && !hasError) {
+          return { success: true, content: raw };
+        }
         return {
           ...(o as unknown as ExecuteToolResponse),
           content: toText(o.content),

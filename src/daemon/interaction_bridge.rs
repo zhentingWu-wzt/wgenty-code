@@ -14,6 +14,11 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use tokio::sync::{oneshot, Mutex};
 
+/// Protocol-level fallback when the tool args carry no usable `question`
+/// string. Matches the TUI adapter (src/tui/agent/adapters.rs:600). The
+/// payload is a protocol layer — presentation-layer i18n stays client-side.
+pub const DEFAULT_QUESTION: &str = "Choose an option:";
+
 /// One selectable option in a question prompt.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QuestionOption {
@@ -41,11 +46,15 @@ impl QuestionPayload {
         let question = args
             .get("question")
             .and_then(|v| v.as_str())
-            .unwrap_or("")
+            .unwrap_or(DEFAULT_QUESTION)
             .to_string();
+        // Schema declares `multiSelect` (camelCase); accept `multi_select`
+        // (snake_case) as a robustness fallback for models that emit it —
+        // mirrors TuiInteractionPort (src/tui/agent/adapters.rs:620).
         let multi_select = args
             .get("multiSelect")
             .and_then(|v| v.as_bool())
+            .or_else(|| args.get("multi_select").and_then(|v| v.as_bool()))
             .unwrap_or(false);
         let options = args
             .get("options")
@@ -216,6 +225,63 @@ mod tests {
             }],
             multi_select: false,
         }
+    }
+
+    #[test]
+    fn from_args_accepts_snake_case_multi_select() {
+        let args = serde_json::json!({
+            "question": "Which framework?",
+            "options": [{"label": "React", "description": ""}],
+            "multi_select": true
+        });
+        let p = QuestionPayload::from_args(&args, "s1");
+        assert!(
+            p.multi_select,
+            "snake_case multi_select must activate multi-select"
+        );
+        assert_eq!(p.question, "Which framework?");
+        assert_eq!(p.options.len(), 1);
+    }
+
+    #[test]
+    fn from_args_missing_question_falls_back_to_default() {
+        let args = serde_json::json!({"options": []});
+        let p = QuestionPayload::from_args(&args, "s1");
+        assert_eq!(p.question, "Choose an option:");
+    }
+
+    #[test]
+    fn from_args_non_string_question_falls_back_to_default() {
+        let args = serde_json::json!({"question": 42, "options": []});
+        let p = QuestionPayload::from_args(&args, "s1");
+        assert_eq!(p.question, "Choose an option:");
+    }
+
+    #[test]
+    fn from_args_skips_options_missing_label() {
+        let args = serde_json::json!({
+            "question": "Pick one",
+            "options": [
+                {"description": "no label"},
+                {"label": "A", "description": "ok"}
+            ]
+        });
+        let p = QuestionPayload::from_args(&args, "s1");
+        assert_eq!(p.options.len(), 1);
+        assert_eq!(p.options[0].label, "A");
+    }
+
+    #[test]
+    fn from_args_all_broken_options_keeps_question_nonempty() {
+        let args = serde_json::json!({
+            "options": [{"description": "x"}, {"description": "y"}]
+        });
+        let p = QuestionPayload::from_args(&args, "s1");
+        assert!(p.options.is_empty());
+        assert_eq!(
+            p.question, "Choose an option:",
+            "question must stay readable (Task 1 default) when the model emitted no question"
+        );
     }
 
     #[tokio::test]

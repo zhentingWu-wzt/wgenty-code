@@ -27,6 +27,35 @@ describe("sessionMessagesToDisplay", () => {
     expect(tool.toolExec?.response.content).toBe("ok");
   });
 
+  it("ask_user_question tool pair rebuilds as a question card on replay", () => {
+    const ASK_CALL = {
+      id: "call-q1",
+      type: "function",
+      function: {
+        name: "ask_user_question",
+        arguments: JSON.stringify({
+          question: "用哪个？",
+          options: [{ label: "A", description: "a" }],
+        }),
+      },
+    } as const;
+    const messages: SessionMessage[] = [
+      { role: "user", content: "帮我选" },
+      { role: "assistant", content: undefined, tool_calls: [ASK_CALL] },
+      {
+        role: "tool",
+        tool_call_id: "call-q1",
+        content: JSON.stringify({ selected: ["A"] }),
+      },
+    ];
+    const out = sessionMessagesToDisplay(messages);
+    const toolMsg = out.find((m) => m.role === "tool");
+    expect(toolMsg).toBeDefined();
+    expect(toolMsg?.toolExec?.call.function.name).toBe("ask_user_question");
+    expect(toolMsg?.toolExec?.call.function.arguments).toBe(ASK_CALL.function.arguments);
+    expect(toolMsg?.toolExec?.response.content).toBe(JSON.stringify({ selected: ["A"] }));
+  });
+
   it("multiple tool calls interleave in call order", () => {
     const messages: SessionMessage[] = [
       { role: "user", content: "go" },

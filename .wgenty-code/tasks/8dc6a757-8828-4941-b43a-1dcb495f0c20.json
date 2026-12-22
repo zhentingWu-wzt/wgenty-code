@@ -1,0 +1,12 @@
+{
+  "id": "8dc6a757-8828-4941-b43a-1dcb495f0c20",
+  "subject": "build: 等待计划并走决策点",
+  "description": "等待 planning subagent 返回计划文件路径，然后记录 plan、提供 plan-ready 决策点（继续执行 / 暂停切模型），再选择 isolation + build_mode + tdd_mode",
+  "status": "Pending",
+  "created_at": "2026-12-22T02:26:25.718266Z",
+  "updated_at": "2026-12-22T02:26:25.718266Z",
+  "metadata": {},
+  "tags": [],
+  "priority": "Medium",
+  "blocked_by": []
+}
