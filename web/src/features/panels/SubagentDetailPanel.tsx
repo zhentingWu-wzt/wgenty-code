@@ -9,10 +9,12 @@ import {
   Network,
   RefreshCw,
   RotateCcw,
+  Timer,
 } from "lucide-react";
 import type { DaemonClient } from "../../api/client";
 import type { ChatMessage, LocalAgentViewResponse } from "../../api/types";
 import { buildAncestorChain, useSubagentTraceStore } from "../../state/subagentTraceStore";
+import { useRateLimitStore } from "../../state/rateLimitStore";
 import {
   directoryAncestorChain,
   useSubagentDirectoryStore,
@@ -180,6 +182,33 @@ export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Pr
     return () => useSubagentComposerStore.getState().clear();
   }, [targetCap, rootSessionId, terminalNow]);
 
+  // Volatile rate-limit badge: driven by rate_limited / rate_limit_cleared
+  // trace events keyed by nodeId; countdown ticks once a second.
+  const rateLimited = useRateLimitStore((s) => s.limited.get(nodeId));
+  const [remainSecs, setRemainSecs] = useState<number | null>(null);
+  useEffect(() => {
+    if (!rateLimited) {
+      setRemainSecs(null);
+      return;
+    }
+    const tick = () => {
+      const left = Math.ceil(
+        (rateLimited.since + rateLimited.retryAfterSecs * 1000 - Date.now()) / 1000,
+      );
+      setRemainSecs(Math.max(left, 0));
+    };
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, [rateLimited]);
+
+  // Lost `rate_limit_cleared` events (SSE Lagged) would pin the badge
+  // forever; sweep stale entries periodically.
+  useEffect(() => {
+    const id = setInterval(() => useRateLimitStore.getState().sweep(), 30_000);
+    return () => clearInterval(id);
+  }, []);
+
   const loadTranscript = async () => {
     if (!targetCap) return;
     setTranscriptLoading(true);
@@ -305,6 +334,11 @@ export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Pr
           </span>
         )}
         {liveNode?.currentTool && <span className="text-primary">🔧 {liveNode.currentTool}</span>}
+        {rateLimited && remainSecs !== null && (
+          <span className="inline-flex items-center gap-1 rounded-full bg-warning/10 px-2 py-0.5 text-[11px] font-medium text-warning">
+            <Timer size={11} /> 限流等待中 · 剩余 {remainSecs}s
+          </span>
+        )}
       </div>
 
       {/* Messages */}

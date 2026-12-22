@@ -2,13 +2,14 @@
  * SubagentDetailPanel 重试按钮测试：失败态子代理显示"重试"按钮，点击后调用
  * POST /sessions/:id/subagents/:nodeId/retry 并展示结果提示；非失败态不显示。
  */
-import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { render, screen, waitFor, fireEvent, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { DaemonClient } from "../../api/client";
-import type { ChatMessage } from "../../api/types";
+import type { ChatMessage, TraceEvent } from "../../api/types";
 import { useSubagentDirectoryStore } from "../../state/subagentDirectoryStore";
 import { useSubagentComposerStore } from "../../state/subagentComposerStore";
+import { useRateLimitStore } from "../../state/rateLimitStore";
 import { useSubagentTraceStore } from "../../state/subagentTraceStore";
 import { SubagentDetailPanel } from "./SubagentDetailPanel";
 
@@ -515,6 +516,68 @@ describe("SubagentDetailPanel composer handoff", () => {
     expect(useSubagentComposerStore.getState().terminal).toBe(false);
     unmount();
     expect(useSubagentComposerStore.getState().targetCap).toBeNull();
+  });
+});
+
+function makeRateLimitEv(
+  kind: "rate_limited" | "rate_limit_cleared",
+  nodeId: string,
+  secs = 5,
+): TraceEvent {
+  return {
+    ts: Date.now(),
+    session_id: SESSION_ID,
+    node_id: nodeId,
+    parent_id: null,
+    label: "rate limited",
+    status: kind === "rate_limited" ? "rate_limited" : "running",
+    elapsed_ms: 0,
+    cumulative_tokens: 0,
+    kind,
+    rate_limit: { agent_id: nodeId, session_id: SESSION_ID, retry_after_secs: secs },
+  };
+}
+
+describe("rate-limit badge", () => {
+  beforeEach(() => {
+    resetStores();
+    useRateLimitStore.setState({ limited: new Map() });
+    vi.useRealTimers();
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("rate_limited shows the badge and it disappears on cleared", async () => {
+    vi.stubGlobal("fetch", stubFetchRich({ status: "Running", messages: [] }));
+    seedDirectory("Running");
+    renderPanel();
+    await screen.findByText("task: analyze the auth flow");
+    act(() => {
+      useRateLimitStore.getState().applyEvent(makeRateLimitEv("rate_limited", NODE_ID, 5));
+    });
+    expect(await screen.findByText(/限流等待中 · 剩余 [45]s/)).toBeInTheDocument();
+    act(() => {
+      useRateLimitStore.getState().applyEvent(makeRateLimitEv("rate_limit_cleared", NODE_ID));
+    });
+    expect(screen.queryByText(/限流等待中/)).not.toBeInTheDocument();
+  });
+
+  it("no badge without a rate-limit event", async () => {
+    vi.stubGlobal("fetch", stubFetchRich({ status: "Running", messages: [] }));
+    seedDirectory("Running");
+    renderPanel();
+    await screen.findByText("task: analyze the auth flow");
+    expect(screen.queryByText(/限流等待中/)).not.toBeInTheDocument();
+  });
+
+  it("another node's rate-limit event does not light this panel", async () => {
+    vi.stubGlobal("fetch", stubFetchRich({ status: "Running", messages: [] }));
+    seedDirectory("Running");
+    renderPanel();
+    await screen.findByText("task: analyze the auth flow");
+    act(() => {
+      useRateLimitStore.getState().applyEvent(makeRateLimitEv("rate_limited", "other-agent", 5));
+    });
+    expect(screen.queryByText(/限流等待中/)).not.toBeInTheDocument();
   });
 });
 
