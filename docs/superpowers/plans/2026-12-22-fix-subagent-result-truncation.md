@@ -377,7 +377,7 @@ git commit -m "feat(transcript): minimal-transcript summaries use tiered mailbox
 **Interfaces:**
 - Consumes: Task 1-5 全部产物
 
-- [ ] **Step 1: 端到端失败测试（可选，若 coordinator sanitize 直测更经济）**
+- [x] **Step 1: 端到端失败测试（可选，若 coordinator sanitize 直测更经济）**
 
 ```rust
 #[test]
@@ -397,7 +397,7 @@ fn sanitize_child_result_preserves_tiered_summary_under_4000() {
 
 **执行时注意**：若该测试证实 Offloaded 档（4000-8000 全量 inline）会被下游 `sanitize_child_result` 的 4000 截断砍掉——这是设计已知边界（Design Doc D5 依赖「上游分层后 sanitize 实际不触发」的假设仅对 Summarized 档成立）。处理方式：**更新 Design Doc D5 与 delta spec 措辞**（Offloaded 档 4000-8000 的全量靠落盘副本恢复，inline 部分容忍 4000 截断；标记块只在 Summarized 档出现），而不是改 sanitize 阈值（那是更大的契约变更）。把该裁决写进本任务 commit message。
 
-- [ ] **Step 2: 全量回归**
+- [x] **Step 2: 全量回归**
 
 ```bash
 cargo test -p wgenty-code 2>&1 | tail -3
@@ -406,7 +406,7 @@ cargo fmt -- --check
 ```
 Expected: 全绿（lib + integration 0 failed；clippy 0 warning；fmt 通过）
 
-- [ ] **Step 3: 提交收尾**
+- [x] **Step 3: 提交收尾**
 
 ```bash
 git add -A

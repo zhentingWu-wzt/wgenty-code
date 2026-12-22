@@ -12,6 +12,6 @@
 
 ## 3. 回归与验证
 
-- [ ] 3.1 修复受影响的既有测试（若有对 500 截断行为的断言，更新为分层语义断言）
-- [ ] 3.2 新增端到端验证：子代理返回 >500 且 ≤4000 的报告 → `<child-results>` summary 全量；>8000 → 摘要+路径标记且落盘文件可读
-- [ ] 3.3 全量回归：`cargo test`（lib + integration）+ `cargo clippy -- -D warnings` + `cargo fmt -- --check` 全绿
+- [x] 3.1 修复受影响的既有测试（若有对 500 截断行为的断言，更新为分层语义断言）
+- [x] 3.2 新增端到端验证：子代理返回 >500 且 ≤4000 的报告 → `<child-results>` summary 全量；>8000 → 摘要+路径标记且落盘文件可读
+- [x] 3.3 全量回归：`cargo test`（lib + integration）+ `cargo clippy -- -D warnings` + `cargo fmt -- --check` 全绿
