@@ -2034,3 +2034,155 @@ async fn ask_user_question_main_path_emits_paired_tool_events() {
             .as_deref()
             .is_some_and(|c| c.contains("not available"))));
 }
+
+/// Builds an all_task batch completion: two `task` calls plus one
+/// `ask_user_question` call, which satisfies the parallel-batch gate at
+/// loop_.rs:805-821 (`StreamStyle::default().allow_parallel_tasks` + all meta
+/// tools + more than one `task`).
+fn all_task_batch_with_ask(ask_args: &str) -> ChatCompletion {
+    ChatCompletion {
+        message: ChatMessage {
+            role: "assistant".to_string(),
+            content: None,
+            reasoning_content: None,
+            tool_calls: Some(vec![
+                ToolCall {
+                    id: "t1".to_string(),
+                    r#type: "function".to_string(),
+                    function: ToolCallFunction {
+                        name: "task".to_string(),
+                        arguments: r#"{"description":"a"}"#.to_string(),
+                    },
+                },
+                ToolCall {
+                    id: "t2".to_string(),
+                    r#type: "function".to_string(),
+                    function: ToolCallFunction {
+                        name: "task".to_string(),
+                        arguments: r#"{"description":"b"}"#.to_string(),
+                    },
+                },
+                ToolCall {
+                    id: "q1".to_string(),
+                    r#type: "function".to_string(),
+                    function: ToolCallFunction {
+                        name: "ask_user_question".to_string(),
+                        arguments: ask_args.to_string(),
+                    },
+                },
+            ]),
+            tool_call_id: None,
+        },
+        finish_reason: "tool_calls".to_string(),
+        usage: None,
+        usage_recorded: false,
+    }
+}
+
+#[tokio::test]
+async fn ask_user_question_all_task_path_emits_paired_tool_events() {
+    // all_task batch: one ask + two task calls (see loop_.rs:805-821 gating).
+    // `run()` pins `StreamStyle::subagent()` (sequential), so the parallel
+    // path needs an inline RunLoopArgs with `StreamStyle::default()`.
+    let llm = ScriptedLlm::new(vec![
+        all_task_batch_with_ask(r#"{"question":"Which?","options":[]}"#),
+        text_response("done"),
+    ]);
+    let tools = MockToolPort::new();
+    let events = VecSink::new();
+    let history =
+        MutexHistoryStore::new(Arc::new(TokioMutex::new(vec![ChatMessage::user("hi")])));
+
+    let mut state = LoopTurnState::default();
+    let _ = run_agent_loop(RunLoopArgs {
+        llm: &llm,
+        tools: &tools,
+        events: &events,
+        history: &history,
+        config: &default_config(),
+        state: &mut state,
+        stream_style: StreamStyle::default(),
+        hooks: LoopHooks::default(),
+        system_messages: &[],
+    })
+    .await
+    .unwrap();
+
+    let snap = events.snapshot();
+    assert_eq!(
+        snap.iter().filter(|s| *s == "tool_start:ask_user_question").count(),
+        1,
+        "one ToolStart on the all_task path: {snap:?}"
+    );
+    assert_eq!(
+        snap.iter().filter(|s| *s == "tool_result:ask_user_question").count(),
+        1,
+        "one ToolResult on the all_task path: {snap:?}"
+    );
+    // Pairing order: start strictly before result.
+    let s = snap
+        .iter()
+        .position(|s| s == "tool_start:ask_user_question")
+        .expect("ToolStart present");
+    let r = snap
+        .iter()
+        .position(|s| s == "tool_result:ask_user_question")
+        .expect("ToolResult present");
+    assert!(s < r, "ToolStart before ToolResult: {snap:?}");
+    // The answer is still pushed into history (unchanged behavior).
+    let final_history = history.get().await;
+    assert!(final_history.iter().any(|m| m.role == "tool"
+        && m.content
+            .as_deref()
+            .is_some_and(|c| c.contains("not available"))));
+}
+
+#[tokio::test]
+async fn ask_user_question_all_task_bad_json_errors_without_hanging() {
+    // ask with irrecoverable garbage JSON: the all_task path must emit an
+    // error ToolResult and continue — NOT feed from_args (design risk #4).
+    let llm = ScriptedLlm::new(vec![
+        all_task_batch_with_ask(r#"{not json"#),
+        text_response("done"),
+    ]);
+    let tools = MockToolPort::new();
+    let events = VecSink::new();
+    let history =
+        MutexHistoryStore::new(Arc::new(TokioMutex::new(vec![ChatMessage::user("hi")])));
+
+    let mut state = LoopTurnState::default();
+    // No hang: the turn must settle within the normal round budget.
+    let result = run_agent_loop(RunLoopArgs {
+        llm: &llm,
+        tools: &tools,
+        events: &events,
+        history: &history,
+        config: &default_config(),
+        state: &mut state,
+        stream_style: StreamStyle::default(),
+        hooks: LoopHooks::default(),
+        system_messages: &[],
+    })
+    .await;
+    assert!(result.is_ok(), "loop settles: {result:?}");
+
+    let snap = events.snapshot();
+    let results: Vec<&String> = snap
+        .iter()
+        .filter(|s| s.starts_with("tool_result:ask_user_question"))
+        .collect();
+    assert_eq!(results.len(), 1, "exactly one error ToolResult: {snap:?}");
+    // And it must NOT be preceded by a ToolStart (the bad call never ran).
+    assert!(!snap.contains(&"tool_start:ask_user_question".to_string()));
+    // The error content carries the main-path prefix + parse guidance.
+    let final_history = history.get().await;
+    let ask_result = final_history
+        .iter()
+        .find(|m| m.role == "tool")
+        .map(|m| m.content.clone().unwrap_or_default())
+        .unwrap_or_default();
+    assert!(
+        ask_result.starts_with("Error: tool call arguments are invalid JSON"),
+        "error ToolResult content prefix: {ask_result}"
+    );
+}

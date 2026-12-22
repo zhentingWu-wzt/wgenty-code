@@ -825,9 +825,43 @@ async fn run_agent_loop_inner(args: RunLoopArgs<'_>) -> Result<String, RuntimeEr
                 for tc in &result.tool_calls {
                     match tc.function.name.as_str() {
                         "ask_user_question" => {
-                            let (args, _) =
-                                parse_tool_args_lenient(&tc.function.arguments, &tc.function.name);
+                            let (args, parse_err) = parse_tool_args_lenient(
+                                &tc.function.arguments,
+                                &tc.function.name,
+                            );
+                            // Irrecoverable JSON never reaches from_args —
+                            // mirrors the sequential-path check at :988-1003.
+                            if let Some(ref e) = parse_err {
+                                if !recovered_useful_fields(&args) {
+                                    let mut content = format!(
+                                        "Error: tool call arguments are invalid JSON (likely truncated by max_tokens): {e}. Please re-issue the tool call."
+                                    );
+                                    content.push_str(&parse_error_guidance(
+                                        &tc.function.name,
+                                        e,
+                                        &tc.function.arguments,
+                                    ));
+                                    events.emit(RuntimeEvent::ToolResult {
+                                        name: "ask_user_question".to_string(),
+                                        args: args.clone(),
+                                        content: content.clone(),
+                                        metadata: None,
+                                    });
+                                    history.push(ChatMessage::tool(&tc.id, content)).await;
+                                    continue;
+                                }
+                            }
+                            events.emit(RuntimeEvent::ToolStart {
+                                name: "ask_user_question".to_string(),
+                                args: args.clone(),
+                            });
                             let content = dispatch_ask(hooks.interaction, &args).await;
+                            events.emit(RuntimeEvent::ToolResult {
+                                name: "ask_user_question".to_string(),
+                                args: args.clone(),
+                                content: content.clone(),
+                                metadata: None,
+                            });
                             history.push(ChatMessage::tool(&tc.id, content)).await;
                         }
                         "update_plan" => {
