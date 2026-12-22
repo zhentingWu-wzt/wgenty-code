@@ -288,7 +288,7 @@ git commit -m "feat(run_script): tiered terminal summaries with mailbox offload"
 **Interfaces:**
 - Consumes: Task 1 的 `tiered_summary`；`SubagentResultMailbox::default_location()`
 
-- [ ] **Step 1: 两处替换**
+- [x] **Step 1: 两处替换**
 
 每处（:511 与 :795 附近）：
 
@@ -310,12 +310,12 @@ let terminal = match &result {
 
 `&format!("{e}")` 处若 `e` 已是 `Display`（`anyhow::Error`/`String`）可直接 `&e.to_string()`——按实际类型调整，禁止 unwrap。变量名按闭包上下文实际命名调整。
 
-- [ ] **Step 2: 编译 + RLM 测试回归**
+- [x] **Step 2: 编译 + RLM 测试回归**
 
 Run: `cargo test -p wgenty-code --lib tools::meta::rlm 2>&1 | tail -5`
 Expected: PASS（注意：Err 分支 message 从静态串变真实内容，若有测试断言 `"sub-task failed"` 需同步更新断言——更新前先确认失败原因确属此变更）
 
-- [ ] **Step 3: fmt + clippy + 提交**
+- [x] **Step 3: fmt + clippy + 提交**
 
 ```bash
 cargo fmt && cargo clippy -p wgenty-code -- -D warnings 2>&1 | tail -3
