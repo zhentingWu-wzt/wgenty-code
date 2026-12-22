@@ -4,6 +4,8 @@ pub mod anthropic;
 /// Backward-compatible alias for the old module path.
 pub use anthropic as anthropic_types;
 pub mod error;
+mod inflight;
+pub use inflight::{InflightGuard, InflightKey, InflightRegistry};
 pub mod provider;
 pub mod token_counter;
 pub mod types;
