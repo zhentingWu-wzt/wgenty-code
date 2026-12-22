@@ -1,11 +1,11 @@
 workflow: full
 phase: build
 context_compression: off
-build_mode: null
-build_pause: plan-ready
-subagent_dispatch: null
-tdd_mode: null
-isolation: null
+build_mode: subagent-driven-development
+build_pause: null
+subagent_dispatch: confirmed
+tdd_mode: tdd
+isolation: branch
 verify_mode: null
 auto_transition: true
 base_ref: c66e781f4d3131b00a636b0de78c538feef34feb
