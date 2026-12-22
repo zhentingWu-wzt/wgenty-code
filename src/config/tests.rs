@@ -33,7 +33,7 @@ fn set_rejects_keys_outside_the_settings_schema() {
 /// Write an old-format (legacy `main`/`small`/`planner`) settings.json under
 /// a fake home and return its path-bearing dir. Caller must clean up
 /// `WGENTY_HOME` afterwards.
-fn seed_legacy_settings_home() -> tempfile::TempDir {
+fn seed_legacy_settings_home() -> (tempfile::TempDir, WgentyHomeGuard) {
     let dir = tempfile::tempdir().expect("tempdir");
     let cfg_dir = dir.path().join(".wgenty-code");
     std::fs::create_dir_all(&cfg_dir).expect("create cfg dir");
@@ -48,8 +48,8 @@ fn seed_legacy_settings_home() -> tempfile::TempDir {
         }"#,
     )
     .expect("seed settings");
-    std::env::set_var("WGENTY_HOME", dir.path());
-    dir
+    let guard = WgentyHomeGuard::set(dir.path());
+    (dir, guard)
 }
 
 /// Restore the pre-test `WGENTY_HOME` (None → remove). Tests mutating the
@@ -61,11 +61,32 @@ fn restore_wgenty_home(prev: Option<std::ffi::OsString>) {
     }
 }
 
+/// Panic-safe `WGENTY_HOME` override. Sets the env var on construction and
+/// restores the previous value on drop — including during unwind — so a
+/// failing test cannot leak the var into sibling tests (the env var is
+/// process-global; see the serial note at the top of this file).
+struct WgentyHomeGuard {
+    prev: Option<std::ffi::OsString>,
+}
+
+impl WgentyHomeGuard {
+    fn set(path: &std::path::Path) -> Self {
+        let prev = std::env::var_os("WGENTY_HOME");
+        std::env::set_var("WGENTY_HOME", path);
+        Self { prev }
+    }
+}
+
+impl Drop for WgentyHomeGuard {
+    fn drop(&mut self) {
+        restore_wgenty_home(self.prev.take());
+    }
+}
+
 #[test]
 #[serial_test::serial]
 fn load_from_disk_migrates_legacy_model_fields() {
-    let prev = std::env::var_os("WGENTY_HOME");
-    let _dir = seed_legacy_settings_home();
+    let (_dir, _home_guard) = seed_legacy_settings_home();
     let s = Settings::load_from_disk().expect("load");
 
     // The load path runs both migrations in sequence: legacy main/small/
@@ -118,14 +139,12 @@ fn load_from_disk_migrates_legacy_model_fields() {
         serde_json::to_value(&re.models.providers).expect("serialize reloaded providers"),
         providers
     );
-    restore_wgenty_home(prev);
 }
 
 #[test]
 #[serial_test::serial]
 fn legacy_planner_role_resolves_provider_model_after_load_and_reload() {
-    let previous = std::env::var_os("WGENTY_HOME");
-    let _dir = seed_legacy_settings_home();
+    let (_dir, _home_guard) = seed_legacy_settings_home();
 
     for settings in [
         Settings::load().expect("load legacy planner"),
@@ -141,7 +160,6 @@ fn legacy_planner_role_resolves_provider_model_after_load_and_reload() {
         );
         assert_eq!(planner.models.main.api_key.as_deref(), Some("k-main"));
     }
-    restore_wgenty_home(previous);
 }
 
 #[test]
@@ -307,8 +325,7 @@ fn transport_max_concurrent_llm_requests_defaults_to_eight_and_parses_zero() {
 #[test]
 #[serial_test::serial]
 fn set_models_main_name_remaps_onto_active_profile_without_clobber() {
-    let prev = std::env::var_os("WGENTY_HOME");
-    let _dir = seed_legacy_settings_home();
+    let (_dir, _home_guard) = seed_legacy_settings_home();
 
     // Legacy path: must patch the migrated "main" profile object — keeping
     // sibling fields like base_url — instead of replacing `models.main`.
@@ -334,28 +351,24 @@ fn set_models_main_name_remaps_onto_active_profile_without_clobber() {
             model: "glm-5.2".into(),
         })
     );
-    restore_wgenty_home(prev);
 }
 
 #[test]
 #[serial_test::serial]
 fn set_provider_model_rejects_unknown_fields() {
-    let prev = std::env::var_os("WGENTY_HOME");
-    let _dir = seed_legacy_settings_home();
+    let (_dir, _home_guard) = seed_legacy_settings_home();
 
     let err = Settings::set("models.main.nam", "\"glm-5.2\"").unwrap_err();
     assert!(
         format!("{err}").contains("unknown setting key"),
         "got: {err:#}"
     );
-    restore_wgenty_home(prev);
 }
 
 #[test]
 #[serial_test::serial]
 fn set_models_main_whole_object_updates_active_provider_model() {
-    let prev = std::env::var_os("WGENTY_HOME");
-    let _dir = seed_legacy_settings_home();
+    let (_dir, _home_guard) = seed_legacy_settings_home();
 
     Settings::set(
         "models.main",
@@ -386,13 +399,12 @@ fn set_models_main_whole_object_updates_active_provider_model() {
             model: "glm-whole".into(),
         })
     );
-    restore_wgenty_home(prev);
 }
 
 #[test]
 #[serial_test::serial]
 fn set_provider_group_field_preserves_generic_validation() {
-    let prev = std::env::var_os("WGENTY_HOME");
+    let _prev = std::env::var_os("WGENTY_HOME");
     let dir = tempfile::tempdir().expect("tempdir");
     let cfg_dir = dir.path().join(".wgenty-code");
     std::fs::create_dir_all(&cfg_dir).expect("create cfg dir");
@@ -425,14 +437,12 @@ fn set_provider_group_field_preserves_generic_validation() {
         s.models.providers["zhipu"].display_name.as_deref(),
         Some("Zhipu AI")
     );
-    restore_wgenty_home(prev);
 }
 
 #[test]
 #[serial_test::serial]
 fn legacy_main_set_after_switch_by_model_name_targets_active_model() {
-    let prev = std::env::var_os("WGENTY_HOME");
-    let _dir = seed_legacy_settings_home();
+    let (_dir, _home_guard) = seed_legacy_settings_home();
     let mut s = Settings::load_from_disk().expect("load");
     s.switch_to_profile("haiku").expect("switch by model name");
     s.save().expect("save switched settings");
@@ -455,14 +465,12 @@ fn legacy_main_set_after_switch_by_model_name_targets_active_model() {
         .expect("active provider model exists");
     assert_eq!(active.context_window, Some(12345));
     assert_eq!(s.models.main.name, "haiku");
-    restore_wgenty_home(prev);
 }
 
 #[test]
 #[serial_test::serial]
 fn set_models_small_name_keeps_light_role() {
-    let prev = std::env::var_os("WGENTY_HOME");
-    let _dir = seed_legacy_settings_home();
+    let (_dir, _home_guard) = seed_legacy_settings_home();
     // "small" light profile already exists post-migration → set targets it.
     Settings::set("models.small.name", "\"haiku-2\"").expect("set");
     let s = Settings::load_from_disk().expect("reload");
@@ -473,7 +481,6 @@ fn set_models_small_name_keeps_light_role() {
         .expect("small provider model exists");
     assert_eq!(small.name, "haiku-2");
     assert_eq!(small.tier, Some(crate::config::models::ModelTier::Light));
-    restore_wgenty_home(prev);
 }
 
 #[test]
@@ -1429,7 +1436,7 @@ fn migrate_merges_into_existing_providers_without_duplicates() {
 #[test]
 #[serial_test::serial]
 fn load_from_disk_rejects_conflicting_same_name_profiles_without_rewriting() {
-    let previous = std::env::var_os("WGENTY_HOME");
+    let _previous = std::env::var_os("WGENTY_HOME");
     let dir = tempfile::tempdir().expect("tempdir");
     let cfg_dir = dir.path().join(".wgenty-code");
     std::fs::create_dir_all(&cfg_dir).expect("create cfg dir");
@@ -1469,13 +1476,12 @@ fn load_from_disk_rejects_conflicting_same_name_profiles_without_rewriting() {
         );
         assert_eq!(after, original, "{field} conflict rewrote the old file");
     }
-    restore_wgenty_home(previous);
 }
 
 #[test]
 #[serial_test::serial]
 fn load_from_disk_rejects_second_merge_conflict_without_rewriting() {
-    let previous = std::env::var_os("WGENTY_HOME");
+    let _previous = std::env::var_os("WGENTY_HOME");
     let dir = tempfile::tempdir().expect("tempdir");
     let cfg_dir = dir.path().join(".wgenty-code");
     std::fs::create_dir_all(&cfg_dir).expect("create cfg dir");
@@ -1504,7 +1510,6 @@ fn load_from_disk_rejects_second_merge_conflict_without_rewriting() {
 
     let result = Settings::load_from_disk();
     let after = std::fs::read_to_string(&path).expect("read settings after migration");
-    restore_wgenty_home(previous);
 
     assert!(result.is_err(), "second merge silently discarded a key");
     assert_eq!(after, original, "second merge rewrote the old file");
@@ -1536,7 +1541,7 @@ fn vendor_for_host_requires_domain_boundaries() {
 #[test]
 #[serial_test::serial]
 fn load_from_disk_migrates_profiles_to_providers_and_writes_bak() {
-    let prev = std::env::var_os("WGENTY_HOME");
+    let _prev = std::env::var_os("WGENTY_HOME");
     let dir = tempfile::tempdir().expect("tempdir");
     let cfg_dir = dir.path().join(".wgenty-code");
     std::fs::create_dir_all(&cfg_dir).expect("create cfg dir");
@@ -1546,7 +1551,6 @@ fn load_from_disk_migrates_profiles_to_providers_and_writes_bak() {
     std::env::set_var("WGENTY_HOME", dir.path());
 
     let s = Settings::load_from_disk().expect("load");
-    restore_wgenty_home(prev);
 
     // Migrated in memory: providers grouped, profiles gone.
     assert!(s.models.profiles.is_empty());
@@ -1576,7 +1580,7 @@ fn load_from_disk_migrates_profiles_to_providers_and_writes_bak() {
 #[test]
 #[serial_test::serial]
 fn load_from_disk_does_not_overwrite_same_day_bak() {
-    let prev = std::env::var_os("WGENTY_HOME");
+    let _prev = std::env::var_os("WGENTY_HOME");
     let dir = tempfile::tempdir().expect("tempdir");
     let cfg_dir = dir.path().join(".wgenty-code");
     std::fs::create_dir_all(&cfg_dir).expect("create cfg dir");
@@ -1604,8 +1608,25 @@ fn load_from_disk_does_not_overwrite_same_day_bak() {
     )
     .expect("reseed legacy settings");
     Settings::load_from_disk().expect("second load migrates again");
-    restore_wgenty_home(prev);
 
     let bak_content = std::fs::read_to_string(cfg_dir.join(&bak_name)).expect("read bak");
     assert_eq!(bak_content, marker, "same-day bak must not be overwritten");
+}
+
+#[test]
+#[serial_test::serial]
+fn wgenty_home_guard_restores_after_panic() {
+    let prev = std::env::var_os("WGENTY_HOME");
+    let result = std::panic::catch_unwind(|| {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _g = WgentyHomeGuard::set(dir.path());
+        assert_ne!(std::env::var_os("WGENTY_HOME"), prev);
+        panic!("boom");
+    });
+    assert!(result.is_err(), "the inner panic must propagate as Err");
+    assert_eq!(
+        std::env::var_os("WGENTY_HOME"),
+        prev,
+        "guard must restore WGENTY_HOME on unwind"
+    );
 }
