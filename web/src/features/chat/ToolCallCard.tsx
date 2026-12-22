@@ -44,7 +44,7 @@ export function ToolCallCard({ exec }: { exec: ToolExecution }) {
     <X size={12} />
   );
 
-  const askSection = QuestionToolSection({ exec });
+  const askSection = hasQuestionSection(exec);
 
   return (
     <details
@@ -67,7 +67,7 @@ export function ToolCallCard({ exec }: { exec: ToolExecution }) {
         </span>
       </summary>
       <div className="border-t border-border px-2.5 pb-2">
-        {askSection ?? null}
+        {askSection ? <QuestionToolSection exec={exec} /> : null}
         {argsPreview && !showDiff && !askSection && (
           <pre className="mt-1.5 max-h-56 overflow-y-auto font-mono text-[11px] whitespace-pre-wrap text-muted-foreground">
             {argsPreview}
