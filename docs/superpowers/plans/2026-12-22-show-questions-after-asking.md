@@ -985,16 +985,16 @@ Expected: 全部 PASS。
 
 ## Spec 场景核对（openspec/changes/show-questions-after-asking/specs/）
 ### question-chat-card
-- [ ] 提问发起（卡片 + 弹窗同源）
-- [ ] 用户提交答案（卡片回填）
-- [ ] 会话回放（卡片仍在）
-- [ ] snake_case multi_select
-- [ ] question 缺失默认文案
-- [ ] 选项缺 label 跳过 / 全损兜底
+- [x] 提问发起（卡片 + 弹窗同源） <!-- 已覆盖: sessionRunner 契约测试 + QuestionToolSection.test.tsx 发起态渲染 -->
+- [x] 用户提交答案（卡片回填） <!-- 已覆盖: QuestionToolSection.test.tsx selected 回填 + ask-answer 测试标记 -->
+- [x] 会话回放（卡片仍在） <!-- 已覆盖: sessionLoad.test.ts ask_user_question 卡片重建（Task 8 方案A） -->
+- [x] snake_case multi_select <!-- 已覆盖: interaction_bridge.rs from_args_accepts_snake_case_multi_select -->
+- [x] question 缺失默认文案 <!-- 已覆盖: interaction_bridge.rs from_args_missing_question_falls_back_to_default -->
+- [x] 选项缺 label 跳过 / 全损兜底 <!-- 已覆盖: from_args_skips_options_missing_label / all_broken_options_keeps_question_nonempty -->
 ### server-interaction-tools
-- [ ] loop 发射 tool-start（阻塞前）/ tool-result（回答后）
-- [ ] 无前端（headless）：不挂起、返回降级
-- [ ] trace SSE 推送容错（snake_case / 缺 question）
+- [x] loop 发射 tool-start（阻塞前）/ tool-result（回答后） <!-- 已覆盖: loop_tests ask_user_question_main_path_emits_paired_tool_events（成对+顺序断言） -->
+- [x] 无前端（headless）：不挂起、返回降级 <!-- 已覆盖: loop_tests headless 降级断言 history 含 not available -->
+- [x] trace SSE 推送容错（snake_case / 缺 question） <!-- 已覆盖: interaction_bridge 三个 from_args 容错测试（snake_case/缺question/非string） -->
 
 ## 端到端手工清单
 （逐条记录实际观察）
