@@ -1,3 +1,8 @@
+---
+archived-with: 2026-12-22-hermetic-test-isolation
+status: final
+status: final
+---
 # Design Doc — hermetic-test-isolation
 
 ---

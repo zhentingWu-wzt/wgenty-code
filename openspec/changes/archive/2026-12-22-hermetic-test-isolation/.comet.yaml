@@ -16,7 +16,7 @@ verification_report: openspec/changes/hermetic-test-isolation/verification-repor
 branch_status: handled
 created_at: 2026-12-21
 verified_at: 2026-12-22
-archived: false
+archived: true
 handoff_context: openspec/changes/hermetic-test-isolation/.comet/handoff/design-context.json
 handoff_hash: 86ae7ce528ceb89fdebd32da3d310a9e2cd53174bb26ee414ff3a610bdd6f9c4
 direct_override: true
