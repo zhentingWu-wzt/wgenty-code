@@ -73,11 +73,12 @@ pub(crate) fn save_minimal_transcript(
     project_path: Option<String>,
     node_type: Option<crate::org_graph::NodeType>,
 ) {
+    let mailbox = crate::teams::subagent_mailbox::SubagentResultMailbox::default_location();
     let (status, error_message, summary, failure_diagnostics) = match result {
         Ok(text) => (
             TranscriptStatus::Completed,
             None,
-            Some(text.chars().take(500).collect()),
+            Some(mailbox.tiered_summary("minimal_transcript", description, session_id, text)),
             None,
         ),
         Err(e) => {
