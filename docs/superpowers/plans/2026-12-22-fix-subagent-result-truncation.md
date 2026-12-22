@@ -333,7 +333,7 @@ git commit -m "feat(rlm): pipeline sub-task terminals use tiered summaries with 
 **Interfaces:**
 - Consumes: Task 1 的 `tiered_summary`；`SubagentResultMailbox::default_location()`
 
-- [ ] **Step 1: 替换 summary 截断**
+- [x] **Step 1: 替换 summary 截断**
 
 `save_minimal_transcript` 的 `Ok(text)` 分支：
 
@@ -353,12 +353,12 @@ let (status, error_message, summary, failure_diagnostics) = match result {
 
 保留既有 Err 分支结构，仅替换截断处。注意 `save_minimal_transcript` 是同步函数（`store()` 也是同步 `std::fs` 调用），无 async 障碍。
 
-- [ ] **Step 2: 编译 + transcript 测试回归**
+- [x] **Step 2: 编译 + transcript 测试回归**
 
 Run: `cargo test -p wgenty-code --lib tools::meta::task::transcript 2>&1 | tail -5`
 Expected: PASS
 
-- [ ] **Step 3: fmt + clippy + 提交**
+- [x] **Step 3: fmt + clippy + 提交**
 
 ```bash
 cargo fmt && cargo clippy -p wgenty-code -- -D warnings 2>&1 | tail -3
