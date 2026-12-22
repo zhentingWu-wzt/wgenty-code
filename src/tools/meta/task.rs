@@ -992,6 +992,7 @@ impl Tool for TaskTool {
                     events: Vec::new(),
                     messages: Vec::new(),
                     text_delta: None,
+                    reasoning_delta: None,
                 },
             );
         }

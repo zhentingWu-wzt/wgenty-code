@@ -880,6 +880,7 @@ mod tests {
                 events,
                 messages: vec![],
                 text_delta: None,
+                reasoning_delta: None,
             },
             children: vec![],
         }
@@ -1348,6 +1349,7 @@ mod tests {
             events: vec![],
             messages: vec![],
             text_delta: delta.map(str::to_string),
+            reasoning_delta: None,
         }
     }
 

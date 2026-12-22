@@ -579,6 +579,7 @@ mod tests {
             error: None,
             result: None,
             text_delta: None,
+            reasoning_delta: None,
             kind: TraceEventKind::Progress,
             permission: None,
             question: None,

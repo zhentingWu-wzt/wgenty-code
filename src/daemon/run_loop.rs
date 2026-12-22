@@ -6027,6 +6027,7 @@ mod tests {
                         crate::api::types::ChatMessage::assistant("Found src/auth/mod.rs."),
                     ],
                     text_delta: None,
+                    reasoning_delta: None,
                 },
             );
         }

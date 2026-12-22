@@ -330,6 +330,7 @@ pub(super) fn trace_event_from_header(
         result: h.summary.clone(),
         // Header replay is terminal-only; never carries a live delta.
         text_delta: None,
+        reasoning_delta: None,
         kind: crate::teams::trace_sink::TraceEventKind::Progress,
         permission: None,
         question: None,

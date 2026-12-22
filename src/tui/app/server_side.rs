@@ -398,7 +398,7 @@ pub(crate) fn spawn_session_event_reader(
 ///   popup (multi-device sync: another device resolved it).
 fn trace_event_to_app_events(ev: TraceEvent) -> Vec<AppEvent> {
     match ev.kind {
-        TraceEventKind::Progress => {
+        TraceEventKind::Progress | TraceEventKind::ReasoningDelta => {
             vec![AppEvent::SubagentTraceProgress(Box::new(
                 trace_event_to_progress(&ev),
             ))]
@@ -490,6 +490,8 @@ fn trace_event_to_progress(ev: &TraceEvent) -> SubagentProgress {
         // Nonterminal live text delta from the trace stream (None on
         // terminal events — the terminal `result` is authoritative).
         text_delta: ev.text_delta.clone(),
+        // Live reasoning delta rides the same round-trip.
+        reasoning_delta: ev.reasoning_delta.clone(),
     }
 }
 
@@ -1324,6 +1326,7 @@ mod tests {
             error: None,
             result: None,
             text_delta: None,
+            reasoning_delta: None,
             kind,
             permission: None,
             question: None,

@@ -534,6 +534,9 @@ struct NullEventSink {
     /// enabled). `None` = legacy non-streaming behavior: drop everything.
     observer: Option<Weak<dyn RoundObserver>>,
     throttle: Mutex<DeltaThrottle>,
+    /// Separate throttle for reasoning deltas: reasoning and text buffers
+    /// must never mix (design constraint 3).
+    reasoning_throttle: Mutex<DeltaThrottle>,
 }
 
 impl NullEventSink {
@@ -541,6 +544,7 @@ impl NullEventSink {
         Self {
             observer: Some(Arc::downgrade(&observer)),
             throttle: Mutex::new(DeltaThrottle::new()),
+            reasoning_throttle: Mutex::new(DeltaThrottle::new()),
         }
     }
 
@@ -568,15 +572,20 @@ impl NullEventSink {
             obs.on_text_delta(text);
         }
     }
+
+    fn forward_reasoning(&self, text: &str) {
+        if let Some(obs) = self.observer.as_ref().and_then(|w| w.upgrade()) {
+            obs.on_reasoning_delta(text);
+        }
+    }
 }
 
 impl EventSink for NullEventSink {
     fn emit(&self, event: RuntimeEvent) {
-        // Whitelist: content deltas -> throttled live forwarding; stream
-        // errors -> warn log. Everything else (StreamDone, UsageUpdate,
-        // ReasoningDelta, ...) is dropped: forwarding StreamDone would
-        // mis-trigger the host's TurnDone; reasoning is intentionally not
-        // forwarded (text-only policy).
+        // Whitelist: content deltas and reasoning deltas -> throttled live
+        // forwarding on separate buffers; stream errors -> warn log.
+        // Everything else (StreamDone, UsageUpdate, ...) is dropped:
+        // forwarding StreamDone would mis-trigger the host's TurnDone.
         match event {
             RuntimeEvent::StreamError(msg) => {
                 tracing::warn!(error = %msg, "Subagent stream/runtime error");
@@ -591,6 +600,16 @@ impl EventSink for NullEventSink {
                     self.forward(&text);
                 }
             }
+            RuntimeEvent::ReasoningDelta(delta) => {
+                if let Some(text) = self
+                    .reasoning_throttle
+                    .lock()
+                    .expect("lock poisoned: reasoning throttle")
+                    .push(&delta)
+                {
+                    self.forward_reasoning(&text);
+                }
+            }
             _ => {}
         }
     }
@@ -603,6 +622,15 @@ impl NullEventSink {
     /// leaked here to keep it alive for the whole test (bounded, test-only).
     fn for_test(collector: Arc<Mutex<Vec<String>>>) -> Self {
         let observer: Arc<dyn RoundObserver> = Arc::new(TestObserver(collector));
+        let sink = Self::streaming(Arc::clone(&observer));
+        std::mem::forget(observer);
+        sink
+    }
+
+    /// Test-only: same as `for_test` but collects text and reasoning deltas
+    /// into two separate collectors (both leaked, same lifecycle contract).
+    fn for_test_split(texts: Arc<Mutex<Vec<String>>>, reasonings: Arc<Mutex<Vec<String>>>) -> Self {
+        let observer: Arc<dyn RoundObserver> = Arc::new(SplitTestObserver { texts, reasonings });
         let sink = Self::streaming(Arc::clone(&observer));
         std::mem::forget(observer);
         sink
@@ -655,6 +683,37 @@ impl RoundObserver for TestObserver {
 
     // Required trait methods are no-ops: this shim only observes text deltas
     // for the whitelist assertions.
+    fn on_round_start(&self, _round: usize, _messages: &[ChatMessage]) {}
+    fn on_tool_start(&self, _round: usize, _tool_name: &str, _messages: &[ChatMessage]) {}
+    fn on_completed(&self, _round: usize, _messages: &[ChatMessage]) {}
+    fn on_failed(&self, _round: usize, _error: &str, _messages: &[ChatMessage]) {}
+}
+
+/// Test-only RoundObserver shim collecting text and reasoning deltas into
+/// separate collectors (asserts the two buffers never mix).
+#[cfg(test)]
+struct SplitTestObserver {
+    texts: Arc<Mutex<Vec<String>>>,
+    reasonings: Arc<Mutex<Vec<String>>>,
+}
+
+#[cfg(test)]
+impl RoundObserver for SplitTestObserver {
+    fn on_text_delta(&self, text: &str) {
+        self.texts
+            .lock()
+            .expect("lock poisoned: split text collector")
+            .push(text.to_string());
+    }
+
+    fn on_reasoning_delta(&self, text: &str) {
+        self.reasonings
+            .lock()
+            .expect("lock poisoned: split reasoning collector")
+            .push(text.to_string());
+    }
+
+    // Required trait methods are no-ops: this shim only observes deltas.
     fn on_round_start(&self, _round: usize, _messages: &[ChatMessage]) {}
     fn on_tool_start(&self, _round: usize, _tool_name: &str, _messages: &[ChatMessage]) {}
     fn on_completed(&self, _round: usize, _messages: &[ChatMessage]) {}
@@ -1075,6 +1134,7 @@ impl SubagentObserver {
         current_tool: Option<String>,
         error_msg: Option<String>,
         text_delta: Option<String>,
+        reasoning_delta: Option<String>,
     ) {
         // Fold any permission lifecycle events into the action log first.
         self.drain_permission_events_into_log();
@@ -1168,6 +1228,7 @@ impl SubagentObserver {
             events: action_log_snapshot,
             messages: self.cached_messages(),
             text_delta,
+            reasoning_delta,
         });
     }
 }
@@ -1196,7 +1257,7 @@ impl RoundObserver for SubagentObserver {
                 }
             }
         }
-        self.emit(SubagentStatus::Running, Some(round), None, None, None);
+        self.emit(SubagentStatus::Running, Some(round), None, None, None, None);
     }
 
     fn on_usage(&self, total_tokens: usize) {
@@ -1242,6 +1303,7 @@ impl RoundObserver for SubagentObserver {
             Some(tool_name.to_string()),
             None,
             None,
+            None,
         );
     }
 
@@ -1272,7 +1334,14 @@ impl RoundObserver for SubagentObserver {
                 },
                 elapsed_ms: self.start.elapsed().as_millis() as u64,
             });
-        self.emit(SubagentStatus::Completed, Some(round), None, None, None);
+        self.emit(
+            SubagentStatus::Completed,
+            Some(round),
+            None,
+            None,
+            None,
+            None,
+        );
     }
 
     fn on_failed(&self, round: usize, error: &str, messages: &[ChatMessage]) {
@@ -1293,6 +1362,7 @@ impl RoundObserver for SubagentObserver {
             None,
             Some(error.to_string()),
             None,
+            None,
         );
     }
 
@@ -1302,6 +1372,20 @@ impl RoundObserver for SubagentObserver {
         self.emit(
             SubagentStatus::Running,
             Some(self.current_round.load(Ordering::Relaxed)),
+            None,
+            None,
+            Some(text.to_string()),
+            None,
+        );
+    }
+
+    fn on_reasoning_delta(&self, text: &str) {
+        // Same shape as on_text_delta, but the delta rides the separate
+        // reasoning_delta field so frontends dispatch by event kind.
+        self.emit(
+            SubagentStatus::Running,
+            Some(self.current_round.load(Ordering::Relaxed)),
+            None,
             None,
             None,
             Some(text.to_string()),
@@ -1701,11 +1785,12 @@ pub async fn run_subagent_loop_with_permissions(
         NullEventSink {
             observer: None,
             throttle: Mutex::new(DeltaThrottle::new()),
+            reasoning_throttle: Mutex::new(DeltaThrottle::new()),
         }
     };
 
     // Initial Running emit.
-    observer.emit(SubagentStatus::Running, Some(0), None, None, None);
+    observer.emit(SubagentStatus::Running, Some(0), None, None, None, None);
 
     let mut config = subagent_runtime_config(
         &settings,
@@ -1792,6 +1877,7 @@ pub async fn run_subagent_loop_with_permissions(
                 None,
                 Some("Subagent cancelled by parent scope".to_string()),
                 None,
+                None,
             );
             tracing::info!(
                 trace_id = trace_id,
@@ -1864,6 +1950,7 @@ pub async fn run_subagent_loop_with_permissions(
                     None,
                     Some(message.clone()),
                     None,
+                    None,
                 );
                 let snapshot = {
                     let log = observer
@@ -1899,6 +1986,7 @@ pub async fn run_subagent_loop_with_permissions(
                         "Timed out after {} seconds",
                         timeout_duration.as_secs()
                     )),
+                    None,
                     None,
                 );
                 tracing::error!(
@@ -2098,7 +2186,9 @@ mod tests {
     #[test]
     fn null_event_sink_whitelist_content_delta_and_stream_error_only() {
         // StreamDone must NOT be forwarded (would mis-trigger TurnDone);
-        // ReasoningDelta must NOT be forwarded (text-only policy).
+        // UsageUpdate must NOT be forwarded. ReasoningDelta is whitelisted
+        // but routes to a separate buffer (covered by the split test below),
+        // so the text collector stays empty here.
         let forwarded = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let sink = NullEventSink::for_test(forwarded.clone());
         sink.emit(RuntimeEvent::StreamDone {
@@ -2115,7 +2205,7 @@ mod tests {
                 .lock()
                 .expect("lock poisoned: test delta collector")
                 .is_empty(),
-            "non-whitelisted events must be dropped"
+            "non-whitelisted events must be dropped; ReasoningDelta must not mix into the text buffer"
         );
         // Force time threshold so the delta flushes.
         sink.emit(RuntimeEvent::ContentDelta("hello ".into()));
@@ -2128,6 +2218,27 @@ mod tests {
                 .join(""),
             "hello world"
         );
+    }
+
+    #[test]
+    fn null_event_sink_forwards_reasoning_delta_on_separate_buffer() {
+        // ReasoningDelta is now whitelisted (design decision 2): it must reach
+        // on_reasoning_delta, NOT on_text_delta, and must not mix into the
+        // text buffer.
+        let texts = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let reasonings = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let sink = NullEventSink::for_test_split(texts.clone(), reasonings.clone());
+        sink.emit(RuntimeEvent::ReasoningDelta("think-1 ".into()));
+        std::thread::sleep(std::time::Duration::from_millis(260));
+        sink.emit(RuntimeEvent::ReasoningDelta("think-2".into()));
+        sink.emit(RuntimeEvent::ContentDelta("body".into()));
+        std::thread::sleep(std::time::Duration::from_millis(260));
+        sink.emit(RuntimeEvent::ContentDelta(" more".into()));
+        assert_eq!(
+            reasonings.lock().expect("poisoned").join(""),
+            "think-1 think-2"
+        );
+        assert_eq!(texts.lock().expect("poisoned").join(""), "body more");
     }
 
     #[test]

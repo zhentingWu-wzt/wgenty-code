@@ -107,6 +107,9 @@ pub struct TraceEvent {
     /// Non-terminal live text delta (throttled). `None` on terminal events.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_delta: Option<String>,
+    /// Non-terminal live reasoning delta (throttled). `None` on terminal events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_delta: Option<String>,
     /// Event discriminant. `"progress"` (default, the original subagent-progress
     /// event) or `"permission_pending"` / `"permission_resolved"` (subagent
     /// policy-Ask lifecycle, carried in `permission`). Defaults to `"progress"`
@@ -140,6 +143,9 @@ pub enum TraceEventKind {
     QuestionPending,
     /// A previously-pending question has been resolved.
     QuestionResolved,
+    /// Non-terminal live reasoning delta (throttled) from a streaming
+    /// subagent. Carries `reasoning_delta` and never `text_delta`.
+    ReasoningDelta,
 }
 
 impl TraceEvent {
@@ -184,12 +190,24 @@ impl TraceEvent {
             } else {
                 None
             },
-            text_delta: if p.status.is_terminal() {
+            text_delta: if p.status.is_terminal() || p.reasoning_delta.is_some() {
+                // A reasoning event never carries a text delta (the observer
+                // emits them separately); keep the kinds single-purpose so
+                // frontends dispatch by kind without merging.
                 None
             } else {
                 p.text_delta.clone()
             },
-            kind: TraceEventKind::Progress,
+            reasoning_delta: if p.status.is_terminal() {
+                None
+            } else {
+                p.reasoning_delta.clone()
+            },
+            kind: if p.reasoning_delta.is_some() && !p.status.is_terminal() {
+                TraceEventKind::ReasoningDelta
+            } else {
+                TraceEventKind::Progress
+            },
             permission: None,
             question: None,
         }
@@ -224,6 +242,7 @@ impl TraceEvent {
             error: None,
             result: None,
             text_delta: None,
+            reasoning_delta: None,
             kind: if resolved {
                 TraceEventKind::PermissionResolved
             } else {
@@ -260,6 +279,7 @@ impl TraceEvent {
             error: None,
             result: None,
             text_delta: None,
+            reasoning_delta: None,
             kind: if resolved {
                 TraceEventKind::QuestionResolved
             } else {
@@ -597,6 +617,7 @@ mod tests {
             events: vec![],
             messages: vec![],
             text_delta: None,
+            reasoning_delta: None,
         }
     }
 
@@ -652,6 +673,38 @@ mod tests {
         let ev = TraceEvent::from_progress(&p, "sess-1");
         assert_eq!(ev.text_delta.as_deref(), Some("live chunk"));
         assert_eq!(ev.result, None, "non-terminal must not carry result");
+    }
+
+    #[test]
+    fn from_progress_carries_reasoning_delta_on_non_terminal() {
+        let p = SubagentProgress {
+            status: SubagentStatus::Running,
+            reasoning_delta: Some("chain".into()),
+            ..make_progress()
+        };
+        let ev = TraceEvent::from_progress(&p, "sess-1");
+        assert_eq!(ev.reasoning_delta.as_deref(), Some("chain"));
+        assert_eq!(ev.kind, TraceEventKind::ReasoningDelta);
+    }
+
+    #[test]
+    fn from_progress_omits_reasoning_delta_on_terminal() {
+        let p = SubagentProgress {
+            status: SubagentStatus::Completed,
+            reasoning_delta: Some("chain".into()),
+            ..make_progress()
+        };
+        let ev = TraceEvent::from_progress(&p, "sess-1");
+        assert_eq!(ev.reasoning_delta, None);
+    }
+
+    #[test]
+    fn replay_json_without_reasoning_delta_deserializes() {
+        // Old replay lines (no reasoning_delta field, no new kind) stay valid.
+        let json = r#"{"ts":1,"session_id":"s","node_id":"n","parent_id":null,"label":"l","status":"Running","round":null,"current_tool":null,"current_params":null,"elapsed_ms":0,"progress_delta":null,"token_budget_k":null,"cumulative_tokens":0,"error":null,"kind":"progress"}"#;
+        let ev: TraceEvent = serde_json::from_str(json).expect("replay compat");
+        assert_eq!(ev.reasoning_delta, None);
+        assert_eq!(ev.kind, TraceEventKind::Progress);
     }
 
     #[test]

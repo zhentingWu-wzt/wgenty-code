@@ -267,6 +267,7 @@ mod tests {
                 events: vec![],
                 messages: vec![],
                 text_delta: None,
+                reasoning_delta: None,
             },
             children: vec![],
         }

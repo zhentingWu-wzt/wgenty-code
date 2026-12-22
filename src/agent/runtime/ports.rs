@@ -129,6 +129,9 @@ pub trait RoundObserver: Send + Sync {
     /// Live assistant text delta, forwarded only by streaming subagent
     /// observers. Default no-op: existing implementers are unaffected.
     fn on_text_delta(&self, _text: &str) {}
+    /// Live reasoning delta, forwarded only by streaming subagent
+    /// observers. Default no-op: existing implementers are unaffected.
+    fn on_reasoning_delta(&self, _text: &str) {}
 }
 
 /// Optional task-board progress for the agent loop to surface reminders.
