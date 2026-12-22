@@ -282,9 +282,21 @@ export interface TraceEvent {
     | "permission_pending"
     | "permission_resolved"
     | "question_pending"
-    | "question_resolved";
+    | "question_resolved"
+    | "rate_limited"
+    | "rate_limit_cleared";
   permission?: StructuredApproval;
   question?: QuestionPayload;
+  /** Present only for rate-limit events (`kind` = rate_limited /
+   *  rate_limit_cleared). */
+  rate_limit?: RateLimitInfo | null;
+}
+
+/** Mirrors `RateLimitInfo` (src/teams/trace_sink.rs). Advisory badge payload. */
+export interface RateLimitInfo {
+  agent_id?: string | null;
+  session_id: string;
+  retry_after_secs: number;
 }
 
 // ── Scoped agent views (subagent local view + transcript) ───────────────────

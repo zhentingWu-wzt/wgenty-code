@@ -4,6 +4,7 @@ import { wsChannel } from "../api/wsChannel";
 import type { TraceEvent } from "../api/types";
 import { useSessionManager } from "../state/sessionManager";
 import { useSubagentTraceStore } from "../state/subagentTraceStore";
+import { useRateLimitStore } from "../state/rateLimitStore";
 
 /**
  * Subscribe to the daemon's trace stream and surface subagent permission
@@ -59,6 +60,13 @@ export function usePermissionTrace(client: DaemonClient | null): void {
     // SubagentTreePanel). All other kinds are permission/question routing.
     if (!ev.kind || ev.kind === "progress") {
       useSubagentTraceStore.getState().upsertFromEvent(ev);
+    }
+
+    // Rate-limit events route by node_id alone — they need no session-store
+    // target, so handle them before the target lookup can early-return.
+    if (ev.kind === "rate_limited" || ev.kind === "rate_limit_cleared") {
+      useRateLimitStore.getState().applyEvent(ev);
+      return;
     }
 
     const target = routeTarget(ev.session_id);
