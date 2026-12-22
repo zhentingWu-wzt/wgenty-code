@@ -1,14 +1,45 @@
 use super::*;
 
+/// Tempdir-backed AppState for all daemon handler tests. Returns
+/// (DaemonState, TempDir) — the caller must keep the TempDir binding alive
+/// for the whole test (dropping it deletes the injected config dir).
+///
+/// All user-level persistent paths (projects.json, permission-modes.json,
+/// global memory) derive from the injected AppPaths.config_dir, so no test
+/// touches the real ~/.wgenty-code/ (hermetic-test-isolation Task 3).
+async fn test_app_state(settings: crate::config::Settings) -> (DaemonState, tempfile::TempDir) {
+    let temp = tempfile::tempdir().expect("tempdir for test_app_state");
+    let mut settings = settings;
+    settings.storage.working_dir = temp.path().to_path_buf();
+    let app = crate::state::AppState::with_paths(
+        settings,
+        crate::utils::AppPaths {
+            config_dir: temp.path().join(".wgenty-code"),
+        },
+    );
+    let state = DaemonState::new(app).await;
+    (state, temp)
+}
+
+/// Zero-config variant: default settings + tempdir paths.
+async fn test_app_state_default() -> (DaemonState, tempfile::TempDir) {
+    test_app_state(crate::config::Settings::default()).await
+}
+
 #[tokio::test]
 async fn daemon_registers_contextual_work_graph_tools() {
     use crate::config::Settings;
-    use crate::state::AppState;
 
     let temp = tempfile::tempdir().expect("temp directory");
     let mut settings = Settings::default();
     settings.storage.working_dir = temp.path().to_path_buf();
-    let state = DaemonState::new(AppState::new(settings)).await;
+    let app = crate::state::AppState::with_paths(
+        settings,
+        crate::utils::AppPaths {
+            config_dir: temp.path().join(".wgenty-code"),
+        },
+    );
+    let state = DaemonState::new(app).await;
 
     for name in [
         "begin_node",
@@ -28,12 +59,17 @@ async fn daemon_registers_contextual_work_graph_tools() {
 async fn mcp_server_list_reads_live_settings_handle() {
     use crate::config::mcp_config::McpConfig;
     use crate::config::Settings;
-    use crate::state::AppState;
 
     let temp = tempfile::tempdir().expect("temp directory");
     let mut settings = Settings::default();
     settings.storage.working_dir = temp.path().to_path_buf();
-    let state = std::sync::Arc::new(DaemonState::new(AppState::new(settings)).await);
+    let app = crate::state::AppState::with_paths(
+        settings,
+        crate::utils::AppPaths {
+            config_dir: temp.path().join(".wgenty-code"),
+        },
+    );
+    let state = std::sync::Arc::new(DaemonState::new(app).await);
 
     // Simulate an external settings.json edit. In production the file watcher
     // performs the same in-place update on the live handle; the frozen
@@ -70,7 +106,6 @@ async fn mcp_server_list_reads_live_settings_handle() {
 async fn root_context_restores_persisted_subagent_history() {
     use crate::agent::AgentId;
     use crate::config::Settings;
-    use crate::state::AppState;
     use crate::transcript::{SubagentTranscript, SubagentTranscriptStore, TranscriptStatus};
 
     let temp = tempfile::tempdir().expect("temp directory");
@@ -115,7 +150,13 @@ async fn root_context_restores_persisted_subagent_history() {
     let mut settings = Settings::default();
     settings.storage.working_dir = temp.path().to_path_buf();
     settings.storage.transcript.db_path = db_path.to_string_lossy().into_owned();
-    let state = DaemonState::new(AppState::new(settings)).await;
+    let app = crate::state::AppState::with_paths(
+        settings,
+        crate::utils::AppPaths {
+            config_dir: temp.path().join(".wgenty-code"),
+        },
+    );
+    let state = DaemonState::new(app).await;
 
     // First touch of the session replays the persisted history.
     let root = state.root_context("restore-session").await.expect("root");
@@ -190,12 +231,17 @@ async fn daemon_specialist_tool_accepts_a_trusted_root_cause_child() {
     use crate::agent::{SpawnChildRequest, ToolContext, ToolInvocationId};
     use crate::config::Settings;
     use crate::org_graph::NodeType;
-    use crate::state::AppState;
 
     let temp = tempfile::tempdir().expect("temp directory");
     let mut settings = Settings::default();
     settings.storage.working_dir = temp.path().to_path_buf();
-    let state = DaemonState::new(AppState::new(settings)).await;
+    let app = crate::state::AppState::with_paths(
+        settings,
+        crate::utils::AppPaths {
+            config_dir: temp.path().join(".wgenty-code"),
+        },
+    );
+    let state = DaemonState::new(app).await;
     let root = state
         .root_context("specialist-tool-session")
         .await
@@ -281,12 +327,17 @@ async fn daemon_specialist_tool_accepts_a_trusted_root_cause_child() {
 #[tokio::test]
 async fn work_graph_sessions_are_isolated() {
     use crate::config::Settings;
-    use crate::state::AppState;
 
     let temp = tempfile::tempdir().expect("temp directory");
     let mut settings = Settings::default();
     settings.storage.working_dir = temp.path().to_path_buf();
-    let state = Arc::new(DaemonState::new(AppState::new(settings)).await);
+    let app = crate::state::AppState::with_paths(
+        settings,
+        crate::utils::AppPaths {
+            config_dir: temp.path().join(".wgenty-code"),
+        },
+    );
+    let state = Arc::new(DaemonState::new(app).await);
     let root_a = state.root_context("graph-session-a").await.expect("root a");
     let root_b = state.root_context("graph-session-b").await.expect("root b");
     let context_a = crate::agent::ToolContext {
@@ -364,7 +415,6 @@ async fn work_graph_sessions_are_isolated() {
 async fn daemon_state_saves_sessions_under_project_local_dir() {
     use crate::config::Settings;
     use crate::daemon::models::{SessionResponse, UpdateSessionRequest};
-    use crate::state::AppState;
     use crate::utils::project_sessions_dir;
     use axum::extract::{Path, State};
     use axum::Json;
@@ -374,7 +424,13 @@ async fn daemon_state_saves_sessions_under_project_local_dir() {
     settings.storage.working_dir = temp.path().to_path_buf();
     // Do not override session_manager — this asserts DaemonState::new wires
     // MemorySessionManager::with_project_root(working_dir).
-    let state = Arc::new(DaemonState::new(AppState::new(settings)).await);
+    let app = crate::state::AppState::with_paths(
+        settings,
+        crate::utils::AppPaths {
+            config_dir: temp.path().join(".wgenty-code"),
+        },
+    );
+    let state = Arc::new(DaemonState::new(app).await);
 
     let fixed_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".to_string();
     let body = UpdateSessionRequest {
@@ -424,14 +480,19 @@ async fn update_session_messages_clears_stale_auto_compaction_metadata() {
         AUTO_COMPACTION_METADATA_KEY,
     };
     use crate::daemon::models::UpdateSessionRequest;
-    use crate::state::AppState;
     use axum::extract::{Path, State};
     use axum::Json;
 
     let temp = tempfile::tempdir().unwrap();
     let mut settings = Settings::default();
     settings.storage.working_dir = temp.path().to_path_buf();
-    let state = Arc::new(DaemonState::new(AppState::new(settings)).await);
+    let app = crate::state::AppState::with_paths(
+        settings,
+        crate::utils::AppPaths {
+            config_dir: temp.path().join(".wgenty-code"),
+        },
+    );
+    let state = Arc::new(DaemonState::new(app).await);
     let mut session = Session::with_id("put-clears-compaction", None);
     let mut history: Vec<ChatMessage> = vec![
         ChatMessage::user("first"),
@@ -523,14 +584,19 @@ async fn await_task_group_exits_immediately_when_no_group_exists() {
 async fn multi_project_session_routing() {
     use crate::config::Settings;
     use crate::daemon::models::CreateSessionRequest;
-    use crate::state::AppState;
     use axum::extract::{Path, State};
     use axum::Json;
 
     let main = tempfile::tempdir().unwrap();
     let mut settings = Settings::default();
     settings.storage.working_dir = main.path().to_path_buf();
-    let mut state = DaemonState::new(AppState::new(settings)).await;
+    let app = crate::state::AppState::with_paths(
+        settings,
+        crate::utils::AppPaths {
+            config_dir: main.path().join(".wgenty-code"),
+        },
+    );
+    let mut state = DaemonState::new(app).await;
     // Isolate the registry from the developer's real projects.json.
     let reg_store = tempfile::tempdir().unwrap();
     state.projects = crate::daemon::projects::ProjectRegistry::load(
@@ -601,14 +667,19 @@ async fn multi_project_session_routing() {
 async fn no_project_session_routes_to_scratch_workspace() {
     use crate::config::Settings;
     use crate::daemon::models::CreateSessionRequest;
-    use crate::state::AppState;
     use axum::extract::{Path, State};
     use axum::Json;
 
     let main = tempfile::tempdir().unwrap();
     let mut settings = Settings::default();
     settings.storage.working_dir = main.path().to_path_buf();
-    let mut state = DaemonState::new(AppState::new(settings)).await;
+    let app = crate::state::AppState::with_paths(
+        settings,
+        crate::utils::AppPaths {
+            config_dir: main.path().join(".wgenty-code"),
+        },
+    );
+    let mut state = DaemonState::new(app).await;
     // Isolate the registry; enable No Project at a tempdir scratch root.
     let reg_store = tempfile::tempdir().unwrap();
     let registry = crate::daemon::projects::ProjectRegistry::load(
@@ -675,7 +746,6 @@ async fn no_project_session_routes_to_scratch_workspace() {
 async fn update_session_upsert_preserves_path_id_across_saves() {
     use crate::config::Settings;
     use crate::daemon::models::{SessionResponse, UpdateSessionRequest};
-    use crate::state::AppState;
     use axum::extract::{Path, State};
     use axum::Json;
 
@@ -684,7 +754,13 @@ async fn update_session_upsert_preserves_path_id_across_saves() {
     settings.storage.working_dir = temp.path().to_path_buf();
     // Isolate session files for this test before wrapping in Arc.
     let sessions_dir = temp.path().join("sessions-test");
-    let mut state = DaemonState::new(AppState::new(settings)).await;
+    let app = crate::state::AppState::with_paths(
+        settings,
+        crate::utils::AppPaths {
+            config_dir: temp.path().join(".wgenty-code"),
+        },
+    );
+    let mut state = DaemonState::new(app).await;
     state.session_manager =
         crate::context::memory_session::SessionManager::with_dir(sessions_dir.clone());
     let state = Arc::new(state);
@@ -737,7 +813,6 @@ async fn update_session_upsert_preserves_path_id_across_saves() {
 async fn update_session_version_matrix() {
     use crate::config::Settings;
     use crate::daemon::models::UpdateSessionRequest;
-    use crate::state::AppState;
     use axum::extract::{Path, State};
     use axum::Json;
 
@@ -746,7 +821,13 @@ async fn update_session_version_matrix() {
     let temp = tempfile::tempdir().unwrap();
     let mut settings = Settings::default();
     settings.storage.working_dir = temp.path().to_path_buf();
-    let state = Arc::new(DaemonState::new(AppState::new(settings)).await);
+    let app = crate::state::AppState::with_paths(
+        settings,
+        crate::utils::AppPaths {
+            config_dir: temp.path().join(".wgenty-code"),
+        },
+    );
+    let state = Arc::new(DaemonState::new(app).await);
     let id = "ver-matrix".to_string();
 
     let body = |expected_version: Option<u64>| UpdateSessionRequest {
@@ -788,7 +869,6 @@ async fn agent_routes_support_recursive_generation_bound_navigation() {
     use crate::agent::SpawnChildRequest;
     use crate::config::Settings;
     use crate::daemon::models::{CreateViewerResponse, LocalAgentViewResponse};
-    use crate::state::AppState;
 
     let temp = tempfile::tempdir().unwrap();
     let mut settings = Settings::default();
@@ -802,7 +882,13 @@ async fn agent_routes_support_recursive_generation_bound_navigation() {
     // but the product default disables subagent recursion (max_depth=1).
     // Raise the limit here so the navigation scenario under test can run.
     settings.agent.subagent.max_depth = 3;
-    let state = Arc::new(DaemonState::new(AppState::new(settings)).await);
+    let app = crate::state::AppState::with_paths(
+        settings,
+        crate::utils::AppPaths {
+            config_dir: temp.path().join(".wgenty-code"),
+        },
+    );
+    let state = Arc::new(DaemonState::new(app).await);
     let root = state.root_context("session").await.unwrap();
     assert_eq!(
         state.coordinator.advance_generation(&root.session_id).await,
@@ -984,7 +1070,6 @@ async fn transcript_and_cancel_endpoints_work_via_navigation_capability() {
     use crate::agent::SpawnChildRequest;
     use crate::config::Settings;
     use crate::daemon::models::{CreateViewerResponse, LocalAgentViewResponse};
-    use crate::state::AppState;
 
     let temp = tempfile::tempdir().unwrap();
     let mut settings = Settings::default();
@@ -994,7 +1079,13 @@ async fn transcript_and_cancel_endpoints_work_via_navigation_capability() {
         .join("subagent-transcripts.db")
         .to_string_lossy()
         .into_owned();
-    let state = Arc::new(DaemonState::new(AppState::new(settings)).await);
+    let app = crate::state::AppState::with_paths(
+        settings,
+        crate::utils::AppPaths {
+            config_dir: temp.path().join(".wgenty-code"),
+        },
+    );
+    let state = Arc::new(DaemonState::new(app).await);
     let root = state.root_context("session").await.unwrap();
     assert_eq!(
         state.coordinator.advance_generation(&root.session_id).await,
@@ -1184,7 +1275,6 @@ async fn agent_directory_endpoint_serves_recursive_tree_with_progress_crossfill(
     use crate::agent::SpawnChildRequest;
     use crate::config::Settings;
     use crate::daemon::models::{AgentDirectoryResponse, CreateViewerResponse};
-    use crate::state::AppState;
     use std::collections::HashMap;
 
     let temp = tempfile::tempdir().unwrap();
@@ -1199,7 +1289,13 @@ async fn agent_directory_endpoint_serves_recursive_tree_with_progress_crossfill(
     // but the product default disables subagent recursion (max_depth=1).
     // Raise the limit here so the directory scenario under test can run.
     settings.agent.subagent.max_depth = 3;
-    let state = Arc::new(DaemonState::new(AppState::new(settings)).await);
+    let app = crate::state::AppState::with_paths(
+        settings,
+        crate::utils::AppPaths {
+            config_dir: temp.path().join(".wgenty-code"),
+        },
+    );
+    let state = Arc::new(DaemonState::new(app).await);
     let root = state.root_context("session").await.unwrap();
     assert_eq!(
         state.coordinator.advance_generation(&root.session_id).await,
@@ -1358,7 +1454,6 @@ async fn agent_directory_keeps_terminal_children_navigable_after_generation_rese
     use crate::daemon::models::{
         AgentDirectoryResponse, CreateViewerResponse, LocalAgentViewResponse,
     };
-    use crate::state::AppState;
 
     let temp = tempfile::tempdir().unwrap();
     let mut settings = Settings::default();
@@ -1368,7 +1463,13 @@ async fn agent_directory_keeps_terminal_children_navigable_after_generation_rese
         .join("subagent-transcripts.db")
         .to_string_lossy()
         .into_owned();
-    let state = Arc::new(DaemonState::new(AppState::new(settings)).await);
+    let app = crate::state::AppState::with_paths(
+        settings,
+        crate::utils::AppPaths {
+            config_dir: temp.path().join(".wgenty-code"),
+        },
+    );
+    let state = Arc::new(DaemonState::new(app).await);
     let root = state.root_context("session").await.unwrap();
     let child = state
         .coordinator
@@ -1470,7 +1571,6 @@ async fn agent_directory_keeps_terminal_children_navigable_after_generation_rese
 async fn agent_directory_endpoint_returns_empty_tree_for_root_only_session() {
     use crate::config::Settings;
     use crate::daemon::models::AgentDirectoryResponse;
-    use crate::state::AppState;
 
     let temp = tempfile::tempdir().unwrap();
     let mut settings = Settings::default();
@@ -1480,7 +1580,13 @@ async fn agent_directory_endpoint_returns_empty_tree_for_root_only_session() {
         .join("subagent-transcripts.db")
         .to_string_lossy()
         .into_owned();
-    let state = Arc::new(DaemonState::new(AppState::new(settings)).await);
+    let app = crate::state::AppState::with_paths(
+        settings,
+        crate::utils::AppPaths {
+            config_dir: temp.path().join(".wgenty-code"),
+        },
+    );
+    let state = Arc::new(DaemonState::new(app).await);
     let root = state.root_context("empty").await.unwrap();
 
     let app = crate::daemon::routes::agent_routes().with_state(state.clone());
@@ -1773,7 +1879,6 @@ fn should_emit_live_filters_session_and_since() {
 #[tokio::test]
 async fn sse_trace_stream_requires_bearer_auth() {
     use crate::config::Settings;
-    use crate::state::AppState;
 
     let temp = tempfile::tempdir().unwrap();
     let mut settings = Settings::default();
@@ -1783,7 +1888,13 @@ async fn sse_trace_stream_requires_bearer_auth() {
         .join("sse-auth.db")
         .to_string_lossy()
         .into_owned();
-    let state = Arc::new(DaemonState::new(AppState::new(settings)).await);
+    let app = crate::state::AppState::with_paths(
+        settings,
+        crate::utils::AppPaths {
+            config_dir: temp.path().join(".wgenty-code"),
+        },
+    );
+    let state = Arc::new(DaemonState::new(app).await);
     let token = "sse-auth-token".to_string();
     let (health, protected) = crate::daemon::routes::create_routers(state, token);
     let app = health.merge(protected);
@@ -1814,7 +1925,6 @@ async fn sse_trace_stream_requires_bearer_auth() {
 #[tokio::test]
 async fn sse_trace_stream_cold_start_replays_persisted_session() {
     use crate::config::Settings;
-    use crate::state::AppState;
     use crate::transcript::{SubagentTranscript, SubagentTranscriptStore, TranscriptStatus};
     use std::time::{Duration, Instant};
 
@@ -1852,7 +1962,13 @@ async fn sse_trace_stream_cold_start_replays_persisted_session() {
         store.save(&t, None).unwrap();
     }
 
-    let state = Arc::new(DaemonState::new(AppState::new(settings)).await);
+    let app = crate::state::AppState::with_paths(
+        settings,
+        crate::utils::AppPaths {
+            config_dir: temp.path().join(".wgenty-code"),
+        },
+    );
+    let state = Arc::new(DaemonState::new(app).await);
     let token = "sse-replay-token".to_string();
     let (health, protected) = crate::daemon::routes::create_routers(state, token);
     let app = health.merge(protected);
@@ -1903,7 +2019,6 @@ async fn memory_list_filters_by_scope_and_importance() {
     use crate::config::Settings;
     use crate::context::{MemoryEntry, MemoryOrigin, MemoryType};
     use crate::daemon::models::MemoryListQuery;
-    use crate::state::AppState;
     use axum::extract::{Query, State};
     use axum::Json;
     use std::sync::Arc;
@@ -1911,7 +2026,13 @@ async fn memory_list_filters_by_scope_and_importance() {
     let temp = tempfile::tempdir().unwrap();
     let mut settings = Settings::default();
     settings.storage.working_dir = temp.path().to_path_buf();
-    let mut state = DaemonState::new(AppState::new(settings)).await;
+    let app = crate::state::AppState::with_paths(
+        settings,
+        crate::utils::AppPaths {
+            config_dir: temp.path().join(".wgenty-code"),
+        },
+    );
+    let mut state = DaemonState::new(app).await;
     // Isolate the global memory pool: the default manager writes global
     // memories to the real `~/.wgenty-code/memory/` regardless of
     // working_dir, so swap in a test manager backed by the tempdir.
@@ -1995,7 +2116,6 @@ async fn memory_prune_dry_run_is_noop() {
     use crate::config::Settings;
     use crate::context::{MemoryEntry, MemoryOrigin, MemoryType};
     use crate::daemon::models::PruneRequest;
-    use crate::state::AppState;
     use axum::extract::State;
     use axum::Json;
     use std::sync::Arc;
@@ -2003,7 +2123,13 @@ async fn memory_prune_dry_run_is_noop() {
     let temp = tempfile::tempdir().unwrap();
     let mut settings = Settings::default();
     settings.storage.working_dir = temp.path().to_path_buf();
-    let state = Arc::new(DaemonState::new(AppState::new(settings)).await);
+    let app = crate::state::AppState::with_paths(
+        settings,
+        crate::utils::AppPaths {
+            config_dir: temp.path().join(".wgenty-code"),
+        },
+    );
+    let state = Arc::new(DaemonState::new(app).await);
 
     let entry = MemoryEntry::new(MemoryType::Knowledge, "kept");
     state
@@ -2038,23 +2164,20 @@ async fn memory_prune_dry_run_is_noop() {
 
 // ── Global event producers (daemon-session-orchestration Task 7) ─────────
 
-/// Tempdir-backed DaemonState for global-event tests. Construction-time
-/// I/O finishes inside `DaemonState::new`, so the tempdir may drop once
-/// the helper returns (mirrors global_events.rs::test_daemon_state).
+/// Tempdir-backed DaemonState for global-event tests. All persistent paths
+/// derive from the injected AppPaths (hermetic by construction), so no
+/// post-construction ProjectRegistry swap is needed.
 async fn global_event_test_state() -> DaemonState {
     let temp = tempfile::tempdir().expect("tempdir");
     let mut settings = crate::config::Settings::default();
     settings.storage.working_dir = temp.path().to_path_buf();
-    let mut state = DaemonState::new(crate::state::AppState::new(settings)).await;
-    // Isolate from the developer's real ~/.wgenty-code/projects.json:
-    // handlers that resolve a session's owning project otherwise scan every
-    // registered project on disk, making fast-path assertions environment-
-    // dependent and slow.
-    let reg_store = tempfile::tempdir().expect("registry tempdir");
-    state.projects = crate::daemon::projects::ProjectRegistry::load(
-        temp.path().to_path_buf(),
-        reg_store.path().join("projects.json"),
-    );
+    let mut state = DaemonState::new(crate::state::AppState::with_paths(
+        settings,
+        crate::utils::AppPaths {
+            config_dir: temp.path().join(".wgenty-code"),
+        },
+    ))
+    .await;
     state
 }
 
@@ -2132,7 +2255,15 @@ async fn execute_tool_session_normal_does_not_inherit_project_yolo() {
     let temp = tempfile::tempdir().expect("tempdir");
     let mut settings = crate::config::Settings::default();
     settings.storage.working_dir = temp.path().to_path_buf();
-    let state = Arc::new(DaemonState::new(crate::state::AppState::new(settings)).await);
+    let state = Arc::new(
+        DaemonState::new(crate::state::AppState::with_paths(
+            settings,
+            crate::utils::AppPaths {
+                config_dir: temp.path().join(".wgenty-code"),
+            },
+        ))
+        .await,
+    );
     state.permission_modes.set(
         state.projects.main_root(),
         crate::config::RootPermissionMode::Yolo,
@@ -2245,7 +2376,15 @@ async fn execute_tool_session_yolo_overrides_project_normal() {
     let temp = tempfile::tempdir().expect("tempdir");
     let mut settings = crate::config::Settings::default();
     settings.storage.working_dir = temp.path().to_path_buf();
-    let state = Arc::new(DaemonState::new(crate::state::AppState::new(settings)).await);
+    let state = Arc::new(
+        DaemonState::new(crate::state::AppState::with_paths(
+            settings,
+            crate::utils::AppPaths {
+                config_dir: temp.path().join(".wgenty-code"),
+            },
+        ))
+        .await,
+    );
     state.permission_modes.set(
         state.projects.main_root(),
         crate::config::RootPermissionMode::Normal,
@@ -2345,7 +2484,15 @@ async fn set_permission_mode_keeps_runtime_plan_but_persists_derived_mode() {
     let temp = tempfile::tempdir().expect("tempdir");
     let mut settings = crate::config::Settings::default();
     settings.storage.working_dir = temp.path().to_path_buf();
-    let state = Arc::new(DaemonState::new(crate::state::AppState::new(settings)).await);
+    let state = Arc::new(
+        DaemonState::new(crate::state::AppState::with_paths(
+            settings,
+            crate::utils::AppPaths {
+                config_dir: temp.path().join(".wgenty-code"),
+            },
+        ))
+        .await,
+    );
     state
         .session_manager
         .save(&crate::context::memory_session::Session::with_id(
@@ -2409,7 +2556,15 @@ async fn set_permission_mode_rejects_unsafe_session_id_without_writing() {
     let temp = tempfile::tempdir().expect("tempdir");
     let mut settings = crate::config::Settings::default();
     settings.storage.working_dir = temp.path().to_path_buf();
-    let state = Arc::new(DaemonState::new(crate::state::AppState::new(settings)).await);
+    let state = Arc::new(
+        DaemonState::new(crate::state::AppState::with_paths(
+            settings,
+            crate::utils::AppPaths {
+                config_dir: temp.path().join(".wgenty-code"),
+            },
+        ))
+        .await,
+    );
     let session_id = temp.path().join("escaped").to_string_lossy().into_owned();
 
     let result = set_permission_mode(
@@ -2488,7 +2643,15 @@ async fn set_permission_mode_broadcasts_mode_changed() {
     let prev_wgenty_home = std::env::var_os("WGENTY_HOME");
     std::env::set_var("WGENTY_HOME", fake_home.path());
 
-    let state = Arc::new(DaemonState::new(crate::state::AppState::new(settings)).await);
+    let state = Arc::new(
+        DaemonState::new(crate::state::AppState::with_paths(
+            settings,
+            crate::utils::AppPaths {
+                config_dir: fake_home.path().join(".wgenty-code"),
+            },
+        ))
+        .await,
+    );
     let mut rx = state.global_event_hub.subscribe();
     let Json(resp) = set_permission_mode(
         State(state.clone()),
@@ -2710,7 +2873,15 @@ async fn permission_mode_reset_rejects_unsafe_session_id_without_writing() {
     let temp = tempfile::tempdir().expect("tempdir");
     let mut settings = crate::config::Settings::default();
     settings.storage.working_dir = temp.path().to_path_buf();
-    let state = Arc::new(DaemonState::new(crate::state::AppState::new(settings)).await);
+    let state = Arc::new(
+        DaemonState::new(crate::state::AppState::with_paths(
+            settings,
+            crate::utils::AppPaths {
+                config_dir: temp.path().join(".wgenty-code"),
+            },
+        ))
+        .await,
+    );
     let session_id = temp.path().join("escaped").to_string_lossy().into_owned();
 
     let result = set_permission_mode(
@@ -2731,12 +2902,13 @@ async fn override_metadata_distinguishes_equal_values_from_no_override() {
     use axum::extract::Query;
 
     let temp = tempfile::tempdir().unwrap();
-    let state = Arc::new(
-        DaemonState::new(crate::state::AppState::new(provider_test_settings(
-            temp.path(),
-        )))
-        .await,
+    let app = crate::state::AppState::with_paths(
+        provider_test_settings(temp.path()),
+        crate::utils::AppPaths {
+            config_dir: temp.path().join(".wgenty-code"),
+        },
     );
+    let state = Arc::new(DaemonState::new(app).await);
     state
         .session_manager
         .save(
@@ -2818,7 +2990,15 @@ async fn list_models_effective_and_override_share_session_snapshot() {
         zhipu.base_url = server.base_url.clone();
         zhipu.api_key = Some("snapshot-test-key".to_string());
     }
-    let state = Arc::new(DaemonState::new(crate::state::AppState::new(settings)).await);
+    let state = Arc::new(
+        DaemonState::new(crate::state::AppState::with_paths(
+            settings,
+            crate::utils::AppPaths {
+                config_dir: temp.path().join(".wgenty-code"),
+            },
+        ))
+        .await,
+    );
     state
         .session_manager
         .save(
@@ -2960,7 +3140,15 @@ async fn hanging_catalogs_do_not_block_manual_models_and_fetch_concurrently() {
     let previous_home = std::env::var_os("WGENTY_HOME");
     std::env::set_var("WGENTY_HOME", fake_home.path());
     let run = async {
-        let state = Arc::new(DaemonState::new(crate::state::AppState::new(settings)).await);
+        let state = Arc::new(
+            DaemonState::new(crate::state::AppState::with_paths(
+                settings,
+                crate::utils::AppPaths {
+                    config_dir: fake_home.path().join(".wgenty-code"),
+                },
+            ))
+            .await,
+        );
         let Json(response) = tokio::time::timeout(
             std::time::Duration::from_secs(3),
             list_models(
@@ -3018,12 +3206,13 @@ async fn list_models_v2_groups_and_marks_active() {
     use axum::extract::{Query, State};
 
     let temp = tempfile::tempdir().unwrap();
-    let state = Arc::new(
-        DaemonState::new(crate::state::AppState::new(provider_test_settings(
-            temp.path(),
-        )))
-        .await,
+    let app = crate::state::AppState::with_paths(
+        provider_test_settings(temp.path()),
+        crate::utils::AppPaths {
+            config_dir: temp.path().join(".wgenty-code"),
+        },
     );
+    let state = Arc::new(DaemonState::new(app).await);
 
     let axum::Json(list) = list_models(
         State(state.clone()),
@@ -3073,7 +3262,15 @@ async fn switch_model_with_session_writes_override_only() {
     let prev_wgenty_home = std::env::var_os("WGENTY_HOME");
     std::env::set_var("WGENTY_HOME", fake_home.path());
     let run = async {
-        let state = Arc::new(DaemonState::new(crate::state::AppState::new(settings)).await);
+        let state = Arc::new(
+            DaemonState::new(crate::state::AppState::with_paths(
+                settings,
+                crate::utils::AppPaths {
+                    config_dir: fake_home.path().join(".wgenty-code"),
+                },
+            ))
+            .await,
+        );
         state
             .session_manager
             .save(&crate::context::memory_session::Session::with_id(
@@ -3202,7 +3399,15 @@ async fn switch_model_without_session_preserves_global_path() {
     let prev_wgenty_home = std::env::var_os("WGENTY_HOME");
     std::env::set_var("WGENTY_HOME", fake_home.path());
     let run = async {
-        let state = Arc::new(DaemonState::new(crate::state::AppState::new(settings)).await);
+        let state = Arc::new(
+            DaemonState::new(crate::state::AppState::with_paths(
+                settings,
+                crate::utils::AppPaths {
+                    config_dir: fake_home.path().join(".wgenty-code"),
+                },
+            ))
+            .await,
+        );
         let mut rx = state.global_event_hub.subscribe();
 
         let resp = switch_model(
@@ -3313,7 +3518,15 @@ async fn switch_model_legacy_profile_key_preserves_switch_scope() {
     let prev_wgenty_home = std::env::var_os("WGENTY_HOME");
     std::env::set_var("WGENTY_HOME", fake_home.path());
     let run = async {
-        let state = Arc::new(DaemonState::new(crate::state::AppState::new(settings)).await);
+        let state = Arc::new(
+            DaemonState::new(crate::state::AppState::with_paths(
+                settings,
+                crate::utils::AppPaths {
+                    config_dir: fake_home.path().join(".wgenty-code"),
+                },
+            ))
+            .await,
+        );
         state
             .session_manager
             .save(&crate::context::memory_session::Session::with_id(
@@ -3405,12 +3618,13 @@ async fn switch_model_legacy_profile_does_not_guess_bare_model_name() {
     use axum::Json;
 
     let temp = tempfile::tempdir().unwrap();
-    let state = Arc::new(
-        DaemonState::new(crate::state::AppState::new(provider_test_settings(
-            temp.path(),
-        )))
-        .await,
+    let app = crate::state::AppState::with_paths(
+        provider_test_settings(temp.path()),
+        crate::utils::AppPaths {
+            config_dir: temp.path().join(".wgenty-code"),
+        },
     );
+    let state = Arc::new(DaemonState::new(app).await);
 
     let (status, _) = switch_model(State(state), Json(legacy_switch_request("glm-5.2", None)))
         .await
@@ -3428,12 +3642,13 @@ async fn model_reset_clears_override() {
     use axum::Json;
 
     let temp = tempfile::tempdir().unwrap();
-    let state = Arc::new(
-        DaemonState::new(crate::state::AppState::new(provider_test_settings(
-            temp.path(),
-        )))
-        .await,
+    let app = crate::state::AppState::with_paths(
+        provider_test_settings(temp.path()),
+        crate::utils::AppPaths {
+            config_dir: temp.path().join(".wgenty-code"),
+        },
     );
+    let state = Arc::new(DaemonState::new(app).await);
     state
         .session_manager
         .save(
@@ -3501,7 +3716,15 @@ async fn model_reset_broadcasts_legacy_fallback_with_null_provider() {
     settings.models.active_model = None;
     settings.models.main.name = "legacy-main".to_string();
     settings.models.main.provider = None;
-    let state = Arc::new(DaemonState::new(crate::state::AppState::new(settings)).await);
+    let state = Arc::new(
+        DaemonState::new(crate::state::AppState::with_paths(
+            settings,
+            crate::utils::AppPaths {
+                config_dir: temp.path().join(".wgenty-code"),
+            },
+        ))
+        .await,
+    );
     let mut rx = state.global_event_hub.subscribe();
 
     let _ = reset_session_model(
@@ -3529,12 +3752,13 @@ async fn model_switch_and_reset_reject_unsafe_session_id() {
     use axum::Json;
 
     let temp = tempfile::tempdir().unwrap();
-    let state = Arc::new(
-        DaemonState::new(crate::state::AppState::new(provider_test_settings(
-            temp.path(),
-        )))
-        .await,
+    let app = crate::state::AppState::with_paths(
+        provider_test_settings(temp.path()),
+        crate::utils::AppPaths {
+            config_dir: temp.path().join(".wgenty-code"),
+        },
     );
+    let state = Arc::new(DaemonState::new(app).await);
     let session_id = temp.path().join("escaped").to_string_lossy().into_owned();
 
     let result = switch_model(
@@ -3573,12 +3797,13 @@ async fn switch_model_unknown_pair_returns_400_listing_models() {
     use axum::Json;
 
     let temp = tempfile::tempdir().unwrap();
-    let state = Arc::new(
-        DaemonState::new(crate::state::AppState::new(provider_test_settings(
-            temp.path(),
-        )))
-        .await,
+    let app = crate::state::AppState::with_paths(
+        provider_test_settings(temp.path()),
+        crate::utils::AppPaths {
+            config_dir: temp.path().join(".wgenty-code"),
+        },
     );
+    let state = Arc::new(DaemonState::new(app).await);
 
     for session_id in [None, Some("session-a".to_string())] {
         let (status, body) = switch_model(
@@ -4088,7 +4313,13 @@ async fn set_permission_mode_persists_across_daemon_restart() {
     std::env::set_var("WGENTY_HOME", fake_home.path());
     let run = async {
         // First daemon lifetime: switch the main project to AcceptEdits.
-        let state = Arc::new(DaemonState::new(crate::state::AppState::new(settings.clone())).await);
+        let app = crate::state::AppState::with_paths(
+            settings.clone(),
+            crate::utils::AppPaths {
+                config_dir: fake_home.path().join(".wgenty-code"),
+            },
+        );
+        let state = Arc::new(DaemonState::new(app).await);
         let Json(resp) = set_permission_mode(
             State(state),
             Json(crate::daemon::models::SetPermissionModeRequest {
@@ -4118,7 +4349,13 @@ async fn set_permission_mode_persists_across_daemon_restart() {
         );
 
         // Second daemon lifetime (fresh DaemonState): GET returns the same mode.
-        let state2 = DaemonState::new(crate::state::AppState::new(settings.clone())).await;
+        let state2 = DaemonState::new(crate::state::AppState::with_paths(
+            settings.clone(),
+            crate::utils::AppPaths {
+                config_dir: fake_home.path().join(".wgenty-code"),
+            },
+        ))
+        .await;
         let Json(pm) = get_permission_mode(
             State(Arc::new(state2)),
             Query(crate::daemon::models::PermissionModeQuery {
@@ -4257,7 +4494,15 @@ async fn catalog_entry_session_switch_resolves_without_global_write() {
     let previous_home = std::env::var_os("WGENTY_HOME");
     std::env::set_var("WGENTY_HOME", fake_home.path());
     let run = async {
-        let state = Arc::new(DaemonState::new(crate::state::AppState::new(settings)).await);
+        let state = Arc::new(
+            DaemonState::new(crate::state::AppState::with_paths(
+                settings,
+                crate::utils::AppPaths {
+                    config_dir: fake_home.path().join(".wgenty-code"),
+                },
+            ))
+            .await,
+        );
 
         let axum::Json(list) = list_models(
             State(state.clone()),
@@ -4360,8 +4605,15 @@ async fn fetched_only_override_restart_failure_does_not_activate_global_provider
     std::env::set_var("WGENTY_HOME", fake_home.path());
     let run = async {
         {
-            let state =
-                Arc::new(DaemonState::new(crate::state::AppState::new(settings.clone())).await);
+            let state = Arc::new(
+                DaemonState::new(crate::state::AppState::with_paths(
+                    settings.clone(),
+                    crate::utils::AppPaths {
+                        config_dir: fake_home.path().join(".wgenty-code"),
+                    },
+                ))
+                .await,
+            );
             let _ = switch_model(
                 State(state),
                 Json(SwitchModelRequest {
@@ -4375,7 +4627,15 @@ async fn fetched_only_override_restart_failure_does_not_activate_global_provider
             .expect("fetched row can be selected before restart");
         }
         server.set_reply(500, &[]);
-        let restarted = Arc::new(DaemonState::new(crate::state::AppState::new(settings)).await);
+        let restarted = Arc::new(
+            DaemonState::new(crate::state::AppState::with_paths(
+                settings,
+                crate::utils::AppPaths {
+                    config_dir: fake_home.path().join(".wgenty-code"),
+                },
+            ))
+            .await,
+        );
         let Json(response) = list_models(
             State(restarted),
             Query(ListModelsQuery {
@@ -4424,7 +4684,15 @@ async fn catalog_entry_global_switch_persists_resolvable_model() {
     let previous_home = std::env::var_os("WGENTY_HOME");
     std::env::set_var("WGENTY_HOME", fake_home.path());
     let run = async {
-        let state = Arc::new(DaemonState::new(crate::state::AppState::new(settings)).await);
+        let state = Arc::new(
+            DaemonState::new(crate::state::AppState::with_paths(
+                settings,
+                crate::utils::AppPaths {
+                    config_dir: fake_home.path().join(".wgenty-code"),
+                },
+            ))
+            .await,
+        );
         let response = switch_model(
             State(state.clone()),
             Json(SwitchModelRequest {
@@ -4465,7 +4733,6 @@ async fn catalog_entry_global_switch_persists_resolvable_model() {
 #[tokio::test]
 async fn root_context_redispatches_recovered_root_cause_with_trusted_turn_id() {
     use crate::config::Settings;
-    use crate::state::AppState;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     struct RecordTurnIdTaskProbe {
@@ -4520,7 +4787,13 @@ async fn root_context_redispatches_recovered_root_cause_with_trusted_turn_id() {
     let temp = tempfile::tempdir().expect("temp directory");
     let mut settings = Settings::default();
     settings.storage.working_dir = temp.path().to_path_buf();
-    let state = DaemonState::new(AppState::new(settings)).await;
+    let app = crate::state::AppState::with_paths(
+        settings,
+        crate::utils::AppPaths {
+            config_dir: temp.path().join(".wgenty-code"),
+        },
+    );
+    let state = DaemonState::new(app).await;
     let session_id = "recovered-root-cause-trusted-turn";
 
     state
