@@ -1004,7 +1004,17 @@ async fn run_agent_loop_inner(args: RunLoopArgs<'_>) -> Result<String, RuntimeEr
 
                     match tc.function.name.as_str() {
                         "ask_user_question" => {
+                            events.emit(RuntimeEvent::ToolStart {
+                                name: "ask_user_question".to_string(),
+                                args: args.clone(),
+                            });
                             let content = dispatch_ask(hooks.interaction, &args).await;
+                            events.emit(RuntimeEvent::ToolResult {
+                                name: "ask_user_question".to_string(),
+                                args: args.clone(),
+                                content: content.clone(),
+                                metadata: None,
+                            });
                             history.push(ChatMessage::tool(&tc.id, content)).await;
                             continue;
                         }

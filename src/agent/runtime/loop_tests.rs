@@ -1976,3 +1976,61 @@ async fn round_without_usage_records_nothing() {
     .unwrap();
     assert_eq!(summary.totals.calls, 0);
 }
+
+#[tokio::test]
+async fn ask_user_question_main_path_emits_paired_tool_events() {
+    // Headless (no InteractionPort): dispatch_ask answers with the takeover
+    // guidance JSON. The loop must still emit paired ToolStart/ToolResult so
+    // thin clients render the card (design D1).
+    let llm = ScriptedLlm::new(vec![
+        tool_call_response(
+            "q1",
+            "ask_user_question",
+            r#"{"question":"Which?","options":[{"label":"A","description":"a"}]}"#,
+        ),
+        text_response("done"),
+    ]);
+    let tools = MockToolPort::new();
+    let events = VecSink::new();
+    let history = MutexHistoryStore::new(Arc::new(TokioMutex::new(vec![ChatMessage::user("hi")])));
+
+    let mut state = LoopTurnState::default();
+    let _ = run(
+        &llm,
+        &tools,
+        &events,
+        &history,
+        &default_config(),
+        &mut state,
+    )
+    .await
+    .unwrap();
+
+    let snap = events.snapshot();
+    let starts = snap
+        .iter()
+        .filter(|s| *s == "tool_start:ask_user_question")
+        .count();
+    let results = snap
+        .iter()
+        .filter(|s| *s == "tool_result:ask_user_question")
+        .count();
+    assert_eq!(starts, 1, "one ToolStart: {snap:?}");
+    assert_eq!(results, 1, "one ToolResult: {snap:?}");
+    // Pairing order: start strictly before result.
+    let s = snap
+        .iter()
+        .position(|s| s == "tool_start:ask_user_question")
+        .unwrap();
+    let r = snap
+        .iter()
+        .position(|s| s == "tool_result:ask_user_question")
+        .unwrap();
+    assert!(s < r, "ToolStart before ToolResult: {snap:?}");
+    // The answer is still pushed into history (unchanged behavior).
+    let final_history = history.get().await;
+    assert!(final_history.iter().any(|m| m.role == "tool"
+        && m.content
+            .as_deref()
+            .is_some_and(|c| c.contains("not available"))));
+}
