@@ -166,11 +166,11 @@ git commit -m "feat(teams): tiered_summary mailbox channel for terminal summarie
 **Interfaces:**
 - Consumes: Task 1 的 `tiered_summary(&self, subagent_type: &str, description: &str, session_id: &str, content: &str) -> String`；本任务上下文变量 `st_bg`（subagent type 字符串）、`desc_full_bg`、`sid_bg`（见 :1247 现有 `offload_if_large` 调用同款实参）
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `task.rs` 现有 tests 模块（或 `task/tests.rs`）追加——若该构造点无直达单测入口，写一个直测 `tiered_summary` 在此路径被使用的集成断言不可行时，改为在 Task 1 单测 + 本步做「替换后编译 + 既有测试全绿」验证（此构造点位于后台 spawn 闭包内，单测需拉起完整 task 工具链，超出合理范围；TDD 证据由 Task 1 单测 + Task 5 端到端覆盖）。**本任务测试策略：既有全量回归无退化 + 手工 diff 复核。**
 
-- [ ] **Step 2: 替换三处 `take(500)`**
+- [x] **Step 2: 替换三处 `take(500)`**
 
 `Completed` 分支（:1179）：
 
@@ -211,7 +211,7 @@ let (terminal, content, error_message, summary) = match result {
 
 注意：`mailbox_bg` 是 :957 `self.mailbox.clone()` 的后台闭包捕获变量（`Arc` 或 `SubagentResultMailbox` Clone——按现有 :1246 用法同款）。`partial_result` 原逻辑是 500 截断，改 `tiered_summary` 后 Offloaded 档也全量——`ChildResult.partial_result` 下游 sanitize `MAX_FULL_INLINE_LEN(8000)` 有余量，安全。
 
-- [ ] **Step 3: 编译 + 既有测试回归**
+- [x] **Step 3: 编译 + 既有测试回归**
 
 Run: `cargo test -p wgenty-code --lib tools::meta::task 2>&1 | tail -5`
 Expected: PASS（既有数量不减）
@@ -219,7 +219,7 @@ Expected: PASS（既有数量不减）
 Run: `cargo test -p wgenty-code --lib 2>&1 | tail -3`
 Expected: 0 failed
 
-- [ ] **Step 4: fmt + clippy + 提交**
+- [x] **Step 4: fmt + clippy + 提交**
 
 ```bash
 cargo fmt && cargo clippy -p wgenty-code -- -D warnings 2>&1 | tail -3

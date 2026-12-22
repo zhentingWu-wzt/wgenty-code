@@ -5,7 +5,7 @@
 
 ## 2. 四个构造点接线
 
-- [ ] 2.1 `task.rs` 主路径：Completed summary、Failed message、Failed partial_result 三处 `take(500)` 替换为 `tiered_summary` 调用（mailbox 实例已存在）
+- [x] 2.1 `task.rs` 主路径：Completed summary、Failed message、Failed partial_result 三处 `take(500)` 替换为 `tiered_summary` 调用（mailbox 实例已存在）
 - [ ] 2.2 `run_script.rs`：两处 `take(500)`（Completed summary / Failed message）替换 + `SubagentResultMailbox::default_location()` 接线
 - [ ] 2.3 `rlm/pipeline.rs`：Completed summary 处 `take(500)` 替换 + mailbox 接线
 - [ ] 2.4 `task/transcript.rs::save_minimal_transcript`：summary 处 `take(500)` 替换 + mailbox 接线（兜底 transcript 路径，与主 transcript 的 summary 语义对齐）
