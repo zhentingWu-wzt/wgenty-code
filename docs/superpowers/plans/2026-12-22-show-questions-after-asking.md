@@ -57,7 +57,7 @@ base-ref: 49d2b3b1317ed5b8b0ca8c1436749f66a039e868
 - Consumes: `args: &serde_json::Value`（工具入参）、`session_id: &str`。
 - Produces: `QuestionPayload { request_id, session_id, question: String（非空）, options: Vec<QuestionOption>, multi_select: bool }`——签名不变，仅行为容错；后续 Task 3/4 依赖「question 恒非空、multi_select 认双拼写」这一契约。
 
-- [ ] **Step 1: 写失败测试（multi_select snake_case + question 缺失回退）**
+- [x] **Step 1: 写失败测试（multi_select snake_case + question 缺失回退）**
 
 在 `src/daemon/interaction_bridge.rs` 的 `mod tests` 内追加（放在 `fn sample` 之后）：
 
@@ -90,12 +90,12 @@ base-ref: 49d2b3b1317ed5b8b0ca8c1436749f66a039e868
     }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test --lib daemon::interaction_bridge::tests::from_args -- --nocapture`
 Expected: FAIL —— `from_args_accepts_snake_case_multi_select` 断言 `multi_select == true` 失败（当前只认 camelCase）；两个 question 回退测试断言 `question == "Choose an option:"` 失败（当前为 `""`）。
 
-- [ ] **Step 3: 最小实现**
+- [x] **Step 3: 最小实现**
 
 修改 `from_args`（interaction_bridge.rs:40-49 两处取值）。同时在该文件顶部（`use` 区之后）加常量：
 
@@ -126,12 +126,12 @@ pub const DEFAULT_QUESTION: &str = "Choose an option:";
 
 注意：`unwrap_or(DEFAULT_QUESTION)` 借助 deref 把 `&str` 转成 `&str`（`as_str()` 返回 `Option<&str>`，`DEFAULT_QUESTION` 是 `&'static str`，类型一致，可直接 `unwrap_or`）。
 
-- [ ] **Step 4: 运行确认通过**
+- [x] **Step 4: 运行确认通过**
 
 Run: `cargo test --lib daemon::interaction_bridge -- --nocapture`
 Expected: PASS（新旧全部，含 `request_blocks_until_resolved` 等既有测试）。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add src/daemon/interaction_bridge.rs
@@ -150,7 +150,7 @@ git commit -m "feat(daemon): from_args 容错 multi_select snake_case 回退与 
 - Consumes: Task 1 的 `DEFAULT_QUESTION` 常量与容错后的 `from_args`。
 - Produces: 行为契约「缺 label 选项被跳过；全损时 options 为空但 question 仍非空」——设计文档「全损时仍有问题文本 + Other 输入兜底」的服务端保证。
 
-- [ ] **Step 1: 写测试（现状应直接通过——固化契约）**
+- [x] **Step 1: 写测试（现状应直接通过——固化契约）**
 
 ```rust
     #[test]
@@ -178,12 +178,12 @@ git commit -m "feat(daemon): from_args 容错 multi_select snake_case 回退与 
     }
 ```
 
-- [ ] **Step 2: 运行（预期直接 PASS；若 FAIL 说明 Task 1 实现有误，先修）**
+- [x] **Step 2: 运行（预期直接 PASS；若 FAIL 说明 Task 1 实现有误，先修）**
 
 Run: `cargo test --lib daemon::interaction_bridge::tests::from_args -- --nocapture`
 Expected: PASS。若 `all_broken_options_keeps_question_nonempty` 失败，回 Task 1 检查 `DEFAULT_QUESTION` 接线。
 
-- [ ] **Step 3: 提交**
+- [x] **Step 3: 提交**
 
 ```bash
 git add src/daemon/interaction_bridge.rs
@@ -202,7 +202,7 @@ git commit -m "test(daemon): 固化 from_args 选项缺 label 丢弃与全损兜
 - Consumes: `events: &dyn EventSink`、`history: &dyn HistoryStore`（RunLoopArgs 已有）；`dispatch_ask(hooks.interaction, &args) -> String`（loop_.rs:1509）。
 - Produces: 主路径行为契约——`ask_user_question` dispatch 前后各发一个 `RuntimeEvent::ToolStart { name: "ask_user_question", args }` / `RuntimeEvent::ToolResult { name, args, content, metadata: None }`（content = 答案 JSON 字符串），`history.push(ChatMessage::tool(&tc.id, content))` 不变。Task 5（前端）依赖该事件流经 `DaemonEventSink`（run_loop.rs:279-295）自动转 `SessionEventKind::ToolStart/ToolResult`。
 
-- [ ] **Step 1: 写失败测试（成对事件 + headless 降级路径）**
+- [x] **Step 1: 写失败测试（成对事件 + headless 降级路径）**
 
 在 `loop_tests.rs` 末尾追加。测试用既有 `ScriptedLlm`/`MockToolPort`/`VecSink`/`MutexHistoryStore` 桩（见文件头 mocks 区），`LoopHooks::default()` 的 `interaction` 为 `None` → `dispatch_ask` 走 headless 降级（loop_.rs:1515-1527 返回 takeover guidance JSON），正好验证无前端时事件仍成对且不挂起：
 
@@ -255,12 +255,12 @@ async fn ask_user_question_main_path_emits_paired_tool_events() {
 
 （VecSink.snapshot 的 `tool_start:{name}` / `tool_result:{name}` 格式见 loop_tests.rs:187-188；headless 降级 JSON 含 `"not available"`，见 loop_.rs:1523。）
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test --lib agent::runtime::loop_tests::ask_user_question_main_path -- --nocapture`
 Expected: FAIL —— `starts == 0`（当前主路径不发射任何事件）。
 
-- [ ] **Step 3: 最小实现**
+- [x] **Step 3: 最小实现**
 
 修改 `loop_.rs:1005-1010` 的主路径分支：
 
@@ -284,12 +284,12 @@ Expected: FAIL —— `starts == 0`（当前主路径不发射任何事件）。
 
 （对照同文件 `all_task` 分支内 task 工具的既有发射模式 :880-883 / :871-876；`args` 变量在该 match 前已由 `parse_tool_args_lenient` 解出，:942。）
 
-- [ ] **Step 4: 运行确认通过**
+- [x] **Step 4: 运行确认通过**
 
 Run: `cargo test --lib agent::runtime::loop_tests -- --nocapture`
 Expected: PASS（全部 loop 测试，无回归）。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add src/agent/runtime/loop_.rs src/agent/runtime/loop_tests.rs
@@ -308,7 +308,7 @@ git commit -m "feat(loop): 主路径 ask_user_question dispatch 发射成对 Too
 - Consumes: Task 3 的行为契约（同名事件、同 content 语义）。
 - Produces: all_task 路径同样成对发射；且坏 JSON 时发错误 `ToolResult` + `continue`（不进 `from_args`），错误 content 格式对齐主路径 :988-1002（`Error: tool call arguments are invalid JSON ...` 前缀 + parse_error_guidance）。
 
-- [ ] **Step 1: 写失败测试（all_task 路径成对发射）**
+- [x] **Step 1: 写失败测试（all_task 路径成对发射）**
 
 all_task 触发条件（loop_.rs:805-821）：`stream_style.allow_parallel_tasks`（`StreamStyle::default()` 即 true）+ 全部 tool_calls ∈ {task, ask_user_question, update_plan, compact} + 至少 >1 个 `task`。用既有 `run()` helper 不行（它固定 `StreamStyle::subagent()`，:286），需内联构造：
 
@@ -392,7 +392,7 @@ async fn ask_user_question_all_task_path_emits_paired_tool_events() {
 
 （注意：`task` 工具在 MockToolPort 无注册结果时按 registry 语义返回错误也无妨——本测试只断言 ask 的成对事件。）
 
-- [ ] **Step 2: 写失败测试（all_task 坏 JSON 不挂起）**
+- [x] **Step 2: 写失败测试（all_task 坏 JSON 不挂起）**
 
 ```rust
 #[tokio::test]
@@ -473,12 +473,12 @@ async fn ask_user_question_all_task_bad_json_errors_without_hanging() {
 
 （VecSink 断言需 `Vec<String>` 的 `contains`——`snap` 是 `Vec<String>`，`snap.contains(&"...".to_string())` 成立。）
 
-- [ ] **Step 3: 运行确认失败**
+- [x] **Step 3: 运行确认失败**
 
 Run: `cargo test --lib agent::runtime::loop_tests::ask_user_question_all_task -- --nocapture`
 Expected: FAIL —— 第一个测试 starts == 0；第二个测试当前坏 JSON 会进 `dispatch_ask`（headless 返回 takeover JSON，即「发了一个 result 但语义错误」或断言不满足）。
 
-- [ ] **Step 4: 最小实现**
+- [x] **Step 4: 最小实现**
 
 修改 `loop_.rs:826-832` 的 all_task `ask_user_question` 分支（当前 :828-832 是 `parse_tool_args_lenient` 后直接 dispatch）：
 
@@ -525,12 +525,12 @@ Expected: FAIL —— 第一个测试 starts == 0；第二个测试当前坏 JSO
 
 说明：主路径（:942-1003）在 match 前统一做了 parse_err 分类（含 `recovered_useful_fields` 判定与连续错误计数）；all_task 分支没有这层前置，故在本分支内做同语义检查。测试的 `r#"{not json"#` 是「零字段提取」的不可恢复 case（lenient 解析无任何可用字段 → `recovered_useful_fields` 为 false）。若实现中发现 lenient 解析 `{not json` 仍解出非 `_` 前缀字段，把测试期望调整为「可恢复字段 + parse_err 共存时照常 dispatch」并同步收紧断言（对齐主路径 :1080-1082 的可恢复语义）。
 
-- [ ] **Step 5: 运行确认通过**
+- [x] **Step 5: 运行确认通过**
 
 Run: `cargo test --lib agent::runtime -- --nocapture`
 Expected: PASS（runtime 全模块）。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add src/agent/runtime/loop_.rs src/agent/runtime/loop_tests.rs
@@ -549,12 +549,12 @@ git commit -m "feat(loop): all_task 路径 ask 事件发射与坏 JSON 不可恢
 - Consumes: Task 3/4 新增的 ToolStart/ToolResult（经 `TuiEventSink::emit` 自动映射为 `AppEvent::ToolStart/ToolResult`，adapters.rs:138-149）。
 - Produces: 验证结论（写入本任务 checkbox 说明）——TUI 侧 ask 卡片仅一行折叠描述（`tool_collapsed: true`），QuestionPopup 由 `AppEvent::QuestionAsked`（独立通道，adapters.rs:625）驱动，无双重交互阻塞。
 
-- [ ] **Step 1: 运行 TUI 相关回归测试**
+- [x] **Step 1: 运行 TUI 相关回归测试**
 
 Run: `cargo test --lib tui -- --nocapture`
 Expected: PASS。
 
-- [ ] **Step 2: 人工核对事件映射路径（读代码，不改）**
+- [x] **Step 2: 人工核对事件映射路径（读代码，不改）**
 
 核对三点并在计划勾选时记录结论：
 1. `RuntimeEvent::ToolStart` → `AppEvent::ToolStart`（adapters.rs:138）：TUI 渲染一行折叠工具卡（event.rs:220-230，`tool_collapsed: true`），无交互。
@@ -562,7 +562,7 @@ Expected: PASS。
 3. `AppEvent::ToolResult`（event.rs:232 起）：仅关闭运行态卡片，无弹窗逻辑。
 结论预期：无双弹窗/双阻塞（与设计文档 D1 代价段一致）。
 
-- [ ] **Step 3: 提交（若有微小测试补丁才提交；零改动则跳过）**
+- [x] **Step 3: 提交（若有微小测试补丁才提交；零改动则跳过）**
 
 ```bash
 git add src/tui 2>/dev/null || true
@@ -582,7 +582,7 @@ git commit -m "verify(tui): ask 工具事件映射无双重交互（零代码改
 - Consumes: `ToolExecution`（web/src/agent/types.ts:11-17：`call.function.name` / `call.function.arguments` / `response.content`）；`QuestionOption`（web/src/api/types.ts:373-377）。
 - Produces: `export function QuestionToolSection({ exec }: { exec: ToolExecution }): JSX.Element | null`——`call.function.name !== "ask_user_question"` 时返回 null；内部解析 `call.function.arguments`（JSON.parse，失败返回 null→卡片退回通用渲染）与 `response.content`（答案 JSON）。Task 7/8 依赖该导出名与 props 签名。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 `web/src/features/chat/QuestionToolSection.test.tsx`（渲染测试模式对齐 `RuntimeNoticeCard.test.tsx`：@testing-library/react + jsdom）：
 
@@ -661,12 +661,12 @@ describe("QuestionToolSection", () => {
 });
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cd web && npx vitest run src/features/chat/QuestionToolSection.test.tsx`
 Expected: FAIL —— 模块不存在（Cannot find module）。
 
-- [ ] **Step 3: 最小实现**
+- [x] **Step 3: 最小实现**
 
 `web/src/features/chat/QuestionToolSection.tsx`：
 
@@ -772,7 +772,7 @@ export function QuestionToolSection({ exec }: { exec: ToolExecution }) {
 }
 ```
 
-- [ ] **Step 4: 挂接进 ToolCallCard**
+- [x] **Step 4: 挂接进 ToolCallCard**
 
 `web/src/features/chat/ToolCallCard.tsx`——import 区加：
 
@@ -800,12 +800,12 @@ import { QuestionToolSection } from "./QuestionToolSection";
 
 （后两个原有块 `response.error` / `showDiff ? DiffView : response.content` 保持不变。ask 卡有专属展开区时抑制原始 JSON args 预览，避免重复。）
 
-- [ ] **Step 5: 运行确认通过**
+- [x] **Step 5: 运行确认通过**
 
 Run: `cd web && npx vitest run src/features/chat/QuestionToolSection.test.tsx`
 Expected: PASS（6 例）。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add web/src/features/chat/QuestionToolSection.tsx web/src/features/chat/QuestionToolSection.test.tsx web/src/features/chat/ToolCallCard.tsx
@@ -824,7 +824,7 @@ git commit -m "feat(web): ask_user_question 卡片专属展开区（问题/选�
 - Consumes: Task 5 后端发射的事件契约（`SessionEventKind::ToolStart/ToolResult`，name=`ask_user_question`）；Task 6 的 `ToolCallCard` 渲染。
 - Produces: 前端配对行为契约固化——`pushToolStart(name, args)` 开 running 占位卡，`completeTool(msgId, exec)` 回填；`AskUser` SessionEvent 无分支（保持现状，设计文档已确认不消费）。
 
-- [ ] **Step 1: 写测试（照既有 file_read 模式 :279-294，预期直接 PASS）**
+- [x] **Step 1: 写测试（照既有 file_read 模式 :279-294，预期直接 PASS）**
 
 在 `sessionRunner.test.ts` 的 `runSessionTurn (server-side observer)` describe 内、`"tool_start + tool_result renders as a standalone tool entry"` 之后追加：
 
@@ -858,19 +858,19 @@ git commit -m "feat(web): ask_user_question 卡片专属展开区（问题/选�
 
 （`makeEvent`/`fakeClient` 既有 helper 见测试文件 :60-108。）
 
-- [ ] **Step 2: 运行（预期直接 PASS——通用分支已覆盖；若 FAIL 需修 sessionRunner，属设计外情况，先报告）**
+- [x] **Step 2: 运行（预期直接 PASS——通用分支已覆盖；若 FAIL 需修 sessionRunner，属设计外情况，先报告）**
 
 Run: `cd web && npx vitest run src/agent/sessionRunner.test.ts`
 Expected: PASS。
 
-- [ ] **Step 3: 验证 toolDescribe 模板填充（读代码 + 既有测试回归）**
+- [x] **Step 3: 验证 toolDescribe 模板填充（读代码 + 既有测试回归）**
 
 核对 `toolDescribe.ts`：`toolDescKeySegment` 的 `case "ask_user_question": return "ask"`（:200-201）与 `toolLabel` 的 `truncateDescArg(argStr(args, "question"))`（:278-279）→ 摘要行渲染「提问：{question 截断 60 字}」/「正在提问：…」。运行既有测试回归：
 
 Run: `cd web && npx vitest run src/features/chat/toolDescribe.test.ts`
 Expected: PASS（模板既有，零改动）。
 
-- [ ] **Step 4: 提交**
+- [x] **Step 4: 提交**
 
 ```bash
 git add web/src/agent/sessionRunner.test.ts
@@ -889,7 +889,7 @@ git commit -m "test(web): 固化 ask_user_question 工具事件配对（sessionR
 - Consumes: Task 3/4 落盘的 history 消息对形态（assistant(tool_calls) + tool(result)，loop_.rs `history.push` 既有行为）；Task 6 的卡片渲染。
 - Produces: 回放契约固化——历史里的 ask 工具对重建为与实时一致的问答卡片（`role: "tool"` + `toolExec`，`call.function.name === "ask_user_question"`，`response.content` 为答案 JSON）。
 
-- [ ] **Step 1: 写测试（照既有 CALL 模式 :15-53，预期直接 PASS）**
+- [x] **Step 1: 写测试（照既有 CALL 模式 :15-53，预期直接 PASS）**
 
 ```ts
   it("ask_user_question tool pair rebuilds as a question card on replay", () => {
@@ -931,12 +931,12 @@ git commit -m "test(web): 固化 ask_user_question 工具事件配对（sessionR
 
 （若既有测试文件的 `SessionMessage` 类型可直接 import，用真实类型替换 `as unknown as` 断言链——参考文件内既有用例 :15-53 的 CALL 常量与消息字面量写法，保持同构即可。）
 
-- [ ] **Step 2: 运行（预期直接 PASS——通用转换已覆盖）**
+- [x] **Step 2: 运行（预期直接 PASS——通用转换已覆盖）**
 
 Run: `cd web && npx vitest run src/agent/sessionLoad.test.ts`
 Expected: PASS。
 
-- [ ] **Step 3: 提交**
+- [x] **Step 3: 提交**
 
 ```bash
 git add web/src/agent/sessionLoad.test.ts
@@ -955,12 +955,12 @@ git commit -m "test(web): 固化 ask 问答卡回放重建（sessionLoad 零改�
 - Consumes: Task 1-8 全部产出（后端容错 + 事件发射 + 前端卡片 + 回放）。
 - Produces: `docs/superpowers/reports/2026-12-22-show-questions-after-asking-verify.md`——按 openspec specs 逐场景核对的结果记录（question-chat-card 3 场景 + server-interaction-tools 4 场景）。
 
-- [ ] **Step 1: 全量测试回归**
+- [x] **Step 1: 全量测试回归**
 
 Run: `cargo test --lib daemon::interaction_bridge agent::runtime::loop_tests tui && cd web && npm test`
 Expected: 全部 PASS。
 
-- [ ] **Step 2: 手工端到端清单（真实对话）**
+- [x] **Step 2: 手工端到端清单（真实对话）**
 
 按设计文档「端到端手工清单」执行并记录：
 1. 真实对话触发提问 → 弹窗 + 卡片同时出现且内容一致（同一份 args）。
@@ -972,7 +972,7 @@ Expected: 全部 PASS。
 
 （步骤 4/5 需临时用 curl 直接向 daemon 发送自定义参数的 run，或在测试对话中引导模型输出非常规格式；无法稳定复现时记录「已由单测 Task 1/2 覆盖」并注明。）
 
-- [ ] **Step 3: 写验证报告**
+- [x] **Step 3: 写验证报告**
 
 `docs/superpowers/reports/2026-12-22-show-questions-after-asking-verify.md` 模板：
 
@@ -1004,7 +1004,7 @@ Expected: 全部 PASS。
 - 旧 daemon + 新 web：空问题降级显示（非崩溃）
 ```
 
-- [ ] **Step 4: 提交**
+- [x] **Step 4: 提交**
 
 ```bash
 git add docs/superpowers/reports/2026-12-22-show-questions-after-asking-verify.md
