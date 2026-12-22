@@ -238,7 +238,7 @@ git commit -m "feat(task): tiered terminal summaries replace 500-char hard trunc
 - Consumes: Task 1 的 `tiered_summary`；`SubagentResultMailbox::default_location()`（`src/teams/subagent_mailbox.rs:158`）
 - Produces: 本文件后台闭包内可用的 mailbox 实例
 
-- [ ] **Step 1: 构造 mailbox 实例并替换**
+- [x] **Step 1: 构造 mailbox 实例并替换**
 
 在后台闭包内（结果 match 之前，:271 附近）：
 
@@ -265,12 +265,12 @@ let (terminal, content) = match result {
 
 `description` / `session_id` 变量名按闭包内既有实参调整（读上下文确认，可能是 `label`/`sid` 等）。`"run_script"` 作为 subagent_type 分目录名。
 
-- [ ] **Step 2: 编译 + 回归**
+- [x] **Step 2: 编译 + 回归**
 
 Run: `cargo test -p wgenty-code --lib tools::meta::run_script 2>&1 | tail -5`
 Expected: PASS
 
-- [ ] **Step 3: fmt + clippy + 提交**
+- [x] **Step 3: fmt + clippy + 提交**
 
 ```bash
 cargo fmt && cargo clippy -p wgenty-code -- -D warnings 2>&1 | tail -3
