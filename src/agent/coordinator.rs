@@ -1096,9 +1096,11 @@ impl AgentCoordinator {
     /// Sanitizes a child's terminal into a bounded, parent-facing
     /// [`ChildResult`].
     ///
-    /// `summary` and `partial_result` are truncated to the mailbox thresholds
-    /// ([`crate::teams::subagent_mailbox::MAX_INLINE_RESULT_LEN`] and
-    /// [`crate::teams::subagent_mailbox::MAX_FULL_INLINE_LEN`]). The returned
+    /// `summary` and `partial_result` are truncated to the mailbox full-inline
+    /// threshold ([`crate::teams::subagent_mailbox::MAX_FULL_INLINE_LEN`]).
+    /// This admits every tier `tiered_summary` produces: `Inline` and
+    /// `Offloaded` summaries pass through verbatim, and `Summarized` summaries
+    /// (head + marker ≈ 1600) sit far below the cap. The returned
     /// `ChildResult` contains only its bounded fields: `child_id`, `status`,
     /// `summary`, `error_code`, `partial_result`, `failure`. It never exposes descendant
     /// identifiers, raw transcripts, messages, events, parent IDs, or
@@ -1111,9 +1113,9 @@ impl AgentCoordinator {
         error_code: Option<&str>,
         partial_result: Option<&str>,
     ) -> ChildResult {
-        use crate::teams::subagent_mailbox::{MAX_FULL_INLINE_LEN, MAX_INLINE_RESULT_LEN};
+        use crate::teams::subagent_mailbox::MAX_FULL_INLINE_LEN;
 
-        let truncated_summary: String = summary.chars().take(MAX_INLINE_RESULT_LEN).collect();
+        let truncated_summary: String = summary.chars().take(MAX_FULL_INLINE_LEN).collect();
         let truncated_partial = partial_result.map(|p| {
             let s: String = p.chars().take(MAX_FULL_INLINE_LEN).collect();
             s
@@ -2824,7 +2826,7 @@ mod tests {
             .join_children(&root, JoinPolicy::BestEffort)
             .await
             .unwrap();
-        assert_eq!(results[0].summary.chars().count(), 4_000);
+        assert_eq!(results[0].summary.chars().count(), 8_000);
     }
 
     #[tokio::test]
@@ -3338,8 +3340,9 @@ mod tests {
             None,
             Some(&partial),
         );
-        // summary bounded by MAX_INLINE_RESULT_LEN (4000 chars).
-        assert_eq!(result.summary.chars().count(), 4000);
+        // summary bounded by MAX_FULL_INLINE_LEN (8000 chars) so every
+        // tiered_summary tier passes through sanitize without re-truncation.
+        assert_eq!(result.summary.chars().count(), 8000);
         // partial_result bounded by MAX_FULL_INLINE_LEN (8000 chars).
         assert_eq!(result.partial_result.unwrap().chars().count(), 8000);
         assert_eq!(result.child_id.as_str(), "child");

@@ -1062,14 +1062,28 @@ impl SubagentSynthesis {
         }
 
         match result {
-            Ok(summary) => Ok(ChildResult {
-                child_id: failed.child_id.clone(),
-                status: ChildTerminalStatus::Completed,
-                summary: summary.chars().take(500).collect(),
-                error_code: None,
-                partial_result: None,
-                failure: None,
-            }),
+            Ok(summary) => {
+                // The fallback reply is a final answer delivered to the parent
+                // through `<child-results>`, so it must follow the same tiered
+                // semantics as every other terminal summary.
+                let description = format!("model fallback for {}", child_context.agent_id.as_str());
+                let mailbox =
+                    crate::teams::subagent_mailbox::SubagentResultMailbox::default_location();
+                let tiered = mailbox.tiered_summary(
+                    "model_fallback",
+                    &description,
+                    child_context.session_id.as_str(),
+                    &summary,
+                );
+                Ok(ChildResult {
+                    child_id: failed.child_id.clone(),
+                    status: ChildTerminalStatus::Completed,
+                    summary: tiered,
+                    error_code: None,
+                    partial_result: None,
+                    failure: None,
+                })
+            }
             Err(e) => Err(format!("fallback execution failed: {}", e.full_message())),
         }
     }

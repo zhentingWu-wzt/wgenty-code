@@ -1177,7 +1177,8 @@ impl Tool for TaskTool {
 
             let (terminal, content, error_message, summary) = match result {
                 Ok(r) => {
-                    let summary: String = r.chars().take(500).collect();
+                    let summary: String =
+                        mailbox_bg.tiered_summary(&st_bg, &desc_full_bg, &sid_bg, &r);
                     (
                         ChildTerminal::Completed {
                             summary: summary.clone(),
@@ -1189,14 +1190,15 @@ impl Tool for TaskTool {
                 }
                 Err(e) => {
                     let msg = e.full_message();
+                    let tiered_msg =
+                        mailbox_bg.tiered_summary(&st_bg, &desc_full_bg, &sid_bg, &msg);
                     (
                         ChildTerminal::Failed {
                             code: e.code().to_string(),
-                            message: msg.chars().take(500).collect(),
-                            partial_result: e
-                                .partial_result
-                                .as_ref()
-                                .map(|p| p.chars().take(500).collect()),
+                            message: tiered_msg,
+                            partial_result: e.partial_result.as_ref().map(|p| {
+                                mailbox_bg.tiered_summary(&st_bg, &desc_full_bg, &sid_bg, p)
+                            }),
                             progress: e.progress.clone(),
                         },
                         format!("Subagent error: {}", msg),

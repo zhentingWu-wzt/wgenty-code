@@ -268,17 +268,24 @@ impl Tool for RunScriptTool {
                             Some(crate::org_graph::NodeType::GeneralPurpose),
                         );
                     }
+                    let mailbox =
+                        crate::teams::subagent_mailbox::SubagentResultMailbox::default_location();
                     let (terminal, content) = match result {
                         Ok(r) => (
                             crate::agent::ChildTerminal::Completed {
-                                summary: r.chars().take(500).collect(),
+                                summary: mailbox.tiered_summary("run_script", &prompt, &session_id, &r),
                             },
                             r,
                         ),
                         Err(e) => (
                             crate::agent::ChildTerminal::Failed {
                                 code: "subagent_failed".to_string(),
-                                message: e.full_message().chars().take(500).collect(),
+                                message: mailbox.tiered_summary(
+                                    "run_script",
+                                    &prompt,
+                                    &session_id,
+                                    &e.full_message(),
+                                ),
                                 partial_result: None,
                                 progress: None,
                             },

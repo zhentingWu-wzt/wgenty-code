@@ -284,6 +284,53 @@ impl SubagentResultMailbox {
             }
         }
     }
+
+    /// Tier a terminal-summary string for the `<child-results>` channel.
+    ///
+    /// Mirrors `offload_if_large`'s three thresholds but returns plain text for
+    /// the `ChildResult.summary` field (whose contract stays `String`):
+    /// - `content` ≤ `MAX_INLINE_RESULT_LEN`: verbatim, no marker.
+    /// - ≤ `MAX_FULL_INLINE_LEN`: verbatim + disk copy.
+    /// - beyond: `SUMMARY_HEAD_LEN` head + an explicit truncation marker naming
+    ///   the disk path (`file_read`-recoverable). The marker block keeps the
+    ///   total under `MAX_INLINE_RESULT_LEN`, which is itself below
+    ///   `sanitize_child_result`'s summary cap (`MAX_FULL_INLINE_LEN`), so
+    ///   downstream sanitize never re-truncates.
+    ///
+    /// On disk failure for any oversized content: full inline (integrity over
+    /// token control, logged) — same contract as `offload_if_large`.
+    pub fn tiered_summary(
+        &self,
+        subagent_type: &str,
+        description: &str,
+        session_id: &str,
+        content: &str,
+    ) -> String {
+        let len = content.chars().count();
+        if len <= MAX_INLINE_RESULT_LEN {
+            return content.to_string();
+        }
+        match self.store(subagent_type, description, session_id, content) {
+            Ok(path) => {
+                if len <= MAX_FULL_INLINE_LEN {
+                    content.to_string()
+                } else {
+                    let head: String = content.chars().take(SUMMARY_HEAD_LEN).collect();
+                    format!(
+                        "{head}…[truncated at {len} chars — full result at {}; read with file_read]",
+                        path.display()
+                    )
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    "Failed to persist subagent summary; returning full inline (no recovery copy)"
+                );
+                content.to_string()
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -458,6 +505,84 @@ mod tests {
             SubagentResponse::Summarized { content_len, .. } => assert_eq!(content_len, 8001),
             _ => panic!("Expected Summarized for 8001-char result (> MAX_FULL_INLINE_LEN)"),
         }
+    }
+
+    /// Test helper: scan the mailbox root at `temp_dir()/base_name` for the
+    /// latest `.jsonl` entry belonging to `session_id` and read back its
+    /// `StoredResult.content`.
+    fn find_latest_mailbox_entry(base_name: &str, session_id: &str) -> Option<String> {
+        let base = std::env::temp_dir().join(base_name);
+        let mut entries: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(&base)
+            .ok()?
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|ext| ext == "jsonl"))
+            .filter_map(|p| {
+                let mtime = std::fs::metadata(&p).ok()?.modified().ok()?;
+                Some((mtime, p))
+            })
+            .collect();
+        entries.sort();
+        for (_, path) in entries.iter().rev() {
+            let raw = std::fs::read_to_string(path).ok()?;
+            let entry: StoredResult = serde_json::from_str(&raw).ok()?;
+            if entry.session_id == session_id {
+                return Some(entry.content);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn tiered_summary_inline_returns_full_content() {
+        let mailbox =
+            SubagentResultMailbox::new(std::env::temp_dir().join("wgenty_test_tiered_inline"));
+        let content = "x".repeat(4000);
+        let out = mailbox.tiered_summary("explore", "desc", "session1", &content);
+        assert_eq!(out, content, "≤4000 must be verbatim inline, no marker");
+    }
+
+    #[test]
+    fn tiered_summary_offloaded_returns_full_plus_disk_copy() {
+        let mailbox =
+            SubagentResultMailbox::new(std::env::temp_dir().join("wgenty_test_tiered_offload"));
+        let content = "y".repeat(6000);
+        let out = mailbox.tiered_summary("explore", "desc", "session1", &content);
+        assert_eq!(out, content, "4000-8000 must be verbatim inline");
+        // 落盘副本存在且可读回全文
+        let read_back = find_latest_mailbox_entry("wgenty_test_tiered_offload", "session1");
+        assert!(read_back.is_some_and(|s| s == content));
+    }
+
+    #[test]
+    fn tiered_summary_summarized_has_head_marker_and_disk_copy() {
+        let mailbox =
+            SubagentResultMailbox::new(std::env::temp_dir().join("wgenty_test_tiered_summ"));
+        let content = "z".repeat(9000);
+        let out = mailbox.tiered_summary("explore", "desc", "session1", &content);
+        assert!(out.starts_with(&"z".repeat(SUMMARY_HEAD_LEN)));
+        assert!(out.contains("…[truncated at 9000 chars — full result at "));
+        assert!(out.contains("; read with file_read]"));
+        assert!(
+            out.len() <= MAX_INLINE_RESULT_LEN,
+            "invariant: ≤4000 so downstream sanitize never fires"
+        );
+        let read_back = find_latest_mailbox_entry("wgenty_test_tiered_summ", "session1");
+        assert!(read_back.is_some_and(|s| s == content));
+    }
+
+    #[test]
+    fn tiered_summary_disk_failure_degrades_to_full_inline() {
+        // 用一个「被普通文件堵住的目录路径」让 store 失败（现有测试同款手法 :474）
+        let blocker = std::env::temp_dir().join("wgenty_test_tiered_blocker");
+        std::fs::write(&blocker, "not a dir").unwrap();
+        let mailbox = SubagentResultMailbox::new(blocker);
+        let content = "w".repeat(9000);
+        let out = mailbox.tiered_summary("explore", "desc", "session1", &content);
+        assert_eq!(
+            out, content,
+            "disk failure degrades to full inline, no truncation"
+        );
     }
 
     #[test]
