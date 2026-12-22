@@ -1,0 +1,14 @@
+{
+  "change": "subagent-interaction-visibility",
+  "phase": "design",
+  "mode": "compact",
+  "canonical_spec": "openspec",
+  "generated_by": "comet-handoff.sh",
+  "context_hash": "4ce6e7de6a97b9ffee6f37c74136f884a2090dd5ba4905fc85193cd78d8ddcd4",
+  "files": [
+    { "path": "openspec/changes/subagent-interaction-visibility/proposal.md", "sha256": "c391a57e53490d04bdcd4f75557a2146e7b44cdcbf8f5195f25d44172aebc9b2" },
+    { "path": "openspec/changes/subagent-interaction-visibility/design.md", "sha256": "46551e408218c0868d7a3a43413e9e5019fb82a6514f5c584b9443edac647946" },
+    { "path": "openspec/changes/subagent-interaction-visibility/tasks.md", "sha256": "b341f8cc619c5caf89cefb618c7f5428d63351ae51117196957e6f3b950abee9" },
+    { "path": "openspec/changes/subagent-interaction-visibility/specs/subagent-interaction-visibility/spec.md", "sha256": "8fcb14532fdea9391422d9a7943a0f5e20723b10806b9a9ab106a7f8f86b6687" }
+  ]
+}

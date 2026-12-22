@@ -4,165 +4,196 @@ design-doc: docs/superpowers/specs/2026-12-22-subagent-interaction-visibility-de
 base-ref: 9a66f632bb590b5afb5649ac5de5ab71c750f6f6
 ---
 
-# subagent-interaction-visibility Implementation Plan
+# subagent 面板交互与可观察性 实施计划
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** subagent 面板从只读观察台升级为可交互、可观察的工作视图——subagent tab 下复用主 Composer（发送/Stop）、assistant 正文 + reasoning 经 SSE 流式渲染为 markdown 气泡、LLM 429 退避期间显示限流徽标。
+**Goal:** 让 web 端 subagent tab 支持直接对话（复用 Composer）、正文+reasoning 流式渲染、429 限流徽标，三个能力均通过 trace SSE 事件流驱动。
 
-**Architecture:** 后端三处扩展——`RoundObserver` 增 `on_reasoning_delta`（`NullEventSink` 白名单放行 `ReasoningDelta` 并走独立节流缓冲）；`TraceEvent`/`SubagentProgress` 增 `reasoning_delta: Option<String>`（serde 向后兼容）；429 退避点读取 `ApiClient.usage_context`（已带 session_id + agent_id）经 trace_hub 发 `rate_limited`/`rate_limit_cleared` 事件对。前端三处升级——`subagentTraceStore` 增 `liveReasoning` 缓冲与限流状态（`reasoning_delta` kind 事件、`rate_limited/cleared` kind 事件）；`SubagentDetailPanel` 移除面板内 textarea、LiveTextCard 升级为 markdown 气泡 + 可折叠 reasoning 气泡 + 限流徽标；`App.tsx` 按 activeTab 类型路由 Composer 的 `onSend`/`onStop` 到 `sendChildMessage`/`cancelChild`，targetCap/终态经共享 store 传递。
+**Architecture:** 三条增量链路：(1) 前端 App 层按 activeTab 类型把 Composer 的 onSend/onStop 路由到 child inbox API（sendChildMessage/cancelChild），面板内简易 textarea 移除；(2) 后端 `RoundObserver` 增 `on_reasoning_delta` → `SubagentProgress.reasoning_delta` → `TraceEvent.reasoning_delta` → 前端 store `liveReasoning` 缓冲（与 liveText 同语义）→ 面板 markdown/折叠气泡渲染；(3) `ApiClient` 429 退避点查进程级 InflightRegistry（`agent_id+session_id` 键、RAII guard 注销）→ 经 trace_hub 广播 `rate_limited`/`rate_limit_cleared` 对称事件对 → 前端易失徽标 + 倒计时。
 
-**Tech Stack:** Rust（tokio、serde、broadcast trace hub）；React + TypeScript（zustand、ReactMarkdown、vitest + @testing-library/react）。
+**Tech Stack:** Rust（tokio/serde/reqwest/tracing）、React + TypeScript（zustand/vitest/ReactMarkdown）。
+
+**设计文档：** `docs/superpowers/specs/2026-12-22-subagent-interaction-visibility-design.md`（三大决策的权威依据，歧义处以设计文档为准）。
+
+**OpenSpec 任务边界：** `openspec/changes/subagent-interaction-visibility/tasks.md`（5 大节 18 个任务；本计划任务头标注对应编号）。
 
 ## Global Constraints
 
-- `TraceEvent` 新字段必须 `#[serde(default, skip_serializing_if = "Option::is_none")]`（旧 replay JSON 可反序列化，旧前端忽略新字段）
-- `TraceEventKind` 新 variant 走 `snake_case` 序列化（`rate_limited` / `rate_limit_cleared` / `reasoning_delta`）
-- reasoning 转发沿用 `text_delta` 的节流模式（`DeltaThrottle`），但 reasoning 与正文用**两个独立缓冲**，互不混合
-- 终态语义不变：terminal 事件 `result` 权威替换，`liveText`/`liveReasoning` 均清空
-- 限流事件**不落盘过滤、不进持久 store**：front-end 仅内存态；`TraceEvent::rate_limited` 持久化到 JSONL replay 无妨但 `reasoning_delta` 这类高频事件**跳过 JSONL 持久化**（只发 hub），与 `text_delta` 现状保持一致——实现时以 `text_delta` 现有持久化路径为准（`trace_hub_publish` 调用点），新事件走同一路径
-- 判活禁用：subagent 终态或 targetCap 失效时 Composer 发送禁用（panel 写共享 store，App 读）
-- 每任务 TDD：先失败测试后实现；`cargo fmt` + `cargo clippy -- -D warnings` 零容忍；前端 `npm run test`（vitest）
-- 提交规范：Conventional Commits，英文
+- `TraceEvent` / `SubagentProgress` 新增字段一律 `#[serde(default, skip_serializing_if = "Option::is_none")]`，旧 replay JSONL（无该字段）必须可反序列化（serde 向后兼容）。
+- 新 `TraceEventKind` 变体 snake_case 序列化（`rate_limited` / `rate_limit_cleared`）；旧前端 dispatch 白名单外 kind 必须被忽略（`usePermissionTrace.ts` 现状即满足，须保持）。
+- 限流路由优先级：`agent_id + session_id` 精确路由（决策 1）；否决 session 级降级匹配。注销必须 RAII（drop 即注销，防 panic/早退泄漏）。
+- `NullEventSink`（`src/teams/subagent_loop.rs`）**不得转发 `StreamDone`**（会误触发宿主 TurnDone）；仅新增 `ReasoningDelta` 转发。
+- reasoning 缓冲语义与 liveText 完全一致：非终态追加、终态清除 + `result` 权威替换；SSE Lagged 丢帧为可容忍的 best-effort。
+- 降级安全：旧 daemon + 新前端 → 无 reasoning/徽标渲染；旧前端 + 新 daemon → 忽略新字段/新 kind。
+- 429 退避常数不动：`RATE_LIMIT_BACKOFF_BASE_SECS = 2`、`RATE_LIMIT_BACKOFF_MAX_SECS = 30`（src/api/mod.rs:56-60）。
+- 徽标数据**不进持久 store**（组件内易失 state + 60s stale 清扫）。
+- Composer 上方模型/权限 chips 不改动（本就绑定主会话 store，只读跟随）。
+- 前端测试命令：`cd web && npx vitest run <file>`；后端：`cargo test <module>`。
 
 ---
 
-### Task 1: 后端 reasoning_delta 事件管线（trait + sink + TraceEvent + 单测）
+### Task 1: `RoundObserver::on_reasoning_delta` 链路（后端 reasoning 流） — tasks.md 2.1
 
 **Files:**
-- Modify: `src/agent/runtime/ports.rs:122-132`（`RoundObserver` trait 增默认方法）
-- Modify: `src/teams/subagent_loop.rs:533-662`（`NullEventSink` 白名单 + `SubagentObserver::on_reasoning_delta`，SubagentObserver emit 在 `:1299` 附近）
-- Modify: `src/progress.rs:110-149`（`SubagentProgress` 增字段）
-- Modify: `src/teams/trace_sink.rs:80-200`（`TraceEvent` 增字段、`TraceEventKind` 增 variant、`from_progress` 映射）
-- Test: `src/teams/subagent_loop.rs`（内联 `mod tests`，`:2090` 附近已有 whitelist 测试）、`src/teams/trace_sink.rs`（内联 `mod tests`，`:608` 起已有 `from_progress` 测试）
+- Modify: `src/agent/runtime/ports.rs:122-132`（trait 加默认方法）
+- Modify: `src/teams/subagent_loop.rs:571-599`（NullEventSink emit 白名单）、`src/teams/subagent_loop.rs:639-653`（TestObserver shim）、`src/teams/subagent_loop.rs:1299-1310`（SubagentObserver::on_text_delta 旁加新方法）
+- Test: `src/teams/subagent_loop.rs`（文件内 `#[cfg(test)] mod tests`）
 
 **Interfaces:**
-- Consumes: `RuntimeEvent::ReasoningDelta(String)`（`src/agent/runtime/events.rs:37`，daemon 侧已由 `src/daemon/run_loop.rs:273` 消费过主会话）；`DeltaThrottle`（`src/teams/subagent_loop.rs` 既有）；`TraceEvent::from_progress(&SubagentProgress, &str)`
-- Produces:
-  - `fn on_reasoning_delta(&self, _text: &str) {}`（`RoundObserver` 默认 no-op，向后兼容所有既有 impl）
-  - `SubagentProgress.reasoning_delta: Option<String>`（`#[serde(default)]`）
-  - `TraceEvent.reasoning_delta: Option<String>` + `TraceEventKind::ReasoningDelta`
-  - Task 5 前端依赖的 wire 形状：`{ kind: "reasoning_delta", node_id, session_id, reasoning_delta: "…" }`（非终态事件）
+- Consumes: `RuntimeEvent::ReasoningDelta(String)`（`src/agent/events.rs:11`，已由 `src/agent/runtime/stream.rs:179-182` 从 `reasoning_content` 提取发射）
+- Produces: `RoundObserver::on_reasoning_delta(&self, _text: &str) {}`（默认 no-op）；`NullEventSink` 转发之；`SubagentObserver::on_reasoning_delta` 暂为 no-op（Task 3 才接 SubagentProgress）
 
-- [ ] **Step 1: 写失败测试**
+**关键现状说明：** `NullEventSink` 的 throttle（`DeltaThrottle`）只缓冲正文 delta；reasoning 不走 throttle（reasoning chunk 粒度已够粗，直接 forward），避免与正文缓冲交错冲刷。emit 白名单分支与 `ContentDelta` 平级新增。
 
-在 `src/teams/subagent_loop.rs` 的 `mod tests` 追加（沿用 `:2101` 既有 whitelist 测试的 collector 模式；`TestObserver` shim 在 `:641`）：
+- [x] **Step 1: 写失败测试**（追加到 `src/teams/subagent_loop.rs` tests mod，`forwarded_text_deltas` 测试旁）
 
 ```rust
 #[test]
-fn null_event_sink_forwards_reasoning_delta_on_separate_buffer() {
-    // ReasoningDelta is now whitelisted (design decision 2): it must reach
-    // on_reasoning_delta, NOT on_text_delta, and must not mix into the
-    // text buffer.
-    let texts = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-    let reasonings = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-    let sink = NullEventSink::for_test_split(texts.clone(), reasonings.clone());
-    sink.emit(RuntimeEvent::ReasoningDelta("think-1 ".into()));
-    std::thread::sleep(std::time::Duration::from_millis(260));
+fn forwarded_reasoning_deltas() {
+    let collector: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink = NullEventSink::for_test(Arc::clone(&collector));
+    sink.emit(RuntimeEvent::ReasoningDelta("think-1".into()));
     sink.emit(RuntimeEvent::ReasoningDelta("think-2".into()));
-    sink.emit(RuntimeEvent::ContentDelta("body".into()));
-    std::thread::sleep(std::time::Duration::from_millis(260));
-    sink.emit(RuntimeEvent::ContentDelta(" more".into()));
     assert_eq!(
-        reasonings.lock().expect("poisoned").join(""),
-        "think-1 think-2"
+        collector.lock().unwrap().as_slice(),
+        ["think-1".to_string(), "think-2".to_string()]
     );
-    assert_eq!(texts.lock().expect("poisoned").join(""), "body more");
 }
 ```
 
-`for_test_split` 是测试辅助：与 `:603` 的 `for_test` 同模式，但 shim 实现 `on_reasoning_delta` 收集到第二个 Vec。同步把 `:2101` 既有测试里「ReasoningDelta must NOT be forwarded」的断言更新为新语义（白名单从 ContentDelta+StreamError 扩为 ContentDelta+ReasoningDelta+StreamError）。
-
-在 `src/teams/trace_sink.rs` 的 `mod tests` 追加：
+同时把 `TestObserver`（subagent_loop.rs:648）扩展为记录两种 delta：
 
 ```rust
-#[test]
-fn from_progress_carries_reasoning_delta_on_non_terminal() {
-    let p = SubagentProgress {
-        status: SubagentStatus::Running,
-        reasoning_delta: Some("chain".into()),
-        ..progress_fixture()
-    };
+struct TestObserver(Arc<Mutex<Vec<String>>>);
+impl RoundObserver for TestObserver {
+    fn on_text_delta(&self, text: &str) { self.0.lock().unwrap().push(text.to_string()); }
+    fn on_reasoning_delta(&self, text: &str) { self.0.lock().unwrap().push(text.to_string()); }
+}
+```
+
+（`for_test` 现有 reasoning 测试若复用同一 collector，断言需含两类 delta；保持原有 `forwarded_text_deltas` 测试断言不变——它只发 ContentDelta。）
+
+- [x] **Step 2: 跑测试确认失败**
+
+Run: `cargo test teams::subagent_loop::tests::forwarded_reasoning_deltas`
+Expected: FAIL — ReasoningDelta 被 `_ => {}` 丢弃，collector 为空。
+
+- [x] **Step 3: 最小实现**
+
+`src/agent/runtime/ports.rs` trait 内（`on_text_delta` 之后）：
+
+```rust
+/// Live reasoning (thinking) delta, forwarded only by streaming subagent
+/// observers. Default no-op: existing implementers are unaffected.
+fn on_reasoning_delta(&self, _text: &str) {}
+```
+
+`src/teams/subagent_loop.rs` `NullEventSink::emit` 的 match 中，`ContentDelta` 分支后加：
+
+```rust
+RuntimeEvent::ReasoningDelta(delta) => {
+    if let Some(obs) = self.observer.as_ref().and_then(|w| w.upgrade()) {
+        obs.on_reasoning_delta(&delta);
+    }
+}
+```
+
+更新 emit 上方注释白名单说明（reasoning 现在转发；`StreamDone` 仍不转发）。
+
+- [x] **Step 4: 跑测试确认通过 + 回归**
+
+Run: `cargo test teams::subagent_loop`
+Expected: PASS（含原有 `forwarded_text_deltas` 等）
+
+- [x] **Step 5: Commit**
+
+```bash
+git add src/agent/runtime/ports.rs src/teams/subagent_loop.rs
+git commit -m "feat(teams): forward reasoning deltas through RoundObserver"
+```
+
+---
+
+### Task 2: `SubagentProgress.reasoning_delta` → `TraceEvent.reasoning_delta`（tasks.md 2.2 + 2.4）
+
+**Files:**
+- Modify: `src/progress.rs:110-130`（SubagentProgress 加字段）
+- Modify: `src/teams/trace_sink.rs:80-125`（TraceEvent 加字段）、`src/teams/trace_sink.rs:147-200`（from_progress 映射）、`src/teams/trace_sink.rs:242-271`（question() 构造器补 `reasoning_delta: None`）
+- Modify: `src/teams/subagent_loop.rs`（SubagentObserver::on_reasoning_delta 从 no-op 变为 emit；SubagentObserver::emit 签名加 `reasoning_delta: Option<String>` 参数——参考现有第 5 参 `text_delta` 的传递方式；emit 内构造 SubagentProgress 时填充）
+- Test: `src/teams/trace_sink.rs` tests mod
+
+**Interfaces:**
+- Consumes: Task 1 的 `SubagentObserver::on_reasoning_delta`
+- Produces:
+  - `SubagentProgress { ..., reasoning_delta: Option<String> }`（serde default）
+  - `TraceEvent { ..., reasoning_delta: Option<String> }`（serde default + skip_serializing_if）
+  - `SubagentObserver::emit(&self, status, round, current_tool_override, error_override, text_delta: Option<String>, reasoning_delta: Option<String>)` — 所有现有调用点（on_round_start/on_tool_start/on_completed/on_failed/on_text_delta）末位补 `None`
+
+**关键现状说明：** `from_progress` 对 `text_delta` 的终态门控（trace_sink.rs:187-191：终态为 None）同样适用于 `reasoning_delta`。`question()` 构造器是结构体字面量全字段构造，新增字段必须显式补 `reasoning_delta: None`，否则编译错——同一 PR 内会有两处编译错误指引所有构造点。TUI 侧 `trace_event_to_app_events`（src/tui/app/server_side.rs:399）只匹配 `kind`，不读取 reasoning_delta，serde 忽略未知字段，天然兼容（满足 tasks.md 2.4，无需改动，但须跑 TUI 测试验证）。
+
+- [x] **Step 1: 写失败测试**（追加到 `src/teams/trace_sink.rs` tests mod，`from_progress_carries_text_delta_on_non_terminal` 旁）
+
+```rust
+#[tokio::test]
+async fn from_progress_carries_reasoning_delta_on_non_terminal() {
+    let mut p = make_progress();
+    p.reasoning_delta = Some("thinking step".into());
     let ev = TraceEvent::from_progress(&p, "sess-1");
-    assert_eq!(ev.reasoning_delta.as_deref(), Some("chain"));
-    assert_eq!(ev.kind, TraceEventKind::ReasoningDelta);
+    assert_eq!(ev.reasoning_delta.as_deref(), Some("thinking step"));
 }
 
-#[test]
-fn from_progress_omits_reasoning_delta_on_terminal() {
-    let p = SubagentProgress {
-        status: SubagentStatus::Completed,
-        reasoning_delta: Some("chain".into()),
-        ..progress_fixture()
-    };
+#[tokio::test]
+async fn from_progress_drops_reasoning_delta_on_terminal() {
+    let mut p = make_progress();
+    p.status = SubagentStatus::Completed;
+    p.reasoning_delta = Some("late chunk".into());
     let ev = TraceEvent::from_progress(&p, "sess-1");
     assert_eq!(ev.reasoning_delta, None);
 }
 
 #[test]
 fn replay_json_without_reasoning_delta_deserializes() {
-    // Old replay lines (no reasoning_delta field, no new kind) stay valid.
-    let json = r#"{"ts":1,"session_id":"s","node_id":"n","parent_id":null,"label":"l","status":"Running","round":null,"current_tool":null,"current_params":null,"elapsed_ms":0,"progress_delta":null,"token_budget_k":null,"cumulative_tokens":0,"error":null,"kind":"progress"}"#;
-    let ev: TraceEvent = serde_json::from_str(json).expect("replay compat");
-    assert_eq!(ev.reasoning_delta, None);
-    assert_eq!(ev.kind, TraceEventKind::Progress);
+    // 旧版 JSONL 行（无 reasoning_delta 字段）必须可反序列化。
+    let mut p = make_progress();
+    p.reasoning_delta = Some("x".into());
+    let ev = TraceEvent::from_progress(&p, "sess-1");
+    let mut v = serde_json::to_value(&ev).unwrap();
+    v.as_object_mut().unwrap().remove("reasoning_delta");
+    let back: TraceEvent = serde_json::from_value(v).unwrap();
+    assert_eq!(back.reasoning_delta, None);
+    // 且序列化时 None 不输出该字段。
+    let json = serde_json::to_string(&back).unwrap();
+    assert!(!json.contains("reasoning_delta"));
 }
 ```
 
-`progress_fixture()` 若 tests 模块已有等价构造（`:608` 附近的测试用了什么构造方式就复用什么）；没有则在本模块新增一个返回默认 Running fixture 的辅助函数。
+- [x] **Step 2: 跑测试确认失败**
 
-- [ ] **Step 2: 跑测试确认失败**
+Run: `cargo test teams::trace_sink`
+Expected: FAIL（编译错误：`SubagentProgress`/`TraceEvent` 无 `reasoning_delta` 字段）
 
-Run: `cargo test --lib teams:: -- --nocapture`
-Expected: 编译失败（`on_reasoning_delta` / `reasoning_delta` / `ReasoningDelta` variant 不存在）
+- [x] **Step 3: 最小实现**
 
-- [ ] **Step 3: 实现**
-
-1. `src/agent/runtime/ports.rs` — 在 `on_text_delta`（`:131`）后加：
+`src/progress.rs` SubagentProgress（`text_delta` 字段后）：
 
 ```rust
-/// Live reasoning delta, forwarded only by streaming subagent
-/// observers. Default no-op: existing implementers are unaffected.
-fn on_reasoning_delta(&self, _text: &str) {}
-```
-
-2. `src/teams/subagent_loop.rs` — `NullEventSink`（`:533`）增第二个 `DeltaThrottle`（`reasoning_throttle: Mutex<DeltaThrottle>`）与 `forward_reasoning`（upgrade weak observer → `obs.on_reasoning_delta(text)`）；`EventSink::emit` 的 match 增：
-
-```rust
-RuntimeEvent::ReasoningDelta(delta) => {
-    if let Some(text) = self
-        .reasoning_throttle
-        .lock()
-        .expect("lock poisoned: reasoning throttle")
-        .push(&delta)
-    {
-        self.forward_reasoning(&text);
-    }
-}
-```
-
-同步更新 `:577` 注释的白名单说明。`TestObserver`（`:648`）与 `for_test` shim 增 `on_reasoning_delta` no-op/收集实现；新增 `for_test_split`。
-
-3. `SubagentObserver`（`:1299` `on_text_delta` 旁）实现 `on_reasoning_delta`：与 `on_text_delta` 同形，调 `self.emit(SubagentStatus::Running, Some(round), None, None, None)` 的扩展签名——`emit` 的 `text_delta` 参数后增 `reasoning_delta: Option<String>`（或在 emit 内部从字段读；选改动面最小的：把 emit 的最后一个参数从 `text_delta` 扩为 `(text_delta, reasoning_delta)` 或单独参数，保持既有调用点 `None`）。`SubagentProgress`（`src/progress.rs:128` 附近）在 `text_delta` 后增：
-
-```rust
-/// Live reasoning delta chunk (throttled). `Some` only on non-terminal
-/// streaming progress events.
+/// Live reasoning (thinking) delta chunk. `Some` only on non-terminal
+/// streaming progress events; terminal events omit it (same gate as
+/// `text_delta`).
 #[serde(default)]
 pub reasoning_delta: Option<String>,
 ```
 
-注意 `src/tui/app/server_side.rs:452` 的 `trace_event_to_progress` 构造 `SubagentProgress` 是穷举字段初始化，必须补 `reasoning_delta: ev.reasoning_delta.clone()`（否则编译错——这同时就是设计文档「TUI trace 消费不受新字段影响」的验证点）。
-
-4. `src/teams/trace_sink.rs` — `TraceEvent`（`:80`）在 `text_delta` 后增：
+`src/teams/trace_sink.rs` TraceEvent（`text_delta` 字段后）：
 
 ```rust
-/// Non-terminal live reasoning delta (throttled). `None` on terminal events.
+/// Non-terminal live reasoning delta. `None` on terminal events.
 #[serde(default, skip_serializing_if = "Option::is_none")]
 pub reasoning_delta: Option<String>,
 ```
 
-`TraceEventKind`（`:131`）增 `ReasoningDelta` variant。`from_progress` 映射：
+`from_progress` 映射（`text_delta` 映射后）：
 
 ```rust
 reasoning_delta: if p.status.is_terminal() {
@@ -170,558 +201,1381 @@ reasoning_delta: if p.status.is_terminal() {
 } else {
     p.reasoning_delta.clone()
 },
-kind: if p.reasoning_delta.is_some() && !p.status.is_terminal() {
-    TraceEventKind::ReasoningDelta
-} else {
-    TraceEventKind::Progress
-},
 ```
 
-注意：`kind` 判别逻辑要处理同一 progress 同时携带 text_delta 与 reasoning_delta 的情况——简单起见：**reasoning_delta 存在时 kind=ReasoningDelta 且 text_delta 置 None**（emit 点本就分开发，observer 的 `on_text_delta`/`on_reasoning_delta` 各自只填自己那个字段），这样前端 dispatch 按 kind 单路消费，无需合并。
+`question()` 构造器补 `reasoning_delta: None,`。
 
-- [ ] **Step 4: 跑测试确认通过**
+`src/teams/subagent_loop.rs`：
+- `SubagentObserver::emit` 签名末位加 `reasoning_delta: Option<String>`，构造 SubagentProgress 时传入；grep 该文件全部 `self.emit(` 调用点（on_round_start / on_tool_start / on_completed / on_failed / on_text_delta，约 5-7 处），末位实参补 `None`。
+- `on_reasoning_delta` 实现（镜像 `on_text_delta`，subagent_loop.rs:1299）：
 
-Run: `cargo test --lib teams:: -- --nocapture`
-Expected: PASS（含既有 whitelist / from_progress / replay 测试）
+```rust
+fn on_reasoning_delta(&self, text: &str) {
+    self.emit(
+        SubagentStatus::Running,
+        Some(self.current_round.load(Ordering::Relaxed)),
+        None,
+        None,
+        None,
+        Some(text.to_string()),
+    );
+}
+```
 
-Run: `cargo test --lib tui:: -- --nocapture`（确认 `trace_event_to_progress` 编译与 TUI 消费不受影响）
+- 处理全代码库其他构造 `SubagentProgress { ... }` 字面量的编译错误（`cargo check` 指引，补 `reasoning_delta: None`；已知 subagent_loop.rs:1139 一处，其余以编译器为准）。
+
+- [x] **Step 4: 跑测试确认通过 + TUI 回归（tasks.md 2.4）**
+
+Run: `cargo test teams::trace_sink teams::subagent_loop`
+Run: `cargo test tui::app::server_side`
+Expected: 全部 PASS（TUI trace 消费不受新字段影响）
+
+- [x] **Step 5: Commit**
+
+```bash
+git add src/progress.rs src/teams/trace_sink.rs src/teams/subagent_loop.rs
+git commit -m "feat(teams): carry reasoning_delta through SubagentProgress and TraceEvent"
+```
+
+---
+
+### Task 3: 前端 liveReasoning 缓冲 + SSE 路由（tasks.md 3.1 + 2.2 前端侧）
+
+**Files:**
+- Modify: `web/src/api/types.ts:256-285`（TraceEvent 接口）
+- Modify: `web/src/state/subagentTraceStore.ts:13-31`（SubagentNode 加 liveReasoning）、`web/src/state/subagentTraceStore.ts:62-110`（upsertFromEvent）
+- Modify: `web/src/hooks/usePermissionTrace.ts:58-64`（progress 路由条件）
+- Test: `web/src/state/subagentTraceStore.test.ts`
+
+**Interfaces:**
+- Consumes: Task 2 的 `TraceEvent.reasoning_delta`（SSE JSON 字段名 `reasoning_delta`，snake_case）
+- Produces: `SubagentNode.liveReasoning: string`（Task 8 渲染消费；语义同 liveText：非终态 `+= ev.reasoning_delta`，终态 `""`）
+
+**关键现状说明：** 现路由 `if (ev.kind === "progress" || !ev.kind) upsertFromEvent(ev)` 会把 permission/question 事件也塞进 trace store（node_id 形如 `question:<id>` 的幽灵节点）。本任务顺带修正为白名单：仅 `progress`/缺省 kind 进 store。测试 fixture `ev()`（subagentTraceStore.test.ts:15-32）需加 `reasoning_delta: partial.reasoning_delta` 透传。
+
+- [x] **Step 1: 写失败测试**（追加到 `web/src/state/subagentTraceStore.test.ts` 的 `describe("subagentTraceStore liveText")` 之后）
+
+```ts
+describe("subagentTraceStore liveReasoning", () => {
+  beforeEach(() => useSubagentTraceStore.getState().clear());
+
+  it("非终态 reasoning_delta 累积到 liveReasoning", () => {
+    const s = useSubagentTraceStore.getState();
+    s.upsertFromEvent(ev({ node_id: "n1", reasoning_delta: "想一" }));
+    s.upsertFromEvent(ev({ node_id: "n1", reasoning_delta: "想二" }));
+    expect(useSubagentTraceStore.getState().nodes.get("n1")?.liveReasoning).toBe("想一想二");
+  });
+
+  it("终态事件清空 liveReasoning，且不与 result 拼接", () => {
+    const s = useSubagentTraceStore.getState();
+    s.upsertFromEvent(ev({ node_id: "n1", reasoning_delta: "想" }));
+    s.upsertFromEvent(ev({ node_id: "n1", status: "completed", result: "最终正文" }));
+    const node = useSubagentTraceStore.getState().nodes.get("n1");
+    expect(node?.liveReasoning).toBe("");
+    expect(node?.resultText).toBe("最终正文");
+  });
+
+  it("缺 reasoning_delta 字段的事件不炸（旧 daemon 降级）", () => {
+    const s = useSubagentTraceStore.getState();
+    s.upsertFromEvent(ev({ node_id: "n1", text_delta: "正文" }));
+    expect(useSubagentTraceStore.getState().nodes.get("n1")?.liveReasoning).toBe("");
+  });
+});
+```
+
+- [x] **Step 2: 跑测试确认失败**
+
+Run: `cd web && npx vitest run src/state/subagentTraceStore.test.ts`
+Expected: FAIL（`liveReasoning` undefined / fixture 类型报错）
+
+- [x] **Step 3: 最小实现**
+
+`web/src/api/types.ts` TraceEvent 接口（`text_delta` 后）：
+
+```ts
+  /** Non-terminal live reasoning (thinking) delta. */
+  reasoning_delta?: string | null;
+```
+
+（kind 联合类型此任务不动，Task 11 统一加限流两个 kind。）
+
+`web/src/state/subagentTraceStore.ts` SubagentNode 接口（`liveText` 后）：
+
+```ts
+  /** Accumulated live reasoning deltas (non-terminal). Cleared on terminal,
+   *  same contract as `liveText`. */
+  liveReasoning: string;
+```
+
+upsertFromEvent 的 node 字面量（`liveText` 赋值后）：
+
+```ts
+        liveReasoning:
+          !terminal && ev.reasoning_delta
+            ? (existing?.liveReasoning ?? "") + ev.reasoning_delta
+            : terminal
+              ? ""
+              : (existing?.liveReasoning ?? ""),
+```
+
+`web/src/hooks/usePermissionTrace.ts` 路由改白名单：
+
+```ts
+    if (!ev.kind || ev.kind === "progress") {
+      useSubagentTraceStore.getState().upsertFromEvent(ev);
+    }
+```
+
+（与原条件 `ev.kind === "progress" || !ev.kind` 逻辑等价但明确白名单语义；permission/question 事件本就不该进树，原代码让它们穿透属于副作用，此处顺手收口——幽灵节点 `question:<id>` 不再出现。）
+
+测试 fixture `ev()` 透传加一行：`reasoning_delta: partial.reasoning_delta,`
+
+- [x] **Step 4: 跑测试确认通过 + 回归**
+
+Run: `cd web && npx vitest run src/state/subagentTraceStore.test.ts src/hooks`
 Expected: PASS
 
-- [ ] **Step 5: fmt + clippy + 提交**
+- [x] **Step 5: Commit**
 
 ```bash
-cargo fmt
-cargo clippy --lib -- -D warnings
-git add src/agent/runtime/ports.rs src/teams/subagent_loop.rs src/progress.rs src/teams/trace_sink.rs src/tui/app/server_side.rs
-git commit -m "feat(teams): stream reasoning deltas through subagent trace events"
+git add web/src/api/types.ts web/src/state/subagentTraceStore.ts web/src/state/subagentTraceStore.test.ts web/src/hooks/usePermissionTrace.ts
+git commit -m "feat(web): accumulate liveReasoning buffer in subagent trace store"
 ```
 
 ---
 
-### Task 2: 后端限流事件（429 退避点 → trace_hub）
+### Task 4: InflightRegistry 进程级注册表（tasks.md 4.1 前置，决策 1）
 
 **Files:**
-- Modify: `src/api/mod.rs:449-530`（`send_with_retry_impl` 的 429 分支）
-- Modify: `src/teams/trace_sink.rs:131-145`（`TraceEventKind` 增 `RateLimited`/`RateLimitCleared`；`TraceEvent` 增 `rate_limit_remaining_secs`；新增构造函数）
-- Test: `src/api/mod.rs`（内联 `mod tests`，`:970` 起已有 `rate_limit_retry_wait` 测试）
+- Create: `src/api/inflight.rs`
+- Modify: `src/api/mod.rs`（`mod inflight; pub use inflight::{...}` 或 `pub(crate) use`，在文件顶部 mod 声明区）
+- Test: `src/api/inflight.rs`（文件内 `#[cfg(test)] mod tests`）
 
 **Interfaces:**
-- Consumes: `self.usage_context: Option<UsageContext>`（`src/api/mod.rs:217`；`UsageContext { session_id: Option<String>, agent: Option<String>, .. }`，`src/usage/attribution.rs:68`——subagent 的 ApiClient 已在 `src/teams/subagent_loop.rs:1630` 通过 `for_subagent(Some(child_id), ...)` 带上 agent_id，**无需新注册表**，设计文档决策 1 的注册表被现有 usage_context 取代）；`trace_hub_publish(&TraceEvent)`（`src/teams/trace_sink.rs:71`，crate 内可见）；`rate_limit_retry_wait(status, &resp) -> Option<Duration>`（既有）
+- Consumes: 无（纯新模块）
+- Produces（Task 5、Task 7 消费）:
+  - `pub struct InflightRegistry`（`#[derive(Default)]`）
+  - `pub fn InflightRegistry::global() -> &'static InflightRegistry`（`OnceLock` 单例）
+  - `pub struct InflightKey { pub agent_id: Option<String>, pub session_id: String }`
+  - `pub fn InflightRegistry::register(&self, key: InflightKey) -> InflightGuard`
+  - `pub struct InflightGuard`（`Drop` 时自动注销；key 存于 guard 内）
+  - `pub fn InflightRegistry::find_for_waiter(&self, session_id: &str) -> Option<InflightKey>`——同一 session 下多个 inflight 时优先返回带 `agent_id` 的（subagent 优先于主 loop，主 loop 无面板消费方）
+  - `pub fn InflightRegistry::inflight_count(&self)`（测试断言用）
+
+**关键现状说明：** 决策 1 要求 RAII 注销防泄漏。内部结构 `Mutex<HashSet<InflightKey>>`（InflightKey derive Hash+Eq+Clone）。同一 key 重复 register（同 client 重试重入不会发生——permit 持有期间单请求串行）不去重计费，guard drop 移除自己注册的那份即可；用 `Vec<InflightKey>` + drop remove 首次匹配项，比 HashSet 更能容忍重复 key。简单起见用 `Mutex<Vec<InflightKey>>`。
+
+- [x] **Step 1: 写失败测试**（`src/api/inflight.rs`）
+
+```rust
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(agent: Option<&str>, session: &str) -> InflightKey {
+        InflightKey { agent_id: agent.map(str::to_string), session_id: session.to_string() }
+    }
+
+    #[test]
+    fn register_then_guard_drop_removes_entry() {
+        let reg = InflightRegistry::default();
+        {
+            let _g = reg.register(key(Some("agent-1"), "sess-1"));
+            assert_eq!(reg.inflight_count(), 1);
+        } // drop 即注销（RAII）
+        assert_eq!(reg.inflight_count(), 0);
+    }
+
+    #[test]
+    fn find_for_waiter_prefers_agent_entry_over_main_loop() {
+        let reg = InflightRegistry::default();
+        let _main = reg.register(key(None, "sess-1"));
+        let _sub = reg.register(key(Some("agent-9"), "sess-1"));
+        let found = reg.find_for_waiter("sess-1").expect("must find");
+        assert_eq!(found.agent_id.as_deref(), Some("agent-9"));
+    }
+
+    #[test]
+    fn find_for_waiter_returns_none_for_unknown_session() {
+        let reg = InflightRegistry::default();
+        let _g = reg.register(key(Some("agent-1"), "sess-1"));
+        assert!(reg.find_for_waiter("sess-2").is_none());
+    }
+
+    #[test]
+    fn duplicate_keys_unregister_independently() {
+        let reg = InflightRegistry::default();
+        let g1 = reg.register(key(Some("a"), "s"));
+        let _g2 = reg.register(key(Some("a"), "s"));
+        drop(g1);
+        assert_eq!(reg.inflight_count(), 1);
+    }
+}
+```
+
+- [x] **Step 2: 跑测试确认失败**
+
+Run: `cargo test api::inflight`
+Expected: FAIL（模块不存在，编译错误）
+
+- [x] **Step 3: 最小实现**（`src/api/inflight.rs` 全文）
+
+```rust
+//! Process-wide registry of in-flight LLM requests, keyed by requester.
+//!
+//! `ApiClient::send_with_retry_impl` registers before send and unregisters on
+//! completion/failure via the RAII guard (drop = unregister, so panics and
+//! early returns cannot leak entries). The 429 backoff point looks the
+//! requester up to route `rate_limited` / `rate_limit_cleared` trace events
+//! to the right subagent panel (design decision 1: precise routing, no
+//! session-wide fallback matching).
+
+use std::sync::{Mutex, OnceLock};
+
+/// Identity of one in-flight LLM request's requester.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct InflightKey {
+    /// Subagent id when the requester is a subagent; `None` for the main loop.
+    pub agent_id: Option<String>,
+    pub session_id: String,
+}
+
+#[derive(Default)]
+pub struct InflightRegistry {
+    entries: Mutex<Vec<InflightKey>>,
+}
+
+impl InflightRegistry {
+    /// Process-global registry shared by every ApiClient instance.
+    pub fn global() -> &'static InflightRegistry {
+        static REG: OnceLock<InflightRegistry> = OnceLock::new();
+        REG.get_or_init(InflightRegistry::default)
+    }
+
+    /// Register an in-flight request; the returned guard unregisters on drop.
+    pub fn register(&self, key: InflightKey) -> InflightGuard {
+        self.entries
+            .lock()
+            .expect("lock poisoned: inflight registry")
+            .push(key.clone());
+        InflightGuard { registry: self, key }
+    }
+
+    /// Look up the requester to attribute a 429 wait to. Prefers a subagent
+    /// entry (agent_id present) over the main loop's bare-session entry when
+    /// both are in flight under the same session.
+    pub fn find_for_waiter(&self, session_id: &str) -> Option<InflightKey> {
+        let entries = self.entries.lock().expect("lock poisoned: inflight registry");
+        entries
+            .iter()
+            .find(|k| k.session_id == session_id && k.agent_id.is_some())
+            .or_else(|| entries.iter().find(|k| k.session_id == session_id))
+            .cloned()
+    }
+
+    pub fn inflight_count(&self) -> usize {
+        self.entries.lock().expect("lock poisoned: inflight registry").len()
+    }
+}
+
+/// RAII unregister: dropping the guard removes exactly the entry it added.
+pub struct InflightGuard<'a> {
+    registry: &'a InflightRegistry,
+    key: InflightKey,
+}
+
+impl Drop for InflightGuard<'_> {
+    fn drop(&mut self) {
+        let mut entries = self
+            .registry
+            .entries
+            .lock()
+            .expect("lock poisoned: inflight registry");
+        if let Some(pos) = entries.iter().position(|k| *k == self.key) {
+            entries.remove(pos);
+        }
+    }
+}
+```
+
+注意：`InflightGuard<'a>` 生命周期绑定 `&'a InflightRegistry`。`send_with_retry_impl` 是 `&self` 方法，guard 持有 `InflightRegistry::global()`（`'static`）即可，无生命周期问题。若 ApiClient 持有 `Arc<InflightRegistry>` 字段，guard 改为持有 `Arc<InflightRegistry>` 克隆（避免生命周期），二选一在实现时以编译为准——**推荐 Arc 版本**（guard: `pub struct InflightGuard { registry: Arc<InflightRegistry>, key: InflightKey }`，`register(&self: &Arc<Self>, ...)`；global() 返回 `&'static Arc<InflightRegistry>` 不可行则 global 用 `OnceLock<InflightRegistry>` + `&'static` 引用版 guard）。测试用 `InflightRegistry::default()` 则必须 Arc 包裹：`Arc::new(InflightRegistry::default())`，register 签名 `self: &Arc<Self>`。采用此形态并把上面测试中 `InflightRegistry::default()` 改为 `Arc::new(InflightRegistry::default())`。
+
+`src/api/mod.rs` 顶部加：
+
+```rust
+mod inflight;
+pub(crate) use inflight::{InflightGuard, InflightKey, InflightRegistry};
+```
+
+- [x] **Step 4: 跑测试确认通过**
+
+Run: `cargo test api::inflight`
+Expected: PASS（4 tests）
+
+- [x] **Step 5: Commit**
+
+```bash
+git add src/api/inflight.rs src/api/mod.rs
+git commit -m "feat(api): add process-wide InflightRegistry with RAII unregister"
+```
+
+---
+
+### Task 5: ApiClient 注册/注销接线（tasks.md 4.1 前半）
+
+**Files:**
+- Modify: `src/api/mod.rs:201-221`（ApiClient 加 requester 字段）、`src/api/mod.rs:265-285`（with_clients 初始化）、`src/api/mod.rs:290-304`（新增 with_requester 方法，紧邻 with_usage_context）、`src/api/mod.rs:454-470`（send_with_retry_impl 注册）
+- Modify: `src/teams/subagent.rs:296`（`.with_requester(...)`）、`src/teams/subagent_loop.rs:921`（同上）
+- Test: `src/api/inflight.rs` tests（集成向测试放 mod.rs tests 亦可）
+
+**Interfaces:**
+- Consumes: Task 4 的 `InflightRegistry/InflightKey/InflightGuard`；现有 `crate::usage::UsageContext`（`src/usage/attribution.rs:68`：`session_id: Option<String>`、`agent: Option<String>`）
 - Produces:
-  - `TraceEventKind::RateLimited` / `TraceEventKind::RateLimitCleared`
-  - `TraceEvent::rate_limit(session_id: &str, agent_id: Option<&str>, kind, remaining_secs: Option<u64>) -> TraceEvent`（Task 6 前端依赖的 wire 形状：`{ kind: "rate_limited", session_id, node_id: <agent_id>, rate_limit_remaining_secs: N }`）
-  - `ApiClient` 内部辅助 `fn emit_rate_limit(&self, kind, remaining: Option<Duration>)`——usage_context 无 session_id 时静默跳过（降级安全）
+  - `ApiClient::with_requester(self, agent_id: Option<String>, session_id: String) -> Self`
+  - `ApiClient` 内部字段 `requester: Option<InflightKey>`（default None = 未注册，行为与现状一致）
+  - Task 6 依赖：send_with_retry_impl 作用域内可取 `self.requester.clone()`
 
-- [ ] **Step 1: 写失败测试**
+**关键现状说明：** requester 解析优先级——显式 `with_requester` > `usage_context`（agent/session 组合）> None（不注册）。这样 subagent.rs/subagent_loop.rs 即使不改调用点也能经 usage_context 自动注册（`UsageContext::main(session_id).for_subagent(...)` 两处均已带 session_id）。但显式接线两处调用点仍要做（任务边界要求，且语义明确）。**降级规则**（tasks.md 4.1「侵入大则降级 session_id」）：仅当 session_id 可得时才注册；agent_id 缺失时注册 `agent_id: None` 项（find_for_waiter 仍可按 session 匹配，徽标退化为 session 级——这是设计否决项的兜底，仅在 requester 信息不全时发生）。
 
-在 `src/api/mod.rs` 的 `mod tests` 追加（测试用 subscriber 模式：订阅 `trace_hub_subscribe()`，触发退避路径，断言收到事件对）。429 退避在 `send_with_retry_impl` 内，测试需要一个返回 429 的 mock server——看 `:970` 附近既有测试怎么构造 `reqwest::Response`（`response_with_retry_after` 是构造裸 Response；退避路径的端到端测试需要 `httpmock` 或本地 `TcpListener`，若项目已有 mock server 测试基建就复用，没有则把测试放在「通知辅助函数」层）：
+- [x] **Step 1: 写失败测试**（追加 `src/api/inflight.rs` tests；ApiClient 构造需要 Settings——若过重，改为在 mod.rs tests 内用现有 `Settings::default()` 风格的 helper。先 grep `src/api/mod.rs` tests 区现有构造方式复用。）
 
 ```rust
-#[tokio::test]
-async fn rate_limit_events_emitted_with_session_and_agent() {
-    let mut rx = crate::teams::trace_sink::trace_hub_subscribe();
-    let client = ApiClient::new(test_settings()).with_usage_context(
-        crate::usage::UsageContext::main("sess-429").for_subagent(Some("agent-7"), Some("subagent")),
-    );
-    client.emit_rate_limit(TraceEventKind::RateLimited, Some(Duration::from_secs(7)));
-    client.emit_rate_limit(TraceEventKind::RateLimitCleared, None);
-    let ev1 = rx.recv().await.expect("pending event");
-    assert_eq!(ev1.kind, TraceEventKind::RateLimited);
-    assert_eq!(ev1.session_id, "sess-429");
-    assert_eq!(ev1.node_id, "agent-7");
-    assert_eq!(ev1.rate_limit_remaining_secs, Some(7));
-    let ev2 = rx.recv().await.expect("cleared event");
-    assert_eq!(ev2.kind, TraceEventKind::RateLimitCleared);
-    assert_eq!(ev2.rate_limit_remaining_secs, None);
+#[test]
+fn api_client_registers_and_unregisters_via_send_scope() {
+    // 构造带 requester 的 ApiClient，手动调用其内部注册帮助函数
+    // `register_inflight(&self) -> Option<InflightGuard>`（本任务新增的
+    // pub(crate) 小函数，供 send_with_retry_impl 与测试共用）。
+    let client = ApiClient::new(Settings::default())
+        .with_requester(Some("agent-7".into()), "sess-x".into());
+    {
+        let guard = client.register_inflight().expect("requester set");
+        let found = InflightRegistry::global().find_for_waiter("sess-x").unwrap();
+        assert_eq!(found.agent_id.as_deref(), Some("agent-7"));
+        drop(guard);
+    }
+    assert!(InflightRegistry::global().find_for_waiter("sess-x").is_none());
 }
 
-#[tokio::test]
-async fn rate_limit_event_skipped_without_session_context() {
-    let mut rx = crate::teams::trace_sink::trace_hub_subscribe();
-    let client = ApiClient::new(test_settings()); // no usage_context
-    client.emit_rate_limit(TraceEventKind::RateLimited, Some(Duration::from_secs(3)));
-    // No event: recv times out.
-    assert!(tokio::time::timeout(Duration::from_millis(100), rx.recv()).await.is_err());
+#[test]
+fn requester_falls_back_to_usage_context() {
+    let ctx = crate::usage::UsageContext::main("sess-y").for_subagent(Some("agent-8"), None);
+    let client = ApiClient::new(Settings::default()).with_usage_context(ctx);
+    let guard = client.register_inflight().expect("usage_context provides identity");
+    drop(guard);
 }
-```
 
-`test_settings()` 复用本文件既有测试的 settings 构造（`:970` 附近测试用什么就用什么）。再补一个退避路径集成测试（若 mock 基建允许）：请求收到 429 + `Retry-After: 1` → 断言先收到 `rate_limited`(remaining≈1) 后收到 `rate_limit_cleared`。
-
-- [ ] **Step 2: 跑测试确认失败**
-
-Run: `cargo test --lib api:: -- --nocapture`
-Expected: 编译失败（`emit_rate_limit` / `RateLimited` 不存在）
-
-- [ ] **Step 3: 实现**
-
-1. `src/teams/trace_sink.rs` — `TraceEventKind` 增：
-
-```rust
-/// An LLM request was rate-limited (429) and is backing off.
-RateLimited,
-/// A previous rate-limit backoff has ended (retry sent / request succeeded).
-RateLimitCleared,
-```
-
-`TraceEvent` 增：
-
-```rust
-/// Remaining backoff seconds for `rate_limited` events.
-#[serde(default, skip_serializing_if = "Option::is_none")]
-pub rate_limit_remaining_secs: Option<u64>,
-```
-
-新增构造函数（仿 `permission` 事件的构造模式，`:200` 附近）：
-
-```rust
-/// Build a rate-limit lifecycle event (limited or cleared). Rides the same
-/// trace hub + SSE stream as progress events; clients dispatch on `kind`.
-/// `node_id` carries the agent id so panels route the badge per subagent;
-/// main-loop events (no agent id) use the session id as node_id.
-pub fn rate_limit(
-    session_id: &str,
-    agent_id: Option<&str>,
-    kind: TraceEventKind,
-    remaining_secs: Option<u64>,
-) -> Self { /* ts: now, status: "Running", 其余字段 None/默认 */ }
-```
-
-注意 `from_progress` 里要补 `rate_limit_remaining_secs: None`。
-
-2. `src/api/mod.rs` — `ApiClient` 增：
-
-```rust
-/// Best-effort rate-limit notification over the trace hub. Silent when this
-/// client carries no session attribution (e.g. planner/RLM paths without a
-/// session) — degrades to the existing warn log only.
-fn emit_rate_limit(&self, kind: crate::teams::trace_sink::TraceEventKind, remaining: Option<Duration>) {
-    let Some(ctx) = &self.usage_context else { return };
-    let Some(session_id) = ctx.session_id.as_deref() else { return };
-    let ev = crate::teams::trace_sink::TraceEvent::rate_limit(
-        session_id,
-        ctx.agent.as_deref(),
-        kind,
-        remaining.map(|d| d.as_secs()),
-    );
-    crate::teams::trace_sink::trace_hub_publish(&ev);
+#[test]
+fn no_requester_no_registration() {
+    let client = ApiClient::new(Settings::default());
+    assert!(client.register_inflight().is_none());
 }
 ```
 
-`trace_hub_publish` 当前是 `trace_sink.rs` 内私有 fn——提升为 `pub(crate)`。
+- [x] **Step 2: 跑测试确认失败**
 
-3. `send_with_retry_impl` 的 429 分支（`:473-490`）在 `sleep` 前发 `RateLimited`（携带 `wait`）、`sleep` 后（`continue` 前）发 `RateLimitCleared`；循环外请求成功路径（`return Ok(resp)` 前）如果之前发过 limited（用一个 `bool` 跟踪）也补发 cleared。退避总时长即 `wait`（一次 sleep），剩余秒数 = `wait.as_secs()`。前端倒计时由事件 ts + remaining_secs 推算，无需后端重复发。
+Run: `cargo test api::inflight`
+Expected: FAIL（`with_requester`/`register_inflight` 不存在）
 
-- [ ] **Step 4: 跑测试确认通过**
+- [x] **Step 3: 最小实现**
 
-Run: `cargo test --lib api:: -- --nocapture`
-Expected: PASS（含既有 `rate_limit_retry_wait` 系列）
+`src/api/mod.rs` ApiClient 字段（`usage_ledger` 后）：
 
-Run: `cargo test --lib teams:: -- --nocapture`
-Expected: PASS（from_progress 补字段后）
+```rust
+    /// Requester identity for InflightRegistry routing of 429 events.
+    /// `None` = don't register (callers without session context).
+    requester: Option<InflightKey>,
+```
 
-- [ ] **Step 5: fmt + clippy + 提交**
+`with_clients` 初始化补 `requester: None,`。
+
+新方法（`with_usage_context` 旁）：
+
+```rust
+    /// Bind a requester identity for the InflightRegistry (429 event routing).
+    /// Prefer over the `usage_context` fallback when the caller knows both ids.
+    pub fn with_requester(mut self, agent_id: Option<String>, session_id: String) -> Self {
+        self.requester = Some(InflightKey { agent_id, session_id });
+        self
+    }
+
+    /// Resolve the requester key: explicit `with_requester` wins, then
+    /// `usage_context` (agent + session), else `None` (no registration).
+    pub(crate) fn requester_key(&self) -> Option<InflightKey> {
+        if let Some(k) = &self.requester {
+            return Some(k.clone());
+        }
+        let ctx = self.usage_context.as_ref()?;
+        let session_id = ctx.session_id.clone()?;
+        Some(InflightKey { agent_id: ctx.agent.clone(), session_id })
+    }
+
+    /// Register this client in the global InflightRegistry for the duration
+    /// of the returned guard. `None` when no requester identity is known.
+    pub(crate) fn register_inflight(&self) -> Option<InflightGuard> {
+        self.requester_key()
+            .map(|key| InflightRegistry::global().register(key))
+    }
+```
+
+`send_with_retry_impl`（src/api/mod.rs:454）在 `let _permit = ...` 之后一行加：
+
+```rust
+        let _inflight = self.register_inflight();
+```
+
+调用点接线：
+
+`src/teams/subagent.rs:296`：
+
+```rust
+        let api_client = crate::api::ApiClient::new(state.settings.clone())
+            .with_usage_context(usage_context)
+            .with_requester(Some(agent.name.to_string()), session_id.to_string());
+```
+
+`src/teams/subagent_loop.rs:921`（fallback 路径）：
+
+```rust
+        let api_client = ApiClient::new(fallback_settings.clone())
+            .with_usage_context(usage_ctx)
+            .with_requester(
+                Some(failed.child_id.as_str().to_string()),
+                self.context.session_id.as_str().to_string(),
+            );
+```
+
+（`agent.name` 的确切类型/`failed.child_id` 的 Display 形态以编译器为准调整。）
+
+- [x] **Step 4: 跑测试确认通过 + 回归**
+
+Run: `cargo test api::`
+Expected: PASS（inflight 新测试 + 现有 429 retry 测试不受影响）
+
+- [x] **Step 5: Commit**
 
 ```bash
-cargo fmt
-cargo clippy --lib -- -D warnings
-git add src/api/mod.rs src/teams/trace_sink.rs
-git commit -m "feat(api): emit rate-limit lifecycle trace events on 429 backoff"
+git add src/api/mod.rs src/api/inflight.rs src/teams/subagent.rs src/teams/subagent_loop.rs
+git commit -m "feat(api): register LLM requesters in InflightRegistry during send"
 ```
 
 ---
 
-### Task 3: 前端 store —— liveReasoning 缓冲 + 限流状态
+### Task 6: 429 退避点发 `rate_limited` / `rate_limit_cleared` 事件（tasks.md 4.1 后半 + 4.2 + 4.4 后端）
 
 **Files:**
-- Modify: `web/src/api/types.ts:256-285`（`TraceEvent` 接口增字段与 kind union）
-- Modify: `web/src/state/subagentTraceStore.ts:14-31`（`SubagentNode` 增字段）、`:60-120`（`upsertFromEvent` 分发逻辑）
-- Test: `web/src/state/subagentTraceStore.test.ts`（新建）
+- Modify: `src/teams/trace_sink.rs:131-145`（TraceEventKind 加两变体）、`src/teams/trace_sink.rs:80-125`（TraceEvent 加 rate_limit 字段）、`src/teams/trace_sink.rs:272` 附近（新增 `TraceEvent::rate_limit` 构造器，紧邻 `question()`）、`from_progress`/`question()` 补 `rate_limit: None`
+- Modify: `src/api/mod.rs:474-490`（429 退避分支挂事件）
+- Test: `src/teams/trace_sink.rs` tests（序列化/反序列化）、`src/api/mod.rs` tests（事件触发）
 
 **Interfaces:**
-- Consumes: Task 1/2 的 wire 形状（`kind: "reasoning_delta" | "rate_limited" | "rate_limit_cleared"`，`reasoning_delta?: string | null`，`rate_limit_remaining_secs?: number | null`）
-- Produces（Task 4 面板消费）:
-  - `SubagentNode.liveReasoning: string`——与 `liveText` 同语义（非终态追加、终态清空）
-  - `SubagentNode.rateLimitedUntilMs: number | null`——`rate_limited` 事件时置 `Date.now() + remaining_secs * 1000`，`rate_limit_cleared` 或终态时置 `null`
-  - `upsertFromEvent(ev)` 对三种新 kind 的处理
-
-- [ ] **Step 1: 写失败测试**
-
-新建 `web/src/state/subagentTraceStore.test.ts`（若已存在则追加；用 `useSubagentTraceStore.getState().upsertFromEvent(...)` 直接驱动 store，参照既有 store 测试风格）：
-
-```ts
-import { describe, expect, it, beforeEach } from "vitest";
-import { useSubagentTraceStore } from "./subagentTraceStore";
-import type { TraceEvent } from "../api/types";
-
-const base: TraceEvent = {
-  ts: 1, session_id: "sess-1", node_id: "n1", parent_id: "root",
-  label: "child", status: "Running", round: 1, current_tool: null,
-  current_params: null, elapsed_ms: 10, progress_delta: null,
-  token_budget_k: null, cumulative_tokens: 0, error: null,
-  kind: "progress",
-};
-
-beforeEach(() => useSubagentTraceStore.getState().clear());
-
-describe("liveReasoning", () => {
-  it("accumulates reasoning_delta events and keeps liveText untouched", () => {
-    const s = useSubagentTraceStore.getState();
-    s.upsertFromEvent({ ...base, text_delta: "body " });
-    s.upsertFromEvent({ ...base, kind: "reasoning_delta", reasoning_delta: "think " });
-    s.upsertFromEvent({ ...base, kind: "reasoning_delta", reasoning_delta: "more" });
-    s.upsertFromEvent({ ...base, text_delta: "text" });
-    const n = useSubagentTraceStore.getState().nodes.get("n1")!;
-    expect(n.liveText).toBe("body text");
-    expect(n.liveReasoning).toBe("think more");
-  });
-
-  it("clears liveReasoning and liveText on terminal event", () => {
-    const s = useSubagentTraceStore.getState();
-    s.upsertFromEvent({ ...base, kind: "reasoning_delta", reasoning_delta: "think" });
-    s.upsertFromEvent({ ...base, status: "Completed", result: "done" });
-    const n = useSubagentTraceStore.getState().nodes.get("n1")!;
-    expect(n.liveReasoning).toBe("");
-    expect(n.liveText).toBe("");
-    expect(n.resultText).toBe("done");
-  });
-});
-
-describe("rate limit badge state", () => {
-  it("sets rateLimitedUntilMs on rate_limited and clears on rate_limit_cleared", () => {
-    const s = useSubagentTraceStore.getState();
-    const before = Date.now();
-    s.upsertFromEvent({ ...base, kind: "rate_limited", rate_limit_remaining_secs: 5 });
-    const n1 = useSubagentTraceStore.getState().nodes.get("n1")!;
-    expect(n1.rateLimitedUntilMs).toBeGreaterThanOrEqual(before + 5000);
-    s.upsertFromEvent({ ...base, kind: "rate_limit_cleared" });
-    expect(useSubagentTraceStore.getState().nodes.get("n1")!.rateLimitedUntilMs).toBeNull();
-  });
-
-  it("clears rate limit state on terminal event", () => {
-    const s = useSubagentTraceStore.getState();
-    s.upsertFromEvent({ ...base, kind: "rate_limited", rate_limit_remaining_secs: 30 });
-    s.upsertFromEvent({ ...base, status: "Failed" });
-    expect(useSubagentTraceStore.getState().nodes.get("n1")!.rateLimitedUntilMs).toBeNull();
-  });
-});
-```
-
-- [ ] **Step 2: 跑测试确认失败**
-
-Run: `cd web && npm run test -- subagentTraceStore`
-Expected: 编译/断言失败（`liveReasoning`、`rateLimitedUntilMs`、`reasoning_delta` kind 不存在）
-
-- [ ] **Step 3: 实现**
-
-1. `web/src/api/types.ts` — `TraceEvent` 的 kind union 增 `"reasoning_delta" | "rate_limited" | "rate_limit_cleared"`；接口增：
-
-```ts
-/** Non-terminal live reasoning delta (throttled streaming chunk). */
-reasoning_delta?: string | null;
-/** Remaining backoff seconds for rate_limited events. */
-rate_limit_remaining_secs?: number | null;
-```
-
-2. `web/src/state/subagentTraceStore.ts` — `SubagentNode` 增：
-
-```ts
-/** Accumulated live reasoning deltas (non-terminal streaming). Cleared on
- *  terminal events, same lifecycle as liveText. */
-liveReasoning: string;
-/** Wall-clock ms when the current 429 backoff ends; null = not limited.
- *  In-memory only (never persisted); cleared on rate_limit_cleared or
- *  terminal events. */
-rateLimitedUntilMs: number | null;
-```
-
-`upsertFromEvent` 在构造 node 前处理 kind 分发：
-
-- `kind === "rate_limited"`：merge 进现有节点（`existing` 可能 undefined——限流事件先于 progress 到达时用事件字段建一个最小节点），仅更新 `rateLimitedUntilMs = Date.now() + (ev.rate_limit_remaining_secs ?? 0) * 1000`，其余字段沿用 existing；`liveText`/`liveReasoning` 不动。
-- `kind === "rate_limit_cleared"`：`rateLimitedUntilMs: null`，其余沿用。
-- `kind === "reasoning_delta"`：`liveReasoning = (existing?.liveReasoning ?? "") + (ev.reasoning_delta ?? "")`，`liveText` 沿用 existing。
-- terminal（status 判定沿用既有 `isTerminalStatus`）：`liveText: ""`、`liveReasoning: ""`、`rateLimitedUntilMs: null`（终态优先级最高，覆盖以上）。
-
-- [ ] **Step 4: 跑测试确认通过**
-
-Run: `cd web && npm run test -- subagentTraceStore`
-Expected: PASS（6 个断言组全绿；同时跑 `npm run test` 确认既有 store 消费方不破）
-
-- [ ] **Step 5: 提交**
-
-```bash
-git add web/src/api/types.ts web/src/state/subagentTraceStore.ts web/src/state/subagentTraceStore.test.ts
-git commit -m "feat(web): buffer liveReasoning and rate-limit state in subagent trace store"
-```
-
----
-
-### Task 4: 前端面板 —— markdown 气泡 + reasoning 折叠气泡 + 限流徽标 + 移除 textarea
-
-**Files:**
-- Modify: `web/src/features/panels/SubagentDetailPanel.tsx`（`LiveTextCard` `:453` 升级；meta 行 `:319` 附近增徽标；删除「给子代理发消息」卡 `:378-410` 与 `sendReply`/`replyText`/`sendingReply`/`replyNotice` 状态 `:216-234,73-75`）
-- Test: `web/src/features/panels/SubagentDetailPanel.test.tsx`（追加）
-
-**Interfaces:**
-- Consumes: `SubagentNode.liveReasoning` / `rateLimitedUntilMs`（Task 3）；既有 `liveNode`、`isTerminal`、`targetCap`
+- Consumes: Task 5 的 `self.requester_key()`、Task 4 的 registry
 - Produces:
-  - `<LiveTextCard text streaming>` 改为 markdown 渲染（ReactMarkdown + remarkGfm，与 `SubagentMessages` 的 assistant 分支 `:646` 一致）
-  - `<ReasoningCard text streaming>`：可折叠气泡（默认折叠，`<details>` 或 useState 切换），样式区别于正文（muted 背景 + italic 或左侧 border）
-  - meta 行徽标：`rateLimitedUntilMs && rateLimitedUntilMs > now` 时显示「限流等待中 · 剩余 Ns」（`text-warning`，每秒倒计时节流重渲染）
-  - `targetCap`/`terminal` 经共享 store 暴露给 App（新增 `web/src/state/subagentPanelStore.ts`：`activeSubagentTarget: { rootSessionId, targetCap, terminal } | null`，panel mount/更新时写入，unmount 清空——Task 5 App 消费）
+  - `TraceEventKind::RateLimited` / `TraceEventKind::RateLimitCleared`（serde: `"rate_limited"` / `"rate_limit_cleared"`）
+  - `TraceEvent { ..., rate_limit: Option<RateLimitInfo> }`
+  - `pub struct RateLimitInfo { pub agent_id: Option<String>, pub session_id: String, pub retry_after_secs: u64 }`
+  - `TraceEvent::rate_limit(key: &InflightKey, retry_after: Duration, cleared: bool) -> Self`
+  - 前端消费契约（Task 10/11）：kind=rate_limited → 亮徽标 + `rate_limit.retry_after_secs` 倒计时；kind=rate_limit_cleared → 灭徽标。node_id 固定为 `agent_id`（subagent）或 `session_id`（主 loop 降级），面板按 node_id 匹配。
 
-- [ ] **Step 1: 写失败测试**
+**关键现状说明：** 事件发送位置在 `send_with_retry_impl` 的 429 分支（mod.rs:474-490）：sleep 前查 `self.requester_key()`（Task 5 已解析，无需再查 registry——注册表的价值在于显式 register 路径与调试可见性；429 分支直接用 self.requester_key() 最简单且语义等价，因为发事件的正是被限流的 client 自己）。若 `requester_key()` 为 None（无身份调用方，如 mcp sampling）则静默跳过事件。`rate_limit_cleared` 在退避后重试成功（下一次 loop 迭代 `return Ok(resp)`）或最后一次尝试放弃时发送；简化契约：**每次进入 429 分支且前一次已发过 rate_limited 则先发 cleared 再发新的 limited**（连续 429 = 亮-灭-亮，倒计时重置）。首次非 429 返回时若发过 limited 则发 cleared。用局部 `let mut rate_limited_sent = false;` 跟踪。
 
-在 `SubagentDetailPanel.test.tsx` 追加（沿用既有 stubFetch/directoryTree 基建）：
+- [x] **Step 1: 写失败测试**
+
+`src/teams/trace_sink.rs` tests：
+
+```rust
+#[test]
+fn rate_limit_event_serializes_snake_case_kind() {
+    let key = InflightKey { agent_id: Some("agent-1".into()), session_id: "sess-1".into() };
+    let ev = TraceEvent::rate_limit(&key, Duration::from_secs(7), false);
+    let json = serde_json::to_string(&ev).unwrap();
+    assert!(json.contains("\"rate_limited\""));
+    assert!(json.contains("\"retry_after_secs\":7"));
+    let cleared = TraceEvent::rate_limit(&key, Duration::ZERO, true);
+    assert!(serde_json::to_string(&cleared).unwrap().contains("\"rate_limit_cleared\""));
+}
+
+#[test]
+fn replay_json_without_rate_limit_deserializes() {
+    let key = InflightKey { agent_id: None, session_id: "sess-1".into() };
+    let ev = TraceEvent::rate_limit(&key, Duration::from_secs(2), false);
+    let mut v = serde_json::to_value(&ev).unwrap();
+    v.as_object_mut().unwrap().remove("rate_limit");
+    let back: TraceEvent = serde_json::from_value(v).unwrap();
+    assert_eq!(back.rate_limit, None);
+}
+```
+
+`src/api/mod.rs` tests（利用现有 `response_with_retry_after` helper 风格；若 429 重试路径已有 wiremock/假 server 基建则复用，否则把事件决策逻辑提取为纯函数测试）：
+
+```rust
+#[test]
+fn rate_limit_events_emitted_around_backoff() {
+    // 提取的纯函数：给定 (requester, wait, already_sent) 返回应发的零到两个事件。
+    let key = InflightKey { agent_id: Some("a".into()), session_id: "s".into() };
+    let evs = super::rate_limit_events_for_backoff(Some(&key), Duration::from_secs(5), false);
+    assert_eq!(evs.len(), 1);
+    assert_eq!(evs[0].kind, crate::teams::trace_sink::TraceEventKind::RateLimited);
+    assert_eq!(
+        evs[0].rate_limit.as_ref().map(|r| r.retry_after_secs),
+        Some(5)
+    );
+    // 连续第二次 429：先 cleared 再 limited（倒计时重置）。
+    let evs = super::rate_limit_events_for_backoff(Some(&key), Duration::from_secs(9), true);
+    assert_eq!(evs.len(), 2);
+    assert_eq!(evs[0].kind, crate::teams::trace_sink::TraceEventKind::RateLimitCleared);
+    assert_eq!(evs[1].kind, crate::teams::trace_sink::TraceEventKind::RateLimited);
+    assert_eq!(
+        evs[1].rate_limit.as_ref().map(|r| r.retry_after_secs),
+        Some(9)
+    );
+    // 无 requester：静默跳过。
+    assert!(super::rate_limit_events_for_backoff(None, Duration::from_secs(5), false).is_empty());
+}
+```
+
+- [x] **Step 2: 跑测试确认失败**
+
+Run: `cargo test teams::trace_sink api::`
+Expected: FAIL（kind 变体 / rate_limit 字段 / rate_limit_events_for_backoff 不存在）
+
+- [x] **Step 3: 最小实现**
+
+`src/teams/trace_sink.rs`：
+
+```rust
+// TraceEventKind 枚举末尾：
+    /// An LLM request hit 429 and is backing off (carries `rate_limit`).
+    RateLimited,
+    /// A previously rate-limited request resumed (retry succeeded or gave up).
+    RateLimitCleared,
+
+// RateLimitInfo（TraceEvent 定义前）：
+/// Payload for `rate_limited` / `rate_limit_cleared` events. Not persisted
+/// to JSONL replay consumers' critical path — purely advisory for live UI.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RateLimitInfo {
+    pub agent_id: Option<String>,
+    pub session_id: String,
+    /// Server-supplied (or default) backoff, for badge countdown display.
+    pub retry_after_secs: u64,
+}
+
+// TraceEvent 字段（question 字段后）：
+    /// Present only for rate-limit events (`kind` = rate_limited /
+    /// rate_limit_cleared).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limit: Option<RateLimitInfo>,
+```
+
+`from_progress`、`question()` 补 `rate_limit: None`。新构造器（`question()` 旁）：
+
+```rust
+    /// Build a rate-limit lifecycle event (429 backoff pending / cleared).
+    /// `node_id` = agent_id when known (subagent panel match), else the
+    /// session id (main-loop degraded routing).
+    pub fn rate_limit(key: &crate::api::InflightKey, retry_after: std::time::Duration, cleared: bool) -> Self {
+        Self {
+            ts: chrono::Utc::now().timestamp_millis(),
+            session_id: key.session_id.clone(),
+            node_id: key
+                .agent_id
+                .clone()
+                .unwrap_or_else(|| key.session_id.clone()),
+            parent_id: None,
+            label: "rate limited".into(),
+            status: if cleared { "running".into() } else { "rate_limited".into() },
+            round: None,
+            current_tool: None,
+            current_params: None,
+            elapsed_ms: 0,
+            progress_delta: None,
+            token_budget_k: None,
+            cumulative_tokens: 0,
+            error: None,
+            result: None,
+            text_delta: None,
+            reasoning_delta: None,
+            kind: if cleared {
+                TraceEventKind::RateLimitCleared
+            } else {
+                TraceEventKind::RateLimited
+            },
+            permission: None,
+            question: None,
+            rate_limit: Some(RateLimitInfo {
+                agent_id: key.agent_id.clone(),
+                session_id: key.session_id.clone(),
+                retry_after_secs: retry_after.as_secs(),
+            }),
+        }
+    }
+```
+
+（注意循环依赖方向：`teams::trace_sink` 引用 `api::InflightKey`——确认 crate 内模块无循环；若有，把 `RateLimitInfo` 字段直接作为 `rate_limit()` 的参数传入：`pub fn rate_limit(agent_id: Option<String>, session_id: String, retry_after: Duration, cleared: bool)`，api/mod.rs 调用处自己拆 key。**采用此无依赖形态**，上文测试相应调整。）
+
+`src/api/mod.rs`：
+
+```rust
+/// Pure decision helper for 429 backoff trace events (unit-testable without
+/// a live endpoint). Returns the events to broadcast for this backoff round:
+/// on a repeated 429 the previous limited is cleared first (badge countdown
+/// resets), then the new limited fires.
+pub(crate) fn rate_limit_events_for_backoff(
+    requester: Option<&InflightKey>,
+    wait: Duration,
+    already_sent: bool,
+) -> Vec<crate::teams::trace_sink::TraceEvent> {
+    let Some(key) = requester else { return Vec::new() };
+    let mut evs = Vec::with_capacity(2);
+    if already_sent {
+        evs.push(crate::teams::trace_sink::TraceEvent::rate_limit(
+            key.agent_id.clone(), key.session_id.clone(), Duration::ZERO, true,
+        ));
+    }
+    evs.push(crate::teams::trace_sink::TraceEvent::rate_limit(
+        key.agent_id.clone(), key.session_id.clone(), wait, false,
+    ));
+    evs
+}
+```
+
+429 分支接线（mod.rs:474 起，`if attempt < API_MAX_RETRIES` 块内 `tracing::warn!` 后）：
+
+```rust
+                            for ev in rate_limit_events_for_backoff(
+                                self.requester_key().as_ref(),
+                                wait,
+                                rate_limited_sent,
+                            ) {
+                                let _ = crate::teams::trace_sink::trace_hub().send(ev);
+                            }
+                            rate_limited_sent = true;
+```
+
+`rate_limited_sent` 声明在 `for attempt` 循环前（`let mut rate_limited_sent = false;`）；成功返回路径（`return Ok(resp)` 前）与最终放弃路径补：
+
+```rust
+                    if rate_limited_sent {
+                        if let Some(key) = self.requester_key() {
+                            let _ = crate::teams::trace_sink::trace_hub().send(
+                                crate::teams::trace_sink::TraceEvent::rate_limit(
+                                    key.agent_id.clone(), key.session_id.clone(),
+                                    Duration::ZERO, true,
+                                ),
+                            );
+                        }
+                    }
+```
+
+- [x] **Step 4: 跑测试确认通过 + 回归**
+
+Run: `cargo test api:: teams::trace_sink`
+Run: `cargo test tui::app::server_side`
+Expected: PASS（TUI `trace_event_to_app_events` 对新 kind 落 `_ => vec![]` 忽略分支——**先确认该 match 有兜底**；若无兜底导致编译错误，在 server_side.rs 加 `TraceEventKind::RateLimited | TraceEventKind::RateLimitCleared => vec![]`，这正是 tasks.md 2.4/边界条件要求的忽略语义）
+
+- [x] **Step 5: Commit**
+
+```bash
+git add src/api/mod.rs src/teams/trace_sink.rs src/tui/app/server_side.rs
+git commit -m "feat(api): broadcast rate_limited/rate_limit_cleared trace events on 429 backoff"
+```
+
+---
+
+### Task 7: 主 loop 注册进 InflightRegistry（决策 1「主 loop 也注册」）
+
+**Files:**
+- Modify: 主 loop ApiClient 构造点（TUI：`src/tui/app/turn.rs`；daemon：`grep -rn "ApiClient::new\|with_clients" src/daemon src/agent | head` 定位的构造点）
+
+**Interfaces:**
+- Consumes: Task 5 的 `with_requester`
+- Produces: 主会话请求以 `InflightKey { agent_id: None, session_id }` 注册；本期无主 UI 消费（通道就绪，决策 1）
+
+- [x] **Step 1: 定位主 loop 构造点**
+
+Run: `grep -rn "ApiClient::new\|ApiClient::with_clients" src/daemon src/tui src/agent --include="*.rs" | grep -v test`
+Expected: 列出主会话 turn 路径的构造点（预期 src/tui/app/turn.rs 与 daemon chat handler 各一处）
+
+- [x] **Step 2: 接线（每处构造点）**
+
+在既有 `.with_usage_context(...)` 链后追加 `.with_requester(None, <session_id>.to_string())`；若该处 usage_context 已含 session_id（`UsageContext::main(session_id)` 形态），则 Task 5 的 fallback 已自动覆盖，**无需显式调用**——此时仅需在代码注释中确认，并直接进入 Step 3 验证。
+
+- [x] **Step 3: 验证注册生效**
+
+Run: `cargo test api::inflight`
+并人工检查：`requester_falls_back_to_usage_context` 测试（Task 5）已证明 usage_context 路径；主 loop 各构造点若带 `UsageContext::main(<session>)` 即自动注册。
+
+- [x] **Step 4: Commit**
+
+```bash
+git add -u
+git commit -m "feat(api): register main-loop LLM requests in InflightRegistry"
+```
+
+（若 Step 2 结论是「全部被 usage_context fallback 覆盖、零改动」，则跳过 commit，在 PR 描述中注明。）
+
+---
+
+### Task 8: SubagentDetailPanel 渲染升级——markdown 正文 + reasoning 折叠气泡（tasks.md 3.2 + 3.3 部分）
+
+**Files:**
+- Modify: `web/src/features/panels/SubagentDetailPanel.tsx:321-322`（LiveTextCard 挂载点）、`:444-470`（LiveTextCard 实现）、`:646` 附近（ReactMarkdown 渲染 helper 复用）
+- Test: `web/src/features/panels/SubagentDetailPanel.test.tsx`
+
+**Interfaces:**
+- Consumes: Task 3 的 `SubagentNode.liveReasoning`、`liveNode`（现有 `useSubagentTraceStore` 订阅）
+- Produces:
+  - `<LiveTextCard text streaming />` 正文升级为 markdown 气泡（ReactMarkdown + remarkGfm，复用文件内 646 行既有渲染 helper 的组件形态）
+  - `<ReasoningCard text streaming />`：折叠气泡（默认折叠，可展开），样式区别于正文（斜体/淡色 `text-muted-foreground` + 左侧边框或 `bg-muted/40`，与现有 meta 行风格一致）
+  - 挂载规则：非终态 `liveNode.liveText` → LiveTextCard(streaming)；非终态 `liveNode.liveReasoning` → ReasoningCard(streaming)；终态 → resultText 权威替换（现状 321-322 行的 terminal 分支保留）；流式优先于 3s 轮询消息列表（LiveTextCard 本就渲染在消息列表上方，保持）
+
+**关键现状说明：** 面板现有 `ReactMarkdown` import（第 2 行）与 `remarkGfm` 已在 646 行用于历史消息渲染——LiveTextCard 直接复用同一组件树形态即可。LiveTextCard 现有「尾部 6 行折叠 + 展开」逻辑（444-470）对 markdown 不再适用（按行截断会切坏 markdown 结构）：streaming 态改为整体渲染 + 容器 `max-h` 滚动（`max-h-64 overflow-y-auto`），保留 expanded 状态仅用于 reasoning 气泡。ReasoningCard 默认折叠显示「思考过程（N 字符）」摘要行，点击展开渲染 markdown 全文。
+
+- [x] **Step 1: 写失败测试**（`SubagentDetailPanel.test.tsx` 追加；复用文件内既有 render helper/mock client 模式）
 
 ```tsx
-it("renders live text as markdown and reasoning collapsed", async () => {
-  renderPanel("Running");
-  const store = useSubagentTraceStore.getState();
-  act(() => {
-    store.upsertFromEvent(makeEvent({ text_delta: "**bold** body" }));
-    store.upsertFromEvent(makeEvent({ kind: "reasoning_delta", reasoning_delta: "chain of thought" }));
+describe("streaming markdown + reasoning", () => {
+  it("非终态 liveText 以 markdown 渲染（**bold** 变为 <strong>）", async () => {
+    useSubagentTraceStore.getState().upsertFromEvent(makeTraceEv({
+      node_id: NODE, status: "running", text_delta: "这是 **重点** 内容",
+    }));
+    renderPanel();
+    expect(await screen.findByText("重点")).toHaveProperty("tagName", "STRONG");
   });
-  expect(await screen.findByText("bold", { selector: "strong" })).toBeInTheDocument();
-  // reasoning 折叠：内容在 DOM 但默认折叠（details 无 open 属性或折叠按钮存在）
-  const reasoning = screen.getByText(/推理过程|reasoning/i);
-  expect(reasoning.closest("details")).not.toHaveAttribute("open");
-});
 
-it("shows rate-limit badge with remaining seconds, hides otherwise", async () => {
-  renderPanel("Running");
-  act(() => {
-    useSubagentTraceStore.getState().upsertFromEvent(
-      makeEvent({ kind: "rate_limited", rate_limit_remaining_secs: 7 }),
-    );
+  it("reasoning 以折叠气泡渲染，默认折叠、点击展开", async () => {
+    useSubagentTraceStore.getState().upsertFromEvent(makeTraceEv({
+      node_id: NODE, status: "running", reasoning_delta: "推理片段一",
+    }));
+    renderPanel();
+    const toggle = await screen.findByText(/思考过程/);
+    expect(screen.queryByText("推理片段一")).not.toBeInTheDocument();
+    fireEvent.click(toggle);
+    expect(await screen.findByText("推理片段一")).toBeInTheDocument();
   });
-  expect(await screen.findByText(/限流等待中/)).toBeInTheDocument();
-  act(() => {
-    useSubagentTraceStore.getState().upsertFromEvent(makeEvent({ kind: "rate_limit_cleared" }));
+
+  it("终态后 liveReasoning 气泡消失，result 权威替换正文", async () => {
+    const s = useSubagentTraceStore.getState();
+    s.upsertFromEvent(makeTraceEv({ node_id: NODE, status: "running", reasoning_delta: "想", text_delta: "流式" }));
+    s.upsertFromEvent(makeTraceEv({ node_id: NODE, status: "completed", result: "最终结果" }));
+    renderPanel();
+    expect(screen.queryByText(/思考过程/)).not.toBeInTheDocument();
+    expect(await screen.findByText("最终结果")).toBeInTheDocument();
   });
-  await waitFor(() => expect(screen.queryByText(/限流等待中/)).not.toBeInTheDocument());
-});
-
-it("has no inline reply textarea (Composer is the single input)", async () => {
-  renderPanel("Running");
-  await screen.findByText(/task: analyze/);
-  expect(screen.queryByLabelText("给子代理发消息")).not.toBeInTheDocument();
-});
-
-it("publishes targetCap and terminal state to subagentPanelStore", async () => {
-  renderPanel("Running");
-  await waitFor(() =>
-    expect(useSubagentPanelStore.getState().activeSubagentTarget).toMatchObject({
-      rootSessionId: SESSION_ID,
-      targetCap: "nav-1",
-      terminal: false,
-    }),
-  );
 });
 ```
 
-`makeEvent` / `renderPanel` 辅助沿用既有测试的 stub 模式封装。倒计时测试用 `vi.useFakeTimers()` 或只断言初始剩余秒数出现。
+（`makeTraceEv`/`renderPanel` 为测试文件内既有或需补的 helper：makeTraceEv 镜像 subagentTraceStore.test.ts 的 ev()；renderPanel 用现有测试的 client mock + `<SubagentDetailPanel client={...} rootSessionId="sess" nodeId={NODE} .../>` 形态，props 以该组件实际签名为准。）
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
-Run: `cd web && npm run test -- SubagentDetailPanel`
-Expected: FAIL（markdown strong 不存在/textarea 还在/store 不存在）
+Run: `cd web && npx vitest run src/features/panels/SubagentDetailPanel.test.tsx`
+Expected: FAIL（markdown 未渲染 / 无「思考过程」气泡）
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 最小实现**
 
-1. 新建 `web/src/state/subagentPanelStore.ts`：
+LiveTextCard 改造（替换 444-470 的按行截断实现）：
 
-```ts
-import { create } from "zustand";
-
-/** Bridge: SubagentDetailPanel publishes the routing info App's Composer
- *  needs (target capability + liveness) for the active subagent tab.
- *  Written on panel mount/state change, cleared on unmount. */
-interface SubagentPanelState {
-  activeSubagentTarget: {
-    nodeId: string;
-    rootSessionId: string;
-    targetCap: string | null;
-    terminal: boolean;
-  } | null;
-  setActiveSubagentTarget: (t: SubagentPanelState["activeSubagentTarget"]) => void;
+```tsx
+function LiveTextCard({ text, streaming = false }: { text: string; streaming?: boolean }) {
+  const tailRef = useRef<HTMLDivElement>(null);
+  // Streaming markdown: render the whole buffer in a scroll-capped bubble;
+  // per-line tail truncation is gone (it would slice markdown structures).
+  useEffect(() => {
+    const tail = tailRef.current;
+    if (streaming && tail) tail.scrollTop = tail.scrollHeight;
+  }, [text, streaming]);
+  return (
+    <div
+      ref={tailRef}
+      className="max-h-64 overflow-y-auto rounded-md border border-border bg-muted/40 px-3 py-2 text-[13px]"
+    >
+      <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
+      {streaming && <span className="animate-pulse text-muted-foreground">▍</span>}
+    </div>
+  );
 }
 
-export const useSubagentPanelStore = create<SubagentPanelState>((set) => ({
-  activeSubagentTarget: null,
-  setActiveSubagentTarget: (activeSubagentTarget) => set({ activeSubagentTarget }),
+function ReasoningCard({ text, streaming = false }: { text: string; streaming?: boolean }) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <div className="rounded-md border border-dashed border-border bg-muted/20 px-3 py-2 text-[12px] italic text-muted-foreground">
+      <button
+        type="button"
+        className="flex w-full items-center gap-1 text-left"
+        onClick={() => setExpanded((v) => !v)}
+      >
+        {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+        思考过程（{text.length} 字符）{streaming ? "· 生成中" : ""}
+      </button>
+      {expanded && <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>}
+    </div>
+  );
+}
+```
+
+挂载点（321-322 行区域）：
+
+```tsx
+      {!terminal && liveNode?.liveReasoning && (
+        <ReasoningCard text={liveNode.liveReasoning} streaming />
+      )}
+      {!terminal && liveNode?.liveText && <LiveTextCard text={liveNode.liveText} streaming />}
+      {terminal && liveNode?.resultText && <LiveTextCard text={liveNode.resultText} />}
+```
+
+（`ChevronDown/ChevronRight` import 自 lucide-react，与文件既有 import 风格一致；`LIVE_TEXT_TAIL_LINES` 常量删除。）
+
+- [x] **Step 4: 跑测试确认通过 + 回归**
+
+Run: `cd web && npx vitest run src/features/panels/SubagentDetailPanel.test.tsx`
+Expected: PASS（含既有轮询/消息列表用例）
+
+- [x] **Step 5: Commit**
+
+```bash
+git add web/src/features/panels/SubagentDetailPanel.tsx web/src/features/panels/SubagentDetailPanel.test.tsx
+git commit -m "feat(web): stream assistant text as markdown bubble with collapsible reasoning card"
+```
+
+---
+
+### Task 9: Composer 路由分流 + 面板输入口移除（tasks.md 1.1 + 1.2 + 1.3 + 1.4）
+
+**Files:**
+- Create: `web/src/state/subagentComposerStore.ts`（跨组件共享 targetCap/terminal 的 zustand store）
+- Modify: `web/src/App.tsx:86-90`（subagentTabMeta 已有）、`:479-498`（Composer onSend/onStop 分流）
+- Modify: `web/src/features/panels/SubagentDetailPanel.tsx:216-233`（删 sendReply）、`:377-410` 附近（删 textarea + 发送按钮块，保留「取消」按钮 286 行块）、组件挂载/卸载与 targetCap/terminal 变化时同步 store
+- Test: `web/src/state/subagentComposerStore.test.ts`（新建）、`web/src/features/panels/SubagentDetailPanel.test.tsx`（textarea 消失断言）、App 路由测试（若 App.test 不存在则并入 composerStore/panel 测试覆盖路由纯函数）
+
+**Interfaces:**
+- Consumes: `client.sendChildMessage(sessionId, capability, content)`（client.ts:700）、`client.cancelChild(sessionId, capability)`（client.ts:684）；面板现有 `rootSessionId`/`targetCap`/`terminal`
+- Produces:
+  - `useSubagentComposerStore`：`{ targetCap: string | null; rootSessionId: string | null; terminal: boolean; setTarget(cap, rootSessionId, terminal): void; clear(): void }`
+  - App.tsx 分流逻辑：activeTab 为 subagent tab（`activeTabId.startsWith("subagent:")` 且 subagentTabMeta 存在）且 store.targetCap 非空且非 terminal → onSend 调 sendChildMessage、onStop 调 cancelChild；否则走现有主会话回调
+  - 判活禁用：subagent tab 下 `terminal === true` 或 `targetCap === null` 时 Composer 显示禁用态（见 Step 3 的 placeholder/禁用方案）
+
+**关键现状说明：** Composer 无 `disabled` prop（发送按钮仅 `disabled={!text.trim() || !modelReady}`，Composer.tsx:202）。最小侵入方案：subagent tab 终态时**不卸载 Composer**，而是在 App 层分流函数中拦截（onSend 时若 terminal → `toast.info("该子代理已结束，无法继续对话")` 直接 return；onStop 同理 toast 提示），并在 subagent tab 下传一个惰性提示——因 Composer 无 placeholder prop，终态提示用 toast 即可满足「判活禁用（提示已结束）」的边界条件，不扩 Composer 组件 API（YAGNI）。textarea 移除后，「消息已发送，子代理将在下一轮开始时收到」的 replyNotice 语义由 toast 承接。tasks.md 1.3：ModelModeChips 在 App.tsx:478 无条件渲染（`!usagePageOpen && !toolMetricsPageOpen && !showWelcome`），确认无 subagent tab 条件分支即可，写一个渲染断言测试。
+
+- [x] **Step 1: 写失败测试**
+
+`web/src/state/subagentComposerStore.test.ts`（新建）：
+
+```ts
+import { beforeEach, describe, expect, it } from "vitest";
+import { useSubagentComposerStore } from "./subagentComposerStore";
+
+describe("subagentComposerStore", () => {
+  beforeEach(() => useSubagentComposerStore.getState().clear());
+
+  it("setTarget 记录 cap/session/terminal，clear 复位", () => {
+    useSubagentComposerStore.getState().setTarget("cap-1", "sess-1", false);
+    expect(useSubagentComposerStore.getState().targetCap).toBe("cap-1");
+    expect(useSubagentComposerStore.getState().rootSessionId).toBe("sess-1");
+    expect(useSubagentComposerStore.getState().terminal).toBe(false);
+    useSubagentComposerStore.getState().clear();
+    expect(useSubagentComposerStore.getState().targetCap).toBeNull();
+  });
+});
+```
+
+`SubagentDetailPanel.test.tsx` 追加：
+
+```tsx
+it("subagent tab 不再渲染面板内 textarea，取消按钮保留", async () => {
+  renderPanelRunning(); // 既有 helper：非终态、带 targetCap 的面板
+  expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+  expect(await screen.findByText(/取消/)).toBeInTheDocument();
+});
+
+it("面板挂载时把 targetCap 写入 subagentComposerStore，卸载时清除", async () => {
+  const { unmount } = renderPanelRunning();
+  expect(useSubagentComposerStore.getState().targetCap).toBe("cap-mock");
+  unmount();
+  expect(useSubagentComposerStore.getState().targetCap).toBeNull();
+});
+```
+
+App 分流纯函数测试（`web/src/state/subagentComposerStore.test.ts` 内，把分流决策提取为纯函数 `resolveComposerTarget` 便于单测）：
+
+```ts
+it("subagent tab 且存活 → child 目标；chat tab / 终态 / 无 cap → 主会话", () => {
+  const child = { kind: "child" as const, sessionId: "sess-1", cap: "cap-1" };
+  expect(resolveComposerTarget("subagent:sess-1:n1", { targetCap: "cap-1", rootSessionId: "sess-1", terminal: false }))
+    .toEqual(child);
+  expect(resolveComposerTarget("chat", { targetCap: "cap-1", rootSessionId: "sess-1", terminal: false })).toEqual({ kind: "main" });
+  expect(resolveComposerTarget("subagent:sess-1:n1", { targetCap: "cap-1", rootSessionId: "sess-1", terminal: true })).toEqual({ kind: "main" });
+  expect(resolveComposerTarget("subagent:sess-1:n1", { targetCap: null, rootSessionId: null, terminal: false })).toEqual({ kind: "main" });
+});
+```
+
+- [x] **Step 2: 跑测试确认失败**
+
+Run: `cd web && npx vitest run src/state/subagentComposerStore.test.ts src/features/panels/SubagentDetailPanel.test.tsx`
+Expected: FAIL（store / resolveComposerTarget 不存在；textarea 仍在）
+
+- [x] **Step 3: 最小实现**
+
+`web/src/state/subagentComposerStore.ts`（全文）：
+
+```ts
+/**
+ * Bridge between SubagentDetailPanel (which resolves the scoped navigation
+ * capability via polling) and the App-level Composer (which owns send/stop).
+ * The panel publishes its target on mount/poll; the App routes Composer
+ * callbacks to the child inbox while a subagent tab is active.
+ */
+import { create } from "zustand";
+
+export interface SubagentComposerTarget {
+  targetCap: string | null;
+  rootSessionId: string | null;
+  terminal: boolean;
+  setTarget: (cap: string | null, rootSessionId: string | null, terminal: boolean) => void;
+  clear: () => void;
+}
+
+export const useSubagentComposerStore = create<SubagentComposerTarget>((set) => ({
+  targetCap: null,
+  rootSessionId: null,
+  terminal: false,
+  setTarget: (targetCap, rootSessionId, terminal) => set({ targetCap, rootSessionId, terminal }),
+  clear: () => set({ targetCap: null, rootSessionId: null, terminal: false }),
+}));
+
+/** Pure routing decision for the App-level Composer (unit-testable). */
+export type ComposerRoute =
+  | { kind: "child"; sessionId: string; cap: string }
+  | { kind: "main" };
+
+export function resolveComposerTarget(
+  activeTabId: string | null,
+  target: Pick<SubagentComposerTarget, "targetCap" | "rootSessionId" | "terminal">,
+): ComposerRoute {
+  if (
+    activeTabId?.startsWith("subagent:") &&
+    target.targetCap &&
+    target.rootSessionId &&
+    !target.terminal
+  ) {
+    return { kind: "child", sessionId: target.rootSessionId, cap: target.targetCap };
+  }
+  return { kind: "main" };
+}
+```
+
+`SubagentDetailPanel.tsx`：
+- 删 `sendReply`（216-233）、`replyText`/`sendingReply`/`replyNotice` state、textarea + 发送按钮 JSX 块（377-410 附近，以 `targetCap && !terminal` 包裹的输入区）；保留 286 行「取消」按钮块。
+- 同步 store（组件体内，`targetCap`/`terminal`/`rootSessionId` 已就绪后）：
+
+```tsx
+  useEffect(() => {
+    useSubagentComposerStore.getState().setTarget(targetCap, rootSessionId, terminal);
+    return () => useSubagentComposerStore.getState().clear();
+  }, [targetCap, rootSessionId, terminal]);
+```
+
+`web/src/App.tsx` Composer 回调（479-498 区域）：
+
+```tsx
+                  <Composer
+                    onSend={(text) => {
+                      const route = resolveComposerTarget(
+                        activeTabId,
+                        useSubagentComposerStore.getState(),
+                      );
+                      if (route.kind === "child") {
+                        void client
+                          .sendChildMessage(route.sessionId, route.cap, text)
+                          .then(() => toast.success("消息已发送，子代理将在下一轮开始时收到。"))
+                          .catch((e) => toast.error(`发送失败：${e instanceof Error ? e.message : e}`));
+                        return;
+                      }
+                      const tabState = useSubagentComposerStore.getState();
+                      if (activeTabId?.startsWith("subagent:") && (tabState.terminal || !tabState.targetCap)) {
+                        toast.info("该子代理已结束或不可寻址，无法继续对话。");
+                        return;
+                      }
+                      if (!activeId || !activeStore) return;
+                      const state = activeStore.getState();
+                      if (state.isRunning) {
+                        state.enqueueInput(text);
+                      } else {
+                        void runSessionTurn(client, activeId, text);
+                      }
+                    }}
+                    onStop={() => {
+                      const route = resolveComposerTarget(
+                        activeTabId,
+                        useSubagentComposerStore.getState(),
+                      );
+                      if (route.kind === "child") {
+                        void client.cancelChild(route.sessionId, route.cap);
+                        return;
+                      }
+                      if (activeId) void stopSessionTurn(client, activeId);
+                    }}
+                    onSteer={(index) => {
+                      if (activeId) void steerQueuedInput(client, activeId, index);
+                    }}
+                    onCommand={handleCommand}
+                  />
+```
+
+（import：`resolveComposerTarget, useSubagentComposerStore` from `./state/subagentComposerStore`；`toast` 已在 App.tsx 使用 sonner——确认现有 import。）
+
+tasks.md 1.3 验证测试（SubagentDetailPanel.test.tsx 或 App 级）：断言 subagent tab 激活时 ModelModeChips 仍渲染（App.tsx:478 无 tab 条件）。若 App 级渲染测试基建缺失，以人工核对 + 在 1.3 任务勾选说明中记录「代码走查确认无 tab 条件渲染」代替自动化用例。
+
+- [x] **Step 4: 跑测试确认通过 + 回归**
+
+Run: `cd web && npx vitest run src/state/subagentComposerStore.test.ts src/features/panels/SubagentDetailPanel.test.tsx`
+Expected: PASS
+
+- [x] **Step 5: Commit**
+
+```bash
+git add web/src/state/subagentComposerStore.ts web/src/state/subagentComposerStore.test.ts web/src/App.tsx web/src/features/panels/SubagentDetailPanel.tsx web/src/features/panels/SubagentDetailPanel.test.tsx
+git commit -m "feat(web): route Composer to child inbox on subagent tabs, drop in-panel textarea"
+```
+
+---
+
+### Task 10: 前端限流事件类型 + usePermissionTrace 路由（tasks.md 4.3 前置）
+
+**Files:**
+- Modify: `web/src/api/types.ts:278-285`（kind 联合 + rate_limit 字段）
+- Modify: `web/src/hooks/usePermissionTrace.ts:58-90`（handleEvent 加限流分支）
+- Create: `web/src/state/rateLimitStore.ts`
+- Test: `web/src/state/rateLimitStore.test.ts`（新建）
+
+**Interfaces:**
+- Consumes: Task 6 的 `rate_limited` / `rate_limit_cleared` SSE 事件
+- Produces:
+  - `interface RateLimitInfo { agent_id?: string | null; session_id: string; retry_after_secs: number }`；`TraceEvent.rate_limit?: RateLimitInfo | null`；kind 联合加 `"rate_limited" | "rate_limit_cleared"`
+  - `useRateLimitStore`：`{ limited: Map<string, { retryAfterSecs: number; since: number }>; applyEvent(ev: TraceEvent): void; sweep(): void }`——key 为 `ev.node_id`（subagent agent_id 或 session 降级键）；`applyEvent` 在 rate_limited 时 set、rate_limit_cleared 时 delete；`sweep()` 清除 `Date.now() - since > (retryAfterSecs + 60) * 1000` 的过期项（cleared 事件丢失兜底）
+  - Task 11 消费：`useRateLimitStore((s) => s.limited.get(nodeId))`
+
+- [x] **Step 1: 写失败测试**（`web/src/state/rateLimitStore.test.ts`）
+
+```ts
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { TraceEvent } from "../api/types";
+import { useRateLimitStore } from "./rateLimitStore";
+
+function rlEv(kind: "rate_limited" | "rate_limit_cleared", nodeId: string, secs = 7): TraceEvent {
+  return {
+    ts: Date.now(), session_id: "sess", node_id: nodeId, parent_id: null,
+    label: "rate limited", status: kind === "rate_limited" ? "rate_limited" : "running",
+    elapsed_ms: 0, cumulative_tokens: 0, kind,
+    rate_limit: { agent_id: nodeId, session_id: "sess", retry_after_secs: secs },
+  };
+}
+
+describe("rateLimitStore", () => {
+  beforeEach(() => {
+    useRateLimitStore.setState({ limited: new Map() });
+    vi.useRealTimers();
+  });
+
+  it("rate_limited 点亮、rate_limit_cleared 熄灭", () => {
+    const s = useRateLimitStore.getState();
+    s.applyEvent(rlEv("rate_limited", "agent-1", 7));
+    expect(useRateLimitStore.getState().limited.get("agent-1")?.retryAfterSecs).toBe(7);
+    useRateLimitStore.getState().applyEvent(rlEv("rate_limit_cleared", "agent-1"));
+    expect(useRateLimitStore.getState().limited.has("agent-1")).toBe(false);
+  });
+
+  it("连续 rate_limited 重置倒计时（since 更新）", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    useRateLimitStore.getState().applyEvent(rlEv("rate_limited", "agent-1", 7));
+    vi.setSystemTime(5_000);
+    useRateLimitStore.getState().applyEvent(rlEv("rate_limited", "agent-1", 9));
+    const entry = useRateLimitStore.getState().limited.get("agent-1");
+    expect(entry?.since).toBe(5_000);
+    expect(entry?.retryAfterSecs).toBe(9);
+  });
+
+  it("sweep 清除超过 retryAfterSecs+60s 未收到 cleared 的过期项", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    useRateLimitStore.getState().applyEvent(rlEv("rate_limited", "agent-1", 2));
+    vi.setSystemTime(63_000); // 2s + 60s 宽限之后
+    useRateLimitStore.getState().sweep();
+    expect(useRateLimitStore.getState().limited.has("agent-1")).toBe(false);
+  });
+
+  it("progress 等其他 kind 不影响限流状态", () => {
+    const s = useRateLimitStore.getState();
+    s.applyEvent(rlEv("rate_limited", "agent-1"));
+    s.applyEvent({ ...rlEv("rate_limited", "agent-2"), kind: "progress" });
+    expect(useRateLimitStore.getState().limited.has("agent-2")).toBe(false);
+    expect(useRateLimitStore.getState().limited.has("agent-1")).toBe(true);
+  });
+});
+```
+
+- [x] **Step 2: 跑测试确认失败**
+
+Run: `cd web && npx vitest run src/state/rateLimitStore.test.ts`
+Expected: FAIL（store 不存在 / 类型缺 kind）
+
+- [x] **Step 3: 最小实现**
+
+`web/src/api/types.ts`：
+
+```ts
+export interface RateLimitInfo {
+  agent_id?: string | null;
+  session_id: string;
+  retry_after_secs: number;
+}
+```
+
+TraceEvent kind 联合加 `| "rate_limited" | "rate_limit_cleared"`；字段加 `rate_limit?: RateLimitInfo | null;`。
+
+`web/src/state/rateLimitStore.ts`（全文）：
+
+```ts
+/**
+ * Volatile rate-limit badge state, driven by rate_limited /
+ * rate_limit_cleared trace events. NOT persisted (design: badge is advisory;
+ * a lost `cleared` event is healed by the sweep grace window).
+ */
+import { create } from "zustand";
+import type { TraceEvent } from "../api/types";
+
+export interface RateLimitEntry {
+  retryAfterSecs: number;
+  since: number;
+}
+
+/** Grace beyond retry_after before a never-cleared entry is swept. */
+const SWEEP_GRACE_MS = 60_000;
+
+interface RateLimitState {
+  /** Keyed by trace event node_id (subagent agent_id, or session id for the
+   *  main loop's degraded routing). */
+  limited: Map<string, RateLimitEntry>;
+  applyEvent: (ev: TraceEvent) => void;
+  sweep: () => void;
+}
+
+export const useRateLimitStore = create<RateLimitState>((set) => ({
+  limited: new Map(),
+  applyEvent: (ev) => {
+    if (ev.kind !== "rate_limited" && ev.kind !== "rate_limit_cleared") return;
+    set((state) => {
+      const limited = new Map(state.limited);
+      if (ev.kind === "rate_limit_cleared") {
+        limited.delete(ev.node_id);
+      } else {
+        limited.set(ev.node_id, {
+          retryAfterSecs: ev.rate_limit?.retry_after_secs ?? 0,
+          since: Date.now(),
+        });
+      }
+      return { limited };
+    });
+  },
+  sweep: () => {
+    const now = Date.now();
+    set((state) => {
+      const limited = new Map(state.limited);
+      for (const [k, v] of limited) {
+        if (now - v.since > v.retryAfterSecs * 1000 + SWEEP_GRACE_MS) limited.delete(k);
+      }
+      return { limited };
+    });
+  },
 }));
 ```
 
-2. `SubagentDetailPanel.tsx`：
-   - `LiveTextCard` 的 `<pre>` 改为 `<div className="prose …">` + `<ReactMarkdown remarkPlugins={[remarkGfm]}>{shown}</ReactMarkdown>`（保持折叠 tail 逻辑不变）。
-   - 新增 `ReasoningCard`：`<details>` 元素（默认无 `open`），`<summary>` 显示「推理过程」，内部 ReactMarkdown 渲染 `liveReasoning`；非终态且有 liveReasoning 时渲染在 LiveTextCard 之前。
-   - meta 行（`:319` 附近 `{liveNode?.currentTool && …}` 后）增：
+`usePermissionTrace.ts` handleEvent（question_resolved 分支后）：
 
-```tsx
-{rateLimitRemainingSecs != null && (
-  <span className="text-warning">⏳ 限流等待中 · 剩余 {rateLimitRemainingSecs}s</span>
-)}
-```
-
-`rateLimitRemainingSecs` 由 `liveNode?.rateLimitedUntilMs` 派生：`Math.max(0, Math.ceil((until - now)/1000))`，`until <= now` 时视为 null；用 1s interval 的 `useEffect`+`useState` 驱动倒计时（组件卸载清理）。
-   - 删除「给子代理发消息」整块 JSX、`sendReply`、`replyText`/`sendingReply`/`replyNotice` state 及不再使用的 import。
-   - `useEffect` 同步 panel store：`setActiveSubagentTarget({ nodeId, rootSessionId, targetCap, terminal })`，依赖 `[nodeId, rootSessionId, targetCap, terminal]`；unmount cleanup `setActiveSubagentTarget(null)`。
-
-- [ ] **Step 4: 跑测试确认通过**
-
-Run: `cd web && npm run test -- SubagentDetailPanel`
-Expected: PASS（新旧测试全绿）
-
-- [ ] **Step 5: 提交**
-
-```bash
-git add web/src/features/panels/SubagentDetailPanel.tsx web/src/features/panels/SubagentDetailPanel.test.tsx web/src/state/subagentPanelStore.ts
-git commit -m "feat(web): markdown live stream, reasoning card, rate-limit badge in subagent panel"
-```
-
----
-
-### Task 5: 前端 Composer 路由（App.tsx）
-
-**Files:**
-- Modify: `web/src/App.tsx:478-505`（Composer `onSend`/`onStop` 按 `subagentTabMeta` 分流；`:465` 的 TodoPill 排除条件与 Composer 渲染条件确认）
-- Test: `web/src/App.test.tsx`（追加 subagent tab 路由用例）
-
-**Interfaces:**
-- Consumes: `subagentTabMeta`（既有，`:88`）；`useSubagentPanelStore.activeSubagentTarget`（Task 4）；`client.sendChildMessage(sessionId, capability, content)` / `client.cancelChild(sessionId, capability)`（`web/src/api/client.ts:700,684`）
-- Produces: subagent tab 激活时 Composer `onSend` → `sendChildMessage(activeSubagentTarget.rootSessionId, targetCap, text)`；`onStop` → `cancelChild(...)`；`targetCap == null || terminal` 时发送禁用（按钮置灰逻辑在 App 的 onSend 内守卫：no-op + 轻提示，或传入 disabled prop——选 onSend 守卫，不动 Composer props）
-
-- [ ] **Step 1: 写失败测试**
-
-在 `App.test.tsx` 追加（沿用既有 App 测试的 daemon stub 模式）：
-
-```tsx
-it("routes Composer send to child inbox when a subagent tab is active", async () => {
-  const postCalls: string[] = [];
-  stubDaemon({ postCalls });
-  render(<App />);
-  openSubagentTabViaStore({ nodeId: "n1", rootSessionId: "sess-1", label: "child" });
-  act(() => {
-    useSubagentPanelStore.getState().setActiveSubagentTarget({
-      nodeId: "n1", rootSessionId: "sess-1", targetCap: "cap-1", terminal: false,
-    });
-  });
-  await userEvent.type(screen.getByRole("textbox"), "hello child{Enter}");
-  await waitFor(() =>
-    expect(postCalls.some((u) => u.includes("/agents/children/cap-1/message"))).toBe(true),
-  );
-});
-
-it("routes Composer Stop to cancelChild when a subagent tab is active", async () => {
-  /* 同上，点击 Stop 按钮，断言 /agents/children/cap-1/cancel 被调用 */
-});
-
-it("blocks send when the subagent is terminal", async () => {
-  /* activeSubagentTarget.terminal = true；输入发送；断言无 /message 调用 */
-});
-```
-
-- [ ] **Step 2: 跑测试确认失败**
-
-Run: `cd web && npm run test -- App.test`
-Expected: FAIL（消息仍走主会话 `runSessionTurn`）
-
-- [ ] **Step 3: 实现**
-
-`App.tsx` Composer 区块改为：
-
-```tsx
-const subagentTarget = useSubagentPanelStore((s) => s.activeSubagentTarget);
-// …
-<Composer
-  onSend={(text) => {
-    if (subagentTabMeta) {
-      const t = subagentTarget;
-      if (!t || !t.targetCap || t.terminal) return; // 终态/未就绪：判活禁用
-      void client.sendChildMessage(t.rootSessionId, t.targetCap, text);
-      return;
+```ts
+    } else if (ev.kind === "rate_limited" || ev.kind === "rate_limit_cleared") {
+      useRateLimitStore.getState().applyEvent(ev);
     }
-    // …既有主会话逻辑原样保留
-  }}
-  onStop={() => {
-    if (subagentTabMeta) {
-      const t = subagentTarget;
-      if (t?.targetCap && !t.terminal) {
-        void client.cancelChild(t.rootSessionId, t.targetCap);
-      }
-      return;
-    }
-    if (activeId) void stopSessionTurn(client, activeId);
-  }}
-  onSteer={/* 既有 */}
-  onCommand={handleCommand}
-/>
 ```
 
-`subagentTarget` 必须校验 `nodeId === subagentTabMeta.nodeId`（防跨 tab 串扰：store 是单例，切 tab 时旧 panel unmount 清空、新 panel mount 写入，中间帧 nodeId 不匹配时守卫 return）。
+（import useRateLimitStore。注意 Task 3 已保证这两类 kind 不进 subagentTraceStore。）
 
-确认 ModelModeChips（`:479`）本就无 tab 条件渲染——设计文档决策 3 的「chips 跟随主会话」是现状，测试里加一条断言即可。
+- [x] **Step 4: 跑测试确认通过**
 
-- [ ] **Step 4: 跑测试确认通过**
-
-Run: `cd web && npm run test -- App.test`
+Run: `cd web && npx vitest run src/state/rateLimitStore.test.ts src/hooks`
 Expected: PASS
 
-Run: `cd web && npm run test`
-Expected: 全套绿
-
-- [ ] **Step 5: 提交**
+- [x] **Step 5: Commit**
 
 ```bash
-git add web/src/App.tsx web/src/App.test.tsx
-git commit -m "feat(web): route Composer send/stop to active subagent tab"
+git add web/src/api/types.ts web/src/state/rateLimitStore.ts web/src/state/rateLimitStore.test.ts web/src/hooks/usePermissionTrace.ts
+git commit -m "feat(web): volatile rate-limit store driven by trace events"
 ```
 
 ---
 
-### Task 6: 端到端验证与收尾
+### Task 11: SubagentDetailPanel 限流徽标 + 倒计时（tasks.md 4.3 + 4.4 前端）
+
+**Files:**
+- Modify: `web/src/features/panels/SubagentDetailPanel.tsx:296-300` 附近（状态 meta 行区域加徽标）
+- Test: `web/src/features/panels/SubagentDetailPanel.test.tsx`
+
+**Interfaces:**
+- Consumes: Task 10 的 `useRateLimitStore`（key = 面板 `nodeId` props）
+- Produces: 徽标 JSX：`<span className="text-warning ...">限流等待中 · 剩余 Ns</span>`，N 每秒递减（组件内 `useState` + 1s `setInterval`，从 `entry.since + retryAfterSecs*1000 - Date.now()` 推导，≤0 时本地移除显示）；徽标仅在 entry 存在时出现；组件挂载时起 30s 周期的 `sweep()` interval，卸载清理
+
+**关键现状说明：** `text-warning` 为项目内既有语义色类（tasks.md 原文指定）；若 Tailwind 主题中不存在该类，用等价的既有 warning 色 utility（grep `text-warning` web/src 确认，已有用法则直接用）。倒计时显示用 Math.ceil 避免 "剩余 0s" 闪帧。
+
+- [x] **Step 1: 写失败测试**（SubagentDetailPanel.test.tsx 追加）
+
+```tsx
+describe("rate-limit badge", () => {
+  beforeEach(() => {
+    useRateLimitStore.setState({ limited: new Map() });
+    vi.useRealTimers();
+  });
+
+  it("rate_limited 事件后徽标出现并倒计时，cleared 后消失", async () => {
+    renderPanelRunning();
+    act(() => {
+      useRateLimitStore.getState().applyEvent(makeRateLimitEv("rate_limited", NODE, 5));
+    });
+    expect(await screen.findByText(/限流等待中 · 剩余 [45]s/)).toBeInTheDocument();
+    act(() => {
+      useRateLimitStore.getState().applyEvent(makeRateLimitEv("rate_limit_cleared", NODE));
+    });
+    expect(screen.queryByText(/限流等待中/)).not.toBeInTheDocument();
+  });
+
+  it("非限流状态不显示徽标", async () => {
+    renderPanelRunning();
+    expect(screen.queryByText(/限流等待中/)).not.toBeInTheDocument();
+  });
+
+  it("其他 node 的限流事件不影响本面板", async () => {
+    renderPanelRunning();
+    act(() => {
+      useRateLimitStore.getState().applyEvent(makeRateLimitEv("rate_limited", "other-agent", 5));
+    });
+    expect(screen.queryByText(/限流等待中/)).not.toBeInTheDocument();
+  });
+});
+```
+
+（`makeRateLimitEv` helper 同 rateLimitStore.test.ts 的 rlEv；`act` 来自 @testing-library/react。）
+
+- [x] **Step 2: 跑测试确认失败**
+
+Run: `cd web && npx vitest run src/features/panels/SubagentDetailPanel.test.tsx`
+Expected: FAIL（无徽标）
+
+- [x] **Step 3: 最小实现**
+
+SubagentDetailPanel 组件体内（meta 行渲染之前）：
+
+```tsx
+  const rateLimited = useRateLimitStore((s) => s.limited.get(nodeId));
+  const [remainSecs, setRemainSecs] = useState<number | null>(null);
+  useEffect(() => {
+    if (!rateLimited) {
+      setRemainSecs(null);
+      return;
+    }
+    const tick = () => {
+      const left = Math.ceil(
+        (rateLimited.since + rateLimited.retryAfterSecs * 1000 - Date.now()) / 1000,
+      );
+      setRemainSecs(Math.max(left, 0));
+    };
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, [rateLimited]);
+
+  // Lost `rate_limit_cleared` events (SSE Lagged) would pin the badge
+  // forever; sweep stale entries periodically.
+  useEffect(() => {
+    const id = setInterval(() => useRateLimitStore.getState().sweep(), 30_000);
+    return () => clearInterval(id);
+  }, []);
+```
+
+meta 行区域（约 298 行的 meta 容器内追加）：
+
+```tsx
+        {rateLimited && remainSecs !== null && (
+          <span className="inline-flex items-center gap-1 rounded-full bg-warning/10 px-2 py-0.5 text-[11px] font-medium text-warning">
+            <Timer size={11} /> 限流等待中 · 剩余 {remainSecs}s
+          </span>
+        )}
+```
+
+（`Timer` import 自 lucide-react；若 `text-warning`/`bg-warning/10` 不存在则改用项目既有等价类——先 `grep -rn "text-warning" web/src | head -3` 确认。）
+
+- [x] **Step 4: 跑测试确认通过 + 回归**
+
+Run: `cd web && npx vitest run src/features/panels/SubagentDetailPanel.test.tsx`
+Expected: PASS
+
+- [x] **Step 5: Commit**
+
+```bash
+git add web/src/features/panels/SubagentDetailPanel.tsx web/src/features/panels/SubagentDetailPanel.test.tsx
+git commit -m "feat(web): rate-limit countdown badge on subagent detail panel"
+```
+
+---
+
+### Task 12: 全量回归 + 手工端到端 + 验证报告（tasks.md 5.1 + 5.2 + 5.3）
 
 **Files:**
 - Create: `openspec/changes/subagent-interaction-visibility/verification-report.md`
 
 **Interfaces:**
-- Consumes: Tasks 1-5 全部产物
-- Produces: 验证报告（spec 场景逐条核对结果）
+- Consumes: Task 1-11 全部产物
+- Produces: 验证报告（spec 场景逐条核对结论）
 
-- [ ] **Step 1: 全量自动化测试**
+- [x] **Step 1: 后端全量测试（tasks.md 5.2）**
 
-```bash
-cargo test --lib
-cd web && npm run test
-```
+Run: `cargo test teams:: api::`
+Expected: PASS
 
-Expected: 全绿。失败则回到对应 Task 修复。
+- [x] **Step 2: 前端全量测试（tasks.md 5.2）**
 
-- [ ] **Step 2: 手工端到端清单**（设计文档「测试策略 · 端到端手工」逐条执行）
+Run: `cd web && npx vitest run`
+Expected: PASS
 
-- [ ] 启动 daemon + web，dispatch 一个长任务 subagent，切到其 tab：
-  - Composer 输入发送 → 面板消息列表（3s 轮询内）出现该用户消息，subagent 下一轮消费
-  - 正文流式出现（无 3s 等待），markdown 渲染；reasoning（如模型支持）以折叠气泡流式出现
-  - Composer Stop → subagent 取消（与面板「取消」等效）
-  - 模型/权限 chips 显示主会话状态
-- [ ] 低配额/人为 429（可用测试 provider 或 mock）：面板 meta 行出现「限流等待中 · 剩余 Ns」倒计时 → 恢复后消失
-- [ ] 旧 daemon + 新前端（无新字段事件）：面板正常、无徽标（降级安全）；新 daemon + 旧前端：serde 兼容由 Task 1 replay 测试覆盖
+- [x] **Step 3: 手工端到端清单（tasks.md 5.1，逐项记录结果）**
 
-- [ ] **Step 3: 写验证报告**
+启动 daemon + web dev server，逐项执行并记录：
+1. 打开 subagent tab → 底部 Composer 输入消息发送 → 子代理下一轮边界消费（面板消息列表出现 user 消息）→ Stop 按钮调 cancelChild（子代理取消）。
+2. 思考模型 subagent 运行中 → 正文 markdown 气泡实时增长（无 3s 轮询延迟）→ reasoning 折叠气泡出现、可展开 → 终态后 result 权威替换、reasoning 气泡消失。
+3. 人为限流（低配额账号或 mock 429 响应）→ 面板 meta 行出现「限流等待中 · 剩余 Ns」→ 退避结束徽标消失。
+4. 降级：旧 daemon + 新前端 → 无 reasoning/徽标、其余正常（可用注释掉后端新字段的本地构建验证，或以代码走查 + 单测的「缺字段不炸」用例佐证并注明方式）。
 
-`verification-report.md` 按 spec 三个 Requirement（Composer 复用 / 流式展示 / 限流徽标）逐 Scenario 核对，记录测试结果命令与手工验证结果、已知限制（如 SSE Lagged 丢帧兜底语义保留）。
+- [x] **Step 4: 写验证报告**（`openspec/changes/subagent-interaction-visibility/verification-report.md`）
 
-- [ ] **Step 4: 提交**
+结构：每条 spec 场景（Composer 复用 / 流式展示 / 限流徽标 / 边界条件六条）→ 验证方式（单测/手工）→ 结论（PASS/FAIL + 证据：测试名或手工步骤编号）。
+
+- [x] **Step 5: Commit**
 
 ```bash
 git add openspec/changes/subagent-interaction-visibility/verification-report.md
-git commit -m "docs(openspec): verification report for subagent-interaction-visibility"
+git commit -m "docs(subagent-interaction-visibility): end-to-end verification report"
 ```
 
 ---
 
+## 任务依赖与执行批次
+
+- **批次 A（后端 reasoning，串行）：** Task 1 → Task 2
+- **批次 B（后端限流，串行）：** Task 4 → Task 5 → Task 6 → Task 7
+- **批次 C（前端）：** Task 3（依赖 Task 2 的字段契约）→ Task 8；Task 9 独立（仅依赖现状 API）；Task 10（依赖 Task 6 的事件契约）→ Task 11
+- **收尾：** Task 12（依赖全部）
+- A 与 B 互不依赖可并行；C 内 9 可与 3→8 并行；10→11 与 3→8 并行。
+
 ## Self-Review 记录
 
-- **Spec 覆盖**：Requirement 1（Composer 复用）→ Task 4（textarea 移除）+ Task 5（路由 + chips 断言）；Requirement 2（流式展示）→ Task 1（后端事件）+ Task 3（store）+ Task 4（渲染）；Requirement 3（限流徽标）→ Task 2（后端事件）+ Task 3（store）+ Task 4（徽标）。三个「终态权威替换/降级安全」边界场景分别落在 Task 1 replay 测试、Task 3 终态清除测试、Task 2 无 context 跳过测试。
-- **与设计文档的偏差**：决策 1 的 InflightRegistry 被现有 `UsageContext`（session_id + agent_id 已在 subagent ApiClient 上）取代，省掉注册表与 RAII guard——路由精度相同（agent 级），实现面更小；执行时如确认 `for_subagent` 的 agent 字段与 trace 树 node_id 不一致，需在 Task 2 修正映射。
-- **类型一致性**：`liveReasoning`/`rateLimitedUntilMs`/`activeSubagentTarget`/`rate_limit_remaining_secs` 在 Task 3 定义、Task 4/5 消费，命名一致；`on_reasoning_delta`/`ReasoningDelta` kind 在 Task 1 定义、Task 3 消费，wire 形状一致（snake_case）。
+- **Spec 覆盖：** 决策 1（注册表精确路由 + RAII + 主 loop 注册）→ Task 4/5/6/7；决策 2（on_reasoning_delta / reasoning_delta 字段 / liveReasoning / markdown+折叠气泡 / 流式为主轮询兜底）→ Task 1/2/3/8；决策 3（App 路由 / targetCap 上移 / 移除面板 textarea / chips 不动 / 终态判活）→ Task 9。边界条件：多 subagent 并发（Task 4 注册表按 agent_id 精确路由 + Task 11 node 隔离测试）、SSE Lagged（Task 8 注释 + Task 11 sweep）、新旧 daemon/前端互操作（Task 2/3/6/10 的 serde 兼容与缺字段测试）、切 tab 累积（store 层无 tab 依赖，Task 3 语义保持）、终态发送判活（Task 9 toast 拦截）。tasks.md 18 项全部映射：1.1-1.4→T9，2.1→T1，2.2→T2(+T3 前端类型)，2.3→T2 Step1，2.4→T2/T6 Step4，3.1→T3，3.2→T8，3.3→T3/T8 Step1，4.1→T4+T5+T6，4.2→T6，4.3→T10+T11，4.4→T6(后端)+T11(前端)，5.1-5.3→T12。
+- **类型一致性：** `on_reasoning_delta`（T1 trait/T2 observer）、`reasoning_delta`（T2 后端/T3 前端字段名 snake_case 一致）、`RateLimitInfo.retry_after_secs`（T6 Rust/T10 TS 一致）、`resolveComposerTarget` 返回 `{kind:"child",sessionId,cap}`（T9 定义与使用一致）、`useRateLimitStore.limited` key = `ev.node_id`（T10 写入/T11 读取一致，后端 node_id=agent_id 契约见 T6）。
+- **已知实现期弹性点（非占位，均为编译器/走查指引的确定动作）：** T4 guard 的 Arc vs 引用形态；T5 `agent.name`/`failed.child_id` 的字符串化；T6 rate_limit() 采用无循环依赖的参数形态；T11 `text-warning` 类名走查。
