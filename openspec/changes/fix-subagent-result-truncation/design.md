@@ -2,7 +2,7 @@
 
 ## Context
 
-子代理最终回复在 5 个交付构造点被 `chars().take(500)` 硬截断：`task.rs` 主路径（Completed summary / Failed message / partial_result）、`run_script.rs`、`rlm/pipeline.rs`、`task/transcript.rs::save_minimal_transcript`。mailbox 分层机制（`SubagentResultMailbox::offload_if_large`：≤4000 `Inline` 全量 / 4000-8000 `Offloaded` 全量+落盘 / >8000 `Summarized` 头部摘要+落盘）已存在但只作用于 `task.rs` 的 content 通道，从未作用于 summary 通道。下游 `sanitize_child_result`（4000）与 `MAX_FULL_INLINE_LEN`（8000）都有余量，500 是纯粹的人为瓶颈。诊断详见 proposal.md。
+子代理最终回复在 5 个交付构造点被 `chars().take(500)` 硬截断：`task.rs` 主路径（Completed summary / Failed message / partial_result）、`run_script.rs`、`rlm/pipeline.rs`、`task/transcript.rs::save_minimal_transcript`。mailbox 分层机制（`SubagentResultMailbox::offload_if_large`：≤4000 `Inline` 全量 / 4000-8000 `Offloaded` 全量+落盘 / >8000 `Summarized` 头部摘要+落盘）已存在但只作用于 `task.rs` 的 content 通道，从未作用于 summary 通道。下游 `sanitize_child_result` 的 summary 上限（本次提升至 `MAX_FULL_INLINE_LEN`=8000）远大于 500，500 是纯粹的人为瓶颈。诊断详见 proposal.md。
 
 ## Goals / Non-Goals
 
@@ -25,7 +25,7 @@
 
 **理由**：content 通道的 `to_content()` 把分层压平成纯文本，会丢失「Offloaded 时也该全量 inline」的语义差异（`to_content` 对 `Summarized` 返回头部摘要文本；对 `Offloaded`/`Inline` 返回全文——恰好符合本需求），但 summary 通道需要附加「已截断 + 磁盘路径」标记文本。单独方法让标记格式一处可测。
 
-**替代方案**：直接对 `SubagentResponse::to_content()` 结果加标记后缀——被否，`to_content` 的 `Summarized` 分支不带路径，且标记拼接逻辑会散落在 4 个调用点。
+**替代方案**：直接对 `SubagentResponse::to_content()` 结果加标记后缀——被否，`to_content` 的 `Summarized` 分支不带路径，且标记拼接逻辑会散落在 5 个调用点。
 
 ### D2: 标记格式
 
@@ -45,9 +45,9 @@
 
 **选择**：三处各自实例化 `SubagentResultMailbox::default_location()`（与 `task.rs` 的 `TaskToolConfig` 初始化一致）。
 
-**理由**：`default_location()` 是全局根（`~/.wgenty-code/…` 语义），4 处共用同一恢复根目录，父代理无需知道调用来源即可按路径恢复。这三处都是低频路径（后台脚本/RLM/兜底 transcript），额外一次 `Mailbox::new` 无成本（惰性目录创建）。
+**理由**：`default_location()` 是全局根（`~/.wgenty-code/…` 语义），5 处共用同一恢复根目录，父代理无需知道调用来源即可按路径恢复。这三处都是低频路径（后台脚本/RLM/兜底 transcript），额外一次 `Mailbox::new` 无成本（惰性目录创建）。
 
-**替代方案**：把 mailbox 提升为 4 处共享的进程级单例——被否，超出本修复范围（架构调整），且现有 `task.rs` 已是自持实例模式。
+**替代方案**：把 mailbox 提升为 5 处共享的进程级单例——被否，超出本修复范围（架构调整），且现有 `task.rs` 已是自持实例模式。
 
 ### D4: 500 上限直接删除，不保留配置项
 

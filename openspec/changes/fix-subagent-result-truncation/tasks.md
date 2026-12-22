@@ -3,7 +3,7 @@
 - [x] 1.1 在 `SubagentResultMailbox` 新增 `tiered_summary` 方法：复用三档阈值（4000/8000/`SUMMARY_HEAD_LEN`），`Summarized` 档返回「头部摘要 + `…[truncated at N chars — full result at PATH; read with file_read]`」标记块，`Offloaded`/`Inline` 返回全量；落盘失败降级全量 inline + warn 日志。带单元测试覆盖三档 + 降级
 - [x] 1.2 固化不变式测试：`Summarized` 档产出的标记块总长度 ≤ `MAX_INLINE_RESULT_LEN`（保证下游 `sanitize_child_result` 4000 截断永不触发）
 
-## 2. 四个构造点接线
+## 2. 构造点接线
 
 - [x] 2.1 `task.rs` 主路径：Completed summary、Failed message、Failed partial_result 三处 `take(500)` 替换为 `tiered_summary` 调用（mailbox 实例已存在）
 - [x] 2.2 `run_script.rs`：两处 `take(500)`（Completed summary / Failed message）替换 + `SubagentResultMailbox::default_location()` 接线

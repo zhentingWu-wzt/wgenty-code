@@ -16,8 +16,9 @@ fn model_fallback_summary_uses_tiered_summary_not_500_char_truncation() {
         "src/teams/subagent_loop.rs still contains a hard `.chars().take(500)` truncation"
     );
 
-    assert!(
-        source.contains("tiered_summary("),
-        "src/teams/subagent_loop.rs must route the model-fallback summary through tiered_summary"
+    let tiered_calls = source.matches("tiered_summary(").count();
+    assert_eq!(
+        tiered_calls, 1,
+        "expected exactly 1 tiered_summary call site in src/teams/subagent_loop.rs, found {tiered_calls}"
     );
 }

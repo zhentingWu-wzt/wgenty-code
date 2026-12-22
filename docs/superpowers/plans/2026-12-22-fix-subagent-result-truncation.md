@@ -6,18 +6,20 @@ base-ref: 8bdf5bbcc25b3638b467dd8aa4515b9d4e57acb0
 
 # fix-subagent-result-truncation Implementation Plan
 
+> **Superseded note (final review + user decision)**: after the final whole-branch review, two changes were made beyond this plan's original text — (1) the model-fallback `ChildResult.summary` in `src/teams/subagent_loop.rs::attempt_model_fallback` (a 5th delivery site) now uses `tiered_summary`; (2) `sanitize_child_result`'s summary cap was raised from `MAX_INLINE_RESULT_LEN` (4000) to `MAX_FULL_INLINE_LEN` (8000) so the `Offloaded` (4000-8000) tier is not silently clipped. See `openspec/changes/fix-subagent-result-truncation/tasks.md` §4 and design doc D5. Where this plan's "4 个构造点" or "sanitize 阈值不改" wording conflicts, the later decision governs.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 子代理最终回复不再被 500 字符硬截断——4 个 `ChildTerminal` 构造点统一走 mailbox 三档分层（全量/全量+落盘/摘要+落盘路径），截断显式且可恢复。
+**Goal:** 子代理最终回复不再被 500 字符硬截断——4 个 `ChildTerminal` 构造点 + 模型回退构造点统一走 mailbox 三档分层（全量/全量+落盘/摘要+落盘路径），截断显式且可恢复。
 
-**Architecture:** `SubagentResultMailbox` 新增 `tiered_summary` 方法（复用现有 `MAX_INLINE_RESULT_LEN=4000`/`MAX_FULL_INLINE_LEN=8000`/`SUMMARY_HEAD_LEN=1500` 常量与 `store()` JSONL 落盘），4 个构造点把 `chars().take(500)` 替换为该调用；`ChildResult` 契约与下游 sanitize 阈值不动。
+**Architecture:** `SubagentResultMailbox` 新增 `tiered_summary` 方法（复用现有 `MAX_INLINE_RESULT_LEN=4000`/`MAX_FULL_INLINE_LEN=8000`/`SUMMARY_HEAD_LEN=1500` 常量与 `store()` JSONL 落盘），4 个构造点把 `chars().take(500)` 替换为该调用；`ChildResult` 契约不动，下游 sanitize 的 summary 上限在最终审查后提升至 8000（见上方 Superseded note）。
 
 **Tech Stack:** Rust（tokio、serde、tracing）；测试 `cargo test`。
 
 ## Global Constraints
 
 - `ChildResult` 契约字段集不变：`summary: String` 纯文本承载分层语义
-- `sanitize_child_result` 的 4000/8000 阈值不改（`src/agent/coordinator.rs:1114-1120`）
+- ~~`sanitize_child_result` 的 4000/8000 阈值不改~~ — superseded: summary 上限提升至 `MAX_FULL_INLINE_LEN` 8000（`src/agent/coordinator.rs:1114-1120`），partial_result 上限仍 8000
 - 标记块格式（逐字）：`…[truncated at {content_len} chars — full result at {mailbox_path}; read with file_read]`
 - 三档判定按字符数（`chars().count()`，与现有 `offload_if_large` 的 `content.len()` 字节数判定保持同族语义即可，但 `SUMMARY_HEAD_LEN` 截取用 `chars().take()`）
 - 落盘失败降级：全量 inline + `tracing::warn!`，不 panic 不阻塞

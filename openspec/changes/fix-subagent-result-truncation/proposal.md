@@ -8,7 +8,7 @@
 - 落盘失败时降级为全量 inline（内容完整性优先于 token 控制，与 mailbox 现有契约一致），并记录 warn 日志
 - 统一 5 个构造点的截断行为：`task.rs` 主路径（Completed/Failed 分支，3 处）、`run_script.rs`（2 处）、`rlm/pipeline.rs`（execute/replan 两处，Ok/Err 分支）、`task/transcript.rs` 的 `save_minimal_transcript`（1 处）、以及模型回退路径 `src/teams/subagent_loop.rs::attempt_model_fallback`（1 处）
 - summary 文本内的落盘引用带明确的「已截断/全文在磁盘」提示，消除静默截断
-- **BREAKING**：无。`ChildResult` 契约字段集不变（`summary: String`），下游 `sanitize_child_result` / `<child-results>` 格式不变
+- **BREAKING**：无。`ChildResult` 契约字段集不变（`summary: String`），`<child-results>` 格式不变；`sanitize_child_result` 的 summary 上限由 4000 提到 8000（容纳 Offloaded 档，非 breaking）
 
 ## Capabilities
 

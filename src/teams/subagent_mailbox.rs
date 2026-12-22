@@ -293,8 +293,9 @@ impl SubagentResultMailbox {
     /// - ≤ `MAX_FULL_INLINE_LEN`: verbatim + disk copy.
     /// - beyond: `SUMMARY_HEAD_LEN` head + an explicit truncation marker naming
     ///   the disk path (`file_read`-recoverable). The marker block keeps the
-    ///   total under `MAX_INLINE_RESULT_LEN` so downstream `sanitize_child_result`
-    ///   never re-truncates.
+    ///   total under `MAX_INLINE_RESULT_LEN`, which is itself below
+    ///   `sanitize_child_result`'s summary cap (`MAX_FULL_INLINE_LEN`), so
+    ///   downstream sanitize never re-truncates.
     ///
     /// On disk failure for any oversized content: full inline (integrity over
     /// token control, logged) — same contract as `offload_if_large`.
