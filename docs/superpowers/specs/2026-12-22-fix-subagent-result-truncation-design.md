@@ -47,10 +47,13 @@ tiered_summary(subagent_type, description, session_id, content) -> String
 | `src/tools/meta/task/transcript.rs` | `save_minimal_transcript` summary | 替换 + mailbox 接线 |
 | `src/teams/subagent_loop.rs:1004`（`attempt_model_fallback`） | 模型回退成功后的 `ChildResult.summary` | `take(500)` → `tiered_summary`（`default_location()`，5 处第 5 个交付层） |
 
+### 变更的部分
+
+- `sanitize_child_result` 的 summary 上限提升至 `MAX_FULL_INLINE_LEN`（8000，与 `partial_result` 既有上限对称）——三档（`Inline` / `Offloaded` / `Summarized`）均原样通过，不再二次截断
+
 ### 不变的部分
 
 - `ChildResult` 契约字段集（`summary: String`）——分层语义表达在文本内
-- `sanitize_child_result` 的 summary 上限提升至 `MAX_FULL_INLINE_LEN`（8000，与 `partial_result` 既有上限对称）——三档（`Inline` / `Offloaded` / `Summarized`）均原样通过，不再二次截断
 - `<child-results>` JSON 格式、TUI/web 渲染层
 - `offload_if_large`（content 通道）原行为
 
