@@ -57,11 +57,11 @@
 
 **替代方案**：`take(500)` → `take(MAX_INLINE_RESULT_LEN)` 机械替换——被否（用户已裁决选项 2 完整分层），且 >8000 场景仍会静默丢失。
 
-### D5: `sanitize_child_result` 不动，但上游语义已自洽
+### D5: `sanitize_child_result` 不动，`Offloaded` 档容忍 4000 截断（靠落盘副本恢复）
 
 **选择**：下游 4000 截断保持不变。
 
-**理由**：上游分层后，进入 `sanitize_child_result` 的 summary 在 `Inline`/`Offloaded` 档 ≤8000、`Summarized` 档为「头部摘要（≤`SUMMARY_HEAD_LEN`）+ 标记块」远小于 4000；4000 截断实际不会再触发。唯一残余：若 `SUMMARY_HEAD_LEN` + 标记超过 4000（现有值远小于），才需再分层——在测试中固化该不变式。
+**理由**：上游分层后，`Inline` 档（≤4000）与 `Summarized` 档（头部 1500 + 标记块 ≈1600）进入 `sanitize_child_result` 时均 ≤4000，不会被二次截断（测试固化该不变式）。**已知边界**：`Offloaded` 档（4000-8000）返回全量 inline 且**无标记**，经 `sanitize_child_result` 的 `MAX_INLINE_RESULT_LEN`（4000）边界后会被截为 4000 字符前缀——完整内容仅存于落盘副本，父代理需凭 mailbox 目录自行发现（该档无显式路径标记）。这是既有契约（`sanitize` 阈值不改）下的设计边界，本次不引入额外标记；若未来要消除该盲区，应改 `sanitize_child_result` 阈值或让 `Offloaded` 档也带路径标记（契约变更，另行立项）。
 
 ## Risks / Trade-offs
 

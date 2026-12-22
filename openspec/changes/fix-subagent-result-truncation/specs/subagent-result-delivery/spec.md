@@ -7,6 +7,8 @@ When a subagent produces a result exceeding the persistence threshold, the syste
 
 This requirement applies to every layer a subagent's final reply passes through, including the terminal summary recorded when the child finishes: the summary SHALL be delivered with the same tiered semantics as result content (full inline below the persistence threshold; above it, either full inline plus a disk copy, or a head-prefix summary plus a disk copy). A fixed hard cap (e.g. 500 chars) applied at the terminal-construction layer, with no marker and no recovery path, is a violation.
 
+**Known boundary**: for results between `MAX_INLINE_RESULT_LEN` (4000) and `MAX_FULL_INLINE_LEN` (8000), the terminal summary is full inline with a disk copy and no marker; `sanitize_child_result` still caps the delivered inline summary at 4000 chars. The full content remains recoverable from the disk copy, but this tier carries no inline marker pointing at it. Marker blocks appear only in the `Summarized` tier (>8000). Closing this boundary (changing the sanitize threshold or adding a marker to the `Offloaded` tier) is out of scope for this change.
+
 #### Scenario: Terminal summary no longer hard-truncated at 500 chars
 - **WHEN** a subagent completes and its final reply is shorter than `MAX_INLINE_RESULT_LEN` (4000 chars)
 - **THEN** the terminal summary delivered to the parent agent SHALL contain the full reply verbatim

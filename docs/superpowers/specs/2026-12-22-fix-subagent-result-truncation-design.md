@@ -49,13 +49,14 @@ tiered_summary(subagent_type, description, session_id, content) -> String
 ### 不变的部分
 
 - `ChildResult` 契约字段集（`summary: String`）——分层语义表达在文本内
-- `sanitize_child_result` 阈值（4000/8000）——上游分层后实际不触发
+- `sanitize_child_result` 阈值（4000/8000）——`Inline` / `Summarized` 档不会触发；`Offloaded` 档（4000-8000 全量 inline、无标记）会被下游 4000 边界截为前缀，完整内容靠落盘副本恢复（已知边界，见下）
 - `<child-results>` JSON 格式、TUI/web 渲染层
 - `offload_if_large`（content 通道）原行为
 
 ## 边界与并发
 
-- **不变式**：`SUMMARY_HEAD_LEN(1500) + 标记块(~100) ≈ 1600 < MAX_INLINE_RESULT_LEN(4000)`，下游 sanitize 截断永不触发；测试固化
+- **不变式**：`SUMMARY_HEAD_LEN(1500) + 标记块(~100) ≈ 1600 < MAX_INLINE_RESULT_LEN(4000)`，`Summarized` 档下游 sanitize 截断永不触发；测试固化
+- **已知边界（`Offloaded` 档）**：4000-8000 档 `tiered_summary` 返回全量 inline 且无标记，经 `sanitize_child_result` 的 4000 边界后仅剩 4000 字符前缀，完整内容存于落盘副本但需父代理自行发现。不改 `sanitize` 阈值（契约变更），本轮接受该边界
 - **落盘 I/O**：仅 len > 4000 触发（长报告低频）；失败降级 inline 不阻塞 terminal 构造
 - **并发**：mailbox JSONL 是追加写（文件名含 uuid），多子代理并发落盘不互踩；与 content 通道共用同一机制
 - **UTF-8 边界**：沿用 `chars().take()` 语义（与现有 `SUMMARY_HEAD_LEN` 处理一致），无字节切半风险
