@@ -1,0 +1,12 @@
+{
+  "id": "fea5d5db-b9fa-496d-84ec-57b681d565fe",
+  "subject": "brainstorming: show-questions-after-asking 深度设计",
+  "description": "按 brainstorming 技能要求建立任务清单：1 探索项目上下文（已完成大半）；2 按需提供可视化伴侣；3 逐个澄清问题；4 提出 2-3 个方案；5 分节呈现设计；6 写 Design Doc；7 spec 自审；8 用户审阅 spec；9 转入 writing-plans",
+  "status": "Completed",
+  "created_at": "2026-12-22T02:23:58.047717Z",
+  "updated_at": "2026-12-22T02:23:59.482077Z",
+  "metadata": {},
+  "tags": [],
+  "priority": "Medium",
+  "blocked_by": []
+}

@@ -1,0 +1,12 @@
+{
+  "id": "fde5fea0-004c-49f8-b9aa-85cd84a32c9d",
+  "subject": "待办：subagent-interaction-visibility design 阶段",
+  "description": "subagent-interaction-visibility change 已完成 open 阶段（用户确认产物），phase=design。设计阶段（brainstorming + Design Doc）待 show-questions-after-asking 的 build/verify 完成后推进，或用户明确要求时提前插入。",
+  "status": "Pending",
+  "created_at": "2026-12-22T03:02:41.300495Z",
+  "updated_at": "2026-12-22T03:02:41.300495Z",
+  "metadata": {},
+  "tags": [],
+  "priority": "Medium",
+  "blocked_by": []
+}
