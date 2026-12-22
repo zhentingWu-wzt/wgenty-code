@@ -41,7 +41,9 @@ pub struct AppPaths {
 
 impl AppPaths {
     pub fn from_env() -> Self {
-        Self { config_dir: home_dir().join(".wgenty-code") }
+        Self {
+            config_dir: home_dir().join(".wgenty-code"),
+        }
     }
 }
 
