@@ -1147,7 +1147,11 @@ impl DaemonState {
             app_state.paths.config_dir.join("projects.json"),
         );
         let projects = {
-            projects.enable_no_project();
+            // No Project scratch root must live under the INJECTED config
+            // dir (not the real home): enable_no_project() derives it from
+            // utils::config_dir(), which would best-effort-create the real
+            // ~/.wgenty-code/no-project/ on every test construction.
+            projects.enable_no_project_at(app_state.paths.config_dir.join("no-project"));
             projects
         };
         let memory_router = Arc::new(crate::daemon::memory_router::MemoryRouter::new(
