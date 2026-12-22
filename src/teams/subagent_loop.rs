@@ -1722,7 +1722,11 @@ pub async fn run_subagent_loop_with_permissions(
     );
     let llm_client = api_client
         .clone()
-        .with_usage_context(subagent_usage_ctx.clone());
+        .with_usage_context(subagent_usage_ctx.clone())
+        .with_requester(
+            Some(context.agent_id.as_str().to_string()),
+            context.session_id.as_str().to_string(),
+        );
     let llm = ApiLlmPort::new(llm_client);
     let allowed: HashSet<String> = allowed_tools.iter().cloned().collect();
     // Prefer the explicit root turn id; fall back to a fresh id only so the
@@ -1811,7 +1815,13 @@ pub async fn run_subagent_loop_with_permissions(
     let compactor_context = subagent_usage_ctx
         .clone()
         .with_purpose(crate::usage::UsagePurpose::Compaction);
-    let compactor_client = api_client.clone().with_usage_context(compactor_context);
+    let compactor_client = api_client
+        .clone()
+        .with_usage_context(compactor_context)
+        .with_requester(
+            Some(context.agent_id.as_str().to_string()),
+            context.session_id.as_str().to_string(),
+        );
     let compactor = subagent_compactor(Arc::new(ApiLlmPort::new(compactor_client)));
 
     // s09/s10: open this subagent's team mailbox (best-effort). The shared
