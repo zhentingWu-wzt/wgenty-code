@@ -2,6 +2,8 @@
 comet_change: show-questions-after-asking
 role: technical-design
 canonical_spec: openspec
+archived-with: 2026-12-22-show-questions-after-asking
+status: final
 ---
 
 # Design Doc: web 端提问问答卡片与参数容错

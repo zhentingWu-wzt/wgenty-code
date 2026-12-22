@@ -2,6 +2,7 @@
 change: show-questions-after-asking
 design-doc: docs/superpowers/specs/2026-12-22-show-questions-after-asking-design.md
 base-ref: 49d2b3b1317ed5b8b0ca8c1436749f66a039e868
+archived-with: 2026-12-22-show-questions-after-asking
 ---
 
 # Web 端提问问答卡片与参数容错 Implementation Plan
@@ -29,6 +30,7 @@ base-ref: 49d2b3b1317ed5b8b0ca8c1436749f66a039e868
 - 验证命令：后端 `cargo test`（按模块过滤），前端在 `web/` 目录 `npm test`（vitest run）。
 - 提交信息与文档使用中文；TDD：每步先写失败测试。
 
+archived-with: 2026-12-22-show-questions-after-asking
 ---
 
 ## File Structure（总体文件职责）
@@ -45,6 +47,7 @@ base-ref: 49d2b3b1317ed5b8b0ca8c1436749f66a039e868
 | `web/src/agent/sessionLoad.test.ts` | 修改 | 回放重建测试（group 4） |
 | `docs/superpowers/reports/2026-12-22-show-questions-after-asking-verify.md` | 新建 | 验证报告（group 5） |
 
+archived-with: 2026-12-22-show-questions-after-asking
 ---
 
 ### Task 1: `from_args` 容错（multiSelect snake_case 回退）
@@ -138,6 +141,7 @@ git add src/daemon/interaction_bridge.rs
 git commit -m "feat(daemon): from_args 容错 multi_select snake_case 回退与 question 默认文案"
 ```
 
+archived-with: 2026-12-22-show-questions-after-asking
 ---
 
 ### Task 2: `from_args` 容错（选项 label 丢弃 + 全损兜底）
@@ -190,6 +194,7 @@ git add src/daemon/interaction_bridge.rs
 git commit -m "test(daemon): 固化 from_args 选项缺 label 丢弃与全损兜底契约"
 ```
 
+archived-with: 2026-12-22-show-questions-after-asking
 ---
 
 ### Task 3: 主路径 dispatch 发射 ToolStart/ToolResult
@@ -296,6 +301,7 @@ git add src/agent/runtime/loop_.rs src/agent/runtime/loop_tests.rs
 git commit -m "feat(loop): 主路径 ask_user_question dispatch 发射成对 ToolStart/ToolResult"
 ```
 
+archived-with: 2026-12-22-show-questions-after-asking
 ---
 
 ### Task 4: all_task 并行路径事件发射 + parse_err 补齐
@@ -537,6 +543,7 @@ git add src/agent/runtime/loop_.rs src/agent/runtime/loop_tests.rs
 git commit -m "feat(loop): all_task 路径 ask 事件发射与坏 JSON 不可恢复检查"
 ```
 
+archived-with: 2026-12-22-show-questions-after-asking
 ---
 
 ### Task 5: TUI 影响验证（验证型任务，预期零改动）
@@ -569,6 +576,7 @@ git add src/tui 2>/dev/null || true
 git commit -m "verify(tui): ask 工具事件映射无双重交互（零代码改动）" --allow-empty
 ```
 
+archived-with: 2026-12-22-show-questions-after-asking
 ---
 
 ### Task 6: `QuestionToolSection` 展开（问题 + 选项 + 答案回填）
@@ -812,6 +820,7 @@ git add web/src/features/chat/QuestionToolSection.tsx web/src/features/chat/Ques
 git commit -m "feat(web): ask_user_question 卡片专属展开区（问题/选项/答案回填）"
 ```
 
+archived-with: 2026-12-22-show-questions-after-asking
 ---
 
 ### Task 7: sessionRunner ask 配对测试（零改动验证）+ toolDescribe 模板验证
@@ -877,6 +886,7 @@ git add web/src/agent/sessionRunner.test.ts
 git commit -m "test(web): 固化 ask_user_question 工具事件配对（sessionRunner 零改动验证）"
 ```
 
+archived-with: 2026-12-22-show-questions-after-asking
 ---
 
 ### Task 8: 回放重建测试（sessionLoad 零改动验证）
@@ -943,6 +953,7 @@ git add web/src/agent/sessionLoad.test.ts
 git commit -m "test(web): 固化 ask 问答卡回放重建（sessionLoad 零改动验证）"
 ```
 
+archived-with: 2026-12-22-show-questions-after-asking
 ---
 
 ### Task 9: 端到端验证清单 + 验证报告
@@ -1011,6 +1022,7 @@ git add docs/superpowers/reports/2026-12-22-show-questions-after-asking-verify.m
 git commit -m "docs: show-questions-after-asking 验证报告"
 ```
 
+archived-with: 2026-12-22-show-questions-after-asking
 ---
 
 ## Self-Review 结论
