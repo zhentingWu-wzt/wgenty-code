@@ -507,13 +507,27 @@ pub async fn run_rlm_pipeline(
                 }
                 // Persist the child's terminal through the coordinator so its
                 // permit is released and it appears in the hierarchy.
+                let mailbox =
+                    crate::teams::subagent_mailbox::SubagentResultMailbox::default_location();
                 let terminal = match &result {
                     Ok(r) => crate::agent::ChildTerminal::Completed {
-                        summary: r.chars().take(500).collect(),
+                        summary: mailbox.tiered_summary(
+                            "rlm_pipeline",
+                            &prompt,
+                            sub_context.session_id.as_str(),
+                            r,
+                        ),
                     },
-                    Err(_) => crate::agent::ChildTerminal::Failed {
+                    Err(e) => crate::agent::ChildTerminal::Failed {
                         code: "subagent_failed".to_string(),
-                        message: "sub-task failed".to_string(),
+                        // Design decision: real error content replaces the static
+                        // string — failure diagnostics are no longer discarded.
+                        message: mailbox.tiered_summary(
+                            "rlm_pipeline",
+                            &prompt,
+                            sub_context.session_id.as_str(),
+                            &e.full_message(),
+                        ),
                         partial_result: None,
                         progress: None,
                     },
@@ -791,13 +805,28 @@ pub async fn run_rlm_pipeline(
                             Some(crate::org_graph::NodeType::GeneralPurpose),
                         );
                     }
+                    let mailbox =
+                        crate::teams::subagent_mailbox::SubagentResultMailbox::default_location();
                     let terminal = match &result {
                         Ok(r) => crate::agent::ChildTerminal::Completed {
-                            summary: r.chars().take(500).collect(),
+                            summary: mailbox.tiered_summary(
+                                "rlm_pipeline",
+                                &prompt,
+                                sub_context.session_id.as_str(),
+                                r,
+                            ),
                         },
-                        Err(_) => crate::agent::ChildTerminal::Failed {
+                        Err(e) => crate::agent::ChildTerminal::Failed {
                             code: "subagent_failed".to_string(),
-                            message: "replacement sub-task failed".to_string(),
+                            // Design decision: real error content replaces the
+                            // static string — failure diagnostics are no longer
+                            // discarded.
+                            message: mailbox.tiered_summary(
+                                "rlm_pipeline",
+                                &prompt,
+                                sub_context.session_id.as_str(),
+                                &e.full_message(),
+                            ),
                             partial_result: None,
                             progress: None,
                         },
