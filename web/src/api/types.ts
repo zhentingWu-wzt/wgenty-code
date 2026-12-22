@@ -275,6 +275,8 @@ export interface TraceEvent {
   result?: string | null;
   /** Non-terminal live text delta (throttled streaming chunk). */
   text_delta?: string | null;
+  /** Non-terminal live reasoning (thinking) delta. */
+  reasoning_delta?: string | null;
   kind?:
     | "progress"
     | "permission_pending"

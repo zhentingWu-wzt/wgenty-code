@@ -25,6 +25,7 @@ function ev(partial: Partial<TraceEvent> & { node_id: string }): TraceEvent {
     cumulative_tokens: partial.cumulative_tokens ?? 42,
     result: partial.result,
     text_delta: partial.text_delta,
+    reasoning_delta: partial.reasoning_delta,
     kind: "progress",
   };
 }
@@ -101,5 +102,31 @@ describe("subagentTraceStore liveText", () => {
     const s = useSubagentTraceStore.getState();
     s.upsertFromEvent(ev({ node_id: "fresh", current_tool: "read" }));
     expect(nodeOf("fresh")?.liveText).toBe("");
+  });
+});
+
+describe("subagentTraceStore liveReasoning", () => {
+  beforeEach(() => useSubagentTraceStore.getState().clear());
+
+  it("非终态 reasoning_delta 累积到 liveReasoning", () => {
+    const s = useSubagentTraceStore.getState();
+    s.upsertFromEvent(ev({ node_id: "n1", reasoning_delta: "想一" }));
+    s.upsertFromEvent(ev({ node_id: "n1", reasoning_delta: "想二" }));
+    expect(useSubagentTraceStore.getState().nodes.get("n1")?.liveReasoning).toBe("想一想二");
+  });
+
+  it("终态事件清空 liveReasoning，且不与 result 拼接", () => {
+    const s = useSubagentTraceStore.getState();
+    s.upsertFromEvent(ev({ node_id: "n1", reasoning_delta: "想" }));
+    s.upsertFromEvent(ev({ node_id: "n1", status: "completed", result: "最终正文" }));
+    const node = useSubagentTraceStore.getState().nodes.get("n1");
+    expect(node?.liveReasoning).toBe("");
+    expect(node?.resultText).toBe("最终正文");
+  });
+
+  it("缺 reasoning_delta 字段的事件不炸（旧 daemon 降级）", () => {
+    const s = useSubagentTraceStore.getState();
+    s.upsertFromEvent(ev({ node_id: "n1", text_delta: "正文" }));
+    expect(useSubagentTraceStore.getState().nodes.get("n1")?.liveReasoning).toBe("");
   });
 });

@@ -57,7 +57,7 @@ export function usePermissionTrace(client: DaemonClient | null): void {
   const handleEvent = (ev: TraceEvent) => {
     // `progress` events update the subagent trace tree (consumed by
     // SubagentTreePanel). All other kinds are permission/question routing.
-    if (ev.kind === "progress" || !ev.kind) {
+    if (!ev.kind || ev.kind === "progress") {
       useSubagentTraceStore.getState().upsertFromEvent(ev);
     }
 

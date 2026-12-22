@@ -23,6 +23,9 @@ export interface SubagentNode {
   /** Accumulated live text deltas (non-terminal streaming). Replaced by
    *  `resultText` when the terminal event arrives (single source of truth). */
   liveText: string;
+  /** Accumulated live reasoning deltas (non-terminal). Cleared on terminal,
+   *  same contract as `liveText`. */
+  liveReasoning: string;
   /** Final result text (from the terminal trace event's `result`). */
   resultText: string | null;
   elapsedMs: number;
@@ -88,6 +91,12 @@ export const useSubagentTraceStore = create<SubagentTraceState>((set, get) => ({
             : terminal
               ? ""
               : (existing?.liveText ?? ""),
+        liveReasoning:
+          !terminal && ev.reasoning_delta
+            ? (existing?.liveReasoning ?? "") + ev.reasoning_delta
+            : terminal
+              ? ""
+              : (existing?.liveReasoning ?? ""),
         // Terminal event: resultText wins, liveText cleared above.
         resultText: ev.result ?? null,
         elapsedMs: ev.elapsed_ms,
