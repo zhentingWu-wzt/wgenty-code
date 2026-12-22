@@ -18,7 +18,7 @@ fn set_rejects_keys_outside_the_settings_schema() {
     // by the round-trip check instead of "succeeding" while the real key
     // lives elsewhere (top-level exec_session.* vs agent.exec_session.*).
     let dir = tempfile::tempdir().expect("tempdir");
-    std::env::set_var("WGENTY_HOME", dir.path());
+    let _wgenty_home_guard_1 = WgentyHomeGuard::set(dir.path());
     let err = Settings::set("exec_session.auto_retry_max", "5").unwrap_err();
     assert!(
         format!("{err}").contains("unknown setting key"),
@@ -179,7 +179,7 @@ fn grouped_load_and_reload_preserve_api_key_precedence_through_api_client() {
     let dir = tempfile::tempdir().expect("tempdir");
     let cfg_dir = dir.path().join(".wgenty-code");
     std::fs::create_dir_all(&cfg_dir).expect("create cfg dir");
-    std::env::set_var("WGENTY_HOME", dir.path());
+    let _wgenty_home_guard_2 = WgentyHomeGuard::set(dir.path());
     std::env::set_var("KIMI_API_KEY", "test-provider-env-key");
     std::env::set_var("DEEPSEEK_API_KEY", "test-global-fallback-key");
     std::env::remove_var("ANTHROPIC_API_KEY");
@@ -249,7 +249,7 @@ fn legacy_env_only_active_profile_uses_provider_env_through_api_client() {
     let dir = tempfile::tempdir().expect("tempdir");
     let cfg_dir = dir.path().join(".wgenty-code");
     std::fs::create_dir_all(&cfg_dir).expect("create cfg dir");
-    std::env::set_var("WGENTY_HOME", dir.path());
+    let _wgenty_home_guard_3 = WgentyHomeGuard::set(dir.path());
     std::env::set_var("KIMI_API_KEY", "test-provider-env-key");
     std::env::set_var("DEEPSEEK_API_KEY", "test-global-fallback-key");
     std::fs::write(
@@ -404,7 +404,6 @@ fn set_models_main_whole_object_updates_active_provider_model() {
 #[test]
 #[serial_test::serial]
 fn set_provider_group_field_preserves_generic_validation() {
-    let _prev = std::env::var_os("WGENTY_HOME");
     let dir = tempfile::tempdir().expect("tempdir");
     let cfg_dir = dir.path().join(".wgenty-code");
     std::fs::create_dir_all(&cfg_dir).expect("create cfg dir");
@@ -423,7 +422,7 @@ fn set_provider_group_field_preserves_generic_validation() {
         }"#,
     )
     .expect("seed settings");
-    std::env::set_var("WGENTY_HOME", dir.path());
+    let _wgenty_home_guard_4 = WgentyHomeGuard::set(dir.path());
 
     Settings::set("models.providers.zhipu.display_name", "\"Zhipu AI\"")
         .expect("set provider group field");
@@ -1436,11 +1435,10 @@ fn migrate_merges_into_existing_providers_without_duplicates() {
 #[test]
 #[serial_test::serial]
 fn load_from_disk_rejects_conflicting_same_name_profiles_without_rewriting() {
-    let _previous = std::env::var_os("WGENTY_HOME");
     let dir = tempfile::tempdir().expect("tempdir");
     let cfg_dir = dir.path().join(".wgenty-code");
     std::fs::create_dir_all(&cfg_dir).expect("create cfg dir");
-    std::env::set_var("WGENTY_HOME", dir.path());
+    let _home_guard = WgentyHomeGuard::set(dir.path());
     let first = serde_json::json!({
         "name": "shared-model",
         "base_url": "https://api.deepseek.com/v1",
@@ -1481,11 +1479,10 @@ fn load_from_disk_rejects_conflicting_same_name_profiles_without_rewriting() {
 #[test]
 #[serial_test::serial]
 fn load_from_disk_rejects_second_merge_conflict_without_rewriting() {
-    let _previous = std::env::var_os("WGENTY_HOME");
     let dir = tempfile::tempdir().expect("tempdir");
     let cfg_dir = dir.path().join(".wgenty-code");
     std::fs::create_dir_all(&cfg_dir).expect("create cfg dir");
-    std::env::set_var("WGENTY_HOME", dir.path());
+    let _home_guard = WgentyHomeGuard::set(dir.path());
     let original = serde_json::to_string_pretty(&serde_json::json!({
         "models": {
             "profiles": {
@@ -1541,14 +1538,13 @@ fn vendor_for_host_requires_domain_boundaries() {
 #[test]
 #[serial_test::serial]
 fn load_from_disk_migrates_profiles_to_providers_and_writes_bak() {
-    let _prev = std::env::var_os("WGENTY_HOME");
     let dir = tempfile::tempdir().expect("tempdir");
     let cfg_dir = dir.path().join(".wgenty-code");
     std::fs::create_dir_all(&cfg_dir).expect("create cfg dir");
     let settings_path = cfg_dir.join("settings.json");
     let original = format!("{{\"models\": {}}}", legacy_profiles_json());
     std::fs::write(&settings_path, &original).expect("seed settings");
-    std::env::set_var("WGENTY_HOME", dir.path());
+    let _wgenty_home_guard_5 = WgentyHomeGuard::set(dir.path());
 
     let s = Settings::load_from_disk().expect("load");
 
@@ -1580,7 +1576,6 @@ fn load_from_disk_migrates_profiles_to_providers_and_writes_bak() {
 #[test]
 #[serial_test::serial]
 fn load_from_disk_does_not_overwrite_same_day_bak() {
-    let _prev = std::env::var_os("WGENTY_HOME");
     let dir = tempfile::tempdir().expect("tempdir");
     let cfg_dir = dir.path().join(".wgenty-code");
     std::fs::create_dir_all(&cfg_dir).expect("create cfg dir");
@@ -1590,7 +1585,7 @@ fn load_from_disk_does_not_overwrite_same_day_bak() {
         format!("{{\"models\": {}}}", legacy_profiles_json()),
     )
     .expect("seed settings");
-    std::env::set_var("WGENTY_HOME", dir.path());
+    let _wgenty_home_guard_6 = WgentyHomeGuard::set(dir.path());
 
     Settings::load_from_disk().expect("first load migrates");
     let bak_name = std::fs::read_dir(&cfg_dir)
