@@ -3473,12 +3473,13 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let mut settings = crate::config::Settings::default();
         settings.storage.working_dir = temp.path().to_path_buf();
-        let mut state = DaemonState::new(crate::state::AppState::new(settings)).await;
-        // Isolate the registry from the developer's real projects.json.
-        state.projects = crate::daemon::projects::ProjectRegistry::load(
-            temp.path().to_path_buf(),
-            temp.path().join("projects.json"),
+        let app = crate::state::AppState::with_paths(
+            settings,
+            crate::utils::AppPaths {
+                config_dir: temp.path().join(".wgenty-code"),
+            },
         );
+        let mut state = DaemonState::new(app).await;
         // Tiny hub so a paused subscriber lags after a few publishes.
         state.session_event_hub = tokio::sync::broadcast::channel(2).0;
         let state = Arc::new(state);
@@ -3861,7 +3862,13 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let mut settings = crate::config::Settings::default();
         settings.storage.working_dir = temp.path().to_path_buf();
-        let mut state = DaemonState::new(crate::state::AppState::new(settings)).await;
+        let app = crate::state::AppState::with_paths(
+            settings,
+            crate::utils::AppPaths {
+                config_dir: temp.path().join(".wgenty-code"),
+            },
+        );
+        let mut state = DaemonState::new(app).await;
         let registry = Arc::new(ToolRegistry::with_project_root(temp.path(), 5));
         let modes = Arc::new(std::sync::Mutex::new(Vec::new()));
         registry.register(Box::new(PermissionProbeTool {
@@ -4218,9 +4225,16 @@ mod tests {
 
     async fn continuation_test_state() -> Arc<DaemonState> {
         let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.keep();
         let mut settings = crate::config::Settings::default();
-        settings.storage.working_dir = temp.keep();
-        let state = Arc::new(DaemonState::new(crate::state::AppState::new(settings)).await);
+        settings.storage.working_dir = root.clone();
+        let app = crate::state::AppState::with_paths(
+            settings,
+            crate::utils::AppPaths {
+                config_dir: root.join(".wgenty-code"),
+            },
+        );
+        let state = Arc::new(DaemonState::new(app).await);
         state
             .session_manager
             .save(&crate::context::memory_session::Session::with_id(
@@ -4609,7 +4623,13 @@ mod tests {
         settings.models.main.provider = Some("openai".to_string());
         settings.models.transport.max_tokens = 100;
         let settings_for_estimate = settings.clone();
-        let state = Arc::new(DaemonState::new(crate::state::AppState::new(settings)).await);
+        let app = crate::state::AppState::with_paths(
+            settings,
+            crate::utils::AppPaths {
+                config_dir: temp.path().join(".wgenty-code"),
+            },
+        );
+        let state = Arc::new(DaemonState::new(app).await);
 
         let seed = vec![
             ChatMessage::user(format!("old question {}", "x".repeat(4_000))),
@@ -5624,7 +5644,13 @@ mod tests {
         settings.models.main.context_window = Some(200_000);
         settings.models.transport.max_tokens = 100;
         settings.models.transport.streaming = true;
-        let state = Arc::new(DaemonState::new(crate::state::AppState::new(settings)).await);
+        let app = crate::state::AppState::with_paths(
+            settings,
+            crate::utils::AppPaths {
+                config_dir: temp.path().join(".wgenty-code"),
+            },
+        );
+        let state = Arc::new(DaemonState::new(app).await);
 
         let mut seed_messages = Vec::new();
         for i in 0..100 {

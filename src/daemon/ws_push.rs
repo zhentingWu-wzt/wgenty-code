@@ -600,12 +600,14 @@ mod tests {
         let root = temp.keep();
         let mut settings = crate::config::Settings::default();
         settings.storage.working_dir = root.clone();
-        let mut state = DaemonState::new(crate::state::AppState::new(settings)).await;
-        // Isolate from the developer's real projects.json (mirrors run_loop tests).
-        state.projects = crate::daemon::projects::ProjectRegistry::load(
-            root.clone(),
-            root.join("projects.json"),
+        let app = crate::state::AppState::with_paths(
+            settings,
+            crate::utils::AppPaths {
+                config_dir: root.join(".wgenty-code"),
+            },
         );
+        let state = DaemonState::new(app).await;
+        // (projects.json isolation now comes from the injected AppPaths)
         Arc::new(state)
     }
 

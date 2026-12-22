@@ -2171,7 +2171,7 @@ async fn global_event_test_state() -> DaemonState {
     let temp = tempfile::tempdir().expect("tempdir");
     let mut settings = crate::config::Settings::default();
     settings.storage.working_dir = temp.path().to_path_buf();
-    let mut state = DaemonState::new(crate::state::AppState::with_paths(
+    let state = DaemonState::new(crate::state::AppState::with_paths(
         settings,
         crate::utils::AppPaths {
             config_dir: temp.path().join(".wgenty-code"),
@@ -2183,7 +2183,7 @@ async fn global_event_test_state() -> DaemonState {
 
 #[tokio::test]
 async fn apply_todos_update_broadcasts_full_snapshot() {
-    let state = global_event_test_state().await;
+    let (state, _temp_guard) = test_app_state_default().await;
     let mut rx = state.global_event_hub.subscribe();
     state
         .apply_todos_update(

@@ -109,8 +109,15 @@ mod tests {
         settings.storage.working_dir = temp.path().to_path_buf();
         // All construction-time I/O finishes inside `DaemonState::new`; the
         // broadcast assertions below don't touch the working dir, so the
-        // tempdir can drop when this helper returns.
-        DaemonState::new(crate::state::AppState::new(settings)).await
+        // tempdir can drop when this helper returns. Persistent paths derive
+        // from the injected AppPaths — hermetic by construction.
+        DaemonState::new(crate::state::AppState::with_paths(
+            settings,
+            crate::utils::AppPaths {
+                config_dir: temp.path().join(".wgenty-code"),
+            },
+        ))
+        .await
     }
 
     #[tokio::test]
