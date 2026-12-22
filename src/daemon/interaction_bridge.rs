@@ -235,7 +235,10 @@ mod tests {
             "multi_select": true
         });
         let p = QuestionPayload::from_args(&args, "s1");
-        assert!(p.multi_select, "snake_case multi_select must activate multi-select");
+        assert!(
+            p.multi_select,
+            "snake_case multi_select must activate multi-select"
+        );
         assert_eq!(p.question, "Which framework?");
         assert_eq!(p.options.len(), 1);
     }
@@ -252,6 +255,33 @@ mod tests {
         let args = serde_json::json!({"question": 42, "options": []});
         let p = QuestionPayload::from_args(&args, "s1");
         assert_eq!(p.question, "Choose an option:");
+    }
+
+    #[test]
+    fn from_args_skips_options_missing_label() {
+        let args = serde_json::json!({
+            "question": "Pick one",
+            "options": [
+                {"description": "no label"},
+                {"label": "A", "description": "ok"}
+            ]
+        });
+        let p = QuestionPayload::from_args(&args, "s1");
+        assert_eq!(p.options.len(), 1);
+        assert_eq!(p.options[0].label, "A");
+    }
+
+    #[test]
+    fn from_args_all_broken_options_keeps_question_nonempty() {
+        let args = serde_json::json!({
+            "options": [{"description": "x"}, {"description": "y"}]
+        });
+        let p = QuestionPayload::from_args(&args, "s1");
+        assert!(p.options.is_empty());
+        assert_eq!(
+            p.question, "Choose an option:",
+            "question must stay readable (Task 1 default) when the model emitted no question"
+        );
     }
 
     #[tokio::test]
