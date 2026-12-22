@@ -292,8 +292,9 @@ Be thorough and systematic. Focus on finding and reporting issues."#.to_string()
         let state = self.state.read().await;
         let usage_context = crate::usage::UsageContext::main(session_id)
             .for_subagent(None, Some(agent.name.as_str()));
-        let api_client =
-            crate::api::ApiClient::new(state.settings.clone()).with_usage_context(usage_context);
+        let api_client = crate::api::ApiClient::new(state.settings.clone())
+            .with_usage_context(usage_context)
+            .with_requester(Some(agent.name.to_string()), session_id.to_string());
 
         let messages = vec![
             crate::api::ChatMessage {

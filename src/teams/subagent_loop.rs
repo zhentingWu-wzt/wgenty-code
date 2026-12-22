@@ -977,7 +977,12 @@ impl SubagentSynthesis {
         let fallback_settings = self.settings.fallback_model_settings(fallback_model);
         let usage_ctx = crate::usage::UsageContext::main(self.context.session_id.as_str())
             .for_subagent(Some(failed.child_id.as_str()), Some("subagent"));
-        let api_client = ApiClient::new(fallback_settings.clone()).with_usage_context(usage_ctx);
+        let api_client = ApiClient::new(fallback_settings.clone())
+            .with_usage_context(usage_ctx)
+            .with_requester(
+                Some(failed.child_id.as_str().to_string()),
+                self.context.session_id.as_str().to_string(),
+            );
 
         // 4. Allowed tools: leaf set only (no nested spawn from a ghost agent).
         let tool_registry = Arc::clone(&self.tool_registry);

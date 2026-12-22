@@ -24,9 +24,9 @@ pub struct InflightRegistry {
 
 impl InflightRegistry {
     /// Process-global registry shared by every ApiClient instance.
-    pub fn global() -> &'static InflightRegistry {
-        static REG: OnceLock<InflightRegistry> = OnceLock::new();
-        REG.get_or_init(InflightRegistry::default)
+    pub fn global() -> &'static Arc<InflightRegistry> {
+        static REG: OnceLock<Arc<InflightRegistry>> = OnceLock::new();
+        REG.get_or_init(|| Arc::new(InflightRegistry::default()))
     }
 
     /// Register an in-flight request; the returned guard unregisters on drop.

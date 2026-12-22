@@ -219,6 +219,9 @@ pub struct ApiClient {
     usage_context: Option<crate::usage::UsageContext>,
     /// Optional explicit ledger (tests); otherwise the process-global ledger.
     usage_ledger: Option<crate::usage::UsageLedger>,
+    /// Requester identity for InflightRegistry routing of 429 events.
+    /// `None` = don't register (callers without session context).
+    requester: Option<InflightKey>,
 }
 
 impl ApiClient {
@@ -289,6 +292,7 @@ impl ApiClient {
             provider,
             usage_context: None,
             usage_ledger: None,
+            requester: None,
         }
     }
 
@@ -296,6 +300,37 @@ impl ApiClient {
     pub fn with_usage_context(mut self, context: crate::usage::UsageContext) -> Self {
         self.usage_context = Some(context);
         self
+    }
+
+    /// Bind a requester identity for the InflightRegistry (429 event routing).
+    /// Prefer over the `usage_context` fallback when the caller knows both ids.
+    pub fn with_requester(mut self, agent_id: Option<String>, session_id: String) -> Self {
+        self.requester = Some(InflightKey {
+            agent_id,
+            session_id,
+        });
+        self
+    }
+
+    /// Resolve the requester key: explicit `with_requester` wins, then
+    /// `usage_context` (agent + session), else `None` (no registration).
+    pub(crate) fn requester_key(&self) -> Option<InflightKey> {
+        if let Some(k) = &self.requester {
+            return Some(k.clone());
+        }
+        let ctx = self.usage_context.as_ref()?;
+        let session_id = ctx.session_id.clone()?;
+        Some(InflightKey {
+            agent_id: ctx.agent.clone(),
+            session_id,
+        })
+    }
+
+    /// Register this client in the global InflightRegistry for the duration
+    /// of the returned guard. `None` when no requester identity is known.
+    pub(crate) fn register_inflight(&self) -> Option<InflightGuard> {
+        self.requester_key()
+            .map(|key| InflightRegistry::global().register(key))
     }
 
     /// Attach an explicit usage ledger (mainly for tests).
@@ -464,6 +499,7 @@ impl ApiClient {
         const API_MAX_RETRIES: u32 = 4; // 5 total attempts
         let mut delay = 2u64;
         let _permit = Self::acquire_llm_inflight_permit().await;
+        let _inflight = self.register_inflight();
         for attempt in 0..=API_MAX_RETRIES {
             let mut req = client.post(url);
             for (k, v) in headers {
@@ -1095,5 +1131,45 @@ mod tests {
         let mut msgs = vec![asst_with_reasoning("thinking...")];
         strip_reasoning_content_for_replay(&mut msgs, &provider::AnthropicProvider, None);
         assert_eq!(msgs[0].reasoning_content.as_deref(), Some("thinking..."));
+    }
+
+    #[test]
+    fn api_client_registers_and_unregisters_via_send_scope() {
+        let client = ApiClient::new(Settings::default())
+            .with_requester(Some("agent-7".into()), "sess-x".into());
+        {
+            let guard = client.register_inflight().expect("requester set");
+            let found = InflightRegistry::global()
+                .find_for_waiter("sess-x")
+                .expect("registered");
+            assert_eq!(found.agent_id.as_deref(), Some("agent-7"));
+            drop(guard);
+        }
+        assert!(InflightRegistry::global()
+            .find_for_waiter("sess-x")
+            .is_none());
+    }
+
+    #[test]
+    fn requester_falls_back_to_usage_context() {
+        let ctx = crate::usage::UsageContext::main("sess-y").for_subagent(None, Some("agent-8"));
+        let client = ApiClient::new(Settings::default()).with_usage_context(ctx);
+        let guard = client
+            .register_inflight()
+            .expect("usage_context provides identity");
+        let found = InflightRegistry::global()
+            .find_for_waiter("sess-y")
+            .expect("registered via usage_context");
+        assert_eq!(found.agent_id.as_deref(), Some("agent-8"));
+        drop(guard);
+        assert!(InflightRegistry::global()
+            .find_for_waiter("sess-y")
+            .is_none());
+    }
+
+    #[test]
+    fn no_requester_no_registration() {
+        let client = ApiClient::new(Settings::default());
+        assert!(client.register_inflight().is_none());
     }
 }
