@@ -2,6 +2,7 @@
 change: subagent-interaction-visibility
 design-doc: docs/superpowers/specs/2026-12-22-subagent-interaction-visibility-design.md
 base-ref: 9a66f632bb590b5afb5649ac5de5ab71c750f6f6
+archived-with: 2026-12-22-subagent-interaction-visibility
 ---
 
 # subagent 面板交互与可观察性 实施计划
@@ -31,6 +32,7 @@ base-ref: 9a66f632bb590b5afb5649ac5de5ab71c750f6f6
 - Composer 上方模型/权限 chips 不改动（本就绑定主会话 store，只读跟随）。
 - 前端测试命令：`cd web && npx vitest run <file>`；后端：`cargo test <module>`。
 
+archived-with: 2026-12-22-subagent-interaction-visibility
 ---
 
 ### Task 1: `RoundObserver::on_reasoning_delta` 链路（后端 reasoning 流） — tasks.md 2.1
@@ -113,6 +115,7 @@ git add src/agent/runtime/ports.rs src/teams/subagent_loop.rs
 git commit -m "feat(teams): forward reasoning deltas through RoundObserver"
 ```
 
+archived-with: 2026-12-22-subagent-interaction-visibility
 ---
 
 ### Task 2: `SubagentProgress.reasoning_delta` → `TraceEvent.reasoning_delta`（tasks.md 2.2 + 2.4）
@@ -237,6 +240,7 @@ git add src/progress.rs src/teams/trace_sink.rs src/teams/subagent_loop.rs
 git commit -m "feat(teams): carry reasoning_delta through SubagentProgress and TraceEvent"
 ```
 
+archived-with: 2026-12-22-subagent-interaction-visibility
 ---
 
 ### Task 3: 前端 liveReasoning 缓冲 + SSE 路由（tasks.md 3.1 + 2.2 前端侧）
@@ -342,6 +346,7 @@ git add web/src/api/types.ts web/src/state/subagentTraceStore.ts web/src/state/s
 git commit -m "feat(web): accumulate liveReasoning buffer in subagent trace store"
 ```
 
+archived-with: 2026-12-22-subagent-interaction-visibility
 ---
 
 ### Task 4: InflightRegistry 进程级注册表（tasks.md 4.1 前置，决策 1）
@@ -518,6 +523,7 @@ git add src/api/inflight.rs src/api/mod.rs
 git commit -m "feat(api): add process-wide InflightRegistry with RAII unregister"
 ```
 
+archived-with: 2026-12-22-subagent-interaction-visibility
 ---
 
 ### Task 5: ApiClient 注册/注销接线（tasks.md 4.1 前半）
@@ -657,6 +663,7 @@ git add src/api/mod.rs src/api/inflight.rs src/teams/subagent.rs src/teams/subag
 git commit -m "feat(api): register LLM requesters in InflightRegistry during send"
 ```
 
+archived-with: 2026-12-22-subagent-interaction-visibility
 ---
 
 ### Task 6: 429 退避点发 `rate_limited` / `rate_limit_cleared` 事件（tasks.md 4.1 后半 + 4.2 + 4.4 后端）
@@ -879,6 +886,7 @@ git add src/api/mod.rs src/teams/trace_sink.rs src/tui/app/server_side.rs
 git commit -m "feat(api): broadcast rate_limited/rate_limit_cleared trace events on 429 backoff"
 ```
 
+archived-with: 2026-12-22-subagent-interaction-visibility
 ---
 
 ### Task 7: 主 loop 注册进 InflightRegistry（决策 1「主 loop 也注册」）
@@ -913,6 +921,7 @@ git commit -m "feat(api): register main-loop LLM requests in InflightRegistry"
 
 （若 Step 2 结论是「全部被 usage_context fallback 覆盖、零改动」，则跳过 commit，在 PR 描述中注明。）
 
+archived-with: 2026-12-22-subagent-interaction-visibility
 ---
 
 ### Task 8: SubagentDetailPanel 渲染升级——markdown 正文 + reasoning 折叠气泡（tasks.md 3.2 + 3.3 部分）
@@ -1037,6 +1046,7 @@ git add web/src/features/panels/SubagentDetailPanel.tsx web/src/features/panels/
 git commit -m "feat(web): stream assistant text as markdown bubble with collapsible reasoning card"
 ```
 
+archived-with: 2026-12-22-subagent-interaction-visibility
 ---
 
 ### Task 9: Composer 路由分流 + 面板输入口移除（tasks.md 1.1 + 1.2 + 1.3 + 1.4）
@@ -1237,6 +1247,7 @@ git add web/src/state/subagentComposerStore.ts web/src/state/subagentComposerSto
 git commit -m "feat(web): route Composer to child inbox on subagent tabs, drop in-panel textarea"
 ```
 
+archived-with: 2026-12-22-subagent-interaction-visibility
 ---
 
 ### Task 10: 前端限流事件类型 + usePermissionTrace 路由（tasks.md 4.3 前置）
@@ -1412,6 +1423,7 @@ git add web/src/api/types.ts web/src/state/rateLimitStore.ts web/src/state/rateL
 git commit -m "feat(web): volatile rate-limit store driven by trace events"
 ```
 
+archived-with: 2026-12-22-subagent-interaction-visibility
 ---
 
 ### Task 11: SubagentDetailPanel 限流徽标 + 倒计时（tasks.md 4.3 + 4.4 前端）
@@ -1524,6 +1536,7 @@ git add web/src/features/panels/SubagentDetailPanel.tsx web/src/features/panels/
 git commit -m "feat(web): rate-limit countdown badge on subagent detail panel"
 ```
 
+archived-with: 2026-12-22-subagent-interaction-visibility
 ---
 
 ### Task 12: 全量回归 + 手工端到端 + 验证报告（tasks.md 5.1 + 5.2 + 5.3）
@@ -1564,6 +1577,7 @@ git add openspec/changes/subagent-interaction-visibility/verification-report.md
 git commit -m "docs(subagent-interaction-visibility): end-to-end verification report"
 ```
 
+archived-with: 2026-12-22-subagent-interaction-visibility
 ---
 
 ## 任务依赖与执行批次

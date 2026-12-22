@@ -2,6 +2,8 @@
 comet_change: subagent-interaction-visibility
 role: technical-design
 canonical_spec: openspec
+archived-with: 2026-12-22-subagent-interaction-visibility
+status: final
 ---
 
 # Design Doc: subagent 面板交互与可观察性

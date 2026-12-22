@@ -16,6 +16,6 @@ verification_report: docs/superpowers/reports/2026-12-22-subagent-interaction-vi
 branch_status: handled
 created_at: 2026-12-22
 verified_at: 2026-12-22
-archived: false
+archived: true
 handoff_context: openspec/changes/subagent-interaction-visibility/.comet/handoff/design-context.json
 handoff_hash: 4ce6e7de6a97b9ffee6f37c74136f884a2090dd5ba4905fc85193cd78d8ddcd4
