@@ -2,6 +2,8 @@
 comet_change: fix-subagent-result-truncation
 role: technical-design
 canonical_spec: openspec
+archived-with: 2026-12-22-fix-subagent-result-truncation
+status: final
 ---
 
 # Design Doc: fix-subagent-result-truncation

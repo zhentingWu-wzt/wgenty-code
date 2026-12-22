@@ -2,6 +2,7 @@
 change: fix-subagent-result-truncation
 design-doc: docs/superpowers/specs/2026-12-22-fix-subagent-result-truncation-design.md
 base-ref: 8bdf5bbcc25b3638b467dd8aa4515b9d4e57acb0
+archived-with: 2026-12-22-fix-subagent-result-truncation
 ---
 
 # fix-subagent-result-truncation Implementation Plan
@@ -26,6 +27,7 @@ base-ref: 8bdf5bbcc25b3638b467dd8aa4515b9d4e57acb0
 - 每任务 TDD：先失败测试后实现；`cargo fmt` + `cargo clippy -- -D warnings` 零容忍
 - 提交规范：Conventional Commits，英文
 
+archived-with: 2026-12-22-fix-subagent-result-truncation
 ---
 
 ### Task 1: `tiered_summary` 方法与单测
@@ -158,6 +160,7 @@ git add src/teams/subagent_mailbox.rs
 git commit -m "feat(teams): tiered_summary mailbox channel for terminal summaries"
 ```
 
+archived-with: 2026-12-22-fix-subagent-result-truncation
 ---
 
 ### Task 2: `task.rs` 主路径三处接线
@@ -229,6 +232,7 @@ git add src/tools/meta/task.rs
 git commit -m "feat(task): tiered terminal summaries replace 500-char hard truncation"
 ```
 
+archived-with: 2026-12-22-fix-subagent-result-truncation
 ---
 
 ### Task 3: `run_script.rs` 两处接线
@@ -280,6 +284,7 @@ git add src/tools/meta/run_script.rs
 git commit -m "feat(run_script): tiered terminal summaries with mailbox offload"
 ```
 
+archived-with: 2026-12-22-fix-subagent-result-truncation
 ---
 
 ### Task 4: `rlm/pipeline.rs` Ok+Err 分支接线（Err 用真实错误内容）
@@ -325,6 +330,7 @@ git add src/tools/meta/rlm/pipeline.rs
 git commit -m "feat(rlm): pipeline sub-task terminals use tiered summaries with real error content"
 ```
 
+archived-with: 2026-12-22-fix-subagent-result-truncation
 ---
 
 ### Task 5: `save_minimal_transcript` 接线
@@ -368,6 +374,7 @@ git add src/tools/meta/task/transcript.rs
 git commit -m "feat(transcript): minimal-transcript summaries use tiered mailbox channel"
 ```
 
+archived-with: 2026-12-22-fix-subagent-result-truncation
 ---
 
 ### Task 6: 端到端验证与全量回归
