@@ -333,6 +333,20 @@ impl ApiClient {
             .map(|key| InflightRegistry::global().register(key))
     }
 
+    /// Broadcast a `rate_limit_cleared` event for this client's requester, if
+    /// any identity is known and a rate-limit event was previously emitted.
+    fn emit_rate_limit_cleared(&self) {
+        if let Some(key) = self.requester_key() {
+            let ev = crate::teams::trace_sink::TraceEvent::rate_limit(
+                key.agent_id,
+                key.session_id,
+                Duration::ZERO,
+                true,
+            );
+            let _ = crate::teams::trace_sink::trace_hub().send(ev);
+        }
+    }
+
     /// Attach an explicit usage ledger (mainly for tests).
     pub fn with_usage_ledger(mut self, ledger: crate::usage::UsageLedger) -> Self {
         self.usage_ledger = Some(ledger);
@@ -500,6 +514,7 @@ impl ApiClient {
         let mut delay = 2u64;
         let _permit = Self::acquire_llm_inflight_permit().await;
         let _inflight = self.register_inflight();
+        let mut rate_limited_sent = false;
         for attempt in 0..=API_MAX_RETRIES {
             let mut req = client.post(url);
             for (k, v) in headers {
@@ -511,6 +526,13 @@ impl ApiClient {
                     let status = resp.status();
                     if let Some(wait) = rate_limit_retry_wait(status, &resp) {
                         if attempt < API_MAX_RETRIES {
+                            let key = self.requester_key();
+                            for ev in
+                                rate_limit_events_for_backoff(key.as_ref(), wait, rate_limited_sent)
+                            {
+                                let _ = crate::teams::trace_sink::trace_hub().send(ev);
+                            }
+                            rate_limited_sent = true;
                             tracing::warn!(
                                 attempt = attempt + 1,
                                 max_attempts = API_MAX_RETRIES + 1,
@@ -525,6 +547,9 @@ impl ApiClient {
                             continue;
                         }
                     }
+                    if rate_limited_sent {
+                        self.emit_rate_limit_cleared();
+                    }
                     return Ok(resp);
                 }
                 Err(e) => {
@@ -535,6 +560,9 @@ impl ApiClient {
                         || msg.contains("resolve")
                         || msg.contains("name or service");
                     if !transient || attempt == API_MAX_RETRIES {
+                        if rate_limited_sent {
+                            self.emit_rate_limit_cleared();
+                        }
                         return Err(wrap_network_error(e, self.provider.name()));
                     }
                     tracing::warn!(
@@ -901,6 +929,36 @@ impl ApiClient {
 
 pub type AnthropicClient = ApiClient;
 
+/// Pure decision helper for 429 backoff trace events (unit-testable without a
+/// live endpoint). Returns the events to broadcast for this backoff round:
+/// on a repeated 429 the previous limited is cleared first (badge countdown
+/// resets), then the new limited fires. No requester identity -> no events.
+pub(crate) fn rate_limit_events_for_backoff(
+    requester: Option<&InflightKey>,
+    wait: Duration,
+    already_sent: bool,
+) -> Vec<crate::teams::trace_sink::TraceEvent> {
+    let Some(key) = requester else {
+        return Vec::new();
+    };
+    let mut evs = Vec::with_capacity(2);
+    if already_sent {
+        evs.push(crate::teams::trace_sink::TraceEvent::rate_limit(
+            key.agent_id.clone(),
+            key.session_id.clone(),
+            Duration::ZERO,
+            true,
+        ));
+    }
+    evs.push(crate::teams::trace_sink::TraceEvent::rate_limit(
+        key.agent_id.clone(),
+        key.session_id.clone(),
+        wait,
+        false,
+    ));
+    evs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1171,5 +1229,42 @@ mod tests {
     fn no_requester_no_registration() {
         let client = ApiClient::new(Settings::default());
         assert!(client.register_inflight().is_none());
+    }
+
+    #[test]
+    fn rate_limit_events_emitted_around_backoff() {
+        let key = InflightKey {
+            agent_id: Some("a".into()),
+            session_id: "s".into(),
+        };
+        let evs = super::rate_limit_events_for_backoff(Some(&key), Duration::from_secs(5), false);
+        assert_eq!(evs.len(), 1);
+        assert_eq!(
+            evs[0].kind,
+            crate::teams::trace_sink::TraceEventKind::RateLimited
+        );
+        assert_eq!(
+            evs[0].rate_limit.as_ref().map(|r| r.retry_after_secs),
+            Some(5)
+        );
+        // A repeated 429 clears first (countdown resets), then re-limits.
+        let evs = super::rate_limit_events_for_backoff(Some(&key), Duration::from_secs(9), true);
+        assert_eq!(evs.len(), 2);
+        assert_eq!(
+            evs[0].kind,
+            crate::teams::trace_sink::TraceEventKind::RateLimitCleared
+        );
+        assert_eq!(
+            evs[1].kind,
+            crate::teams::trace_sink::TraceEventKind::RateLimited
+        );
+        assert_eq!(
+            evs[1].rate_limit.as_ref().map(|r| r.retry_after_secs),
+            Some(9)
+        );
+        // No requester: silently skipped.
+        assert!(
+            super::rate_limit_events_for_backoff(None, Duration::from_secs(5), false).is_empty()
+        );
     }
 }

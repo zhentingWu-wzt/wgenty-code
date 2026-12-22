@@ -1866,6 +1866,7 @@ fn should_emit_live_filters_session_and_since() {
         kind: crate::teams::trace_sink::TraceEventKind::Progress,
         permission: None,
         question: None,
+        rate_limit: None,
     };
 
     // session filter keeps matching, drops non-matching.

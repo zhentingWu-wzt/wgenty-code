@@ -583,6 +583,7 @@ mod tests {
             kind: TraceEventKind::Progress,
             permission: None,
             question: None,
+            rate_limit: None,
         }
     }
 

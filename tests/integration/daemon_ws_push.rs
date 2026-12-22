@@ -110,6 +110,7 @@ fn trace_event(session_id: &str) -> TraceEvent {
         kind: TraceEventKind::Progress,
         permission: None,
         question: None,
+        rate_limit: None,
     }
 }
 

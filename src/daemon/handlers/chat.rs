@@ -334,6 +334,7 @@ pub(super) fn trace_event_from_header(
         kind: crate::teams::trace_sink::TraceEventKind::Progress,
         permission: None,
         question: None,
+        rate_limit: None,
     }
 }
 

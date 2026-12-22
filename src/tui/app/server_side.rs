@@ -441,6 +441,9 @@ fn trace_event_to_app_events(ev: TraceEvent) -> Vec<AppEvent> {
                 }]
             })
             .unwrap_or_default(),
+        // Rate-limit lifecycle events are web-panel advisory only; the TUI
+        // ignores them (no rate-limit badge in terminal).
+        TraceEventKind::RateLimited | TraceEventKind::RateLimitCleared => vec![],
     }
 }
 
@@ -1330,6 +1333,7 @@ mod tests {
             kind,
             permission: None,
             question: None,
+            rate_limit: None,
         }
     }
 

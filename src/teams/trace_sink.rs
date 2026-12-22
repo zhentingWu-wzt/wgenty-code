@@ -17,6 +17,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
@@ -126,6 +127,20 @@ pub struct TraceEvent {
     /// subscribers can render a question modal without polling.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<crate::daemon::interaction_bridge::QuestionPayload>,
+    /// Present only for rate-limit events (`kind` = rate_limited /
+    /// rate_limit_cleared). Advisory for the live UI badge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limit: Option<RateLimitInfo>,
+}
+
+/// Payload for `rate_limited` / `rate_limit_cleared` events. Advisory only —
+/// live UI badge state, never a critical replay input.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RateLimitInfo {
+    pub agent_id: Option<String>,
+    pub session_id: String,
+    /// Server-supplied (or default) backoff, for badge countdown display.
+    pub retry_after_secs: u64,
 }
 
 /// Broad class of a `TraceEvent`. Serialized as a lowercase string.
@@ -146,6 +161,10 @@ pub enum TraceEventKind {
     /// Non-terminal live reasoning delta (throttled) from a streaming
     /// subagent. Carries `reasoning_delta` and never `text_delta`.
     ReasoningDelta,
+    /// An LLM request hit 429 and is backing off (carries `rate_limit`).
+    RateLimited,
+    /// A previously rate-limited request resumed (retry succeeded or gave up).
+    RateLimitCleared,
 }
 
 impl TraceEvent {
@@ -210,6 +229,7 @@ impl TraceEvent {
             },
             permission: None,
             question: None,
+            rate_limit: None,
         }
     }
 
@@ -250,6 +270,7 @@ impl TraceEvent {
             },
             permission: Some(approval.clone()),
             question: None,
+            rate_limit: None,
         }
     }
 
@@ -287,6 +308,53 @@ impl TraceEvent {
             },
             permission: None,
             question: Some(payload.clone()),
+            rate_limit: None,
+        }
+    }
+
+    /// Build a rate-limit lifecycle event (429 backoff pending / cleared).
+    /// `node_id` = agent_id when known (subagent panel match), else the
+    /// session id (main-loop degraded routing).
+    pub fn rate_limit(
+        agent_id: Option<String>,
+        session_id: String,
+        retry_after: Duration,
+        cleared: bool,
+    ) -> Self {
+        Self {
+            ts: chrono::Utc::now().timestamp_millis(),
+            node_id: agent_id.clone().unwrap_or_else(|| session_id.clone()),
+            session_id: session_id.clone(),
+            parent_id: None,
+            label: "rate limited".into(),
+            status: if cleared {
+                "running".into()
+            } else {
+                "rate_limited".into()
+            },
+            round: None,
+            current_tool: None,
+            current_params: None,
+            elapsed_ms: 0,
+            progress_delta: None,
+            token_budget_k: None,
+            cumulative_tokens: 0,
+            error: None,
+            result: None,
+            text_delta: None,
+            reasoning_delta: None,
+            kind: if cleared {
+                TraceEventKind::RateLimitCleared
+            } else {
+                TraceEventKind::RateLimited
+            },
+            permission: None,
+            question: None,
+            rate_limit: Some(RateLimitInfo {
+                agent_id,
+                session_id,
+                retry_after_secs: retry_after.as_secs(),
+            }),
         }
     }
 }
