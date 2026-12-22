@@ -223,6 +223,25 @@ impl Settings {
     /// Save settings to file (~/.wgenty-code/settings.json) as pretty JSON.
     pub fn save(&self) -> anyhow::Result<()> {
         let path = Self::config_path();
+        #[cfg(test)]
+        {
+            // hermetic-test-isolation D0 backstop: tests must never write the
+            // real settings.json. Reject when the target equals the default
+            // (WGENTY_HOME-bypassing) path AND that file already exists —
+            // i.e. the developer's live config. WGENTY_HOME-set targets
+            // deviate from this path and are always allowed (repeat saves to
+            // the same tempdir included). Must run before create_dir_all.
+            let default_path = dirs::home_dir()
+                .unwrap_or_else(|| std::path::PathBuf::from("."))
+                .join(".wgenty-code")
+                .join("settings.json");
+            if path == default_path && default_path.exists() {
+                panic!(
+                    "hermetic-test-isolation: test attempted to write the real settings.json at {}",
+                    path.display()
+                );
+            }
+        }
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).context(format!(
                 "Failed to create config directory: {}",

@@ -1625,3 +1625,52 @@ fn wgenty_home_guard_restores_after_panic() {
         "guard must restore WGENTY_HOME on unwind"
     );
 }
+
+#[test]
+#[serial_test::serial]
+fn save_rejects_real_settings_when_wgenty_home_unset() {
+    // D0 backstop: an un-isolated call site (missing WGENTY_HOME) must be
+    // blocked from overwriting the developer's live settings.json.
+    let real = dirs::home_dir()
+        .expect("home dir")
+        .join(".wgenty-code")
+        .join("settings.json");
+    if !real.exists() {
+        // Dev machines always have it; a bare CI runner may not — the
+        // process-external hash gate (Task 8) covers that case instead.
+        eprintln!("skipping: no real settings.json on this machine");
+        return;
+    }
+    let before = std::fs::read(&real).expect("read real settings");
+    let prev = std::env::var_os("WGENTY_HOME");
+    std::env::remove_var("WGENTY_HOME");
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut s = Settings::default();
+        s.models.context_window = 111;
+        s.save().expect("must be rejected");
+    }));
+    match prev {
+        Some(v) => std::env::set_var("WGENTY_HOME", v),
+        None => std::env::remove_var("WGENTY_HOME"),
+    }
+    assert!(result.is_err(), "save to the real settings.json must panic");
+    let after = std::fs::read(&real).expect("read real settings after");
+    assert_eq!(before, after, "real settings.json must be untouched");
+}
+
+#[test]
+#[serial_test::serial]
+fn save_allows_wgenty_home_target_and_repeat_saves() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let prev = std::env::var_os("WGENTY_HOME");
+    std::env::set_var("WGENTY_HOME", dir.path());
+    let s = Settings::default();
+    let first = s.save();
+    let second = s.save();
+    match prev {
+        Some(v) => std::env::set_var("WGENTY_HOME", v),
+        None => std::env::remove_var("WGENTY_HOME"),
+    }
+    first.expect("first save to the tempdir target");
+    second.expect("repeat save to the same tempdir target must not be rejected");
+}
