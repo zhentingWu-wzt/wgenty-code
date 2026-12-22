@@ -10,6 +10,17 @@ import { cn } from "../../lib/utils";
  * 答案解析：content 是 resolve 端点的答案 JSON（`{"selected":["A"]}` 或
  * waiter-dropped 默认 `{"selected":[],"text":""}`）；解析失败降级原文展示。
  */
+/** Whether the ask_user_question expand section applies (tool matches and args parse). */
+export function hasQuestionSection(exec: ToolExecution): boolean {
+  if (exec.call.function.name !== "ask_user_question") return false;
+  try {
+    JSON.parse(exec.call.function.arguments);
+    return true;
+  } catch {
+    return false; // 坏 JSON 时退回 ToolCallCard 的通用 args 预览
+  }
+}
+
 export function QuestionToolSection({ exec }: { exec: ToolExecution }) {
   const toolName = exec.call.function.name;
   if (toolName !== "ask_user_question") return null;
