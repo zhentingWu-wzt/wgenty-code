@@ -2090,8 +2090,7 @@ async fn ask_user_question_all_task_path_emits_paired_tool_events() {
     ]);
     let tools = MockToolPort::new();
     let events = VecSink::new();
-    let history =
-        MutexHistoryStore::new(Arc::new(TokioMutex::new(vec![ChatMessage::user("hi")])));
+    let history = MutexHistoryStore::new(Arc::new(TokioMutex::new(vec![ChatMessage::user("hi")])));
 
     let mut state = LoopTurnState::default();
     let _ = run_agent_loop(RunLoopArgs {
@@ -2110,12 +2109,16 @@ async fn ask_user_question_all_task_path_emits_paired_tool_events() {
 
     let snap = events.snapshot();
     assert_eq!(
-        snap.iter().filter(|s| *s == "tool_start:ask_user_question").count(),
+        snap.iter()
+            .filter(|s| *s == "tool_start:ask_user_question")
+            .count(),
         1,
         "one ToolStart on the all_task path: {snap:?}"
     );
     assert_eq!(
-        snap.iter().filter(|s| *s == "tool_result:ask_user_question").count(),
+        snap.iter()
+            .filter(|s| *s == "tool_result:ask_user_question")
+            .count(),
         1,
         "one ToolResult on the all_task path: {snap:?}"
     );
@@ -2147,8 +2150,7 @@ async fn ask_user_question_all_task_bad_json_errors_without_hanging() {
     ]);
     let tools = MockToolPort::new();
     let events = VecSink::new();
-    let history =
-        MutexHistoryStore::new(Arc::new(TokioMutex::new(vec![ChatMessage::user("hi")])));
+    let history = MutexHistoryStore::new(Arc::new(TokioMutex::new(vec![ChatMessage::user("hi")])));
 
     let mut state = LoopTurnState::default();
     // No hang: the turn must settle within the normal round budget.

@@ -825,10 +825,8 @@ async fn run_agent_loop_inner(args: RunLoopArgs<'_>) -> Result<String, RuntimeEr
                 for tc in &result.tool_calls {
                     match tc.function.name.as_str() {
                         "ask_user_question" => {
-                            let (args, parse_err) = parse_tool_args_lenient(
-                                &tc.function.arguments,
-                                &tc.function.name,
-                            );
+                            let (args, parse_err) =
+                                parse_tool_args_lenient(&tc.function.arguments, &tc.function.name);
                             // Irrecoverable JSON never reaches from_args —
                             // mirrors the sequential-path check at :988-1003.
                             if let Some(ref e) = parse_err {
