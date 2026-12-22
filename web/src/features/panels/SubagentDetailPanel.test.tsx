@@ -270,42 +270,14 @@ describe("SubagentDetailPanel live text 折叠/展开", () => {
     seedTraceNode();
     renderPanel();
 
-    // 折叠态：只显示末尾 6 行（L4..L9），早前行与"展开完整流"按钮可见。
-    // 注：RTL 传给函数匹配器的 content 已被默认 normalizer 折叠空白
-    // （\n -> 空格），而 el.textContent 保留原始换行，两侧需分别对齐。
+    // Streaming markdown: the whole buffer renders in a scroll-capped bubble
+    // (per-line tail truncation would slice markdown structures).
     await screen.findByText("Running");
-    expect(screen.getByText(/展开完整流/)).toBeInTheDocument();
-    const collapsedCard = screen.getByText(
-      (_content, el) =>
-        el?.tagName === "PRE" &&
-        (el.textContent ?? "").replace(/\s+/g, " ") === "L4 L5 L6 L7 L8 L9 …",
+    const card = screen.getByText(
+      (_content, el) => el?.textContent?.replace(/\s+/g, " ") === "L1 L2 L3 L4 L5 L6 L7 L8 L9",
     );
-    expect(collapsedCard).toBeInTheDocument();
-    expect(screen.queryByText("L1")).not.toBeInTheDocument();
-
-    // 展开后全量可见，按钮变为"收起"。
-    await userEvent.click(screen.getByRole("button", { name: "展开完整流" }));
-    expect(
-      screen.getByText(
-        (_content, el) =>
-          el?.tagName === "PRE" &&
-          (el.textContent ?? "").replace(/\s+/g, " ") === "L1 L2 L3 L4 L5 L6 L7 L8 L9",
-      ),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "收起" })).toBeInTheDocument();
-  });
-
-  it("收起后回到折叠态（末尾 6 行）", async () => {
-    vi.stubGlobal("fetch", stubFetch("Running", []));
-    seedTraceNode();
-    renderPanel();
-
-    await screen.findByText("Running");
-    await userEvent.click(screen.getByRole("button", { name: "展开完整流" }));
-    await userEvent.click(screen.getByRole("button", { name: "收起" }));
-
-    expect(screen.getByText(/展开完整流/)).toBeInTheDocument();
-    expect(screen.queryByText("L1")).not.toBeInTheDocument();
+    expect(card).toBeInTheDocument();
+    expect(screen.queryByText(/展开完整流/)).not.toBeInTheDocument();
   });
 
   it("终态节点只显示 resultText（权威收口），不显示 live 流", async () => {
@@ -315,23 +287,54 @@ describe("SubagentDetailPanel live text 折叠/展开", () => {
 
     await screen.findByText("Completed");
     expect(screen.getByText("final result")).toBeInTheDocument();
-    expect(screen.queryByText(/展开完整流/)).not.toBeInTheDocument();
     expect(screen.queryByText("L1")).not.toBeInTheDocument();
   });
 
-  it("短 liveText（≤6 行）不出现折叠按钮", async () => {
+  it("短 liveText 也以 markdown 气泡渲染，不出现折叠按钮", async () => {
     vi.stubGlobal("fetch", stubFetch("Running", []));
     seedTraceNode({ liveText: "S1\nS2" });
     renderPanel();
 
     await screen.findByText("Running");
-    expect(
-      screen.getByText(
-        (_content, el) =>
-          el?.tagName === "PRE" && (el.textContent ?? "").replace(/\s+/g, " ") === "S1 S2",
-      ),
-    ).toBeInTheDocument();
+    expect(screen.getByText("S1 S2")).toBeInTheDocument();
     expect(screen.queryByText(/展开完整流/)).not.toBeInTheDocument();
+  });
+
+  it("非终态 liveText 以 markdown 渲染（**bold** → <strong>）", async () => {
+    vi.stubGlobal("fetch", stubFetch("Running", []));
+    seedTraceNode({ liveText: "这是 **重点** 内容" });
+    renderPanel();
+
+    await screen.findByText("Running");
+    const strong = screen.getByText("重点");
+    expect(strong.tagName).toBe("STRONG");
+  });
+
+  it("reasoning 折叠气泡默认折叠、点击展开", async () => {
+    vi.stubGlobal("fetch", stubFetch("Running", []));
+    seedTraceNode({ liveText: "", liveReasoning: "推理片段一" });
+    renderPanel();
+
+    await screen.findByText("Running");
+    const toggle = screen.getByText(/思考过程/);
+    expect(screen.queryByText("推理片段一")).not.toBeInTheDocument();
+    await userEvent.click(toggle);
+    expect(screen.getByText("推理片段一")).toBeInTheDocument();
+  });
+
+  it("终态后 reasoning 气泡消失，result 权威替换正文", async () => {
+    vi.stubGlobal("fetch", stubFetch("Completed", []));
+    seedTraceNode({
+      status: "completed",
+      liveText: "",
+      liveReasoning: "",
+      resultText: "最终结果",
+    });
+    renderPanel();
+
+    await screen.findByText("Completed");
+    expect(screen.queryByText(/思考过程/)).not.toBeInTheDocument();
+    expect(screen.getByText("最终结果")).toBeInTheDocument();
   });
 });
 

@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { AlertCircle, ChevronDown, Loader2, Network, RefreshCw, RotateCcw } from "lucide-react";
+import {
+  AlertCircle,
+  ChevronDown,
+  ChevronRight,
+  Loader2,
+  Network,
+  RefreshCw,
+  RotateCcw,
+} from "lucide-react";
 import type { DaemonClient } from "../../api/client";
 import type { ChatMessage, LocalAgentViewResponse } from "../../api/types";
 import { buildAncestorChain, useSubagentTraceStore } from "../../state/subagentTraceStore";
@@ -316,8 +324,11 @@ export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Pr
       {/* Messages */}
       <SubagentMessages messages={self.messages} textSnapshot={self.text_snapshot} />
 
-      {/* Live text stream (SSE deltas) — collapsed to the trailing lines while
-          streaming; the terminal `result` replaces it (authoritative). */}
+      {/* Live reasoning + text stream (SSE deltas). Reasoning renders as a
+          collapsible bubble; the terminal `result` replaces both. */}
+      {!terminal && liveNode?.liveReasoning && (
+        <ReasoningCard text={liveNode.liveReasoning} streaming />
+      )}
       {!terminal && liveNode?.liveText && <LiveTextCard text={liveNode.liveText} streaming />}
       {terminal && liveNode?.resultText && <LiveTextCard text={liveNode.resultText} />}
 
@@ -435,55 +446,52 @@ export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Pr
   );
 }
 
-/** Number of trailing lines shown while the live stream is collapsed. */
-const LIVE_TEXT_TAIL_LINES = 6;
-
 /**
- * Live text card with collapse/expand for streaming subagent output.
- *
- * While `streaming` (non-terminal, fed by SSE `text_delta` deltas), only the
- * last ~6 lines are shown by default; expanding reveals the full accumulated
- * buffer and auto-scrolls to the bottom as new deltas land. The buffer is
- * best-effort — frames can be missing (SSE replay / slow-subscriber Lagged
- * drops) — so no continuous-completeness assumption is made; the terminal
- * event's `result` replaces this entirely once the node finishes.
- *
- * Collapse/expand is pure UI state (`useState` here, not in the store).
+ * Markdown bubble for live (streaming) or terminal assistant text. The whole
+ * accumulated buffer renders inside a scroll-capped container; per-line tail
+ * truncation is intentionally not used because it would slice markdown
+ * structures. The buffer is best-effort — SSE Lagged drops are tolerated; the
+ * terminal event's `result` replaces it once the node finishes.
  */
 function LiveTextCard({ text, streaming = false }: { text: string; streaming?: boolean }) {
-  const [expanded, setExpanded] = useState(false);
   const tailRef = useRef<HTMLDivElement>(null);
-  const lines = text.split("\n");
-  const overflows = lines.length > LIVE_TEXT_TAIL_LINES;
-  const collapsed = streaming && !expanded && overflows;
-  const shown = collapsed ? lines.slice(-LIVE_TEXT_TAIL_LINES).join("\n") : text;
-
-  // Expanded streaming view follows the growing tail as deltas land. Uses a
-  // scrollTop assignment rather than scrollIntoView: the tail div's scroll
-  // root is the panel body, and scrollTop writes work where scrollIntoView is
-  // unavailable (jsdom) — no test-only polyfill needed.
   useEffect(() => {
     const tail = tailRef.current;
-    if (expanded && streaming && tail) {
-      const scroller = tail.closest("div.mx-auto");
-      if (scroller) scroller.scrollTop = scroller.scrollHeight;
-    }
-  }, [expanded, streaming, text]);
+    if (streaming && tail) tail.scrollTop = tail.scrollHeight;
+  }, [streaming, text]);
 
   return (
-    <div className="rounded-md border border-border bg-card">
-      <pre className="max-h-96 overflow-auto px-3 py-2 text-[12px] whitespace-pre-wrap break-words">
-        {shown}
-        {collapsed && <span className="text-muted-foreground"> …</span>}
-      </pre>
-      {overflows && streaming && (
-        <div className="border-t border-border px-3 py-1.5">
-          <Button variant="ghost" size="sm" onClick={() => setExpanded(!expanded)}>
-            {expanded ? "收起" : "展开完整流"}
-          </Button>
+    <div
+      ref={tailRef}
+      className="max-h-64 overflow-y-auto rounded-md border border-border bg-muted/40 px-3 py-2 text-[13px]"
+    >
+      <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
+      {streaming && <span className="animate-pulse text-muted-foreground">▍</span>}
+    </div>
+  );
+}
+
+/**
+ * Collapsible reasoning bubble (default collapsed). Visually distinct from the
+ * assistant text bubble so the chain of thought reads as supporting detail.
+ */
+function ReasoningCard({ text, streaming = false }: { text: string; streaming?: boolean }) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <div className="rounded-md border border-dashed border-border bg-muted/20 px-3 py-2 text-[12px] italic text-muted-foreground">
+      <button
+        type="button"
+        className="flex w-full items-center gap-1 text-left"
+        onClick={() => setExpanded((v) => !v)}
+      >
+        {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+        思考过程（{text.length} 字符）{streaming ? "· 生成中" : ""}
+      </button>
+      {expanded && (
+        <div className="mt-1">
+          <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
         </div>
       )}
-      {expanded && streaming && <div ref={tailRef} />}
     </div>
   );
 }
