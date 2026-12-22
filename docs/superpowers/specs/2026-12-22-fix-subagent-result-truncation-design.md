@@ -8,7 +8,7 @@ canonical_spec: openspec
 
 ## 问题与目标
 
-子代理最终回复在 `ChildTerminal` 构造点被 `chars().take(500)` 硬截断且无标记，导致长报告（审查明细、诊断报告）静默丢失，并曾引发误诊。目标：4 个构造点统一走 mailbox 分层语义，截断显式且可恢复。动机与范围详见 OpenSpec 产物（canonical）：`openspec/changes/fix-subagent-result-truncation/`。
+子代理最终回复在 `ChildTerminal` 构造点被 `chars().take(500)` 硬截断且无标记，导致长报告（审查明细、诊断报告）静默丢失，并曾引发误诊。目标：5 个交付构造点统一走 mailbox 分层语义，截断显式且可恢复。动机与范围详见 OpenSpec 产物（canonical）：`openspec/changes/fix-subagent-result-truncation/`。
 
 ## 技术方案
 
@@ -36,7 +36,7 @@ tiered_summary(subagent_type, description, session_id, content) -> String
 
 `Offloaded` 档不加标记（内容完整，无信息丢失）。父代理（LLM）可从标记解析出「文件存在 + 工具 + 动作」三要素；`file_read` 是其既有工具。
 
-### 四个构造点接线
+### 五个交付构造点接线
 
 | 位置 | 截断点 | 改法 |
 |------|--------|------|
@@ -45,18 +45,19 @@ tiered_summary(subagent_type, description, session_id, content) -> String
 | `src/tools/meta/rlm/pipeline.rs:511/795` | Completed summary（Ok 分支） | 替换 + mailbox 接线 |
 | `src/tools/meta/rlm/pipeline.rs:514/798`（Err 分支） | 静态 `"sub-task failed"` 丢弃真实内容 | **设计裁决：Err 分支同样走 `tiered_summary`，用真实错误内容（`full_message` 语义）替代静态串** |
 | `src/tools/meta/task/transcript.rs` | `save_minimal_transcript` summary | 替换 + mailbox 接线 |
+| `src/teams/subagent_loop.rs:1004`（`attempt_model_fallback`） | 模型回退成功后的 `ChildResult.summary` | `take(500)` → `tiered_summary`（`default_location()`，5 处第 5 个交付层） |
 
 ### 不变的部分
 
 - `ChildResult` 契约字段集（`summary: String`）——分层语义表达在文本内
-- `sanitize_child_result` 阈值（4000/8000）——`Inline` / `Summarized` 档不会触发；`Offloaded` 档（4000-8000 全量 inline、无标记）会被下游 4000 边界截为前缀，完整内容靠落盘副本恢复（已知边界，见下）
+- `sanitize_child_result` 的 summary 上限提升至 `MAX_FULL_INLINE_LEN`（8000，与 `partial_result` 既有上限对称）——三档（`Inline` / `Offloaded` / `Summarized`）均原样通过，不再二次截断
 - `<child-results>` JSON 格式、TUI/web 渲染层
 - `offload_if_large`（content 通道）原行为
 
 ## 边界与并发
 
-- **不变式**：`SUMMARY_HEAD_LEN(1500) + 标记块(~100) ≈ 1600 < MAX_INLINE_RESULT_LEN(4000)`，`Summarized` 档下游 sanitize 截断永不触发；测试固化
-- **已知边界（`Offloaded` 档）**：4000-8000 档 `tiered_summary` 返回全量 inline 且无标记，经 `sanitize_child_result` 的 4000 边界后仅剩 4000 字符前缀，完整内容存于落盘副本但需父代理自行发现。不改 `sanitize` 阈值（契约变更），本轮接受该边界
+- **不变式**：`SUMMARY_HEAD_LEN(1500) + 标记块(~100) ≈ 1600 < MAX_INLINE_RESULT_LEN(4000) ≤ MAX_FULL_INLINE_LEN(8000)`，三档进入 `sanitize_child_result` 均不被二次截断；测试固化
+- **`Offloaded` 档**：4000-8000 全量 inline + 落盘副本，无标记（内容完整、无信息丢失），经 sanitize（上限 8000）原样送达父代理
 - **落盘 I/O**：仅 len > 4000 触发（长报告低频）；失败降级 inline 不阻塞 terminal 构造
 - **并发**：mailbox JSONL 是追加写（文件名含 uuid），多子代理并发落盘不互踩；与 content 通道共用同一机制
 - **UTF-8 边界**：沿用 `chars().take()` 语义（与现有 `SUMMARY_HEAD_LEN` 处理一致），无字节切半风险
@@ -73,7 +74,7 @@ tiered_summary(subagent_type, description, session_id, content) -> String
 ## 风险与缓解
 
 - [父代理 token 成本上升（500 → 最高 8000）] → `Summarized` 档封顶 ~1600；与 mailbox 原始设计意图一致
-- [4 处接线漂移] → delta spec 场景逐点对应测试矩阵
+- [5 处接线漂移] → delta spec 场景逐点对应测试矩阵
 - [标记块路径暴露宿主目录] → 与 content 通道 `Summarized.mailbox_path` 行为一致，无新增暴露面
 - [既有测试断言 500 截断] → 任务 3.1 专项排查更新为分层语义断言
 

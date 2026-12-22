@@ -148,7 +148,7 @@ pub fn tiered_summary(
 Run: `cargo test -p wgenty-code --lib teams::subagent_mailbox::tests::tiered_ -- --nocapture`
 Expected: 4 PASS
 
-- [ ] **Step 5: fmt + clippy + 提交**
+- [x] **Step 5: fmt + clippy + 提交**
 
 ```bash
 cargo fmt && cargo clippy -p wgenty-code -- -D warnings 2>&1 | tail -3

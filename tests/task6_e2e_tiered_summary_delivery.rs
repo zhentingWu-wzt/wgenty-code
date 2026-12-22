@@ -50,20 +50,19 @@ fn report_between_500_and_4000_chars_is_delivered_verbatim() {
     );
 }
 
-/// Known design boundary (D5): the `Offloaded` tier returns full inline text
-/// with a disk copy but NO marker. The downstream `sanitize_child_result`
-/// boundary still caps the delivered summary at `MAX_INLINE_RESULT_LEN`
-/// (4000), so the 4000-8000 range arrives as a 4000-char prefix and the full
-/// text is recoverable only from the disk copy.
+/// The `Offloaded` tier returns full inline text with a disk copy and no
+/// marker. With the sanitize cap raised to `MAX_FULL_INLINE_LEN` (8000), the
+/// 4000-8000 range now passes through `sanitize_child_result` untouched, so
+/// the parent receives the full reply inline.
 #[test]
-fn offloaded_tier_is_capped_at_sanitize_boundary() {
+fn offloaded_tier_passes_through_sanitize_verbatim() {
     let content = "o".repeat(6000);
 
-    let mailbox = temp_mailbox("wgenty_test_e2e_offloaded_cap");
+    let mailbox = temp_mailbox("wgenty_test_e2e_offloaded");
     let summary = mailbox.tiered_summary("explore", "desc", "session1", &content);
 
     // tiered_summary itself returns the full 6000 chars (no marker).
-    assert_eq!(summary.chars().count(), MAX_FULL_INLINE_LEN - 2000);
+    assert_eq!(summary.chars().count(), 6000);
     assert!(
         !summary.contains("truncated at"),
         "Offloaded tier has no marker"
@@ -78,9 +77,10 @@ fn offloaded_tier_is_capped_at_sanitize_boundary() {
     );
     assert_eq!(
         result.summary.chars().count(),
-        MAX_INLINE_RESULT_LEN,
-        "sanitize boundary caps inline summary at MAX_INLINE_RESULT_LEN"
+        6000,
+        "Offloaded tier must pass through sanitize untouched (cap is MAX_FULL_INLINE_LEN)"
     );
+    assert!(result.summary.chars().count() <= MAX_FULL_INLINE_LEN);
 }
 
 /// A very large reply (>8000 chars) arrives as a 1500-char head plus an
