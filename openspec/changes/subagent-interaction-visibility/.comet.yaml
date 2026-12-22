@@ -1,5 +1,5 @@
 workflow: full
-phase: design
+phase: build
 context_compression: off
 build_mode: null
 build_pause: null
@@ -9,7 +9,7 @@ isolation: null
 verify_mode: null
 auto_transition: true
 base_ref: 49d2b3b1317ed5b8b0ca8c1436749f66a039e868
-design_doc: null
+design_doc: docs/superpowers/specs/2026-12-22-subagent-interaction-visibility-design.md
 plan: null
 verify_result: pending
 verification_report: null
@@ -17,3 +17,5 @@ branch_status: pending
 created_at: 2026-12-22
 verified_at: null
 archived: false
+handoff_context: openspec/changes/subagent-interaction-visibility/.comet/handoff/design-context.json
+handoff_hash: 7a165aafb4c63d38ccdde94b858aab2be0e9b32a1718b2c8f4f82f4ace297d53
