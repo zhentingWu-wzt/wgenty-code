@@ -443,14 +443,13 @@ mod tests {
         let summary = query_summary(&path, &UsageFilter::default(), GroupBy::None).unwrap();
         assert_eq!(summary.totals.calls, 1);
         // An invalid path is rejected at open, while record on a no-op global
-        // ledger is covered elsewhere.
-        let bad = if cfg!(unix) {
-            "/dev/null/not-a-dir/usage.db".to_string()
-        } else {
-            // Windows: a path under a file is invalid (NotADirectory).
-            let f = tempfile::NamedTempFile::new().unwrap();
-            format!("{}\\not-a-dir\\usage.db", f.path().display())
-        };
+        // ledger is covered elsewhere. The path must fail at the OS level on
+        // every platform: /dev/null is a file on Unix; on Windows, a reserved
+        // device name as a directory component is rejected by CreateFileW.
+        #[cfg(unix)]
+        let bad = "/dev/null/not-a-dir/usage.db".to_string();
+        #[cfg(windows)]
+        let bad = "C:\\NUL\\not-a-dir\\usage.db".to_string();
         assert!(UsageLedger::open(&bad).is_err());
     }
 }
