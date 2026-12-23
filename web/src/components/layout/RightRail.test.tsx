@@ -56,6 +56,9 @@ const fakeClient = {
 describe("RightRail", () => {
   beforeEach(() => {
     useUiStore.setState({ rightPanel: null });
+    // Tests below mutate the active session (e.g. "session-viz"); reset so
+    // the leak can't affect other suites sharing this worker.
+    useSessionManager.setState({ entries: {}, order: [], activeId: null });
   });
 
   it("renders only the activity bar when no panel is open", () => {

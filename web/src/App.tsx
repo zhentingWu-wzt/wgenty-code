@@ -496,10 +496,12 @@ export function App() {
                 !diffTabMeta &&
                 !workgraphTabId && <QuestionModal client={client} />}
               {/* 轮次状态条仅显示 turn phase；会话级模型/模式 chips 紧贴输入框上方。 */}
+              {/* 子代理 tab 下保持可见：SubagentDetailPanel 无内嵌输入框，
+                  Composer 的 onSend 通过 route.kind === "child" 走
+                  client.sendChildMessage（subagent-interaction-visibility）。 */}
               {!usagePageOpen &&
                 !toolMetricsPageOpen &&
                 !showWelcome &&
-                !subagentTabMeta &&
                 !previewTabMeta &&
                 !diffTabMeta &&
                 !workgraphTabId && (
