@@ -30,4 +30,12 @@ describe("uiSync", () => {
     expect(useUiStore.getState().openTabs).toEqual([]);
     stop();
   });
+
+  it("does not prune workgraph tabs when sessions change", () => {
+    useUiStore.setState({ openTabs: ["workgraph:s1"] });
+    const stop = startUiSync();
+    useSessionManager.getState().createLocalSession("S1");
+    expect(useUiStore.getState().openTabs).toContain("workgraph:s1");
+    stop();
+  });
 });

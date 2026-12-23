@@ -12,13 +12,19 @@ import { useUiStore } from "./uiStore";
 /** subagent detail tab id 前缀；这类 tab 没有 session entry，不能被 prune。 */
 const SUBAGENT_TAB_PREFIX = "subagent:";
 
+/** workgraph 主区 tab id 前缀；同样无 session entry，不能被 prune。 */
+const WORKGRAPH_TAB_PREFIX = "workgraph:";
+
 export function startUiSync(): () => void {
   // 初始同步：订阅前的既有状态（冷启动 bootstrap 已建会话）也要补齐。
   const s = useSessionManager.getState();
   const ui = useUiStore.getState();
   if (s.activeId && !ui.openTabs.includes(s.activeId)) ui.openTab(s.activeId);
   const stale = ui.openTabs.filter(
-    (id) => !id.startsWith(SUBAGENT_TAB_PREFIX) && !s.entries[id],
+    (id) =>
+      !id.startsWith(SUBAGENT_TAB_PREFIX) &&
+      !id.startsWith(WORKGRAPH_TAB_PREFIX) &&
+      !s.entries[id],
   );
   if (stale.length > 0) ui.pruneTabs(stale);
   if (s.activeId && !ui.activeTabId) ui.setActiveTab(s.activeId);
@@ -31,7 +37,10 @@ export function startUiSync(): () => void {
       ui.setActiveTab(s.activeId);
     }
     const stale = ui.openTabs.filter(
-      (id) => !id.startsWith(SUBAGENT_TAB_PREFIX) && !s.entries[id],
+      (id) =>
+        !id.startsWith(SUBAGENT_TAB_PREFIX) &&
+        !id.startsWith(WORKGRAPH_TAB_PREFIX) &&
+        !s.entries[id],
     );
     if (stale.length > 0) ui.pruneTabs(stale);
   });

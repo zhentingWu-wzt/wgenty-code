@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import { SessionTabBar } from "./SessionTabBar";
@@ -45,5 +45,14 @@ describe("SessionTabBar", () => {
     expect(useUiStore.getState().openTabs).toEqual([b]);
     expect(useSessionManager.getState().activeId).toBe(b);
     expect(a).not.toBe(useSessionManager.getState().activeId);
+  });
+
+  it("workgraph tab renders icon+label and activates without touching session manager", () => {
+    useUiStore.setState({ openTabs: ["workgraph:s1"], activeTabId: null });
+    render(<SessionTabBar />);
+    expect(screen.getByText("Work Graph")).toBeTruthy();
+    fireEvent.click(screen.getByText("Work Graph"));
+    expect(useUiStore.getState().activeTabId).toBe("workgraph:s1");
+    expect(useSessionManager.getState().activeId).toBeNull(); // 不动活跃会话
   });
 });

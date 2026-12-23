@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { FileMinus, FileText, Network, X } from "lucide-react";
+import { FileMinus, FileText, Network, Workflow, X } from "lucide-react";
 import { useSessionManager, type SessionStatus } from "../../state/sessionManager";
 import { useUiStore } from "../../state/uiStore";
 import { cn } from "../../lib/utils";
@@ -20,6 +20,9 @@ const PREVIEW_PREFIX = "preview:";
 /** 文件 diff tab id 前缀。 */
 const DIFF_PREFIX = "diff:";
 
+/** workgraph 主区 tab id 前缀（无元数据，前缀本身即可渲染）。 */
+const WORKGRAPH_PREFIX = "workgraph:";
+
 /** 会话 tab 栏：每个打开的会话、subagent 详情或文件预览一个 tab。点击激活、
  *  中键/X 关闭、HTML5 拖拽排序。subagent tab 用 Network 图标，预览 tab 用
  *  FileText 图标（标签取文件名，title 悬浮完整 relPath），会话 tab 用状态点。 */
@@ -37,7 +40,8 @@ export function SessionTabBar() {
     if (
       id.startsWith(SUBAGENT_PREFIX) ||
       id.startsWith(PREVIEW_PREFIX) ||
-      id.startsWith(DIFF_PREFIX)
+      id.startsWith(DIFF_PREFIX) ||
+      id.startsWith(WORKGRAPH_PREFIX)
     ) {
       useUiStore.getState().setActiveTab(id);
     } else {
@@ -62,7 +66,8 @@ export function SessionTabBar() {
     if (
       next.startsWith(SUBAGENT_PREFIX) ||
       next.startsWith(PREVIEW_PREFIX) ||
-      next.startsWith(DIFF_PREFIX)
+      next.startsWith(DIFF_PREFIX) ||
+      next.startsWith(WORKGRAPH_PREFIX)
     ) {
       ui.setActiveTab(next);
     } else {
@@ -79,17 +84,19 @@ export function SessionTabBar() {
           const isSubagent = id.startsWith(SUBAGENT_PREFIX);
           const isPreview = id.startsWith(PREVIEW_PREFIX);
           const isDiff = id.startsWith(DIFF_PREFIX);
+          const isWorkgraph = id.startsWith(WORKGRAPH_PREFIX);
           const meta = isSubagent ? subagentTabs[id] : undefined;
           const previewMeta = isPreview ? previewTabs[id] : undefined;
           const diffMeta = isDiff ? diffTabs[id] : undefined;
-          const entry = !isSubagent && !isPreview && !isDiff ? entries[id] : undefined;
-          if (!meta && !previewMeta && !diffMeta && !entry) return null;
+          const entry =
+            !isSubagent && !isPreview && !isDiff && !isWorkgraph ? entries[id] : undefined;
+          if (!meta && !previewMeta && !diffMeta && !entry && !isWorkgraph) return null;
           const active = id === activeTabId;
           const previewLabel = previewMeta
             ? previewMeta.relPath.split("/").pop() || previewMeta.relPath
             : null;
           const diffLabel = diffMeta ? diffMeta.relPath.split("/").pop() || diffMeta.relPath : null;
-          const title = meta?.label ?? entry?.name ?? id;
+          const title = isWorkgraph ? "Work Graph" : (meta?.label ?? entry?.name ?? id);
           return (
             <div
               key={id}
@@ -120,6 +127,8 @@ export function SessionTabBar() {
             >
               {isSubagent ? (
                 <Network size={12} className="shrink-0 text-primary" />
+              ) : isWorkgraph ? (
+                <Workflow size={12} className="shrink-0 text-primary" />
               ) : isDiff ? (
                 <FileMinus size={12} className="shrink-0 text-primary" />
               ) : isPreview ? (
