@@ -1680,7 +1680,13 @@ fn subagent_compactor(llm: Arc<dyn LlmPort>) -> ApiCompactor {
 ///
 /// `origin_turn_id`, when set, folds subagent file edits into the parent
 /// turn's checkpoint snapshot (no independent subagent checkpoint).
-#[allow(clippy::too_many_arguments)]
+///
+/// `SubagentError` (144 B: message + error_type + partial_result + progress
+/// snapshot) is consumed by `task` / `rlm::pipeline` / `transcript` via field
+/// access (`e.partial_result.as_ref()`, `e.progress.clone()`); boxing the two
+/// optional payloads would ripple through those call sites for zero runtime
+/// gain on the error path. Allow the lint at this single production boundary.
+#[allow(clippy::too_many_arguments, clippy::result_large_err)]
 pub async fn run_subagent_loop_with_permissions(
     api_client: &ApiClient,
     tool_registry: Arc<ToolRegistry>,

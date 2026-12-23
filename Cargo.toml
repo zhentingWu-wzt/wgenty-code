@@ -35,7 +35,6 @@ rusqlite = { version = "0.31" }
 # File system
 walkdir = "2.5"
 globset = "0.4"
-notify = "6.1"
 
 # Terminal UI — ratatui-based frontend (replaces TypeScript/React frontend)
 crossterm = "0.28"
@@ -48,7 +47,6 @@ unicode-width = "0.2"
 which = "6.0"
 
 # Configuration
-config = "0.14"
 toml = "0.8"
 
 # Logging
@@ -111,9 +109,6 @@ tower = { version = "0.4", optional = true }
 tower-http = { version = "0.5", optional = true, features = ["fs", "cors"] }
 
 # Internationalization (i18n)
-fluent = { version = "0.16", optional = true }
-fluent-bundle = { version = "0.15", optional = true }
-unic-langid = { version = "0.9", optional = true, features = ["macros"] }
 rust-embed = { version = "8.5", optional = true }
 
 # Platform abstractions (rlimit on unix)
@@ -142,7 +137,7 @@ tokio-tungstenite = { version = "0.24", default-features = false, features = ["c
 default = ["i18n", "daemon", "bundled-skills"]
 wasm = ["wasm-bindgen", "wasm-bindgen-futures", "js-sys", "web-sys"]
 daemon = ["axum", "tower", "tower-http", "tokio-stream", "rust-embed"]
-i18n = ["fluent", "fluent-bundle", "unic-langid", "rust-embed"]
+i18n = ["rust-embed"]
 bundled-skills = ["rust-embed"]
 export-icon = ["image"]
 # Rhai-powered run_script tool. Off by default - rhai alone costs ~10s on clean builds.
