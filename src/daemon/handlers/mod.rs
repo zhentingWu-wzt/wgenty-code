@@ -52,6 +52,7 @@ mod tasks;
 mod tool_metrics;
 mod tools;
 mod usage;
+mod workgraph;
 
 pub use agents::*;
 pub use chat::*;
@@ -65,6 +66,7 @@ pub use tasks::*;
 pub use tool_metrics::*;
 pub use tools::*;
 pub use usage::*;
+pub use workgraph::*;
 
 #[cfg(test)]
 mod change_artifacts_tests;

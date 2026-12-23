@@ -14,6 +14,7 @@ export type RightPanelId =
   | "skills"
   | "memory"
   | "checkpoints"
+  | "workgraph"
   | "config"
   | "mcp"
   | "subagents"
