@@ -150,6 +150,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added (Web / Daemon)
 
+- **Work-Graph 面板双态**：右栏改为精简监控态（竖向 compact DAG + stage
+  行 + 相位 chips），点击 Expand 在主区域打开 `workgraph:<sessionId>`
+  大图 tab（横向全尺寸 DAG + 节点链 + 分解单元 + 审计流），复用现有
+  tab 系统；tab 打开时锁定 session，切换会话不跟随。
 - **Web 端 Work-Graph 可视化面板**：右栏新增 Work Graph 入口，2s 轮询
   daemon 快照端点 `GET /api/v1/workgraph`（枚举所有受信会话的运行时，
   不接受客户端传入 session id），渲染任务图全貌与演进过程——SVG 分层
