@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { useUiStore, type PreviewTabMeta } from "./uiStore";
 
 describe("uiStore", () => {
@@ -64,6 +64,21 @@ describe("uiStore tabs", () => {
     useUiStore.setState({ openTabs: ["a", "b", "c"] });
     useUiStore.getState().pruneTabs(["b"]);
     expect(useUiStore.getState().openTabs).toEqual(["a", "c"]);
+  });
+});
+
+describe("uiStore workgraph tabs", () => {
+  afterEach(() => {
+    useUiStore.setState({ openTabs: [], activeTabId: null });
+  });
+
+  it("openWorkGraphTab opens and activates a workgraph tab idempotently", () => {
+    useUiStore.setState({ openTabs: [], activeTabId: null });
+    useUiStore.getState().openWorkGraphTab("s1");
+    expect(useUiStore.getState().openTabs).toEqual(["workgraph:s1"]);
+    expect(useUiStore.getState().activeTabId).toBe("workgraph:s1");
+    useUiStore.getState().openWorkGraphTab("s1"); // 幂等
+    expect(useUiStore.getState().openTabs).toEqual(["workgraph:s1"]);
   });
 });
 

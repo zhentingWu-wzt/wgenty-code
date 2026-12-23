@@ -549,9 +549,7 @@ export function WorkGraphOverview({ client }: { client: DaemonClient }) {
   const onExpand = () => {
     const id = useSessionManager.getState().activeId;
     if (!id) return;
-    const ui = useUiStore.getState();
-    ui.openTab(`workgraph:${id}`);
-    ui.setActiveTab(`workgraph:${id}`);
+    useUiStore.getState().openWorkGraphTab(id);
   };
 
   return (

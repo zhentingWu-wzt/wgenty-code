@@ -30,6 +30,7 @@ import { CommandModal } from "./features/panels/CommandModal";
 import { RightRail } from "./components/layout/RightRail";
 import { ModelPanel } from "./features/panels/ModelPanel";
 import { SubagentDetailPanel } from "./features/panels/SubagentDetailPanel";
+import { WorkGraphDetail } from "./features/panels/WorkGraphPanel";
 import { PreviewPanel } from "./features/files/PreviewPanel";
 import { DiffView } from "./features/scm/DiffView";
 import { AppTopbar } from "./components/layout/AppTopbar";
@@ -126,6 +127,9 @@ export function App() {
   const diffTabs = useUiStore((s) => s.diffTabs);
   const diffTabMeta =
     activeTabId && activeTabId.startsWith("diff:") ? diffTabs[activeTabId] : undefined;
+  const workgraphTabId = activeTabId?.startsWith("workgraph:")
+    ? activeTabId.slice("workgraph:".length)
+    : null;
 
   // Set once the startup restore below finishes (success or not); gates the
   // welcome screen so it doesn't flash before history restores.
@@ -451,6 +455,12 @@ export function App() {
                       />
                     ) : diffTabMeta ? (
                       <DiffView key={diffTabMeta.absPath} client={client} meta={diffTabMeta} />
+                    ) : workgraphTabId ? (
+                      <WorkGraphDetail
+                        key={workgraphTabId}
+                        client={client}
+                        sessionId={workgraphTabId}
+                      />
                     ) : (
                       <ChatView />
                     )}
@@ -465,15 +475,34 @@ export function App() {
                   !showWelcome &&
                   !subagentTabMeta &&
                   !previewTabMeta &&
-                  !diffTabMeta && <TodoPill client={client} sessionId={activeId ?? undefined} />}
+                  !diffTabMeta &&
+                  !workgraphTabId && <TodoPill client={client} sessionId={activeId ?? undefined} />}
               </div>
               {/* 权限/问答卡片内嵌在聊天区与输入框之间（非 fixed 悬浮）：
                   出现时 flex 列让聊天区收缩让位，底部消息可滚动查看，
                   不遮挡任何内容。仅活跃会话有待处理项时占位。 */}
-              {!usagePageOpen && !toolMetricsPageOpen && !showWelcome && <PermissionModal client={client} />}
-              {!usagePageOpen && !toolMetricsPageOpen && !showWelcome && <QuestionModal client={client} />}
+              {!usagePageOpen &&
+                !toolMetricsPageOpen &&
+                !showWelcome &&
+                !subagentTabMeta &&
+                !previewTabMeta &&
+                !diffTabMeta &&
+                !workgraphTabId && <PermissionModal client={client} />}
+              {!usagePageOpen &&
+                !toolMetricsPageOpen &&
+                !showWelcome &&
+                !subagentTabMeta &&
+                !previewTabMeta &&
+                !diffTabMeta &&
+                !workgraphTabId && <QuestionModal client={client} />}
               {/* 轮次状态条仅显示 turn phase；会话级模型/模式 chips 紧贴输入框上方。 */}
-              {!usagePageOpen && !toolMetricsPageOpen && !showWelcome && (
+              {!usagePageOpen &&
+                !toolMetricsPageOpen &&
+                !showWelcome &&
+                !subagentTabMeta &&
+                !previewTabMeta &&
+                !diffTabMeta &&
+                !workgraphTabId && (
                 <>
                   <TurnStatus />
                   <ModelModeChips client={client} />

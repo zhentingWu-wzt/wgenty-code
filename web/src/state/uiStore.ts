@@ -104,6 +104,9 @@ interface UiState {
   diffTabs: Record<string, DiffTabMeta>;
   /** 打开（或聚焦）一个文件 diff tab 并激活；同 path 幂等。 */
   openDiffTab: (meta: DiffTabMeta) => void;
+
+  /** 打开（或聚焦）一个 Work-Graph 大图 tab 并激活；同 session 幂等（无 meta 存储）。 */
+  openWorkGraphTab: (sessionId: string) => void;
 }
 
 export const useUiStore = create<UiState>((set) => ({
@@ -223,5 +226,13 @@ export const useUiStore = create<UiState>((set) => ({
         activeTabId: tabId,
       };
     });
+  },
+
+  openWorkGraphTab: (sessionId) => {
+    const tabId = `workgraph:${sessionId}`;
+    set((s) => ({
+      openTabs: s.openTabs.includes(tabId) ? s.openTabs : [...s.openTabs, tabId],
+      activeTabId: tabId,
+    }));
   },
 }));
