@@ -1056,6 +1056,7 @@ mod tests {
 
     /// 取消某 agent 的运行中任务：只 abort 它的，兄弟 agent 的继续运行，
     /// 且被 abort 的命令（含孙进程）真的被终止、不投递结果。
+    #[cfg(unix)] // grandchild-process spawn + kill chain uses Unix shell primitives.
     #[tokio::test]
     async fn cancel_agent_tasks_aborts_only_that_agents_tasks() {
         let manager = Arc::new(BackgroundManager::new());

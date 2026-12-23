@@ -2305,6 +2305,7 @@ async fn execute_tool_session_normal_does_not_inherit_project_yolo() {
     assert!(!target.exists());
 }
 
+#[cfg(unix)] // `echo` tool is a Unix shell builtin; Windows test spawns lack it.
 #[tokio::test]
 async fn execute_tool_appends_ready_subagent_hint_only_when_a_group_is_ready() {
     use axum::extract::State;

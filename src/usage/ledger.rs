@@ -444,6 +444,13 @@ mod tests {
         assert_eq!(summary.totals.calls, 1);
         // An invalid path is rejected at open, while record on a no-op global
         // ledger is covered elsewhere.
-        assert!(UsageLedger::open("/dev/null/not-a-dir/usage.db").is_err());
+        let bad = if cfg!(unix) {
+            "/dev/null/not-a-dir/usage.db".to_string()
+        } else {
+            // Windows: a path under a file is invalid (NotADirectory).
+            let f = tempfile::NamedTempFile::new().unwrap();
+            format!("{}\\not-a-dir\\usage.db", f.path().display())
+        };
+        assert!(UsageLedger::open(&bad).is_err());
     }
 }

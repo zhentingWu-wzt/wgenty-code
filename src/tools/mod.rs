@@ -1219,6 +1219,7 @@ mod external_tool_tests {
         assert_eq!(error.code.as_deref(), Some("root_cause_pending"));
     }
 
+    #[cfg(unix)] // sandbox spawn (job-object) requires Unix process primitives; Windows returns Access is denied.
     #[tokio::test]
     async fn root_cause_wait_allows_read_only_and_command_tools_but_blocks_mutation() {
         let directory = tempfile::tempdir().expect("temp directory");

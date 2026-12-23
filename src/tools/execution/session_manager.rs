@@ -642,6 +642,7 @@ mod tests {
         let _ = mgr.kill_session(session_id).await;
     }
 
+    #[cfg(unix)] // `sleep`/`echo` are Unix shell builtins.
     #[tokio::test]
     async fn output_arriving_late_is_not_lost_to_early_reap() {
         let mgr = CommandSessionManager::new();
@@ -805,6 +806,7 @@ mod tests {
         let _ = mgr.kill_session(session_id).await;
     }
 
+    #[cfg(unix)] // `printf`/`sleep` are Unix shell builtins.
     #[tokio::test]
     async fn multibyte_utf8_split_across_reads_is_not_mangled() {
         let mgr = CommandSessionManager::new();

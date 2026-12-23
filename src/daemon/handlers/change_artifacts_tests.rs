@@ -87,8 +87,11 @@ async fn change_artifacts_list_active_archived_and_assoc_docs() {
         .collect();
     assert!(paths.iter().any(|p| p.ends_with("proposal.md")));
     assert!(paths.iter().any(|p| p.ends_with("tasks.md")));
-    assert!(paths.iter().any(|p| p.contains("specs/")));
-    assert!(paths.iter().any(|p| p.contains(".comet/handoff/")));
+    let sep = std::path::MAIN_SEPARATOR;
+    assert!(paths.iter().any(|p| p.contains(&format!("specs{}", sep))));
+    assert!(paths
+        .iter()
+        .any(|p| p.contains(&format!(".comet{}handoff{}", sep, sep))));
     // Associated docs matched by change name.
     assert!(paths.iter().any(|p| p.contains("demo-change-design")));
     assert!(paths.iter().any(|p| p.contains("demo-change-verify")));
