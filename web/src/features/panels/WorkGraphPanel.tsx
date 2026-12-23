@@ -38,7 +38,7 @@ function roleColor(role: string) {
 }
 
 /** 最长路径分层：源点在左，边一律从左指向右（plan 校验保证无环）。 */
-function assignLayers(
+export function assignLayers(
   nodes: { id: string }[],
   edges: { from: string; to: string }[],
 ): Map<string, number> {
@@ -130,16 +130,26 @@ const ROUTE_LABEL: Record<string, string> = {
   escalate: "escalate",
 };
 
-function PlanGraph({
+export function PlanGraph({
   plan,
   events,
+  layout = "horizontal",
+  compact = false,
 }: {
   plan: WorkGraphPlanDto;
   events: WorkGraphAuditEventDto[];
+  layout?: "horizontal" | "vertical";
+  compact?: boolean;
 }) {
   const layers = assignLayers(plan.nodes, plan.edges);
   const activeRoute = currentRoute(events);
   const activeNode = activeRoute ? nodeForRoute(plan, activeRoute) : null;
+
+  // compact：节点 48×20px 只显示 id；否则 84×30px 双行文本。
+  const nodeW = compact ? 48 : NODE_W;
+  const nodeH = compact ? 20 : NODE_H;
+  const colGap = compact ? 16 : COL_GAP;
+  const rowGap = compact ? 8 : ROW_GAP;
 
   // 按层分组定位。
   const byLayer = new Map<number, { id: string; role: string }[]>();
@@ -153,15 +163,31 @@ function PlanGraph({
   for (let l = 0; l <= maxLayer; l += 1) {
     const col = byLayer.get(l) ?? [];
     col.forEach((n, row) => {
-      pos.set(n.id, { x: PAD + l * (NODE_W + COL_GAP), y: PAD + row * (NODE_H + ROW_GAP) });
+      if (layout === "vertical") {
+        pos.set(n.id, {
+          x: PAD + row * (nodeW + colGap),
+          y: PAD + l * (nodeH + rowGap),
+        });
+      } else {
+        pos.set(n.id, {
+          x: PAD + l * (nodeW + colGap),
+          y: PAD + row * (nodeH + rowGap),
+        });
+      }
     });
   }
-  const width = PAD * 2 + (maxLayer + 1) * NODE_W + maxLayer * COL_GAP;
   const rowCount = Math.max(
     ...Array.from(byLayer.values()).map((c) => c.length),
     1,
   );
-  const height = PAD * 2 + rowCount * NODE_H + (rowCount - 1) * ROW_GAP;
+  const width =
+    layout === "vertical"
+      ? PAD * 2 + rowCount * nodeW + (rowCount - 1) * colGap
+      : PAD * 2 + (maxLayer + 1) * nodeW + maxLayer * colGap;
+  const height =
+    layout === "vertical"
+      ? PAD * 2 + (maxLayer + 1) * nodeH + maxLayer * rowGap
+      : PAD * 2 + rowCount * nodeH + (rowCount - 1) * rowGap;
 
   return (
     <div className="overflow-x-auto rounded-md border border-border bg-background p-1">
@@ -189,10 +215,27 @@ function PlanGraph({
           const a = pos.get(e.from);
           const b = pos.get(e.to);
           if (!a || !b) return null;
-          const x1 = a.x + NODE_W;
-          const y1 = a.y + NODE_H / 2;
+          if (layout === "vertical") {
+            const x1 = a.x + nodeW / 2;
+            const y1 = a.y + nodeH;
+            const x2 = b.x + nodeW / 2;
+            const y2 = b.y;
+            const mid = (y1 + y2) / 2;
+            return (
+              <path
+                key={`${e.from}->${e.to}`}
+                d={`M ${x1} ${y1} C ${x1} ${mid}, ${x2} ${mid}, ${x2} ${y2}`}
+                fill="none"
+                stroke="#94a3b8"
+                strokeWidth={1.2}
+                markerEnd="url(#wge-arrow)"
+              />
+            );
+          }
+          const x1 = a.x + nodeW;
+          const y1 = a.y + nodeH / 2;
           const x2 = b.x;
-          const y2 = b.y + NODE_H / 2;
+          const y2 = b.y + nodeH / 2;
           const mid = (x1 + x2) / 2;
           return (
             <path
@@ -215,8 +258,8 @@ function PlanGraph({
                 <rect
                   x={p.x - 3}
                   y={p.y - 3}
-                  width={NODE_W + 6}
-                  height={NODE_H + 6}
+                  width={nodeW + 6}
+                  height={nodeH + 6}
                   rx={7}
                   fill="none"
                   stroke={color.stroke}
@@ -233,32 +276,47 @@ function PlanGraph({
               <rect
                 x={p.x}
                 y={p.y}
-                width={NODE_W}
-                height={NODE_H}
+                width={nodeW}
+                height={nodeH}
                 rx={5}
                 fill={color.fill}
                 stroke={color.stroke}
                 strokeWidth={active ? 1.6 : 1}
               />
-              <text
-                x={p.x + NODE_W / 2}
-                y={p.y + 13}
-                textAnchor="middle"
-                fontSize={9}
-                fontWeight={600}
-                fill="#1f2937"
-              >
-                {n.id}
-              </text>
-              <text
-                x={p.x + NODE_W / 2}
-                y={p.y + 24}
-                textAnchor="middle"
-                fontSize={7.5}
-                fill="#4b5563"
-              >
-                {n.role}
-              </text>
+              {compact ? (
+                <text
+                  x={p.x + nodeW / 2}
+                  y={p.y + nodeH / 2 + 3}
+                  textAnchor="middle"
+                  fontSize={8}
+                  fontWeight={600}
+                  fill="#1f2937"
+                >
+                  {n.id}
+                </text>
+              ) : (
+                <>
+                  <text
+                    x={p.x + nodeW / 2}
+                    y={p.y + 13}
+                    textAnchor="middle"
+                    fontSize={9}
+                    fontWeight={600}
+                    fill="#1f2937"
+                  >
+                    {n.id}
+                  </text>
+                  <text
+                    x={p.x + nodeW / 2}
+                    y={p.y + 24}
+                    textAnchor="middle"
+                    fontSize={7.5}
+                    fill="#4b5563"
+                  >
+                    {n.role}
+                  </text>
+                </>
+              )}
             </g>
           );
         })}

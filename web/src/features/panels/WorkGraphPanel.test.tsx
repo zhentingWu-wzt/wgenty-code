@@ -1,6 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { WorkGraphPanel } from "./WorkGraphPanel";
+import { assignLayers, PlanGraph, WorkGraphPanel } from "./WorkGraphPanel";
 import type { DaemonClient } from "../../api/client";
 import type { WorkGraphResponse } from "../../api/types";
 
@@ -138,6 +138,28 @@ describe("WorkGraphPanel", () => {
     // Adaptation history carries the revision bump and trigger.
     expect(screen.getByText(/adapted rev 1→2/)).toBeInTheDocument();
     expect(screen.getByText(/repeated_test_anchor_failure ×2/)).toBeInTheDocument();
+  });
+
+  it("assignLayers is direction-agnostic and PlanGraph renders vertical layout", () => {
+    const layers = assignLayers(
+      [{ id: "a" }, { id: "b" }, { id: "c" }],
+      [
+        { from: "a", to: "b" },
+        { from: "b", to: "c" },
+      ],
+    );
+    expect(layers.get("a")).toBe(0);
+    expect(layers.get("b")).toBe(1);
+    expect(layers.get("c")).toBe(2);
+
+    const { container } = render(
+      <PlanGraph plan={plan} events={[]} layout="vertical" compact={false} />,
+    );
+    const svg = container.querySelector("svg");
+    // 竖向：3 层 → 高度 > 宽度；横向则相反。
+    expect(Number(svg!.getAttribute("height"))).toBeGreaterThan(
+      Number(svg!.getAttribute("width")),
+    );
   });
 
   it("renders the empty state without snapshots", async () => {
