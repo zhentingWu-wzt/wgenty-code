@@ -1,4 +1,5 @@
 import { useCallback, useState } from "react";
+import { Maximize2 } from "lucide-react";
 import type { DaemonClient } from "../../api/client";
 import type {
   WorkGraphAuditEventDto,
@@ -6,14 +7,17 @@ import type {
   WorkGraphSessionSnapshot,
 } from "../../api/types";
 import { usePolling } from "../../hooks/usePolling";
+import { useSessionManager } from "../../state/sessionManager";
+import { useUiStore } from "../../state/uiStore";
 
 /**
- * 右栏 Work Graph 面板：渲染 daemon 持有的 Work-Graph 运行时快照
- * （GET /workgraph，2s 轮询）。三段视图：
- *  1. 图全貌 —— SVG 分层 DAG（plan 节点/边 + 当前 stage 高亮 + 锚点相位）
- *  2. 节点链 —— 线性 node chain 的状态时间线（running/verified/failed…）
- *  3. 演进历史 —— 审计尾部事件（倒序）：锚点、路由、适配、分解
- * 不引入图库依赖：≤8 节点的有界 plan 用最长路径分层自绘即可。
+ * Work-Graph 壳组件（Task 2）：
+ *  - WorkGraphOverview：右栏紧凑视图（竖向 compact PlanGraph + stage 行 +
+ *    锚点相位 + Expand 按钮），轮询 GET /workgraph 并锁定当前 active session。
+ *  - WorkGraphDetail：主区域 tab 的全尺寸视图（横向 PlanGraph + 节点链 +
+ *    分解单元 + 审计流），锁定调用方传入的 sessionId；快照消失时显示
+ *    "Work-Graph ended / no active runtime" 占位（不自动关闭 tab）。
+ * 图布局不引入图库依赖：≤8 节点的有界 plan 用最长路径分层自绘即可。
  */
 
 // ── 布局常量（SVG 自然宽度，容器横向滚动兜底 3 层以上的图） ─────────────────
@@ -37,7 +41,8 @@ function roleColor(role: string) {
   return ROLE_COLORS[role] ?? DEFAULT_ROLE_COLOR;
 }
 
-/** 最长路径分层：源点在左，边一律从左指向右（plan 校验保证无环）。 */
+/** 最长路径分层（plan 校验保证无环）。分层结果与渲染方向无关：
+ * 横向还是竖向由 PlanGraph 的 layout prop 决定。 */
 export function assignLayers(
   nodes: { id: string }[],
   edges: { from: string; to: string }[],
@@ -397,102 +402,107 @@ function EventLine({ event }: { event: WorkGraphAuditEventDto }) {
   );
 }
 
-function SessionSection({ snapshot }: { snapshot: WorkGraphSessionSnapshot }) {
+/** 签名行：template/rev/depth 徽标 + 审计计数摘要。 */
+function SessionHeader({ snapshot }: { snapshot: WorkGraphSessionSnapshot }) {
   const s = snapshot.audit_summary;
   return (
-    <section className="flex flex-col gap-2">
-      <div className="flex flex-wrap items-center gap-1 px-1">
-        <span className="rounded-sm bg-sidebar-accent px-1.5 py-0.5 font-mono text-[10px]">
-          {snapshot.plan?.template_id ?? "no plan"}
-        </span>
-        {snapshot.plan && (
-          <span className="text-[10px] text-muted-foreground">
-            rev {snapshot.plan.revision}
-          </span>
-        )}
-        {snapshot.graph_depth > 0 && (
-          <span className="text-[10px] text-muted-foreground">depth {snapshot.graph_depth}</span>
-        )}
-        <span className="ml-auto text-[10px] text-muted-foreground">
-          {s.completed_routes}✓ · {s.test_failures + s.compile_failures + s.verify_failures}✗ ·
-          {" "}{s.plan_adaptations}↻ · {s.decompositions}⑂
-        </span>
-      </div>
-
+    <div className="flex flex-wrap items-center gap-1 px-1">
+      <span className="rounded-sm bg-sidebar-accent px-1.5 py-0.5 font-mono text-[10px]">
+        {snapshot.plan?.template_id ?? "no plan"}
+      </span>
       {snapshot.plan && (
-        <>
-          <PlanGraph plan={snapshot.plan} events={snapshot.recent_events} />
-          <AnchorPhases plan={snapshot.plan} events={snapshot.recent_events} />
-        </>
+        <span className="text-[10px] text-muted-foreground">
+          rev {snapshot.plan.revision}
+        </span>
       )}
-
-      <div>
-        <h3 className="px-1 pb-1 text-[11px] font-semibold uppercase text-muted-foreground">
-          Node Chain
-        </h3>
-        <ul className="flex flex-col gap-0.5">
-          {snapshot.nodes.map((n) => (
-            <li
-              key={n.id}
-              className="flex items-center gap-2 rounded-sm px-2 py-1 text-[12px] hover:bg-accent"
-            >
-              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${STATUS_DOT[n.status] ?? "bg-muted-foreground"}`} />
-              <span className="font-mono text-[11px]">{n.id}</span>
-              <span className="truncate" title={n.goal}>{n.goal}</span>
-              <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">
-                {n.status}
-                {n.retry_count > 0 ? ` · retry ${n.retry_count}` : ""}
-              </span>
-            </li>
-          ))}
-          {snapshot.nodes.length === 0 && (
-            <li className="px-2 py-1 text-[12px] text-muted-foreground">No nodes yet</li>
-          )}
-        </ul>
-      </div>
-
-      {snapshot.units.length > 0 && (
-        <div>
-          <h3 className="px-1 pb-1 text-[11px] font-semibold uppercase text-muted-foreground">
-            Decomposition
-          </h3>
-          <ul className="flex flex-col gap-0.5">
-            {snapshot.units.map((u) => (
-              <li
-                key={u.unit_id}
-                className="flex items-center gap-2 rounded-sm px-2 py-1 text-[12px] hover:bg-accent"
-              >
-                <span>
-                  {u.outcome ? (u.outcome.passed ? "✓" : "✗") : "…"}
-                </span>
-                <span className="truncate" title={u.goal}>{u.goal}</span>
-                <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">
-                  {u.outcome ? `attempts ${u.outcome.attempts_used}` : u.plan.template_id}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </div>
+      {snapshot.graph_depth > 0 && (
+        <span className="text-[10px] text-muted-foreground">depth {snapshot.graph_depth}</span>
       )}
-
-      <div>
-        <h3 className="px-1 pb-1 text-[11px] font-semibold uppercase text-muted-foreground">
-          Evolution
-        </h3>
-        <ul className="flex flex-col gap-0.5">
-          {[...snapshot.recent_events].reverse().map((e, i) => (
-            <EventLine key={`${e.node_id}-${e.kind}-${i}`} event={e} />
-          ))}
-          {snapshot.recent_events.length === 0 && (
-            <li className="px-2 py-1 text-[12px] text-muted-foreground">No audit events</li>
-          )}
-        </ul>
-      </div>
-    </section>
+      <span className="ml-auto text-[10px] text-muted-foreground">
+        {s.completed_routes}✓ · {s.test_failures + s.compile_failures + s.verify_failures}✗ ·
+        {" "}{s.plan_adaptations}↻ · {s.decompositions}⑂
+      </span>
+    </div>
   );
 }
 
-export function WorkGraphPanel({ client }: { client: DaemonClient }) {
+function NodeChain({ snapshot }: { snapshot: WorkGraphSessionSnapshot }) {
+  return (
+    <div>
+      <h3 className="px-1 pb-1 text-[11px] font-semibold uppercase text-muted-foreground">
+        Node Chain
+      </h3>
+      <ul className="flex flex-col gap-0.5">
+        {snapshot.nodes.map((n) => (
+          <li
+            key={n.id}
+            className="flex items-center gap-2 rounded-sm px-2 py-1 text-[12px] hover:bg-accent"
+          >
+            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${STATUS_DOT[n.status] ?? "bg-muted-foreground"}`} />
+            <span className="font-mono text-[11px]">{n.id}</span>
+            <span className="truncate" title={n.goal}>{n.goal}</span>
+            <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">
+              {n.status}
+              {n.retry_count > 0 ? ` · retry ${n.retry_count}` : ""}
+            </span>
+          </li>
+        ))}
+        {snapshot.nodes.length === 0 && (
+          <li className="px-2 py-1 text-[12px] text-muted-foreground">No nodes yet</li>
+        )}
+      </ul>
+    </div>
+  );
+}
+
+function DecompositionSection({ snapshot }: { snapshot: WorkGraphSessionSnapshot }) {
+  if (snapshot.units.length === 0) return null;
+  return (
+    <div>
+      <h3 className="px-1 pb-1 text-[11px] font-semibold uppercase text-muted-foreground">
+        Decomposition
+      </h3>
+      <ul className="flex flex-col gap-0.5">
+        {snapshot.units.map((u) => (
+          <li
+            key={u.unit_id}
+            className="flex items-center gap-2 rounded-sm px-2 py-1 text-[12px] hover:bg-accent"
+          >
+            <span>
+              {u.outcome ? (u.outcome.passed ? "✓" : "✗") : "…"}
+            </span>
+            <span className="truncate" title={u.goal}>{u.goal}</span>
+            <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">
+              {u.outcome ? `attempts ${u.outcome.attempts_used}` : u.plan.template_id}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function EvolutionSection({ snapshot }: { snapshot: WorkGraphSessionSnapshot }) {
+  return (
+    <div>
+      <h3 className="px-1 pb-1 text-[11px] font-semibold uppercase text-muted-foreground">
+        Evolution
+      </h3>
+      <ul className="flex flex-col gap-0.5">
+        {[...snapshot.recent_events].reverse().map((e, i) => (
+          <EventLine key={`${e.node_id}-${e.kind}-${i}`} event={e} />
+        ))}
+        {snapshot.recent_events.length === 0 && (
+          <li className="px-2 py-1 text-[12px] text-muted-foreground">No audit events</li>
+        )}
+      </ul>
+    </div>
+  );
+}
+
+/** GET /workgraph 2s 轮询 hook —— 两个壳组件共享。图随每次
+ * anchor/route/adaptation 变化，保持近实时而不压垮 daemon。 */
+function useWorkGraphPolling(client: DaemonClient) {
   const [sessions, setSessions] = useState<WorkGraphSessionSnapshot[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -506,43 +516,106 @@ export function WorkGraphPanel({ client }: { client: DaemonClient }) {
     }
   }, [client]);
 
-  // 2s poll — the graph mutates on every anchor/route/adaptation; keep the
-  // panel near-live without hammering the daemon.
   usePolling(refresh, true, 2000);
+  return { sessions, error };
+}
+
+/**
+ * 右栏紧凑 Work-Graph 视图：竖向 compact PlanGraph + 当前 stage 行 +
+ * 锚点相位 + Expand 按钮（在主区域打开同一会话的 detail tab）。
+ */
+export function WorkGraphOverview({ client }: { client: DaemonClient }) {
+  const { sessions, error } = useWorkGraphPolling(client);
 
   if (error) return <div className="p-3 text-danger">{error}</div>;
 
-  const visible = sessions ?? [];
-  return (
-    <div className="flex flex-col gap-3 p-2">
-      {visible.length === 0 ? (
+  const activeId = useSessionManager.getState().activeId;
+  const snapshot = (sessions ?? []).find((s) => s.session_id === activeId);
+
+  if (!snapshot || !snapshot.plan) {
+    return (
+      <div className="flex flex-col gap-3 p-2">
         <div className="px-2 py-1 text-[12px] text-muted-foreground">
           No active Work-Graph — the graph appears once a node begins
           (begin_node).
         </div>
-      ) : (
-        visible.map((snapshot) => (
-          <SessionSection key={snapshot.session_id} snapshot={snapshot} />
-        ))
-      )}
-      <div className="flex flex-wrap items-center gap-2 px-1 pt-1 text-[10px] text-muted-foreground">
-        <span className="flex items-center gap-1">
-          <span className="h-2 w-2 rounded-sm border" style={{ background: ROLE_COLORS.GeneralPurpose.fill, borderColor: ROLE_COLORS.GeneralPurpose.stroke }} />
-          implement
-        </span>
-        <span className="flex items-center gap-1">
-          <span className="h-2 w-2 rounded-sm border" style={{ background: ROLE_COLORS.RootCause.fill, borderColor: ROLE_COLORS.RootCause.stroke }} />
-          diagnose
-        </span>
-        <span className="flex items-center gap-1">
-          <span className="h-2 w-2 rounded-sm border" style={{ background: ROLE_COLORS.Verification.fill, borderColor: ROLE_COLORS.Verification.stroke }} />
-          verify
-        </span>
-        <span className="flex items-center gap-1">
-          <span className="h-2 w-2 rounded-sm border" style={{ background: ROLE_COLORS.HumanReview.fill, borderColor: ROLE_COLORS.HumanReview.stroke }} />
-          review
+      </div>
+    );
+  }
+
+  const events = snapshot.recent_events;
+  const route = currentRoute(events);
+
+  const onExpand = () => {
+    const id = useSessionManager.getState().activeId;
+    if (!id) return;
+    const ui = useUiStore.getState();
+    ui.openTab(`workgraph:${id}`);
+    ui.setActiveTab(`workgraph:${id}`);
+  };
+
+  return (
+    <div className="flex flex-col gap-2 p-2">
+      <PlanGraph plan={snapshot.plan} events={events} layout="vertical" compact />
+      <div className="px-1 text-[11px] text-muted-foreground">
+        Stage:{" "}
+        <span className="font-medium text-foreground">
+          {route ? `→ ${ROUTE_LABEL[route] ?? route}` : "—"}
         </span>
       </div>
+      <AnchorPhases plan={snapshot.plan} events={events} />
+      <button
+        type="button"
+        aria-label="Expand work graph"
+        title="Expand work graph"
+        onClick={onExpand}
+        className="flex items-center gap-1 self-start rounded-md border border-border px-2 py-1 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+      >
+        <Maximize2 size={12} />
+        Expand
+      </button>
     </div>
+  );
+}
+
+/**
+ * 主区域 detail tab 的全尺寸 Work-Graph 视图：横向 PlanGraph + 节点链 +
+ * 分解单元 + 审计流。快照消失（会话结束 / 无活动 runtime）时渲染占位文案，
+ * 不自动关闭 tab。
+ */
+export function WorkGraphDetail({
+  client,
+  sessionId,
+}: {
+  client: DaemonClient;
+  sessionId: string;
+}) {
+  const { sessions, error } = useWorkGraphPolling(client);
+
+  if (error) return <div className="p-3 text-danger">{error}</div>;
+
+  const snapshot = (sessions ?? []).find((s) => s.session_id === sessionId);
+
+  if (!snapshot) {
+    return (
+      <div className="p-4 text-[13px] text-muted-foreground">
+        Work-Graph ended / no active runtime
+      </div>
+    );
+  }
+
+  return (
+    <section className="flex flex-col gap-2 p-3">
+      <SessionHeader snapshot={snapshot} />
+      {snapshot.plan && (
+        <>
+          <PlanGraph plan={snapshot.plan} events={snapshot.recent_events} layout="horizontal" />
+          <AnchorPhases plan={snapshot.plan} events={snapshot.recent_events} />
+        </>
+      )}
+      <NodeChain snapshot={snapshot} />
+      <DecompositionSection snapshot={snapshot} />
+      <EvolutionSection snapshot={snapshot} />
+    </section>
   );
 }

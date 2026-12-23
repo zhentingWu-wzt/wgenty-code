@@ -1,8 +1,16 @@
 import { render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
-import { assignLayers, PlanGraph, WorkGraphPanel } from "./WorkGraphPanel";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  assignLayers,
+  PlanGraph,
+  WorkGraphDetail,
+  WorkGraphOverview,
+} from "./WorkGraphPanel";
 import type { DaemonClient } from "../../api/client";
 import type { WorkGraphResponse } from "../../api/types";
+import { useSessionManager } from "../../state/sessionManager";
+import { useUiStore } from "../../state/uiStore";
 
 const plan = {
   template_id: "impl+test+risk-medium+spec-1",
@@ -114,32 +122,118 @@ const response: WorkGraphResponse = {
   ],
 };
 
-const fakeClient = {
-  getWorkGraph: vi.fn().mockResolvedValue(response),
-} as unknown as DaemonClient;
+function resetStores() {
+  useSessionManager.setState({
+    entries: {},
+    order: [],
+    activeId: null,
+    connection: "unknown",
+  });
+  useUiStore.setState({ openTabs: [], activeTabId: null });
+}
 
-describe("WorkGraphPanel", () => {
-  it("renders plan signature, node chain, and evolution", async () => {
-    render(<WorkGraphPanel client={fakeClient} />);
+describe("WorkGraphOverview", () => {
+  beforeEach(resetStores);
+  afterEach(() => vi.clearAllMocks());
 
-    expect(await screen.findByText("impl+test+risk-medium+spec-1")).toBeInTheDocument();
-    // SVG plan nodes (id + role labels; "diagnose"/"verify" also appear in
-    // the legend, so assert on multiplicity instead of uniqueness).
-    expect(screen.getAllByText("diagnose").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("implement").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("verify").length).toBeGreaterThan(0);
-    // Node chain with status + retry count.
-    expect(screen.getByText("implement the graph panel")).toBeInTheDocument();
-    expect(screen.getByText(/running · retry 1/)).toBeInTheDocument();
-    // Decomposition unit with terminal outcome.
-    expect(screen.getByText("child unit goal")).toBeInTheDocument();
-    // Evolution shows newest route first.
-    expect(screen.getByText("→ implement")).toBeInTheDocument();
-    // Adaptation history carries the revision bump and trigger.
-    expect(screen.getByText(/adapted rev 1→2/)).toBeInTheDocument();
-    expect(screen.getByText(/repeated_test_anchor_failure ×2/)).toBeInTheDocument();
+  it("renders compact vertical DAG + stage + expand", async () => {
+    const client = {
+      getWorkGraph: vi.fn().mockResolvedValue(response),
+    } as unknown as DaemonClient;
+    useSessionManager.getState().createLocalSession("S1");
+    useSessionManager.setState({ activeId: "session-viz" });
+    render(<WorkGraphOverview client={client} />);
+
+    await screen.findByLabelText("Expand work graph");
+    // compact 模式：role 文本隐藏
+    expect(screen.queryByText("RootCause")).toBeNull();
+    // stage 行（recent_events 末尾是 route_selected implement 时）
+    expect(screen.getByText(/→/)).toBeTruthy();
   });
 
+  it("expand click opens the workgraph tab for the active session", async () => {
+    const client = {
+      getWorkGraph: vi.fn().mockResolvedValue(response),
+    } as unknown as DaemonClient;
+    useSessionManager.getState().createLocalSession("S1");
+    useSessionManager.setState({ activeId: "session-viz" });
+    render(<WorkGraphOverview client={client} />);
+
+    await userEvent.click(await screen.findByLabelText("Expand work graph"));
+    expect(useUiStore.getState().openTabs).toContain("workgraph:session-viz");
+    expect(useUiStore.getState().activeTabId).toBe("workgraph:session-viz");
+  });
+
+  it("expand click is a no-op without an active session", async () => {
+    const client = {
+      getWorkGraph: vi.fn().mockResolvedValue(response),
+    } as unknown as DaemonClient;
+    render(<WorkGraphOverview client={client} />);
+    await screen.findByText(/No active Work-Graph/);
+    expect(useUiStore.getState().openTabs).toEqual([]);
+  });
+
+  it("renders the empty state without snapshots", async () => {
+    const emptyClient = {
+      getWorkGraph: vi.fn().mockResolvedValue({ sessions: [] }),
+    } as unknown as DaemonClient;
+    render(<WorkGraphOverview client={emptyClient} />);
+    expect(
+      await screen.findByText(/No active Work-Graph/),
+    ).toBeInTheDocument();
+  });
+
+  it("renders the error state when polling fails", async () => {
+    const failingClient = {
+      getWorkGraph: vi.fn().mockRejectedValue(new Error("daemon down")),
+    } as unknown as DaemonClient;
+    render(<WorkGraphOverview client={failingClient} />);
+    expect(await screen.findByText("daemon down")).toBeInTheDocument();
+  });
+});
+
+describe("WorkGraphDetail", () => {
+  beforeEach(resetStores);
+  afterEach(() => vi.clearAllMocks());
+
+  it("renders full sections and locks to its sessionId", async () => {
+    const client = {
+      getWorkGraph: vi.fn().mockResolvedValue(response),
+    } as unknown as DaemonClient;
+    render(<WorkGraphDetail client={client} sessionId="session-viz" />);
+
+    await screen.findByText("implement the graph panel"); // 节点链 goal
+    expect(screen.getByText("child unit goal")).toBeTruthy(); // 分解单元
+    expect(screen.getAllByText(/anchor/).length).toBeGreaterThan(0); // 审计流
+    // full-size plan: role labels visible (non-compact)
+    expect(screen.getByText("RootCause")).toBeTruthy();
+    // plan signature + revision
+    expect(screen.getByText("impl+test+risk-medium+spec-1")).toBeTruthy();
+    // evolution audit tail shows newest route first
+    expect(screen.getByText("→ implement")).toBeTruthy();
+    expect(screen.getByText(/adapted rev 1→2/)).toBeTruthy();
+  });
+
+  it("shows the ended placeholder when the snapshot disappears", async () => {
+    const client = {
+      getWorkGraph: vi.fn().mockResolvedValue({ sessions: [] }),
+    } as unknown as DaemonClient;
+    render(<WorkGraphDetail client={client} sessionId="session-viz" />);
+    expect(
+      await screen.findByText("Work-Graph ended / no active runtime"),
+    ).toBeInTheDocument();
+  });
+
+  it("renders the error state when polling fails", async () => {
+    const failingClient = {
+      getWorkGraph: vi.fn().mockRejectedValue(new Error("daemon down")),
+    } as unknown as DaemonClient;
+    render(<WorkGraphDetail client={failingClient} sessionId="session-viz" />);
+    expect(await screen.findByText("daemon down")).toBeInTheDocument();
+  });
+});
+
+describe("PlanGraph / assignLayers", () => {
   it("assignLayers is direction-agnostic and PlanGraph renders vertical layout", () => {
     const layers = assignLayers(
       [{ id: "a" }, { id: "b" }, { id: "c" }],
@@ -160,15 +254,5 @@ describe("WorkGraphPanel", () => {
     expect(Number(svg!.getAttribute("height"))).toBeGreaterThan(
       Number(svg!.getAttribute("width")),
     );
-  });
-
-  it("renders the empty state without snapshots", async () => {
-    const emptyClient = {
-      getWorkGraph: vi.fn().mockResolvedValue({ sessions: [] }),
-    } as unknown as DaemonClient;
-    render(<WorkGraphPanel client={emptyClient} />);
-    expect(
-      await screen.findByText(/No active Work-Graph/),
-    ).toBeInTheDocument();
   });
 });
