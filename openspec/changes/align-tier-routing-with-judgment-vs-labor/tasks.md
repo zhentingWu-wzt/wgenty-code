@@ -26,10 +26,10 @@
 
 ## 5. `delegate` 流水线：仅规划阶段使用 heavy
 
-- [ ] 5.1 `src/tools/meta/rlm/pipeline.rs`：移除以 heavy 作为执行阶段默认客户端的做法；子任务与替换子任务按各自档位选择客户端，未指定档位时经 `judgment_score` 判定（低于下阈值且有 light → light；高于上阈值且有 heavy → heavy；**边界带直接使用会话当前模型，不调用分类器**）；聚合阶段使用会话当前模型。档位选择抽成与 `task` 共用的小函数，`delegate` 传入的子代理类型为 `general-purpose`（不命中类型默认）
-- [ ] 5.2 `src/tools/meta/rlm/planner.rs`：`Planner::plan` 与 `Planner::replan_incremental` 增加 `client: &ApiClient` 参数（不再在函数内部用会话设置构造客户端）；`pipeline.rs` 在调用处传入规划客户端：heavy 可用时为 heavy，否则为会话当前模型并保留现有告警语义
-- [ ] 5.3 `src/tools/meta/rlm/planner.rs`：`SubTask` 与 `ReplacementSubTask` 增可选档位字段；解析时读取新字段 `model_tier`，缺失则回退到 `use_small_model`（`true → light`，`false → 未指定`）；规划器与重规划器的提示词说明新字段，示例改用 `model_tier`
-- [ ] 5.4 `pipeline.rs` 单测：规划客户端在 heavy 可用时为 heavy、不可用时为会话当前模型；未指定档位的子任务按打分选择客户端，边界带为会话当前模型且不产生分类器调用；指定档位与旧布尔字段的映射；聚合阶段为会话当前模型；重规划路径同样覆盖
+- [x] 5.1 `src/tools/meta/rlm/pipeline.rs`：移除以 heavy 作为执行阶段默认客户端的做法；子任务与替换子任务按各自档位选择客户端，未指定档位时经 `judgment_score` 判定（低于下阈值且有 light → light；高于上阈值且有 heavy → heavy；**边界带直接使用会话当前模型，不调用分类器**）；聚合阶段使用会话当前模型。档位选择抽成与 `task` 共用的小函数，`delegate` 传入的子代理类型为 `general-purpose`（不命中类型默认）
+- [x] 5.2 `src/tools/meta/rlm/planner.rs`：`Planner::plan` 与 `Planner::replan_incremental` 增加 `client: &ApiClient` 参数（不再在函数内部用会话设置构造客户端）；`pipeline.rs` 在调用处传入规划客户端：heavy 可用时为 heavy，否则为会话当前模型并保留现有告警语义
+- [x] 5.3 `src/tools/meta/rlm/planner.rs`：`SubTask` 与 `ReplacementSubTask` 增可选档位字段；解析时读取新字段 `model_tier`，缺失则回退到 `use_small_model`（`true → light`，`false → 未指定`）；规划器与重规划器的提示词说明新字段，示例改用 `model_tier`
+- [x] 5.4 `pipeline.rs` 单测：规划客户端在 heavy 可用时为 heavy、不可用时为会话当前模型；未指定档位的子任务按打分选择客户端，边界带为会话当前模型且不产生分类器调用；指定档位与旧布尔字段的映射；聚合阶段为会话当前模型；重规划路径同样覆盖
 
 ## 6. 回归与收尾
 

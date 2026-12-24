@@ -1169,7 +1169,7 @@ git commit -m "feat(classifier): score judgment density instead of step/file cou
 **Interfaces:**
 - Produces: `SubTask { pub prompt: String, pub use_small_model: bool, pub model_tier: Option<ModelTier>, pub depends_on: Vec<usize> }`；`ReplacementSubTask` 同加 `model_tier`；`pub async fn plan(client: &ApiClient, task: &str, context: &str) -> Result<Vec<SubTask>, String>`；`pub async fn replan_incremental(client: &ApiClient, original_plan: &[SubTask], replace_ids: &[usize], failure_reasons: &HashMap<usize, String>, partial_results: &HashMap<usize, String>) -> Result<Vec<ReplacementSubTask>, String>`；`fn parse_model_tier(value: &serde_json::Value) -> Option<ModelTier>`（私有）。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 文件末尾追加：
 
@@ -1204,12 +1204,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test -p wgenty_code --lib planner::`
 Expected: 编译失败。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 (a) 结构体（`:12-29`）：
 
@@ -1302,12 +1302,12 @@ fn parse_model_tier(value: &serde_json::Value) -> Option<crate::config::models::
 
 替换解析（`:329-350`）同样加 `let model_tier = parse_model_tier(value);` 并填入结构体。
 
-- [ ] **Step 4: 运行确认通过**
+- [x] **Step 4: 运行确认通过**
 
 Run: `cargo test -p wgenty_code --lib planner::`
 Expected: 3 个新测试 PASS。此时 `pipeline.rs:130` 与 `:620` 的调用会编译失败（签名变了）——这是预期的，**本任务不提交**，直接进入 Task 8 修复后一起提交；或者如果希望每步可编译，先把 Task 8 Step 3(a) 的两处调用改掉再提交。
 
-- [ ] **Step 5: 提交（与 Task 8 合并）**
+- [x] **Step 5: 提交（与 Task 8 合并）**
 
 见 Task 8。
 
@@ -1323,7 +1323,7 @@ Expected: 3 个新测试 PASS。此时 `pipeline.rs:130` 与 `:620` 的调用会
 - Consumes: Task 3 的 `score_only_tier`、`TierRequest`；Task 7 的 `Planner::plan(client, task, context)`、`SubTask.model_tier`。
 - Produces: `fn client_for_endpoint(settings: &Settings, endpoint: crate::config::models::ModelEndpoint, session_id: &str) -> ApiClient`；`fn tier_for_subtask(settings: &Settings, request: TierRequest, prompt: &str) -> Option<ModelTier>`；`fn planner_endpoint(settings: &Settings) -> ModelEndpoint`（三个都是私有 fn，可单测）。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 `mod tests` 内追加：
 
@@ -1378,12 +1378,12 @@ Expected: 3 个新测试 PASS。此时 `pipeline.rs:130` 与 `:620` 的调用会
     }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test -p wgenty_code --lib tier_for_subtask`
 Expected: 编译失败。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 (a) 规划调用（`:129-130`）替换：
 
@@ -1483,12 +1483,12 @@ fn tier_for_subtask(settings: &Settings, request: TierRequest, prompt: &str) -> 
 
 (i) 测试里 `SubTask { … }` / `ReplacementSubTask { … }` 字面量（`:1183-1250`）每个加 `model_tier: None,`。
 
-- [ ] **Step 4: 运行确认通过**
+- [x] **Step 4: 运行确认通过**
 
 Run: `cargo test -p wgenty_code --lib rlm::`
 Expected: pipeline 新测试 4 条 + 既有测试 PASS；planner 3 条 PASS。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add src/tools/meta/rlm/planner.rs src/tools/meta/rlm/pipeline.rs
