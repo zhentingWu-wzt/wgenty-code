@@ -1,7 +1,7 @@
 ## 1. 核心重载逻辑（mcp-manager）
 
 - [x] 1.1 `src/mcp/mod.rs`：实现纯函数 `plan_reload(old: &[McpConfig], new: &[McpConfig]) -> ReloadPlan`（Connect/Reconnect/Remove/unchanged 分类，参数含 command/args/env/cwd/auto_start，不含 status），附单元测试覆盖四类动作与 unchanged
-- [ ] 1.2 `src/tools/mod.rs`：实现 `remove_external_tools_for(server_name) -> usize`（同时清 `tools` 与 `tool_sources`），附单元测试（含多 server 前缀冲突场景）
+- [x] 1.2 `src/tools/mod.rs`：实现 `remove_external_tools_for(server_name) -> usize`（同时清 `tools` 与 `tool_sources`），附单元测试（含多 server 前缀冲突场景）
 - [ ] 1.3 `src/mcp/mod.rs`：实现 `McpManager::reload(settings) -> ReloadSummary` 执行器——持锁串行、按 plan 执行（Connect/Reconnect 走 `connect_server`，Remove 走 `stop_server`+工具清理），重连/新增后经 `build_tool_proxies` + `register_external` 重注册（reserved 名单从 registry 重建），codegraph 注入复用 `list_servers_for_settings` 同规则，失败隔离进 summary，附集成测试（用 fake McpToolCaller 无法覆盖 spawn，改用端口化注入或跳过子进程的 cfg(test) 探针）
 
 ## 2. daemon 接入

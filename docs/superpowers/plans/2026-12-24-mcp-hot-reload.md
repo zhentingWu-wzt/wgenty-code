@@ -324,7 +324,7 @@ git commit -m "feat(mcp): add plan_reload diff and shared resolve_effective_conf
 - Consumes: 现有 `ToolRegistry { tools: RwLock<HashMap<String, Arc<dyn Tool>>>, tool_sources: RwLock<HashMap<String, String>> }`（std RwLock）、`register`、`register_external`。
 - Produces: `pub fn remove_external_tools_for(&self, server_name: &str) -> usize` — 同时清 `tools` 与 `tool_sources`，返回移除数量。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `src/tools/mod.rs` 已有的 `external_tool_tests` 模块（883 行）中追加：
 
@@ -376,12 +376,12 @@ fn remove_external_tools_for_scopes_to_server() {
 
 注意：`registry.get` 与 `tool_sources` 字段在同模块测试内可直接访问；测试工具输出使用现有构造器 `ToolOutput::text("ok")`（`src/tools/mod.rs:97`）。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p wgenty-code --lib tools:: 2>&1 | tail -20`
 Expected: 编译失败，`no method named remove_external_tools_for found`。
 
-- [ ] **Step 3: 实现方法**
+- [x] **Step 3: 实现方法**
 
 在 `register_external` 之后插入：
 
@@ -409,12 +409,12 @@ pub fn remove_external_tools_for(&self, server_name: &str) -> usize {
 }
 ```
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cargo test -p wgenty-code --lib tools:: 2>&1 | tail -20`
 Expected: 新测试 PASS，既有 tools 测试不回归。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/tools/mod.rs
