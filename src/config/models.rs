@@ -268,11 +268,10 @@ fn default_context_window() -> usize {
     200_000
 }
 
-/// Configuration for automatic per-subagent model routing based on task
-/// complexity. When enabled, subagent tasks whose `use_small_model` field is
-/// **absent** are routed to a [`ModelTier`] by a heuristic score (and an
-/// optional LLM fallback for borderline cases). Explicit `use_small_model =
-/// true/false` always wins and is unaffected by this config.
+/// Configuration for automatic per-subagent model routing. Routing resolves the
+/// tier based on explicit `model_tier` → subagent-type default → judgment-density
+/// score (and an optional LLM fallback for borderline cases). Explicit
+/// `use_small_model = true/false` always wins and is unaffected by this config.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelRoutingConfig {
     /// Master switch. When `false`, absent `use_small_model` always falls back
@@ -291,6 +290,10 @@ pub struct ModelRoutingConfig {
     /// Heuristic scores above this threshold route to [`ModelTier::Heavy`].
     #[serde(default = "default_boundary_high")]
     pub boundary_high: f64,
+    /// 按子代理类型覆盖默认档位。键为 `subagent_type`，值为 light / medium / heavy。
+    /// 未配置的类型走内置默认（`builtin_type_tier`）。
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub type_tiers: HashMap<String, ModelTier>,
 }
 
 fn default_routing_enabled() -> bool {
@@ -313,7 +316,28 @@ impl Default for ModelRoutingConfig {
             llm_fallback: default_llm_fallback(),
             boundary_low: default_boundary_low(),
             boundary_high: default_boundary_high(),
+            type_tiers: HashMap::new(),
         }
+    }
+}
+
+impl ModelRoutingConfig {
+    /// 先查配置覆盖，再查内置默认。未知类型 → None（进入打分）。
+    pub fn default_tier_for_type(&self, subagent_type: &str) -> Option<ModelTier> {
+        self.type_tiers
+            .get(subagent_type)
+            .copied()
+            .or_else(|| builtin_type_tier(subagent_type))
+    }
+}
+
+/// 内置类型默认档位（spec「按子代理类型设置默认档位」表）。
+fn builtin_type_tier(subagent_type: &str) -> Option<ModelTier> {
+    match subagent_type {
+        "explore" => Some(ModelTier::Light),
+        "root-cause" => Some(ModelTier::Medium),
+        "plan" => Some(ModelTier::Heavy),
+        _ => None,
     }
 }
 
