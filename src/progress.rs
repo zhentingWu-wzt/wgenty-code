@@ -14,6 +14,42 @@ use crate::teams::failure_diagnostics::{
     FailedRoundContext, FailureRootCause, RetryAttempt, ToolCallStep,
 };
 
+/// Fine-grained LLM-call phase for a running subagent.
+///
+/// Coarser than `AgentPhase` in the TUI: a subagent has no interactive input,
+/// so only the model-facing phases are surfaced. This lets the subagent
+/// status bar / focus view show "Connecting… / Streaming… / Thinking…" the
+/// way the main agent's status bar does, instead of a bare `Running`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubagentPhase {
+    /// Opening the SSE request to the LLM (attempt N of M).
+    Connecting { attempt: usize, max_retries: usize },
+    /// Receiving content/reasoning deltas from the provider.
+    Streaming,
+    /// Waiting on the model (round started, no stream activity yet), or a
+    /// non-streaming LLM round in flight.
+    Thinking,
+}
+
+impl SubagentPhase {
+    /// Short human label for compact status surfaces (subagent status bar,
+    /// focus-view header). Matches the main-agent status bar wording.
+    pub fn label(&self) -> String {
+        match self {
+            Self::Connecting {
+                attempt,
+                max_retries,
+            } if *max_retries > 1 => {
+                format!("Connecting (attempt {}/{})…", attempt, max_retries)
+            }
+            Self::Connecting { .. } => "Connecting…".to_string(),
+            Self::Streaming => "Streaming…".to_string(),
+            Self::Thinking => "Thinking…".to_string(),
+        }
+    }
+}
+
 /// An event in a subagent's execution timeline.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SubagentEvent {
@@ -131,6 +167,12 @@ pub struct SubagentProgress {
     /// streaming progress events.
     #[serde(default)]
     pub reasoning_delta: Option<String>,
+    /// Fine-grained LLM phase while the subagent is running. `None` for
+    /// terminal events and producers that don't track phases (older trace
+    /// events, scoped-view replays); the UI falls back to the coarse
+    /// `status` in that case.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub llm_phase: Option<SubagentPhase>,
     /// Unix epoch timestamp in milliseconds when this subagent started.
     pub started_at: i64,
     pub elapsed_ms: u64,
@@ -511,6 +553,7 @@ mod tests {
             messages: vec![],
             text_delta: None,
             reasoning_delta: None,
+            llm_phase: None,
         };
         let json = serde_json::to_string(&progress).unwrap();
         assert!(json.contains("progress_delta"));
@@ -554,6 +597,7 @@ mod tests {
             messages: vec![],
             text_delta: None,
             reasoning_delta: None,
+            llm_phase: None,
         };
         let json = serde_json::to_string(&progress).unwrap();
         let deserialized: SubagentProgress = serde_json::from_str(&json).unwrap();

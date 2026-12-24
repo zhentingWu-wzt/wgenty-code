@@ -246,6 +246,7 @@ pub(crate) async fn restore_session_subagents(
             messages: Vec::new(),
             text_delta: None,
             reasoning_delta: None,
+            llm_phase: None,
         });
     }
 

@@ -1130,13 +1130,9 @@ impl crate::agent::runtime::ports::InboxPort for SteerInbox {
                 message_id = %message.message_id,
                 "steered queued message injected into active run"
             );
-            injected.push(crate::api::ChatMessage::user(format!(
-                "<steered-user-message>\n{}\n</steered-user-message>\n\n\
-                 The user sent this message while your current turn was running, \
-                 via the \"send now\" action. Treat it as new user input steering \
-                 this turn and address it in your ongoing work.",
-                message.message
-            )));
+            injected.push(crate::api::ChatMessage::user(
+                crate::agent::runtime::wrap_steered_user_message(&message.message),
+            ));
         }
         injected
     }
@@ -6028,6 +6024,7 @@ mod tests {
                     ],
                     text_delta: None,
                     reasoning_delta: None,
+                    llm_phase: None,
                 },
             );
         }

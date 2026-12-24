@@ -93,16 +93,22 @@ pub fn render(
             format!("{:.1}s", elapsed_secs)
         };
 
-        // Detail: current tool if present, otherwise show round or status hint.
+        // Detail: current tool if present, otherwise the fine-grained LLM
+        // phase (connecting / streaming / thinking), otherwise round info.
         let detail = match (&node.progress.current_tool, &node.progress.current_params) {
             (Some(tool), Some(params)) => format!("{}(\"{}\")", tool, params),
             (Some(tool), None) => tool.clone(),
             _ => {
-                // Show round info if available, otherwise empty (not "thinking...").
-                node.progress
-                    .round
-                    .map(|r| format!("R:{}", r))
-                    .unwrap_or_default()
+                // Prefer the LLM phase (matches the main agent's status bar);
+                // fall back to round info when no phase is tracked.
+                match node.progress.llm_phase.as_ref() {
+                    Some(phase) if !node.progress.status.is_terminal() => phase.label(),
+                    _ => node
+                        .progress
+                        .round
+                        .map(|r| format!("R:{}", r))
+                        .unwrap_or_default(),
+                }
             }
         };
 
@@ -268,6 +274,7 @@ mod tests {
                 messages: vec![],
                 text_delta: None,
                 reasoning_delta: None,
+                llm_phase: None,
             },
             children: vec![],
         }

@@ -911,7 +911,17 @@ impl App {
                                 } else {
                                     MessageRole::Assistant
                                 };
-                                let content = msg.content.clone().unwrap_or_default();
+                                let raw_content = msg.content.clone().unwrap_or_default();
+                                // Steered ("send now") injections carry a
+                                // `<steered-user-message>` envelope for the
+                                // model; reload shows what the user typed.
+                                let content = if msg.role == "user" {
+                                    crate::agent::runtime::strip_steered_user_message(
+                                        &raw_content,
+                                    )
+                                } else {
+                                    raw_content
+                                };
                                 let (content_collapsed, tool_collapsed) =
                                     compute_collapse_state(&role, &content);
                                 self.committed_messages.push(UIMessage {

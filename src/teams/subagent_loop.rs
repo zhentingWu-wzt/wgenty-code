@@ -578,19 +578,35 @@ impl NullEventSink {
             obs.on_reasoning_delta(text);
         }
     }
+
+    fn forward_phase(&self, phase: &crate::progress::SubagentPhase) {
+        if let Some(obs) = self.observer.as_ref().and_then(|w| w.upgrade()) {
+            obs.on_phase(phase);
+        }
+    }
 }
 
 impl EventSink for NullEventSink {
     fn emit(&self, event: RuntimeEvent) {
-        // Whitelist: content deltas and reasoning deltas -> throttled live
-        // forwarding on separate buffers; stream errors -> warn log.
-        // Everything else (StreamDone, UsageUpdate, ...) is dropped:
-        // forwarding StreamDone would mis-trigger the host's TurnDone.
+        // Whitelist: content/reasoning deltas -> throttled live forwarding on
+        // separate buffers; LLM phase transitions -> observer; stream errors
+        // -> warn log. Everything else (StreamDone, UsageUpdate, ...) is
+        // dropped: forwarding StreamDone would mis-trigger the host's TurnDone.
         match event {
             RuntimeEvent::StreamError(msg) => {
                 tracing::warn!(error = %msg, "Subagent stream/runtime error");
             }
+            RuntimeEvent::Connecting {
+                attempt,
+                max_retries,
+            } => {
+                self.forward_phase(&crate::progress::SubagentPhase::Connecting {
+                    attempt,
+                    max_retries,
+                });
+            }
             RuntimeEvent::ContentDelta(delta) => {
+                self.forward_phase(&crate::progress::SubagentPhase::Streaming);
                 if let Some(text) = self
                     .throttle
                     .lock()
@@ -601,6 +617,7 @@ impl EventSink for NullEventSink {
                 }
             }
             RuntimeEvent::ReasoningDelta(delta) => {
+                self.forward_phase(&crate::progress::SubagentPhase::Streaming);
                 if let Some(text) = self
                     .reasoning_throttle
                     .lock()
@@ -683,6 +700,24 @@ impl RoundObserver for TestObserver {
 
     // Required trait methods are no-ops: this shim only observes text deltas
     // for the whitelist assertions.
+    fn on_round_start(&self, _round: usize, _messages: &[ChatMessage]) {}
+    fn on_tool_start(&self, _round: usize, _tool_name: &str, _messages: &[ChatMessage]) {}
+    fn on_completed(&self, _round: usize, _messages: &[ChatMessage]) {}
+    fn on_failed(&self, _round: usize, _error: &str, _messages: &[ChatMessage]) {}
+}
+
+/// Test-only RoundObserver shim collecting LLM phase transitions.
+#[cfg(test)]
+struct PhaseTestObserver(Arc<Mutex<Vec<crate::progress::SubagentPhase>>>);
+
+#[cfg(test)]
+impl RoundObserver for PhaseTestObserver {
+    fn on_phase(&self, phase: &crate::progress::SubagentPhase) {
+        self.0
+            .lock()
+            .expect("lock poisoned: phase collector")
+            .push(phase.clone());
+    }
     fn on_round_start(&self, _round: usize, _messages: &[ChatMessage]) {}
     fn on_tool_start(&self, _round: usize, _tool_name: &str, _messages: &[ChatMessage]) {}
     fn on_completed(&self, _round: usize, _messages: &[ChatMessage]) {}
@@ -1101,6 +1136,11 @@ struct SubagentObserver {
     text_snapshot: Mutex<Option<String>>,
     current_params: Mutex<Option<String>>,
     cumulative_tokens: Mutex<usize>,
+    /// Latest fine-grained LLM phase (connecting / streaming / thinking),
+    /// surfaced in `SubagentProgress.llm_phase` so the TUI shows the same
+    /// status the main agent's status bar does. `None` until the first
+    /// phase signal arrives (non-streaming runs, or pre-round Pending).
+    llm_phase: Mutex<Option<crate::progress::SubagentPhase>>,
     /// Latest round number observed via `on_round_start` / `on_tool_start`.
     /// Used to populate `round` in terminal emits (timeout / runtime error)
     /// so `actual_rounds` is not always 0 in the persisted transcript.
@@ -1248,6 +1288,11 @@ impl SubagentObserver {
             messages: self.cached_messages(),
             text_delta,
             reasoning_delta,
+            llm_phase: self
+                .llm_phase
+                .lock()
+                .expect("lock poisoned: llm_phase")
+                .clone(),
         });
     }
 }
@@ -1256,6 +1301,14 @@ impl RoundObserver for SubagentObserver {
     fn on_round_start(&self, round: usize, messages: &[ChatMessage]) {
         self.current_round.store(round, Ordering::Relaxed);
         self.store_messages(messages);
+        // A new round means the model is being asked again: reset the fine
+        // phase to Thinking until the stream reports Connecting / deltas.
+        // Non-streaming rounds never get those follow-up events, so Thinking
+        // is also the correct resting state for them.
+        *self
+            .llm_phase
+            .lock()
+            .expect("lock poisoned: llm_phase") = Some(crate::progress::SubagentPhase::Thinking);
         // Capture latest assistant text as snapshot when available.
         if let Some(last_asst) = messages.iter().rev().find(|m| m.role == "assistant") {
             if let Some(content) = last_asst.content.as_deref().map(str::trim) {
@@ -1388,6 +1441,10 @@ impl RoundObserver for SubagentObserver {
     fn on_text_delta(&self, text: &str) {
         // Keep the cached full-history messages: a live delta must never
         // replace the transcript with an empty list.
+        *self
+            .llm_phase
+            .lock()
+            .expect("lock poisoned: llm_phase") = Some(crate::progress::SubagentPhase::Streaming);
         self.emit(
             SubagentStatus::Running,
             Some(self.current_round.load(Ordering::Relaxed)),
@@ -1398,9 +1455,30 @@ impl RoundObserver for SubagentObserver {
         );
     }
 
+    fn on_phase(&self, phase: &crate::progress::SubagentPhase) {
+        *self
+            .llm_phase
+            .lock()
+            .expect("lock poisoned: llm_phase") = Some(phase.clone());
+        // Re-emit a cheap progress update so the new phase reaches the trace
+        // bus / TUI immediately instead of waiting for the next delta.
+        self.emit(
+            SubagentStatus::Running,
+            Some(self.current_round.load(Ordering::Relaxed)),
+            None,
+            None,
+            None,
+            None,
+        );
+    }
+
     fn on_reasoning_delta(&self, text: &str) {
         // Same shape as on_text_delta, but the delta rides the separate
         // reasoning_delta field so frontends dispatch by event kind.
+        *self
+            .llm_phase
+            .lock()
+            .expect("lock poisoned: llm_phase") = Some(crate::progress::SubagentPhase::Streaming);
         self.emit(
             SubagentStatus::Running,
             Some(self.current_round.load(Ordering::Relaxed)),
@@ -1569,11 +1647,9 @@ impl InboxPort for MailboxInbox {
 
         let mut out: Vec<crate::api::ChatMessage> = Vec::new();
         for content in user_messages {
-            out.push(crate::api::ChatMessage::user(format!(
-                "<user-message>\n{content}\n</user-message>\n\n\
-                 The user sent this message from the UI while your task is running. \
-                 Treat it as additional guidance for your ongoing work and address it."
-            )));
+            out.push(crate::api::ChatMessage::user(
+                crate::agent::runtime::wrap_steered_user_message(&content),
+            ));
         }
         if !body.is_empty() {
             let note = format!(
@@ -1793,6 +1869,7 @@ pub async fn run_subagent_loop_with_permissions(
         text_snapshot: Mutex::new(None),
         current_params: Mutex::new(None),
         cumulative_tokens: Mutex::new(0),
+        llm_phase: Mutex::new(None),
         current_round: AtomicUsize::new(0),
         messages: Mutex::new(history.get().await),
         permission_events: event_log,
@@ -2274,6 +2351,35 @@ mod tests {
             "think-1 think-2"
         );
         assert_eq!(texts.lock().expect("poisoned").join(""), "body more");
+    }
+
+    #[test]
+    fn null_event_sink_forwards_connecting_and_streaming_phases() {
+        use crate::progress::SubagentPhase;
+        let phases = std::sync::Arc::new(std::sync::Mutex::new(Vec::<SubagentPhase>::new()));
+        let observer: Arc<dyn RoundObserver> = Arc::new(PhaseTestObserver(phases.clone()));
+        let sink = NullEventSink::streaming(Arc::clone(&observer));
+        // Keep the observer alive for the whole test: the sink holds a Weak.
+        std::mem::forget(observer);
+        sink.emit(RuntimeEvent::Connecting {
+            attempt: 1,
+            max_retries: 3,
+        });
+        sink.emit(RuntimeEvent::ContentDelta("x".into()));
+        sink.emit(RuntimeEvent::ReasoningDelta("y".into()));
+        let got = phases.lock().expect("poisoned");
+        assert_eq!(
+            got.as_slice(),
+            &[
+                SubagentPhase::Connecting {
+                    attempt: 1,
+                    max_retries: 3
+                },
+                SubagentPhase::Streaming,
+                SubagentPhase::Streaming,
+            ],
+            "Connecting and deltas must reach on_phase as Connecting/Streaming"
+        );
     }
 
     #[test]
@@ -3111,6 +3217,7 @@ mod tests {
             text_snapshot: Mutex::new(None),
             current_params: Mutex::new(None),
             cumulative_tokens: Mutex::new(0),
+            llm_phase: Mutex::new(None),
             current_round: AtomicUsize::new(0),
             messages: Mutex::new(Vec::new()),
             permission_events: Arc::new(Mutex::new(Vec::new())),

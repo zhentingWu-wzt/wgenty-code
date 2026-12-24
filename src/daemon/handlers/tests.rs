@@ -1268,6 +1268,7 @@ fn directory_progress(
         messages: Vec::new(),
         text_delta: None,
         reasoning_delta: None,
+        llm_phase: None,
     }
 }
 
@@ -1863,6 +1864,7 @@ fn should_emit_live_filters_session_and_since() {
         result: None,
         text_delta: None,
         reasoning_delta: None,
+        llm_phase: None,
         kind: crate::teams::trace_sink::TraceEventKind::Progress,
         permission: None,
         question: None,

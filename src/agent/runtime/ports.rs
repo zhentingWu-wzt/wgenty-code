@@ -132,6 +132,11 @@ pub trait RoundObserver: Send + Sync {
     /// Live reasoning delta, forwarded only by streaming subagent
     /// observers. Default no-op: existing implementers are unaffected.
     fn on_reasoning_delta(&self, _text: &str) {}
+    /// Fine-grained LLM phase change (connecting / streaming / thinking),
+    /// forwarded by streaming subagent sinks so the UI can show the same
+    /// status the main agent's status bar does. Default no-op: existing
+    /// implementers are unaffected.
+    fn on_phase(&self, _phase: &crate::progress::SubagentPhase) {}
 }
 
 /// Optional task-board progress for the agent loop to surface reminders.

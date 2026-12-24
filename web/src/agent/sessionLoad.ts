@@ -5,6 +5,7 @@
  */
 import type { ExecuteToolResponse, SessionMessage } from "../api/types";
 import type { ToolExecution } from "./types";
+import { isSteeredUserMessage, stripSteeredUserMessage } from "./steering";
 import type {
   BackgroundTaskResultEntry,
   DisplayMessage,
@@ -32,8 +33,15 @@ function parseRuntimeNotice(content: string): RuntimeNotice | null {
   if (text.startsWith("<system-reminder>")) {
     return { kind: "guidance", title: "运行时提示", body: text };
   }
-  if (text.startsWith("<steered-user-message>")) {
-    return { kind: "steered", title: "用户即时消息（注入运行中回合）", body: text };
+  if (isSteeredUserMessage(text)) {
+    // The body shows only what the user typed (the envelope + model-facing
+    // instruction tail are stripped), so the expandable card is readable
+    // instead of dumping the raw wrapper.
+    return {
+      kind: "steered",
+      title: "用户即时消息（注入运行中回合）",
+      body: stripSteeredUserMessage(text),
+    };
   }
   if (text.startsWith("<child-results>")) {
     return { kind: "child-results", title: "子代理结果投递", body: text };

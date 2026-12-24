@@ -13,6 +13,7 @@ pub mod events;
 pub mod history;
 pub mod loop_;
 pub mod ports;
+pub mod steering;
 pub mod stream;
 pub mod timeout;
 
@@ -42,6 +43,10 @@ pub use ports::{
     ChatCompletion, Compactor, EventSink, HistoryStore, InboxPort, InteractionPort, LlmPort,
     PlannerPort, RoundObserver, SynthesisPort, TaskProgressPort, ToolPort, ToolRequest,
     ToolResponse,
+};
+pub use steering::{
+    is_steered_user_message, strip_steered_user_message, wrap_steered_user_message,
+    STEERED_USER_MESSAGE_TAG,
 };
 pub use stream::{stream_response, stream_with_retry, StreamRetryOpts, STREAM_IDLE_TIMEOUT};
 pub use timeout::resolve_tool_timeout;

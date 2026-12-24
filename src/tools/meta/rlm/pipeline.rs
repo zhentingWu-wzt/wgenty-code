@@ -72,6 +72,7 @@ async fn build_sub_progress(
                 messages: Vec::new(),
                 text_delta: None,
                 reasoning_delta: None,
+                llm_phase: None,
             },
         );
     }
