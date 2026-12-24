@@ -1305,10 +1305,8 @@ impl RoundObserver for SubagentObserver {
         // phase to Thinking until the stream reports Connecting / deltas.
         // Non-streaming rounds never get those follow-up events, so Thinking
         // is also the correct resting state for them.
-        *self
-            .llm_phase
-            .lock()
-            .expect("lock poisoned: llm_phase") = Some(crate::progress::SubagentPhase::Thinking);
+        *self.llm_phase.lock().expect("lock poisoned: llm_phase") =
+            Some(crate::progress::SubagentPhase::Thinking);
         // Capture latest assistant text as snapshot when available.
         if let Some(last_asst) = messages.iter().rev().find(|m| m.role == "assistant") {
             if let Some(content) = last_asst.content.as_deref().map(str::trim) {
@@ -1441,10 +1439,8 @@ impl RoundObserver for SubagentObserver {
     fn on_text_delta(&self, text: &str) {
         // Keep the cached full-history messages: a live delta must never
         // replace the transcript with an empty list.
-        *self
-            .llm_phase
-            .lock()
-            .expect("lock poisoned: llm_phase") = Some(crate::progress::SubagentPhase::Streaming);
+        *self.llm_phase.lock().expect("lock poisoned: llm_phase") =
+            Some(crate::progress::SubagentPhase::Streaming);
         self.emit(
             SubagentStatus::Running,
             Some(self.current_round.load(Ordering::Relaxed)),
@@ -1456,10 +1452,7 @@ impl RoundObserver for SubagentObserver {
     }
 
     fn on_phase(&self, phase: &crate::progress::SubagentPhase) {
-        *self
-            .llm_phase
-            .lock()
-            .expect("lock poisoned: llm_phase") = Some(phase.clone());
+        *self.llm_phase.lock().expect("lock poisoned: llm_phase") = Some(phase.clone());
         // Re-emit a cheap progress update so the new phase reaches the trace
         // bus / TUI immediately instead of waiting for the next delta.
         self.emit(
@@ -1475,10 +1468,8 @@ impl RoundObserver for SubagentObserver {
     fn on_reasoning_delta(&self, text: &str) {
         // Same shape as on_text_delta, but the delta rides the separate
         // reasoning_delta field so frontends dispatch by event kind.
-        *self
-            .llm_phase
-            .lock()
-            .expect("lock poisoned: llm_phase") = Some(crate::progress::SubagentPhase::Streaming);
+        *self.llm_phase.lock().expect("lock poisoned: llm_phase") =
+            Some(crate::progress::SubagentPhase::Streaming);
         self.emit(
             SubagentStatus::Running,
             Some(self.current_round.load(Ordering::Relaxed)),

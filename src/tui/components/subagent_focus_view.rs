@@ -94,9 +94,7 @@ pub fn chat_messages_to_ui_messages(messages: &[ChatMessage]) -> Vec<UIMessage> 
                     // envelope plus a model-facing instruction tail (see
                     // `SubagentInbox`); strip the wrapper so the focus view
                     // shows what the user actually typed.
-                    content: strip_user_message_envelope(
-                        &msg.content.clone().unwrap_or_default(),
-                    ),
+                    content: strip_user_message_envelope(&msg.content.clone().unwrap_or_default()),
                     ..empty_defaults()
                 });
             }
@@ -822,7 +820,8 @@ mod tests {
 
     #[test]
     fn strip_user_message_envelope_unwraps_steered_content() {
-        let wrapped = crate::agent::runtime::wrap_steered_user_message("please also check the tests");
+        let wrapped =
+            crate::agent::runtime::wrap_steered_user_message("please also check the tests");
         assert_eq!(
             strip_user_message_envelope(&wrapped),
             "please also check the tests"
