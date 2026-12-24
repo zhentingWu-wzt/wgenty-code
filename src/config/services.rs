@@ -80,7 +80,10 @@ impl Default for StorageConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct IntegrationsConfig {
-    #[serde(default, deserialize_with = "super::mcp_config::deserialize_lenient_mcp_servers")]
+    #[serde(
+        default,
+        deserialize_with = "super::mcp_config::deserialize_lenient_mcp_servers"
+    )]
     pub mcp_servers: Vec<McpConfig>,
     #[serde(default)]
     pub hooks: Option<serde_json::Value>,

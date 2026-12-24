@@ -760,6 +760,12 @@ impl App {
     /// message is pushed instead and no picker is opened.
     pub(super) fn open_undo_picker(&mut self) {
         self.undo_picker_open = true;
+        // Same Submit→Thinking hazard as `/model`: opening the /undo popup
+        // is not agent work. Reset to Idle (when idle) so Esc-closing the
+        // picker does not leave the status bar stuck on "Thinking…".
+        if !self.has_running_turn() {
+            self.phase = AgentPhase::Idle;
+        }
         let turns = filter_undo_turns(&self.turn_records, self.compaction_boundary);
         if turns.is_empty() {
             self.push_system_message("No turns to undo.");
@@ -780,6 +786,14 @@ impl App {
     /// placeholder message is pushed immediately so the user sees feedback.
     pub(super) fn open_model_picker(&mut self) {
         self.push_system_message("Loading model profiles…");
+        // `AppEvent::Submit` unconditionally sets `phase = Thinking` before
+        // the slash command is recognized. Opening a popup is not agent work:
+        // reset to Idle (guarded so a genuinely running turn keeps its live
+        // phase) — otherwise Esc-canceling the picker leaves the status bar
+        // stuck on "Thinking…" forever, as no turn exists to emit TurnComplete.
+        if !self.has_running_turn() {
+            self.phase = AgentPhase::Idle;
+        }
         let _ = self.event_tx.send(AppEvent::RefreshModels);
     }
 
@@ -2112,5 +2126,68 @@ mod tests {
         app.handle_event(AppEvent::UndoFileCountsReady(infos)).await;
         assert_eq!(app.turn_records[0].file_count, 5);
         assert_eq!(app.turn_records[1].file_count, 2);
+    }
+
+    // ── /model & /undo pickers: Submit→Thinking must not stick ─────────
+
+    /// `AppEvent::Submit` sets `phase = Thinking` before the slash command
+    /// is recognized. Opening the `/model` picker is not agent work: the
+    /// phase must return to Idle so Esc-closing the popup does not leave the
+    /// status bar stuck on "Thinking…" (no turn exists to emit TurnComplete).
+    #[tokio::test]
+    async fn open_model_picker_resets_thinking_phase_back_to_idle() {
+        let mut app = build_app();
+        // Simulate the real ordering: Submit lands first (phase -> Thinking).
+        app.phase = AgentPhase::Thinking;
+        app.open_model_picker();
+        assert!(app.model_picker.is_none(), "picker waits for ModelsReady");
+        assert_eq!(
+            app.phase,
+            AgentPhase::Idle,
+            "opening the picker must clear the Submit-induced Thinking phase"
+        );
+        // The RefreshModels round-trip arrives without a picker (daemon at
+        // localhost:0 is unreachable in tests); the empty-list branch must
+        // also leave the phase Idle.
+        app.handle_event(AppEvent::ModelsReady(Vec::new())).await;
+        assert_eq!(
+            app.phase,
+            AgentPhase::Idle,
+            "ModelsReady (empty) must not flip the phase back"
+        );
+    }
+
+    #[tokio::test]
+    async fn open_model_picker_keeps_live_phase_while_turn_running() {
+        let mut app = build_app();
+        app.phase = AgentPhase::Thinking;
+        // A genuinely running turn owns the phase; the picker must not
+        // overwrite it (Esc while a turn runs must keep "Thinking…").
+        app.current_turn_handle = Some(tokio::spawn(async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        }));
+        app.open_model_picker();
+        assert_eq!(
+            app.phase,
+            AgentPhase::Thinking,
+            "running turn keeps its live phase"
+        );
+        app.current_turn_handle.take().unwrap().abort();
+    }
+
+    #[tokio::test]
+    async fn open_undo_picker_resets_thinking_phase_back_to_idle() {
+        let mut app = build_app();
+        app.turn_records = vec![make_turn_with_end("t1", 2)];
+        app.compaction_boundary = 0;
+        // Submit lands first (phase -> Thinking), then /undo opens the picker.
+        app.phase = AgentPhase::Thinking;
+        app.open_undo_picker();
+        assert!(app.turn_picker.is_some(), "turn picker should be open");
+        assert_eq!(
+            app.phase,
+            AgentPhase::Idle,
+            "opening /undo must clear the Submit-induced Thinking phase"
+        );
     }
 }

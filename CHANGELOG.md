@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Fixed
+
+- **TUI `/model` / `/undo` 弹窗取消后状态栏卡 "Thinking…"**：`AppEvent::Submit`
+  在 slash 命令被识别前统一把 phase 置为 `Thinking`，而弹窗命令不产生任何
+  turn，取消后没有事件能翻回 `Idle`。现在 `open_model_picker` /
+  `open_undo_picker` 打开弹窗时带 `has_running_turn` 守卫重置回 `Idle`
+  （运行中的 turn 不受影响），同步覆盖 `ModelsReady` 空列表路径；新增
+  3 个回归测试。
+- **clippy（lib）**：`McpServerStatus` 手动 `Default` impl 改为
+  `#[derive(Default)]`；移除 `subagent_focus_view` 测试中的多余借用。
+- **integration 编译错误**：`daemon_ws_push.rs` 两处 fixture 补上
+  `llm_phase: None`（`TraceEvent` / `SubagentProgress` 结构新增字段后未同步）。
+
 ### Added (Test isolation)
 
 - **hermetic-test-isolation**：测试与开发者真实 `~/.wgenty-code/` 完全隔离。

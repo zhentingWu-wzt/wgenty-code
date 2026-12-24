@@ -841,7 +841,7 @@ mod tests {
     #[test]
     fn chat_messages_strips_user_envelope_for_display() {
         let msgs = vec![ChatMessage::user(
-            &crate::agent::runtime::wrap_steered_user_message("focus on auth"),
+            crate::agent::runtime::wrap_steered_user_message("focus on auth"),
         )];
         let ui = chat_messages_to_ui_messages(&msgs);
         assert_eq!(ui.len(), 1);

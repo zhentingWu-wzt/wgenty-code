@@ -43,9 +43,7 @@ pub struct McpConfig {
 /// schema validation (e.g. a remote `"type": "http"` + `url` entry without a
 /// `command`) are skipped with a warning instead of failing the entire
 /// settings.json parse — a single bad entry must never brick startup.
-pub fn deserialize_lenient_mcp_servers<'de, D>(
-    deserializer: D,
-) -> Result<Vec<McpConfig>, D::Error>
+pub fn deserialize_lenient_mcp_servers<'de, D>(deserializer: D) -> Result<Vec<McpConfig>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -71,20 +69,15 @@ where
     Ok(servers)
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum McpServerStatus {
     Running,
     Stopped,
     Error,
+    #[default]
     Unknown,
     Starting,
-}
-
-impl Default for McpServerStatus {
-    fn default() -> Self {
-        McpServerStatus::Unknown
-    }
 }
 
 impl<'de> serde::Deserialize<'de> for McpServerStatus {
@@ -215,7 +208,9 @@ mod tests {
     /// Test-only wrapper exercising the lenient list deserializer the same
     /// way `IntegrationsConfig.mcp_servers` wires it up.
     #[derive(Deserialize)]
-    struct LenientList(#[serde(deserialize_with = "deserialize_lenient_mcp_servers")] Vec<McpConfig>);
+    struct LenientList(
+        #[serde(deserialize_with = "deserialize_lenient_mcp_servers")] Vec<McpConfig>,
+    );
 
     fn lenient(value: serde_json::Value) -> Vec<McpConfig> {
         serde_json::from_value::<LenientList>(value)
@@ -242,7 +237,10 @@ mod tests {
         let servers = lenient(value);
         assert_eq!(servers.len(), 1, "bad entry must be skipped, good one kept");
         assert_eq!(servers[0].name, "codegraph");
-        assert_eq!(servers[0].args, vec!["serve".to_string(), "--mcp".to_string()]);
+        assert_eq!(
+            servers[0].args,
+            vec!["serve".to_string(), "--mcp".to_string()]
+        );
     }
 
     #[test]
