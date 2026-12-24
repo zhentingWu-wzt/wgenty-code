@@ -1,12 +1,12 @@
 //! LLM-based judgment-density classifier — the fallback for borderline
-//! `task::heuristic::judgment_score` values.
+//! judgment-density scores (`task::heuristic::judgment_score`).
 //!
-//! When the structural heuristic (`task::heuristic::judgment_score`) returns a
-//! borderline score, the router may invoke [`classify_complexity`] for a
-//! sharper assessment. The call uses the small model (cost-efficient), sends a
-//! minimal prompt, and parses a single `{"score": 0.0-1.0}` JSON response. Any
-//! failure returns `Err` so the caller falls back to the heuristic score or
-//! `Medium`.
+//! When `task::heuristic::judgment_score` returns a borderline judgment-density
+//! score, the router may invoke [`classify_complexity`] for a sharper
+//! assessment. The call uses the small model (cost-efficient), sends a minimal
+//! prompt, and parses a single `{"score": 0.0-1.0}` JSON response. Any failure
+//! returns `Err` so the caller falls back to the session's current model
+//! (there is no implicit `Medium`).
 //!
 //! The scale is about judgment, not shape: its two ends are "execute an
 //! already-decided plan" (0.0) and "compare approaches and live with

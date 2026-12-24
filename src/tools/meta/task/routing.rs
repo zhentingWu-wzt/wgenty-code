@@ -21,7 +21,9 @@
 //! uses the session's current model.
 
 use crate::config::models::{ModelRoutingConfig, ModelTier};
-use crate::tools::meta::task::heuristic::judgment_score;
+// `task::heuristic` is private to `task`; re-export the router's scoring input
+// so `rlm::pipeline` can record it in the delegate sub-task routing log.
+pub use crate::tools::meta::task::heuristic::judgment_score;
 
 /// 调用方的显式档位请求。由 `task.rs` / `planner.rs` 从 `model_tier` + `use_small_model` 合成。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,9 +69,6 @@ pub enum FallbackReason {
     /// 分数落在边界带且未咨询分类器。
     Borderline,
     /// 分类器调用失败。
-    // Not constructed by Task 4 (classifier failure maps to `RouteSource::Fallback`
-    // without a reason); kept for a later task that logs the distinction.
-    #[allow(dead_code)]
     ClassifierFailed,
 }
 
@@ -119,6 +118,15 @@ impl ModelChoice {
         match self {
             ModelChoice::NeedsLlm { fallback, .. } => Some(*fallback),
             ModelChoice::Fallback(r) => Some(*r),
+            _ => None,
+        }
+    }
+
+    /// The judgment-density score behind a [`ModelChoice::NeedsLlm`]
+    /// (`None` for every other choice). Recorded in the routing log.
+    pub fn score(&self) -> Option<f64> {
+        match self {
+            ModelChoice::NeedsLlm { score, .. } => Some(*score),
             _ => None,
         }
     }
@@ -310,6 +318,18 @@ mod tests {
     fn no_tier_models_falls_back() {
         let c = decide(
             &input(TierRequest::Unspecified, COMPLEX_SHAPE, "general-purpose"),
+            &routing(),
+            |_| false,
+        );
+        assert_eq!(c, ModelChoice::Fallback(FallbackReason::NoTierModels));
+    }
+
+    #[test]
+    fn no_tier_models_wins_over_type_default() {
+        // 步骤 (3) 先于 (4)：plan 的默认档位是 heavy，但组内没有任何档位模型时
+        // 直接 Fallback(NoTierModels)，而不是 TierUnavailable(Heavy)。
+        let c = decide(
+            &input(TierRequest::Unspecified, SIMPLE, "plan"),
             &routing(),
             |_| false,
         );
@@ -537,6 +557,20 @@ mod tests {
         assert_eq!(
             ModelChoice::Fallback(FallbackReason::NoTierModels).source(),
             RouteSource::Fallback
+        );
+        // `score()` feeds the `score` field of the routing log (M-2).
+        assert_eq!(
+            ModelChoice::NeedsLlm {
+                score: 0.42,
+                fallback: FallbackReason::Borderline
+            }
+            .score(),
+            Some(0.42)
+        );
+        assert_eq!(ModelChoice::Scored(ModelTier::Heavy).score(), None);
+        assert_eq!(
+            ModelChoice::Fallback(FallbackReason::ClassifierFailed).score(),
+            None
         );
     }
 }

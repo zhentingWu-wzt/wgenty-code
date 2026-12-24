@@ -171,11 +171,12 @@ Completed sub-task partial results (for context):
 }
 
 impl Planner {
-    /// Decompose `task` (with `context`) into up to 8 sub-tasks.
+    /// Decompose `task` (with `context`) into at most 8 sub-tasks.
     ///
-    /// Behavior is identical to the previous inline planner phase in
-    /// `pipeline.rs`: same prompt text, same API call, same JSON parse,
-    /// same `.take(8)` truncation.
+    /// Returns `Err` only when the planner API call itself fails. Unparseable
+    /// planner output is downgraded to a single sub-task carrying the whole
+    /// task (see the `parse_error` warning), and `depends_on` indices are
+    /// validated against the post-truncation count.
     ///
     /// `client` is built by the caller (heavy-tier endpoint when available, else
     /// the session model) with usage attribution already attached.

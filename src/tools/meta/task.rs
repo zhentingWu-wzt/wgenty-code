@@ -883,11 +883,13 @@ impl Tool for TaskTool {
             |t| models.has_tier(t),
         );
 
-        let (tier, source): (
+        let (tier, source, fallback_reason, score): (
             Option<crate::config::models::ModelTier>,
             routing::RouteSource,
+            Option<routing::FallbackReason>,
+            Option<f64>,
         ) = match &choice {
-            routing::ModelChoice::NeedsLlm { .. } if routing_cfg.llm_fallback => {
+            routing::ModelChoice::NeedsLlm { score, fallback } if routing_cfg.llm_fallback => {
                 // Borderline + LLM fallback enabled: ask the small model for a
                 // sharper score. Indeterminate or failed → session model.
                 let classifier_client = ApiClient::new(settings.small_model_settings())
@@ -901,26 +903,47 @@ impl Tool for TaskTool {
                 )
                 .await
                 {
-                    Ok(score) if score < routing_cfg.boundary_low && has_light => (
+                    Ok(s) if s < routing_cfg.boundary_low && has_light => (
                         Some(crate::config::models::ModelTier::Light),
                         routing::RouteSource::Classified,
+                        None,
+                        Some(s),
                     ),
-                    Ok(score) if score > routing_cfg.boundary_high && has_heavy => (
+                    Ok(s) if s > routing_cfg.boundary_high && has_heavy => (
                         Some(crate::config::models::ModelTier::Heavy),
                         routing::RouteSource::Classified,
+                        None,
+                        Some(s),
                     ),
-                    Ok(_) => (None, routing::RouteSource::Fallback),
+                    // Indeterminate (inside the band, or the tier it points at
+                    // is unavailable): the borderline reason carries over.
+                    Ok(s) => (
+                        None,
+                        routing::RouteSource::Fallback,
+                        Some(*fallback),
+                        Some(s),
+                    ),
                     Err(e) => {
                         tracing::debug!(
                             target: "routing",
                             error = %e,
                             "LLM complexity classifier failed, falling back to session model"
                         );
-                        (None, routing::RouteSource::Fallback)
+                        (
+                            None,
+                            routing::RouteSource::Fallback,
+                            Some(routing::FallbackReason::ClassifierFailed),
+                            Some(*score),
+                        )
                     }
                 }
             }
-            other => (other.tier(), other.source()),
+            other => (
+                other.tier(),
+                other.source(),
+                other.fallback_reason(),
+                other.score(),
+            ),
         };
 
         let tier_endpoint = match tier {
@@ -931,7 +954,8 @@ impl Tool for TaskTool {
             target: "routing",
             tier = ?tier,
             source = ?source,
-            fallback_reason = ?choice.fallback_reason(),
+            fallback_reason = ?fallback_reason,
+            score = ?score,
             model = %tier_endpoint.name,
             subagent_type = _subagent_type,
             "subagent model routed"
@@ -1421,12 +1445,14 @@ fn resolve_spawn_limits(
 }
 
 /// Parse `model_tier` + legacy `use_small_model` into a [`routing::TierRequest`].
-/// Invalid `model_tier` → error listing the valid values (schema enums are
-/// not enforced by every provider).
+///
+/// JSON `null` is treated as absent (some providers serialize unset optional
+/// fields as `null`). Any other invalid `model_tier` → error listing the valid
+/// values (schema enums are not enforced by every provider).
 pub(super) fn parse_tier_request(
     input: &serde_json::Value,
 ) -> Result<routing::TierRequest, ToolError> {
-    if let Some(v) = input.get("model_tier") {
+    if let Some(v) = input.get("model_tier").filter(|v| !v.is_null()) {
         let tier = match v.as_str().map(str::trim) {
             Some("light") => Some(crate::config::models::ModelTier::Light),
             Some("medium") => Some(crate::config::models::ModelTier::Medium),

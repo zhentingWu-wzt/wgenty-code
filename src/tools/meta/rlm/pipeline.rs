@@ -8,7 +8,9 @@ use crate::config::Settings;
 use crate::progress::{ProgressCallback, SubagentProgress, SubagentStatus};
 use crate::teams::guarding_tool_port::SubagentPermissionContext;
 use crate::teams::subagent_loop::run_subagent_loop_with_permissions;
-use crate::tools::meta::task::routing::{score_only_tier, TierRequest};
+use crate::tools::meta::task::routing::{
+    judgment_score, score_only_tier, RouteSource, TierRequest,
+};
 use crate::tools::meta::task::transcript::{new_transcript_id, save_minimal_transcript};
 use crate::tools::ToolRegistry;
 use crate::transcript::SubagentTranscriptStore;
@@ -119,20 +121,72 @@ fn planner_endpoint(settings: &Settings) -> crate::config::models::ModelEndpoint
     if settings.models.has_tier(ModelTier::Heavy) {
         settings.models.endpoint_for_tier(ModelTier::Heavy)
     } else {
-        tracing::warn!(target: "rlm", phase = "plan", "No heavy-tier model configured, planner uses session model");
+        // Normal for single-model setups — not a warning.
+        tracing::debug!(target: "rlm", phase = "plan", "No heavy-tier model configured, planner uses session model");
         settings.models.main.clone()
     }
 }
 
-/// Sub-task tier: explicit (if available) → score-only (no classifier) → None.
-fn tier_for_subtask(settings: &Settings, request: TierRequest, prompt: &str) -> Option<ModelTier> {
+/// Sub-task tier for the `delegate` pipeline: explicit (if available) →
+/// score-only (no classifier) → session model.
+///
+/// Returns `(tier, source, score)` for the routing log (spec: 路由依据可追溯):
+/// - `source`: `Explicit` when the request names an available tier,
+///   `Fallback` when it names an unavailable one, `Scored` when `score_only_tier`
+///   picks a tier, `Fallback` when it does not.
+/// - `score`: the judgment-density score whenever the request is `Unspecified`
+///   (also for borderline / routing-disabled, so the log shows *why* it fell
+///   back); `None` for explicit requests.
+///
+/// Keep the Explicit branch in sync with `decide()` step 1.
+fn tier_for_subtask(
+    settings: &Settings,
+    request: TierRequest,
+    prompt: &str,
+) -> (Option<ModelTier>, RouteSource, Option<f64>) {
     match request {
-        TierRequest::Explicit(t) if settings.models.has_tier(t) => Some(t),
-        TierRequest::Explicit(_) => None,
-        TierRequest::Unspecified => score_only_tier(prompt, &settings.models.routing, |t| {
-            settings.models.has_tier(t)
-        }),
+        TierRequest::Explicit(t) if settings.models.has_tier(t) => {
+            (Some(t), RouteSource::Explicit, None)
+        }
+        TierRequest::Explicit(_) => (None, RouteSource::Fallback, None),
+        TierRequest::Unspecified => {
+            let score = judgment_score(prompt);
+            let tier = score_only_tier(prompt, &settings.models.routing, |t| {
+                settings.models.has_tier(t)
+            });
+            let source = if tier.is_some() {
+                RouteSource::Scored
+            } else {
+                RouteSource::Fallback
+            };
+            (tier, source, Some(score))
+        }
     }
+}
+
+/// Build the sub-task client and record the routing decision (tier, source,
+/// model, judgment score) on the `routing` target. Shared by the executor and
+/// the replan path so every automatic delegate route is traceable.
+fn subtask_client(
+    settings: &Settings,
+    request: TierRequest,
+    prompt: &str,
+    session_id: &str,
+) -> ApiClient {
+    let (tier, source, score) = tier_for_subtask(settings, request, prompt);
+    let endpoint = match tier {
+        Some(t) => settings.models.endpoint_for_tier(t),
+        None => settings.models.main.clone(),
+    };
+    tracing::debug!(
+        target: "routing",
+        tier = ?tier,
+        source = ?source,
+        model = %endpoint.name,
+        score = ?score,
+        "delegate sub-task routed"
+    );
+    client_for_endpoint(settings, endpoint, session_id)
 }
 
 /// Run the full RLM pipeline: Planner → Executor → Aggregator.
@@ -243,18 +297,7 @@ pub async fn run_rlm_pipeline(
                 let prompt = task_def.prompt.clone();
                 let request =
                     TierRequest::from_fields(task_def.model_tier, Some(task_def.use_small_model));
-                let client = match tier_for_subtask(settings, request, &prompt) {
-                    Some(t) => client_for_endpoint(
-                        settings,
-                        settings.models.endpoint_for_tier(t),
-                        caller.session_id.as_str(),
-                    ),
-                    None => client_for_endpoint(
-                        settings,
-                        settings.models.main.clone(),
-                        caller.session_id.as_str(),
-                    ),
-                };
+                let client = subtask_client(settings, request, &prompt, caller.session_id.as_str());
                 (
                     idx,
                     tool_registry.clone(),
@@ -693,18 +736,7 @@ pub async fn run_rlm_pipeline(
                 let replaces_id = repl.replaces_id;
                 let prompt = repl.prompt.clone();
                 let request = TierRequest::from_fields(repl.model_tier, Some(repl.use_small_model));
-                let client = match tier_for_subtask(settings, request, &prompt) {
-                    Some(t) => client_for_endpoint(
-                        settings,
-                        settings.models.endpoint_for_tier(t),
-                        caller.session_id.as_str(),
-                    ),
-                    None => client_for_endpoint(
-                        settings,
-                        settings.models.main.clone(),
-                        caller.session_id.as_str(),
-                    ),
-                };
+                let client = subtask_client(settings, request, &prompt, caller.session_id.as_str());
                 let registry = tool_registry.clone();
                 let allowed = allowed_tools.clone();
 
@@ -1345,7 +1377,7 @@ mod replan_tests {
 mod routing_tests {
     use super::*;
     use crate::config::models::ModelTier;
-    use crate::tools::meta::task::routing::TierRequest;
+    use crate::tools::meta::task::routing::{RouteSource, TierRequest};
 
     /// Settings with only the given tier profiles; legacy `profiles` /
     /// `providers` are cleared so `has_tier` reflects exactly the inputs.
@@ -1389,12 +1421,12 @@ mod routing_tests {
         let s = settings_with_tiers(true, true);
         assert_eq!(
             tier_for_subtask(&s, TierRequest::Explicit(ModelTier::Heavy), "read"),
-            Some(ModelTier::Heavy)
+            (Some(ModelTier::Heavy), RouteSource::Explicit, None)
         );
         let s = settings_with_tiers(true, false);
         assert_eq!(
             tier_for_subtask(&s, TierRequest::Explicit(ModelTier::Heavy), "read"),
-            None,
+            (None, RouteSource::Fallback, None),
             "explicit heavy without heavy profile → session model"
         );
     }
@@ -1402,23 +1434,49 @@ mod routing_tests {
     #[test]
     fn tier_for_subtask_unspecified_scores_without_classifier() {
         let s = settings_with_tiers(true, true);
+        let (tier, source, score) = tier_for_subtask(&s, TierRequest::Unspecified, "read the file");
         assert_eq!(
-            tier_for_subtask(&s, TierRequest::Unspecified, "read the file"),
-            Some(ModelTier::Light)
+            (tier, source),
+            (Some(ModelTier::Light), RouteSource::Scored)
+        );
+        assert!(
+            score.is_some(),
+            "Unspecified always reports the judgment score"
+        );
+        let (tier, source, score) = tier_for_subtask(
+            &s,
+            TierRequest::Unspecified,
+            "比较两种方案的取舍并决定接口签名",
         );
         assert_eq!(
-            tier_for_subtask(
-                &s,
-                TierRequest::Unspecified,
-                "比较两种方案的取舍并决定接口签名"
-            ),
-            Some(ModelTier::Heavy)
+            (tier, source),
+            (Some(ModelTier::Heavy), RouteSource::Scored)
         );
+        assert!(score.is_some());
         let bulk = "把 `src/a.rs`、`src/b.rs`、`src/c.rs`、`src/d.rs`、`src/e.rs`、`src/f.rs`、`src/g.rs`、`src/h.rs` 这 8 个文件的 import 路径从 `old_mod` 改成 `new_mod`";
+        let (tier, source, score) = tier_for_subtask(&s, TierRequest::Unspecified, bulk);
         assert_eq!(
-            tier_for_subtask(&s, TierRequest::Unspecified, bulk),
-            None,
+            (tier, source),
+            (None, RouteSource::Fallback),
             "borderline → session model, no classifier"
+        );
+        // 边界带也要把分数写进路由日志，便于追溯为何回退
+        assert!(
+            matches!(score, Some(s) if (0.3..=0.7).contains(&s)),
+            "got {score:?}"
+        );
+    }
+
+    #[test]
+    fn tier_for_subtask_unspecified_routing_disabled_reports_score_and_fallback() {
+        let mut s = settings_with_tiers(true, true);
+        s.models.routing.enabled = false;
+        const JUDGMENT: &str = "比较两种方案的取舍并决定接口签名";
+        assert_eq!(judgment_score(JUDGMENT), 0.85, "heuristic contract changed");
+        assert_eq!(
+            tier_for_subtask(&s, TierRequest::Unspecified, JUDGMENT),
+            (None, RouteSource::Fallback, Some(0.85)),
+            "routing disabled → session model, but the score is still logged"
         );
     }
 
@@ -1428,7 +1486,7 @@ mod routing_tests {
         let r = TierRequest::from_fields(None, Some(true));
         assert_eq!(
             tier_for_subtask(&s, r, "compare approaches and decide the interface"),
-            Some(ModelTier::Light)
+            (Some(ModelTier::Light), RouteSource::Explicit, None)
         );
     }
 }

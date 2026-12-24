@@ -951,8 +951,9 @@ fn parse_tier_request_invalid_value_lists_options() {
         err.message
     );
     assert!(err.code.as_deref() == Some("invalid_param"));
-    // 非字符串也拒绝
+    // 非字符串非 null 也拒绝（null 视为缺省，见 `parse_tier_request_null_is_absent`）
     assert!(parse_tier_request(&serde_json::json!({"model_tier": true})).is_err());
+    assert!(parse_tier_request(&serde_json::json!({"model_tier": 42})).is_err());
 }
 
 #[test]
@@ -977,6 +978,29 @@ fn parse_tier_request_legacy_bool_mapping() {
         parse_tier_request(&serde_json::json!({"use_small_model": true, "model_tier": "heavy"}))
             .unwrap(),
         TierRequest::Explicit(ModelTier::Heavy)
+    );
+}
+
+/// `"model_tier": null` 与字段缺失等价：部分 provider 会把可选字段显式序列化为
+/// `null`，不能当作非法值报错；旧布尔 `use_small_model` 仍按原规则回退。
+#[test]
+fn parse_tier_request_null_is_absent() {
+    use super::parse_tier_request;
+    use crate::config::models::ModelTier;
+    use crate::tools::meta::task::routing::TierRequest;
+    assert_eq!(
+        parse_tier_request(&serde_json::json!({"model_tier": null, "use_small_model": true}))
+            .unwrap(),
+        TierRequest::Explicit(ModelTier::Light)
+    );
+    assert_eq!(
+        parse_tier_request(&serde_json::json!({"model_tier": null})).unwrap(),
+        TierRequest::Unspecified
+    );
+    assert_eq!(
+        parse_tier_request(&serde_json::json!({"model_tier": null, "use_small_model": false}))
+            .unwrap(),
+        TierRequest::Unspecified
     );
 }
 
@@ -1008,6 +1032,7 @@ fn task_schema_declares_model_tier_and_deprecates_use_small_model() {
 // ordering invariant is asserted on the source itself. A `?` return after
 // `reserve_child_in_group` would leak the permit and leave a Pending agent
 // record that never gets `finish_child`, so the group would never be ready.
+// BRITTLE: source-ordering guard; anchors are intentional — update if execute_with_context/full_prompt are renamed.
 #[test]
 fn parse_tier_request_runs_before_child_reservation() {
     const TASK_SRC: &str = include_str!("../task.rs");

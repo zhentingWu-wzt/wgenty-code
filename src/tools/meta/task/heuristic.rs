@@ -1,15 +1,19 @@
-//! Heuristic task-complexity scoring for automatic model routing.
+//! Heuristic scoring for automatic model routing and RLM dispatch.
 //!
-//! [`complexity_score`] returns a 0.0–1.0 score from structural analysis of the
-//! task prompt — numbered steps, file references, dependency markers, and
-//! length. The router thresholds this score (see [`ModelRoutingConfig`]) to
-//! pick a [`ModelTier`], optionally consulting an LLM for borderline cases.
+//! [`judgment_score`] returns a 0.0–1.0 judgment-density score — how much
+//! comparing, deciding and living with trade-offs the prompt demands, rather
+//! than how it is shaped. **This is the score the router thresholds** (see
+//! [`ModelRoutingConfig`]) to pick a [`ModelTier`], optionally consulting an
+//! LLM for borderline cases. Its shape component is
+//! `complexity_score(prompt) * SHAPE_CAP`, so structure alone can never reach
+//! the heavy band.
+//!
+//! [`complexity_score`] is the older structural score (numbered steps, file
+//! references, dependency markers, length). It is **not** what the router
+//! thresholds; it feeds [`is_complex_task`], the legacy boolean classifier.
 //!
 //! [`ModelRoutingConfig`]: crate::config::models::ModelRoutingConfig
 //! [`ModelTier`]: crate::config::models::ModelTier
-//!
-//! [`judgment_score`] scores judgment density for tier routing; [`complexity_score`]
-//! is kept for `is_complex_task`.
 
 /// Raw structural signals extracted from a prompt. Exposed so the router and
 /// tests can inspect *why* a score came out the way it did.
