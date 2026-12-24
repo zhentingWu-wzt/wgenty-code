@@ -5,9 +5,9 @@
 
 ## 2. 判定链：`decide()` 接入显式档位与类型默认
 
-- [ ] 2.1 `src/tools/meta/task/routing.rs`：新增 `TierRequest`（`explicit: Option<ModelTier>` 来自 `model_tier`，旧布尔 `true` 映射为 `Some(Light)`，`false` 映射为 `None`）；新增 `RouteSource`（`Explicit` / `TypeDefault` / `Scored` / `Fallback`）；`ModelChoice` 增 `TypeDefault(tier)`、`Scored(tier)`、`Fallback` 变体；`decide()` 增 `subagent_type` 与类型默认档位入参；优先级改为 显式指定 → 路由开关 → 无任何档位模型 → 类型默认（组内有候选才采用，否则 `Fallback`，不进打分）→ 打分 → `NeedsLlm`；`Fallback` 不再映射成 medium
-- [ ] 2.2 `routing.rs` 单测：更新断言 `false → Heavy` 的 `explicit_false_wins_over_everything` 与 `light_only_available_no_heavy_profile`；新增「`false` 不升 heavy」「显式 `model_tier` 优先于类型默认」「类型默认在路由关闭时不生效」「类型默认档位在组内无候选时返回 `Fallback`」用例
-- [ ] 2.3 `routing.rs` 单测：`ModelChoice` 携带判定来源（`RouteSource`），供日志使用
+- [x] 2.1 `src/tools/meta/task/routing.rs`：新增 `TierRequest`（`explicit: Option<ModelTier>` 来自 `model_tier`，旧布尔 `true` 映射为 `Some(Light)`，`false` 映射为 `None`）；新增 `RouteSource`（`Explicit` / `TypeDefault` / `Scored` / `Fallback`）；`ModelChoice` 增 `TypeDefault(tier)`、`Scored(tier)`、`Fallback` 变体；`decide()` 增 `subagent_type` 与类型默认档位入参；优先级改为 显式指定 → 路由开关 → 无任何档位模型 → 类型默认（组内有候选才采用，否则 `Fallback`，不进打分）→ 打分 → `NeedsLlm`；`Fallback` 不再映射成 medium
+- [x] 2.2 `routing.rs` 单测：更新断言 `false → Heavy` 的 `explicit_false_wins_over_everything` 与 `light_only_available_no_heavy_profile`；新增「`false` 不升 heavy」「显式 `model_tier` 优先于类型默认」「类型默认在路由关闭时不生效」「类型默认档位在组内无候选时返回 `Fallback`」用例
+- [x] 2.3 `routing.rs` 单测：`ModelChoice` 携带判定来源（`RouteSource`），供日志使用
 
 ## 3. `task` 工具：schema、解析与日志
 

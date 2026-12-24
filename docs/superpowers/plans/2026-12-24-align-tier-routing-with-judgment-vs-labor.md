@@ -426,7 +426,7 @@ git commit -m "feat(heuristic): add judgment_score for judgment-density tier rou
   - `impl TierRequest { pub fn from_fields(model_tier: Option<ModelTier>, use_small_model: Option<bool>) -> Self }`
   - 删除 `tier_or_medium()`（唯一调用方 `task.rs:920` 在 Task 4 改掉；本任务提交后 `task.rs` 暂时编译失败也可接受——但为保持每步可编译，**本任务同时在 `task.rs:886-921` 做最小适配**：见 Step 3 末尾）。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 把 `routing.rs` 的 `mod tests` 整体替换为：
 
@@ -633,12 +633,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test -p wgenty_code --lib routing::`
 Expected: 编译失败，`TierRequest` / `DecideInput` 未定义。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 把 `routing.rs` 的 `use` 之后、`#[cfg(test)]` 之前的全部内容替换为（§2.1–§2.3、§6.3、§6.4）：
 
@@ -815,12 +815,12 @@ pub fn score_only_tier(
 
 **最小适配 `task.rs:886-921`**（让本任务提交后仍可编译；Task 4 再做完整改造）：把 `other => other.tier_or_medium(),` 改为 `other => other.tier().unwrap_or(crate::config::models::ModelTier::Medium),`。这一行是临时的，Task 4 会整段替换。
 
-- [ ] **Step 4: 运行确认通过**
+- [x] **Step 4: 运行确认通过**
 
 Run: `cargo test -p wgenty_code --lib routing:: && cargo test -p wgenty_code --lib task::tests`
 Expected: routing 新测试 20 个 PASS；`task::tests` 现有测试 PASS（它们只测 `is_complex_task`，不受影响）。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add src/tools/meta/task/routing.rs src/tools/meta/task.rs
