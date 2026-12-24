@@ -1534,22 +1534,22 @@ git commit -m "docs: document model_tier, type_tiers and the judgment-density ro
 
 ### Task 10: 回归、lint、场景对照（tasks 6.1、6.2、6.4）
 
-- [ ] **Step 1: 全量相关测试**
+- [x] **Step 1: 全量相关测试**
 
 Run: `cargo test -p wgenty_code --lib config:: && cargo test -p wgenty_code --lib task:: && cargo test -p wgenty_code --lib rlm:: && cargo test -p wgenty_code --lib lenient_json`
 Expected: 全部 PASS。
 
-- [ ] **Step 2: 集成测试**
+- [x] **Step 2: 集成测试**
 
 Run: `cargo test -p wgenty-code --test '*' tiered 2>&1 | tail -20`
 Expected: 既有 `tests/task*_tiered_*` PASS（它们验证 `endpoint_for_tier` 选择规则，本次未改）。
 
-- [ ] **Step 3: fmt + clippy**
+- [x] **Step 3: fmt + clippy**
 
 Run: `cargo fmt -- --check && cargo clippy -p wgenty_code --all-targets -- -D warnings`
 Expected: 无输出 / 无 warning。fmt 不过就 `cargo fmt` 后重跑；clippy 报 `needless_pass_by_value` 之类按提示修。
 
-- [ ] **Step 4: 场景对照报告**
+- [x] **Step 4: 场景对照报告**
 
 新建 `openspec/changes/align-tier-routing-with-judgment-vs-labor/.comet/handoff/scenario-coverage.md`，逐条写 29 个场景 → 测试函数名（从 Task 1–8 的测试里取）：
 
@@ -1579,7 +1579,7 @@ Expected: 无输出 / 无 warning。fmt 不过就 `cargo fmt` 后重跑；clippy
 | delegate 边界分数不咨询分类器 | `score_only_tier_borderline_is_none` / `tier_for_subtask_unspecified_scores_without_classifier` |
 | 日志包含判定来源 | Task 4 Step 3(c) `tracing::debug!` 字段 `source` / `fallback_reason`（人工核对日志字段名） |
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add openspec/changes/align-tier-routing-with-judgment-vs-labor/.comet/handoff/scenario-coverage.md
