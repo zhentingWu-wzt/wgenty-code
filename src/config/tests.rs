@@ -1674,3 +1674,47 @@ fn save_allows_wgenty_home_target_and_repeat_saves() {
     first.expect("first save to the tempdir target");
     second.expect("repeat save to the same tempdir target must not be rejected");
 }
+
+use crate::config::models::ModelTier;
+
+#[test]
+fn type_tiers_default_roundtrip_omits_field() {
+    let json = serde_json::to_string(&ModelRoutingConfig::default()).unwrap();
+    assert!(
+        !json.contains("type_tiers"),
+        "default must not serialize type_tiers: {json}"
+    );
+    let back: ModelRoutingConfig = serde_json::from_str(&json).unwrap();
+    assert!(back.type_tiers.is_empty());
+}
+
+#[test]
+fn type_tiers_explicit_parse_overrides_builtin() {
+    let cfg: ModelRoutingConfig =
+        serde_json::from_str(r#"{"type_tiers":{"explore":"medium"}}"#).unwrap();
+    assert_eq!(
+        cfg.default_tier_for_type("explore"),
+        Some(ModelTier::Medium)
+    );
+    // 未配置的类型仍走内置默认
+    assert_eq!(cfg.default_tier_for_type("plan"), Some(ModelTier::Heavy));
+}
+
+#[test]
+fn type_tiers_builtin_defaults_when_unconfigured() {
+    let cfg = ModelRoutingConfig::default();
+    assert_eq!(cfg.default_tier_for_type("explore"), Some(ModelTier::Light));
+    assert_eq!(
+        cfg.default_tier_for_type("root-cause"),
+        Some(ModelTier::Medium)
+    );
+    assert_eq!(cfg.default_tier_for_type("plan"), Some(ModelTier::Heavy));
+    assert_eq!(cfg.default_tier_for_type("general-purpose"), None);
+    assert_eq!(cfg.default_tier_for_type("unknown-type"), None);
+}
+
+#[test]
+fn type_tiers_invalid_value_rejected() {
+    let r = serde_json::from_str::<ModelRoutingConfig>(r#"{"type_tiers":{"explore":"ultra"}}"#);
+    assert!(r.is_err(), "ultra is not a valid tier");
+}

@@ -138,6 +138,7 @@ fn extract_partial_fields(raw: &str) -> serde_json::Value {
         "description",
         "prompt",
         "subagent_type",
+        "model_tier",
         "command",
         "pattern",
         "query",
@@ -347,5 +348,14 @@ mod tests {
         let (val, err) = parse_tool_args_lenient(raw, "ask_user_question");
         assert!(err.is_none());
         assert_eq!(val["multiSelect"].as_bool(), Some(true));
+    }
+
+    #[test]
+    fn test_extract_model_tier_from_truncated_json() {
+        let raw = r#"{"prompt": "do the thing", "model_tier": "heavy", "subagent_type": "explore""#;
+        let (val, err) = parse_tool_args_lenient(raw, "task");
+        assert!(err.is_some());
+        assert_eq!(val["model_tier"].as_str(), Some("heavy"));
+        assert_eq!(val["subagent_type"].as_str(), Some("explore"));
     }
 }

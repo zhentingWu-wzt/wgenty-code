@@ -21,7 +21,7 @@ It ships with **36 built-in tools** (filesystem, code search, command execution,
 - **36 built-in tools** — file read/write/edit, code search (grep/glob/LSP), command execution, web search/fetch, and more
 - **Multi-provider routing & `/model` switching** — auto-detects the provider from the base URL; switch between Claude, OpenAI, DeepSeek, or self-hosted endpoints live in the REPL with `/model` — persisted across restarts, sub-agents follow automatically
 - **Security by default** — every command passes a rule-based guardian review (pattern matching + risk classification into `Low / Medium / High / Critical`); critical-risk operations are auto-denied; OS-level sandboxing on macOS (Seatbelt), Linux (bubblewrap or unshare namespaces), and Windows (Job Objects)
-- **Sub-agent delegation** — complex tasks automatically decompose into parallel sub-tasks with recursion control (RLM pipeline: Planner -> Executor -> Aggregator); sub-agent models auto-routed by task complexity (light/medium/heavy tiers)
+- **Sub-agent delegation** — complex tasks automatically decompose into parallel sub-tasks with recursion control (RLM pipeline: Planner -> Executor -> Aggregator); sub-agent models auto-routed by judgment density (light/medium/heavy tiers)
 - **Session & memory management** — save, load, and search past sessions; dual-scope memory (project + global) with TF-IDF recall, tier-2 LLM review, a recall feedback loop, and staleness auditing
 - **Undo & rollback** — rewind file edits to any per-turn checkpoint with `/undo`; interactive turn picker with scope selection
 - **MCP support** — connect external MCP servers and use their tools transparently inside the agent loop
@@ -168,7 +168,8 @@ Settings live in `~/.wgenty-code/settings.json` (auto-generated on first run). K
 | `agent.subagent.timeout_secs` | `10800` | Per-subagent execution timeout (seconds; default 3h, covers long review/implementation subagents) |
 | `agent.token_budget.main_k` | `0` | Cumulative token limit (0 = unlimited) |
 | `models.profiles` | `{}` | Named model profiles for `/model` switching (each with an optional `tier`) |
-| `models.routing.enabled` | `true` | Sub-agent auto model routing by task complexity |
+| `models.routing.enabled` | `true` | Sub-agent auto model routing by judgment density (explicit model_tier → type default → score → session model) |
+| `models.routing.type_tiers` | *(built-in: explore→light, root-cause→medium, plan→heavy)* | Per-subagent-type default tier overrides (`light`/`medium`/`heavy`); unconfigured types use the built-in defaults, unlisted types go to scoring |
 | `integrations.guardian.enabled` | `true` | Toggle command safety review |
 | `storage.transcript.max_age_days` | `30` | Days to retain subagent transcripts |
 

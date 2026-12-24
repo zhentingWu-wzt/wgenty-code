@@ -917,3 +917,158 @@ fn task_input_schema_documents_override_params() {
     assert!(!required.iter().any(|r| r == "max_rounds_override"));
     assert!(!required.iter().any(|r| r == "timeout_secs_override"));
 }
+
+// ── model_tier parsing ─────────────────────────────────────────────
+
+#[test]
+fn parse_tier_request_explicit_values() {
+    use super::parse_tier_request;
+    use crate::config::models::ModelTier;
+    use crate::tools::meta::task::routing::TierRequest;
+    assert_eq!(
+        parse_tier_request(&serde_json::json!({"model_tier": "light"})).unwrap(),
+        TierRequest::Explicit(ModelTier::Light)
+    );
+    assert_eq!(
+        parse_tier_request(&serde_json::json!({"model_tier": "heavy"})).unwrap(),
+        TierRequest::Explicit(ModelTier::Heavy)
+    );
+    assert_eq!(
+        parse_tier_request(&serde_json::json!({"model_tier": " medium "})).unwrap(),
+        TierRequest::Explicit(ModelTier::Medium)
+    );
+}
+
+#[test]
+fn parse_tier_request_invalid_value_lists_options() {
+    use super::parse_tier_request;
+    let err = parse_tier_request(&serde_json::json!({"model_tier": "ultra"})).unwrap_err();
+    assert!(
+        err.message.contains("light")
+            && err.message.contains("medium")
+            && err.message.contains("heavy"),
+        "{}",
+        err.message
+    );
+    assert!(err.code.as_deref() == Some("invalid_param"));
+    // 非字符串非 null 也拒绝（null 视为缺省，见 `parse_tier_request_null_is_absent`）
+    assert!(parse_tier_request(&serde_json::json!({"model_tier": true})).is_err());
+    assert!(parse_tier_request(&serde_json::json!({"model_tier": 42})).is_err());
+}
+
+#[test]
+fn parse_tier_request_legacy_bool_mapping() {
+    use super::parse_tier_request;
+    use crate::config::models::ModelTier;
+    use crate::tools::meta::task::routing::TierRequest;
+    assert_eq!(
+        parse_tier_request(&serde_json::json!({"use_small_model": true})).unwrap(),
+        TierRequest::Explicit(ModelTier::Light)
+    );
+    assert_eq!(
+        parse_tier_request(&serde_json::json!({"use_small_model": false})).unwrap(),
+        TierRequest::Unspecified
+    );
+    assert_eq!(
+        parse_tier_request(&serde_json::json!({})).unwrap(),
+        TierRequest::Unspecified
+    );
+    // 同时出现：新字段优先
+    assert_eq!(
+        parse_tier_request(&serde_json::json!({"use_small_model": true, "model_tier": "heavy"}))
+            .unwrap(),
+        TierRequest::Explicit(ModelTier::Heavy)
+    );
+}
+
+/// `"model_tier": null` 与字段缺失等价：部分 provider 会把可选字段显式序列化为
+/// `null`，不能当作非法值报错；旧布尔 `use_small_model` 仍按原规则回退。
+#[test]
+fn parse_tier_request_null_is_absent() {
+    use super::parse_tier_request;
+    use crate::config::models::ModelTier;
+    use crate::tools::meta::task::routing::TierRequest;
+    assert_eq!(
+        parse_tier_request(&serde_json::json!({"model_tier": null, "use_small_model": true}))
+            .unwrap(),
+        TierRequest::Explicit(ModelTier::Light)
+    );
+    assert_eq!(
+        parse_tier_request(&serde_json::json!({"model_tier": null})).unwrap(),
+        TierRequest::Unspecified
+    );
+    assert_eq!(
+        parse_tier_request(&serde_json::json!({"model_tier": null, "use_small_model": false}))
+            .unwrap(),
+        TierRequest::Unspecified
+    );
+}
+
+#[test]
+fn task_schema_declares_model_tier_and_deprecates_use_small_model() {
+    let schema = TaskTool::new(
+        std::sync::Arc::new(std::sync::RwLock::new(Settings::default())),
+        std::sync::Weak::new(),
+        std::sync::Arc::new(crate::agent::AgentCoordinator::new(5, 3)),
+        std::sync::Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
+        None, // transcript_store
+    )
+    .input_schema();
+    let mt = &schema["properties"]["model_tier"];
+    assert_eq!(mt["type"], "string");
+    assert_eq!(mt["enum"], serde_json::json!(["light", "medium", "heavy"]));
+    let usm = &schema["properties"]["use_small_model"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(usm.contains("DEPRECATED"), "{usm}");
+    assert!(usm.contains("model_tier"), "{usm}");
+    assert!(!usm.contains("Default: false"), "{usm}");
+}
+
+// ── fail-fast ordering: model_tier is validated BEFORE a child slot is reserved ──
+//
+// `execute_with_context` cannot be driven from a unit test (it needs a trusted
+// `ToolContext`, a live `AgentCoordinator` and a tool registry), so the
+// ordering invariant is asserted on the source itself. A `?` return after
+// `reserve_child_in_group` would leak the permit and leave a Pending agent
+// record that never gets `finish_child`, so the group would never be ready.
+// BRITTLE: source-ordering guard; anchors are intentional — update if execute_with_context/full_prompt are renamed.
+#[test]
+fn parse_tier_request_runs_before_child_reservation() {
+    const TASK_SRC: &str = include_str!("../task.rs");
+
+    let fn_start = TASK_SRC
+        .find("async fn execute_with_context(")
+        .expect("execute_with_context must exist in task.rs");
+    let body = &TASK_SRC[fn_start..];
+
+    let parse_offset = body
+        .find("parse_tier_request(&input)?")
+        .expect("execute_with_context must call parse_tier_request(&input)?");
+    // Exactly one call site: a second one after the reservation would
+    // reintroduce the leak.
+    assert!(
+        !body[parse_offset + 1..].contains("parse_tier_request(&input)"),
+        "parse_tier_request(&input) must have exactly one call site in execute_with_context"
+    );
+
+    let reserve_offset = body
+        .find(".reserve_child_in_group(")
+        .expect("execute_with_context must reserve a child slot");
+    assert!(
+        parse_offset < reserve_offset,
+        "parse_tier_request(&input)? (byte {parse_offset}) must run BEFORE \
+         reserve_child_in_group (byte {reserve_offset}); a `?` after the \
+         reservation leaks the permit and leaves a Pending agent record"
+    );
+
+    // The controller's placement: right after the early `description`/`prompt`
+    // reads, before `full_prompt` is assembled.
+    let full_prompt_offset = body
+        .find("let full_prompt = format!(")
+        .expect("execute_with_context must build full_prompt");
+    assert!(
+        parse_offset < full_prompt_offset,
+        "parse_tier_request(&input)? must be hoisted above full_prompt construction"
+    );
+}

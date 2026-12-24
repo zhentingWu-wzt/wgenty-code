@@ -916,9 +916,7 @@ impl App {
                                 // `<steered-user-message>` envelope for the
                                 // model; reload shows what the user typed.
                                 let content = if msg.role == "user" {
-                                    crate::agent::runtime::strip_steered_user_message(
-                                        &raw_content,
-                                    )
+                                    crate::agent::runtime::strip_steered_user_message(&raw_content)
                                 } else {
                                     raw_content
                                 };

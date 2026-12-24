@@ -99,4 +99,4 @@ node_modules/
 .playwright-mcp/
 .cursor/
 .trellis/
-.opencode/
+.opencode/.superpowers/
