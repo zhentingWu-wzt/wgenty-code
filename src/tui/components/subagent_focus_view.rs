@@ -90,7 +90,13 @@ pub fn chat_messages_to_ui_messages(messages: &[ChatMessage]) -> Vec<UIMessage> 
             "user" => {
                 ui_messages.push(UIMessage {
                     role: MessageRole::User,
-                    content: msg.content.clone().unwrap_or_default(),
+                    // Steered user input arrives wrapped in a `<user-message>`
+                    // envelope plus a model-facing instruction tail (see
+                    // `SubagentInbox`); strip the wrapper so the focus view
+                    // shows what the user actually typed.
+                    content: strip_user_message_envelope(
+                        &msg.content.clone().unwrap_or_default(),
+                    ),
                     ..empty_defaults()
                 });
             }
@@ -191,6 +197,11 @@ pub struct FocusViewState {
     pub error_message: Option<String>,
     pub current_tool: Option<String>,
     pub current_params: Option<String>,
+    /// Fine-grained LLM phase while running (connecting / streaming /
+    /// thinking), shown as a suffix on the header Status label so the focus
+    /// view matches the main agent's status bar. `None` for terminal nodes
+    /// and producers that don't track phases.
+    pub llm_phase: Option<crate::progress::SubagentPhase>,
     pub scroll_offset: usize,
     pub auto_scroll: bool,
     pub selector_index: usize,
@@ -244,6 +255,7 @@ impl FocusViewState {
             error_message: p.error_details.as_ref().map(|e| e.message.clone()),
             current_tool: p.current_tool.clone(),
             current_params: p.current_params.clone(),
+            llm_phase: p.llm_phase.clone(),
             scroll_offset: 0,
             auto_scroll: true,
             selector_index,
@@ -302,6 +314,7 @@ impl FocusViewState {
             self.error_message = p.error_details.as_ref().map(|e| e.message.clone());
             self.round = p.round;
             self.max_rounds = p.max_rounds;
+            self.llm_phase = p.llm_phase.clone();
             // Defensive terminal close-out: once the node is terminal the
             // text_snapshot is authoritative — the live buffer must not
             // survive into the final view (status-driven, not
@@ -395,6 +408,13 @@ impl FocusView {
         f.render_widget(header_block, chunks[0]);
 
         let (status_label, status_color) = status_display(&state.status);
+        // Append the fine-grained LLM phase for non-terminal nodes so the
+        // header shows e.g. `Running · Streaming…` like the main agent's
+        // status bar. Terminal nodes and phase-less producers stay bare.
+        let status_label = match (&state.llm_phase, state.status.is_terminal()) {
+            (Some(phase), false) => format!("{} · {}", status_label, phase.label()),
+            _ => status_label.to_string(),
+        };
         let total_secs = state.elapsed_ms as f64 / 1000.0;
 
         // Wrap label to available width (prefix " Task: " = 7 chars).
@@ -519,6 +539,13 @@ fn status_display(status: &SubagentStatus) -> (&'static str, Color) {
         SubagentStatus::Finalizing => ("FINALIZING", Color::Rgb(166, 227, 161)),
         SubagentStatus::Cancelling => ("CANCELLING", Color::Rgb(243, 139, 168)),
     }
+}
+
+/// Strip the steering envelope from an injected user message so the focus
+/// view shows what the user actually typed. Thin wrapper over the shared
+/// `runtime::steering` parser (single source of truth for the tag).
+fn strip_user_message_envelope(content: &str) -> String {
+    crate::agent::runtime::strip_steered_user_message(content)
 }
 
 /// Compute the start index for displaying `available` events from `len` total,
@@ -794,6 +821,36 @@ mod tests {
     use crate::tui::components::subagent_tree::SubagentNode;
 
     #[test]
+    fn strip_user_message_envelope_unwraps_steered_content() {
+        let wrapped = crate::agent::runtime::wrap_steered_user_message("please also check the tests");
+        assert_eq!(
+            strip_user_message_envelope(&wrapped),
+            "please also check the tests"
+        );
+    }
+
+    #[test]
+    fn strip_user_message_envelope_leaves_plain_content_untouched() {
+        assert_eq!(strip_user_message_envelope("hello world"), "hello world");
+        // Unterminated envelope is not produced by the injector; show as-is.
+        assert_eq!(
+            strip_user_message_envelope("<steered-user-message>\nno closing tag"),
+            "<steered-user-message>\nno closing tag"
+        );
+    }
+
+    #[test]
+    fn chat_messages_strips_user_envelope_for_display() {
+        let msgs = vec![ChatMessage::user(
+            &crate::agent::runtime::wrap_steered_user_message("focus on auth"),
+        )];
+        let ui = chat_messages_to_ui_messages(&msgs);
+        assert_eq!(ui.len(), 1);
+        assert_eq!(ui[0].content, "focus on auth");
+        assert_eq!(ui[0].role, MessageRole::User);
+    }
+
+    #[test]
     fn test_lifecycle_status_display_helpers() {
         assert_eq!(
             status_display(&SubagentStatus::WaitingForChildren),
@@ -881,6 +938,7 @@ mod tests {
                 messages: vec![],
                 text_delta: None,
                 reasoning_delta: None,
+                llm_phase: None,
             },
             children: vec![],
         }
@@ -1350,6 +1408,7 @@ mod tests {
             messages: vec![],
             text_delta: delta.map(str::to_string),
             reasoning_delta: None,
+            llm_phase: None,
         }
     }
 

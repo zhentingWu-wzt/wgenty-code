@@ -21,6 +21,7 @@ import {
 } from "../../state/subagentDirectoryStore";
 import { useUiStore } from "../../state/uiStore";
 import { useSubagentComposerStore } from "../../state/subagentComposerStore";
+import { stripSteeredUserMessage } from "../../agent/steering";
 import { cn } from "../../lib/utils";
 import { Button } from "../../components/ui/button";
 import { RunningToolCard, ToolCallCard } from "../chat/ToolCallCard";
@@ -562,7 +563,12 @@ function SubagentMessages({
                 {m.role === "assistant" ? (
                   <Markdown>{m.content}</Markdown>
                 ) : (
-                  <span className="whitespace-pre-wrap">{m.content}</span>
+                  // Steered ("send now") user input arrives wrapped in a
+                  // `<steered-user-message>` envelope for the model; the
+                  // transcript shows only what the user typed.
+                  <span className="whitespace-pre-wrap">
+                    {m.role === "user" ? stripSteeredUserMessage(m.content) : m.content}
+                  </span>
                 )}
               </div>
             )}

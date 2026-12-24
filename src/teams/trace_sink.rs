@@ -25,7 +25,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::config::TraceSinkMode;
-use crate::progress::{ProgressCallback, SubagentProgress};
+use crate::progress::{ProgressCallback, SubagentPhase, SubagentProgress};
 use crate::teams::failure_diagnostics::redact_params;
 use crate::utils::current_project_root;
 
@@ -111,6 +111,12 @@ pub struct TraceEvent {
     /// Non-terminal live reasoning delta (throttled). `None` on terminal events.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_delta: Option<String>,
+    /// Fine-grained LLM phase (connecting / streaming / thinking) for
+    /// non-terminal events; lets live UIs show the same status the main
+    /// agent's status bar does. `None` on terminal events and for producers
+    /// that don't track phases (older traces, scoped-view replays).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub llm_phase: Option<SubagentPhase>,
     /// Event discriminant. `"progress"` (default, the original subagent-progress
     /// event) or `"permission_pending"` / `"permission_resolved"` (subagent
     /// policy-Ask lifecycle, carried in `permission`). Defaults to `"progress"`
@@ -222,6 +228,11 @@ impl TraceEvent {
             } else {
                 p.reasoning_delta.clone()
             },
+            llm_phase: if p.status.is_terminal() {
+                None
+            } else {
+                p.llm_phase.clone()
+            },
             kind: if p.reasoning_delta.is_some() && !p.status.is_terminal() {
                 TraceEventKind::ReasoningDelta
             } else {
@@ -263,6 +274,7 @@ impl TraceEvent {
             result: None,
             text_delta: None,
             reasoning_delta: None,
+            llm_phase: None,
             kind: if resolved {
                 TraceEventKind::PermissionResolved
             } else {
@@ -301,6 +313,7 @@ impl TraceEvent {
             result: None,
             text_delta: None,
             reasoning_delta: None,
+            llm_phase: None,
             kind: if resolved {
                 TraceEventKind::QuestionResolved
             } else {
@@ -343,6 +356,7 @@ impl TraceEvent {
             result: None,
             text_delta: None,
             reasoning_delta: None,
+            llm_phase: None,
             kind: if cleared {
                 TraceEventKind::RateLimitCleared
             } else {
@@ -656,7 +670,7 @@ async fn secure_file(_path: &Path) {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::progress::{ErrorInfo, SubagentProgress, SubagentStatus};
+    use crate::progress::{ErrorInfo, SubagentPhase, SubagentProgress, SubagentStatus};
     use crate::teams::failure_diagnostics::{FailureRootCause, ToolCallStep};
     use serde_json::{json, Value};
     use std::fs;
@@ -686,6 +700,7 @@ mod tests {
             messages: vec![],
             text_delta: None,
             reasoning_delta: None,
+            llm_phase: None,
         }
     }
 
@@ -773,6 +788,37 @@ mod tests {
         let ev: TraceEvent = serde_json::from_str(json).expect("replay compat");
         assert_eq!(ev.reasoning_delta, None);
         assert_eq!(ev.kind, TraceEventKind::Progress);
+    }
+
+    #[test]
+    fn from_progress_carries_llm_phase_on_non_terminal() {
+        let p = SubagentProgress {
+            status: SubagentStatus::Running,
+            llm_phase: Some(SubagentPhase::Connecting {
+                attempt: 2,
+                max_retries: 3,
+            }),
+            ..make_progress()
+        };
+        let ev = TraceEvent::from_progress(&p, "sess-1");
+        assert_eq!(
+            ev.llm_phase,
+            Some(SubagentPhase::Connecting {
+                attempt: 2,
+                max_retries: 3
+            })
+        );
+    }
+
+    #[test]
+    fn from_progress_omits_llm_phase_on_terminal() {
+        let p = SubagentProgress {
+            status: SubagentStatus::Completed,
+            llm_phase: Some(SubagentPhase::Streaming),
+            ..make_progress()
+        };
+        let ev = TraceEvent::from_progress(&p, "sess-1");
+        assert_eq!(ev.llm_phase, None);
     }
 
     #[test]

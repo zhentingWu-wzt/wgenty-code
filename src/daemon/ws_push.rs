@@ -580,6 +580,7 @@ mod tests {
             result: None,
             text_delta: None,
             reasoning_delta: None,
+            llm_phase: None,
             kind: TraceEventKind::Progress,
             permission: None,
             question: None,

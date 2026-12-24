@@ -495,6 +495,8 @@ fn trace_event_to_progress(ev: &TraceEvent) -> SubagentProgress {
         text_delta: ev.text_delta.clone(),
         // Live reasoning delta rides the same round-trip.
         reasoning_delta: ev.reasoning_delta.clone(),
+        // Fine-grained LLM phase (connecting / streaming / thinking).
+        llm_phase: ev.llm_phase.clone(),
     }
 }
 
@@ -1330,6 +1332,7 @@ mod tests {
             result: None,
             text_delta: None,
             reasoning_delta: None,
+            llm_phase: None,
             kind,
             permission: None,
             question: None,
