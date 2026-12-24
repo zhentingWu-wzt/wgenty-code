@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><title>变更说明 · settings.json 里的单个坏 MCP 条目不再导致整个应用无法启动：解析改为逐条目容错，坏条目跳过并记录警告，其余配置照常生效</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --page: #fafbfc;
+  --ink: #202a35;
+  --muted: #566575;
+  --line: #dbe2e8;
+  --accent: #245b85;
+  --highlight: #edf3f7;
+  --hover: #e9eef3;
+  --code-bg: #edf0f4;
+  --code-ink: #263443;
+  --success: #236d4f;
+  --failure: #a83131;
+  --text: 15px;
+  --small: 13px;
+  --label: 12px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #181d23;
+    --ink: #e4eaf0;
+    --muted: #a4b1be;
+    --line: #35404b;
+    --accent: #94c6ec;
+    --highlight: #222e39;
+    --hover: #27323d;
+    --code-bg: #10161d;
+    --code-ink: #e0e8f0;
+    --success: #8ed8b5;
+    --failure: #ffb0a8;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+  font: var(--text)/1.65 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+main { max-width: 1040px; margin: auto; padding: 32px 32px 48px; }
+.eyebrow { color: var(--accent); font-size: var(--label); font-weight: 500; letter-spacing: .08em; }
+h1 { margin: 8px 0 12px; max-width: 32em; font-size: 28px; font-weight: 500; line-height: 1.4; letter-spacing: -.02em; overflow-wrap: anywhere; }
+h2 { margin: 0; font-size: 18px; font-weight: 500; line-height: 1.5; overflow-wrap: anywhere; }
+h3 { margin: 0 0 4px; color: var(--muted); font-size: var(--label); font-weight: 500; }
+p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+strong { font-weight: 500; }
+.meta { margin-bottom: 24px; color: var(--muted); font-size: var(--small); overflow-wrap: anywhere; }
+.meta p + p { margin-top: 2px; }
+article { padding: 20px 0 12px; border-top: 1px solid var(--line); }
+article header { display: flex; align-items: baseline; gap: 12px; margin-bottom: 12px; }
+.number { color: var(--muted); font: var(--label)/1.5 ui-monospace, Consolas, monospace; font-variant-numeric: tabular-nums; }
+.comparison { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+.comparison section { min-width: 0; padding: 12px; }
+.after { background: var(--highlight); border-radius: 4px; }
+.after h3 { color: var(--accent); }
+.reason { margin-top: 12px; font-size: var(--small); color: var(--muted); }
+.reason strong { margin-right: 8px; color: var(--ink); }
+summary { min-height: 44px; padding: 10px 4px; cursor: pointer; font-size: var(--small); font-weight: 500; border-radius: 4px; }
+summary:hover { background: var(--hover); }
+summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.count, .tag { color: var(--muted); font-size: var(--label); font-weight: 400; }
+.count { margin-left: 4px; font-variant-numeric: tabular-nums; }
+.file { min-width: 0; padding: 0 0 16px; scroll-margin-top: 20px; }
+.file:target { outline: 2px solid var(--accent); outline-offset: 4px; }
+.file-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.file-heading code { min-width: 0; font-size: var(--small); overflow-wrap: anywhere; }
+.tag { white-space: nowrap; }
+pre { margin: 8px 0 0; padding: 12px 16px; overflow: auto; background: var(--code-bg); color: var(--code-ink); border-radius: 4px; font: var(--small)/1.65 ui-monospace, Consolas, monospace; tab-size: 2; }
+footer { margin-top: 12px; padding-top: 20px; border-top: 1px solid var(--line); }
+footer h2 { margin-bottom: 8px; }
+.check { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.status { padding-top: 2px; font-size: var(--label); font-weight: 500; }
+.passed { color: var(--success); }
+.failed { color: var(--failure); }
+.not-run, .unknown { color: var(--muted); }
+.check p { margin-top: 2px; color: var(--muted); font-size: var(--small); }
+.more { border-top: 1px solid var(--line); }
+.more > summary { padding-block: 12px; }
+.diagram { margin: 0; padding: 20px 0; border-top: 1px solid var(--line); }
+.diagram figcaption { margin-bottom: 12px; font-size: 18px; font-weight: 500; overflow-wrap: anywhere; }
+.diagram-svg { display: block; max-width: 100%; height: auto; margin: auto; overflow: visible; font: 13px system-ui, -apple-system, "Segoe UI", sans-serif; }
+.diagram-svg text { fill: var(--ink); }
+.diagram-edge { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+.diagram-svg marker path { fill: var(--muted); }
+.diagram-edge-label { fill: var(--page); }
+.diagram-svg .diagram-edge-text { fill: var(--muted); font-size: 12px; }
+.diagram-node rect { fill: var(--page); stroke: var(--line); stroke-width: 1.5; }
+.diagram-node.modified rect { fill: var(--highlight); stroke: var(--accent); }
+.diagram-node.added rect { stroke: var(--success); }
+.diagram-node.deleted rect { stroke: var(--failure); stroke-dasharray: 4 3; }
+.diagram-svg .diagram-kind { fill: var(--muted); font-size: 11px; }
+.diagram-node[href] { cursor: pointer; }
+.diagram-node[href]:hover rect, .diagram-node[href]:focus-visible rect { stroke: var(--accent); stroke-width: 2.5; }
+.diagram-node[href]:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.diagram-hint { margin-top: 12px; color: var(--muted); font-size: var(--small); text-align: center; }
+.diagram-comparison { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 16px; }
+.diagram-comparison > section { min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 4px; }
+.diagram-comparison > section > h3 { margin-bottom: 12px; }
+.diagram-compact { display: none; }
+@media (max-width: 999px) {
+  .diagram-wide { display: none; }
+  .diagram-compact { display: block; }
+}
+@media (max-width: 640px) {
+  main { padding: 24px 16px 32px; }
+  h1 { font-size: 24px; }
+  .meta { margin-bottom: 20px; }
+  article { padding-top: 16px; }
+  article header { gap: 8px; }
+  .comparison { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .check { grid-template-columns: 60px minmax(0, 1fr); gap: 8px; }
+  pre { padding: 12px; }
+  .diagram-comparison { grid-template-columns: minmax(0,1fr); }
+  .diagram-comparison > section { padding: 12px 0; border: 0; }
+}
+</style></head><body><main><div class="eyebrow">COMET / 变更说明</div><h1>settings.json 里的单个坏 MCP 条目不再导致整个应用无法启动：解析改为逐条目容错，坏条目跳过并记录警告，其余配置照常生效</h1><div class="meta"><p>比较范围 · HEAD 与本次工作区差异（dev 分支）；改动仅涉及 MCP 配置反序列化路径</p><p>生成时间 · 2026-12-24T08:42:01.632Z</p></div><figure class="diagram"><figcaption>配置加载路径</figcaption><div class="diagram-wide"><svg class="diagram-svg" width="816" height="176" viewBox="0 0 816 176" role="group" aria-labelledby="walkthrough-diagram-0-wide-title walkthrough-diagram-0-wide-description"><title id="walkthrough-diagram-0-wide-title">配置加载路径</title><desc id="walkthrough-diagram-0-wide-description">settings.json → 解析为 Value; 解析为 Value → 逐条目容错解析 (mcp_servers 字段); 逐条目容错解析 → 加入 servers 列表 (schema 匹配); 逐条目容错解析 → 跳过 + WARN 日志 (schema 不匹配)</desc><defs><marker id="walkthrough-diagram-0-wide-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 0 L 8 4 L 0 8 z"/></marker></defs><path class="diagram-edge" d="M 132 88 C 184 88, 184 88, 233 88" marker-end="url(#walkthrough-diagram-0-wide-arrow)"/><path class="diagram-edge" d="M 356 88 C 408 88, 408 88, 457 88" marker-end="url(#walkthrough-diagram-0-wide-arrow)"/><rect class="diagram-edge-label" x="365.5" y="68" width="85" height="40"/><text class="diagram-edge-text" x="408" y="83" text-anchor="middle"><tspan x="408" dy="0">mcp_servers</tspan><tspan x="408" dy="18">字段</tspan></text><path class="diagram-edge" d="M 580 88 C 632 88, 632 42, 681 42" marker-end="url(#walkthrough-diagram-0-wide-arrow)"/><rect class="diagram-edge-label" x="590.5" y="54" width="83" height="22"/><text class="diagram-edge-text" x="632" y="69" text-anchor="middle"><tspan x="632" dy="0">schema 匹配</tspan></text><path class="diagram-edge" d="M 580 88 C 632 88, 632 134, 681 134" marker-end="url(#walkthrough-diagram-0-wide-arrow)"/><rect class="diagram-edge-label" x="584" y="100" width="96" height="22"/><text class="diagram-edge-text" x="632" y="115" text-anchor="middle"><tspan x="632" dy="0">schema 不匹配</tspan></text><g class="diagram-node "><rect x="12" y="58" width="120" height="60" rx="5"/><text class="" x="72" y="92" text-anchor="middle"><tspan x="72" dy="0">settings.json</tspan></text></g><g class="diagram-node "><rect x="236" y="58" width="120" height="60" rx="5"/><text class="" x="296" y="92" text-anchor="middle"><tspan x="296" dy="0">解析为 Value</tspan></text></g><a class="diagram-node added" href="#walkthrough-file-0-0" aria-label="逐条目容错解析 · src/config/mcp_config.rs:77"><rect x="460" y="58" width="120" height="60" rx="5"/><text class="diagram-kind" x="520" y="75" text-anchor="middle"><tspan x="520" dy="0">新增</tspan></text><text class="" x="520" y="93" text-anchor="middle"><tspan x="520" dy="0">逐条目容错解析</tspan></text></a><g class="diagram-node "><rect x="684" y="12" width="120" height="60" rx="5"/><text class="" x="744" y="37" text-anchor="middle"><tspan x="744" dy="0">加入 servers</tspan><tspan x="744" dy="18">列表</tspan></text></g><g class="diagram-node "><rect x="684" y="104" width="120" height="60" rx="5"/><text class="" x="744" y="129" text-anchor="middle"><tspan x="744" dy="0">跳过 + WARN</tspan><tspan x="744" dy="18">日志</tspan></text></g></svg></div><div class="diagram-compact"><svg class="diagram-svg" width="272" height="484" viewBox="0 0 272 484" role="group" aria-labelledby="walkthrough-diagram-0-compact-title walkthrough-diagram-0-compact-description"><title id="walkthrough-diagram-0-compact-title">配置加载路径</title><desc id="walkthrough-diagram-0-compact-description">settings.json → 解析为 Value; 解析为 Value → 逐条目容错解析 (mcp_servers 字段); 逐条目容错解析 → 加入 servers 列表 (schema 匹配); 逐条目容错解析 → 跳过 + WARN 日志 (schema 不匹配)</desc><defs><marker id="walkthrough-diagram-0-compact-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 0 L 8 4 L 0 8 z"/></marker></defs><path class="diagram-edge" d="M 136 88 C 136 114, 136 114, 136 137" marker-end="url(#walkthrough-diagram-0-compact-arrow)"/><path class="diagram-edge" d="M 136 216 C 136 242, 136 242, 136 265" marker-end="url(#walkthrough-diagram-0-compact-arrow)"/><rect class="diagram-edge-label" x="93.5" y="222" width="85" height="40"/><text class="diagram-edge-text" x="136" y="237" text-anchor="middle"><tspan x="136" dy="0">mcp_servers</tspan><tspan x="136" dy="18">字段</tspan></text><path class="diagram-edge" d="M 136 344 C 136 370, 68 370, 68 393" marker-end="url(#walkthrough-diagram-0-compact-arrow)"/><rect class="diagram-edge-label" x="60.5" y="359" width="83" height="22"/><text class="diagram-edge-text" x="102" y="374" text-anchor="middle"><tspan x="102" dy="0">schema 匹配</tspan></text><path class="diagram-edge" d="M 136 344 C 136 370, 204 370, 204 393" marker-end="url(#walkthrough-diagram-0-compact-arrow)"/><rect class="diagram-edge-label" x="122" y="359" width="96" height="22"/><text class="diagram-edge-text" x="170" y="374" text-anchor="middle"><tspan x="170" dy="0">schema 不匹配</tspan></text><g class="diagram-node "><rect x="80" y="12" width="112" height="76" rx="5"/><text class="" x="136" y="45" text-anchor="middle"><tspan x="136" dy="0">settings.jso</tspan><tspan x="136" dy="18">n</tspan></text></g><g class="diagram-node "><rect x="80" y="140" width="112" height="76" rx="5"/><text class="" x="136" y="182" text-anchor="middle"><tspan x="136" dy="0">解析为 Value</tspan></text></g><a class="diagram-node added" href="#walkthrough-file-0-0" aria-label="逐条目容错解析 · src/config/mcp_config.rs:77"><rect x="80" y="268" width="112" height="76" rx="5"/><text class="diagram-kind" x="136" y="285" text-anchor="middle"><tspan x="136" dy="0">新增</tspan></text><text class="" x="136" y="303" text-anchor="middle"><tspan x="136" dy="0">逐条目容错解</tspan><tspan x="136" dy="18">析</tspan></text></a><g class="diagram-node "><rect x="12" y="396" width="112" height="76" rx="5"/><text class="" x="68" y="429" text-anchor="middle"><tspan x="68" dy="0">加入</tspan><tspan x="68" dy="18">servers 列表</tspan></text></g><g class="diagram-node "><rect x="148" y="396" width="112" height="76" rx="5"/><text class="" x="204" y="429" text-anchor="middle"><tspan x="204" dy="0">跳过 + WARN</tspan><tspan x="204" dy="18">日志</tspan></text></g></svg></div><p class="diagram-hint">点击带链接的节点查看相关代码。</p></figure><article><header><span class="number">01</span><h2>mcp_servers 逐条目容错解析</h2></header><div class="comparison"><section><h3>原来</h3><p>整个 settings.json 反序列化为 Settings 时，任一 MCP 条目 schema 不匹配（如 http 型远程条目缺 command）都会让解析整体失败，应用启动直接退出</p></section><section class="after"><h3>现在</h3><p>mcp_servers 列表逐条目解析：坏条目跳过并输出含条目名与原因的警告日志，好条目正常加载，应用可启动</p></section></div><p class="reason"><strong>原因</strong> 一个非关键字条目不应使整个应用不可用（真实案例：Atlassian 远程 MCP 条目导致 daemon 启动失败）</p><details><summary>查看文件和关键代码 <span class="count">2</span></summary><div class="file" id="walkthrough-file-0-0"><div class="file-heading"><span class="tag">新增</span><code>src/config/mcp_config.rs:77</code></div><pre><code>pub fn deserialize_lenient_mcp_servers&lt;&#39;de, D&gt;(deserializer: D) -&gt; Result&lt;Vec&lt;McpConfig&gt;, D::Error&gt;
+// 逐条目 serde_json::from_value::&lt;McpConfig&gt;，失败时 tracing::warn!(server, error) 并跳过</code></pre></div><div class="file" id="walkthrough-file-0-1"><div class="file-heading"><span class="tag">修改</span><code>src/config/services.rs:85</code></div><pre><code>#[serde(default, deserialize_with = &quot;super::mcp_config::deserialize_lenient_mcp_servers&quot;)]
+pub mcp_servers: Vec&lt;McpConfig&gt;,</code></pre></div></details></article><article><header><span class="number">02</span><h2>可选字段缺省解析</h2></header><div class="comparison"><section><h3>原来</h3><p>手写配置条目省略 args/env 等字段时同样解析失败</p></section><section class="after"><h3>现在</h3><p>args/env/cwd/status/capabilities/auto_start/filesystem_path 支持缺省（与 McpConfig::default() 一致）；command 保持必填</p></section></div><p class="reason"><strong>原因</strong> name+command 是身份字段，其余字段手写时常见省略</p><details><summary>查看文件和关键代码 <span class="count">1</span></summary><div class="file" id="walkthrough-file-1-0"><div class="file-heading"><span class="tag">修改</span><code>src/config/mcp_config.rs:18</code></div><pre><code>#[serde(default)]
+pub args: Vec&lt;String&gt;,
+// …7 个字段补 default；McpServerStatus 新增 Default（Unknown）</code></pre></div></details></article><footer><h2>实际验证</h2><div class="check"><span class="status passed">通过</span><div><strong>Builder 自检：cargo test --lib config::</strong><p>129 passed / 0 failed，含 4 个新增容错测试与模板同步回归</p></div></div><div class="check"><span class="status passed">通过</span><div><strong>Builder 自检：含坏条目配置启动 daemon（隔离 WGENTY_HOME）</strong><p>daemon 存活；坏条目跳过（API 仅返回 codegraph）；WARN 落日志；测试环境已清理</p></div></div><div class="check"><span class="status not-run">未执行</span><div><strong>Runtime 检查</strong><p>由 comet guard verify 阶段核对</p></div></div><div class="check"><span class="status not-run">未执行</span><div><strong>独立验收</strong><p>review_mode=off（tweak 预设默认），无独立审查</p></div></div></footer></main><template id="walkthrough-data">eyJzdW1tYXJ5Ijoic2V0dGluZ3MuanNvbiDph4znmoTljZXkuKrlnY8gTUNQIOadoeebruS4jeWGjeWvvOiHtOaVtOS4quW6lOeUqOaXoOazleWQr+WKqO+8muino+aekOaUueS4uumAkOadoeebruWuuemUme+8jOWdj+adoeebrui3s+i/h+W5tuiusOW9leitpuWRiu+8jOWFtuS9memFjee9rueFp+W4uOeUn+aViCIsInNjb3BlIjoiSEVBRCDkuI7mnKzmrKHlt6XkvZzljLrlt67lvILvvIhkZXYg5YiG5pSv77yJ77yb5pS55Yqo5LuF5raJ5Y+KIE1DUCDphY3nva7lj43luo/liJfljJbot6/lvoQiLCJjaGFuZ2VzIjpbeyJ0aXRsZSI6Im1jcF9zZXJ2ZXJzIOmAkOadoeebruWuuemUmeino+aekCIsImJlZm9yZSI6IuaVtOS4qiBzZXR0aW5ncy5qc29uIOWPjeW6j+WIl+WMluS4uiBTZXR0aW5ncyDml7bvvIzku7vkuIAgTUNQIOadoeebriBzY2hlbWEg5LiN5Yy56YWN77yI5aaCIGh0dHAg5Z6L6L+c56iL5p2h55uu57y6IGNvbW1hbmTvvInpg73kvJrorqnop6PmnpDmlbTkvZPlpLHotKXvvIzlupTnlKjlkK/liqjnm7TmjqXpgIDlh7oiLCJhZnRlciI6Im1jcF9zZXJ2ZXJzIOWIl+ihqOmAkOadoeebruino+aekO+8muWdj+adoeebrui3s+i/h+W5tui+k+WHuuWQq+adoeebruWQjeS4juWOn+WboOeahOitpuWRiuaXpeW/l++8jOWlveadoeebruato+W4uOWKoOi9ve+8jOW6lOeUqOWPr+WQr+WKqCIsInJlYXNvbiI6IuS4gOS4qumdnuWFs+mUruWtl+adoeebruS4jeW6lOS9v+aVtOS4quW6lOeUqOS4jeWPr+eUqO+8iOecn+WunuahiOS+i++8mkF0bGFzc2lhbiDov5znqIsgTUNQIOadoeebruWvvOiHtCBkYWVtb24g5ZCv5Yqo5aSx6LSl77yJIiwiZmlsZXMiOlt7InBhdGgiOiJzcmMvY29uZmlnL21jcF9jb25maWcucnM6NzciLCJraW5kIjoiYWRkZWQiLCJjb2RlIjoicHViIGZuIGRlc2VyaWFsaXplX2xlbmllbnRfbWNwX3NlcnZlcnM8J2RlLCBEPihkZXNlcmlhbGl6ZXI6IEQpIC0+IFJlc3VsdDxWZWM8TWNwQ29uZmlnPiwgRDo6RXJyb3I+XG4vLyDpgJDmnaHnm64gc2VyZGVfanNvbjo6ZnJvbV92YWx1ZTo6PE1jcENvbmZpZz7vvIzlpLHotKXml7YgdHJhY2luZzo6d2FybiEoc2VydmVyLCBlcnJvcikg5bm26Lez6L+HIn0seyJwYXRoIjoic3JjL2NvbmZpZy9zZXJ2aWNlcy5yczo4NSIsImtpbmQiOiJtb2RpZmllZCIsImNvZGUiOiIjW3NlcmRlKGRlZmF1bHQsIGRlc2VyaWFsaXplX3dpdGggPSBcInN1cGVyOjptY3BfY29uZmlnOjpkZXNlcmlhbGl6ZV9sZW5pZW50X21jcF9zZXJ2ZXJzXCIpXVxucHViIG1jcF9zZXJ2ZXJzOiBWZWM8TWNwQ29uZmlnPiwifV19LHsidGl0bGUiOiLlj6/pgInlrZfmrrXnvLrnnIHop6PmnpAiLCJiZWZvcmUiOiLmiYvlhpnphY3nva7mnaHnm67nnIHnlaUgYXJncy9lbnYg562J5a2X5q615pe25ZCM5qC36Kej5p6Q5aSx6LSlIiwiYWZ0ZXIiOiJhcmdzL2Vudi9jd2Qvc3RhdHVzL2NhcGFiaWxpdGllcy9hdXRvX3N0YXJ0L2ZpbGVzeXN0ZW1fcGF0aCDmlK/mjIHnvLrnnIHvvIjkuI4gTWNwQ29uZmlnOjpkZWZhdWx0KCkg5LiA6Ie077yJ77ybY29tbWFuZCDkv53mjIHlv4XloasiLCJyZWFzb24iOiJuYW1lK2NvbW1hbmQg5piv6Lqr5Lu95a2X5q6177yM5YW25L2Z5a2X5q615omL5YaZ5pe25bi46KeB55yB55WlIiwiZmlsZXMiOlt7InBhdGgiOiJzcmMvY29uZmlnL21jcF9jb25maWcucnM6MTgiLCJraW5kIjoibW9kaWZpZWQiLCJjb2RlIjoiI1tzZXJkZShkZWZhdWx0KV1cbnB1YiBhcmdzOiBWZWM8U3RyaW5nPixcbi8vIOKApjcg5Liq5a2X5q616KGlIGRlZmF1bHTvvJtNY3BTZXJ2ZXJTdGF0dXMg5paw5aKeIERlZmF1bHTvvIhVbmtub3du77yJIn1dfV0sInZlcmlmaWNhdGlvbiI6W3sibGFiZWwiOiJCdWlsZGVyIOiHquajgO+8mmNhcmdvIHRlc3QgLS1saWIgY29uZmlnOjoiLCJzdGF0dXMiOiJwYXNzZWQiLCJkZXRhaWwiOiIxMjkgcGFzc2VkIC8gMCBmYWlsZWTvvIzlkKsgNCDkuKrmlrDlop7lrrnplJnmtYvor5XkuI7mqKHmnb/lkIzmraXlm57lvZIifSx7ImxhYmVsIjoiQnVpbGRlciDoh6rmo4DvvJrlkKvlnY/mnaHnm67phY3nva7lkK/liqggZGFlbW9u77yI6ZqU56a7IFdHRU5UWV9IT01F77yJIiwic3RhdHVzIjoicGFzc2VkIiwiZGV0YWlsIjoiZGFlbW9uIOWtmOa0u++8m+Wdj+adoeebrui3s+i/h++8iEFQSSDku4Xov5Tlm54gY29kZWdyYXBo77yJ77ybV0FSTiDokL3ml6Xlv5fvvJvmtYvor5Xnjq/looPlt7LmuIXnkIYifSx7ImxhYmVsIjoiUnVudGltZSDmo4Dmn6UiLCJzdGF0dXMiOiJub3QtcnVuIiwiZGV0YWlsIjoi55SxIGNvbWV0IGd1YXJkIHZlcmlmeSDpmLbmrrXmoLjlr7kifSx7ImxhYmVsIjoi54us56uL6aqM5pS2Iiwic3RhdHVzIjoibm90LXJ1biIsImRldGFpbCI6InJldmlld19tb2RlPW9mZu+8iHR3ZWFrIOmihOiuvum7mOiupO+8ie+8jOaXoOeLrOeri+WuoeafpSJ9XSwiZGlhZ3JhbXMiOlt7InR5cGUiOiJmbG93IiwidGl0bGUiOiLphY3nva7liqDovb3ot6/lvoQiLCJub2RlcyI6W3siaWQiOiJmaWxlIiwibGFiZWwiOiJzZXR0aW5ncy5qc29uIn0seyJpZCI6InZhbHVlIiwibGFiZWwiOiLop6PmnpDkuLogVmFsdWUifSx7ImlkIjoibGVuaWVudCIsImxhYmVsIjoi6YCQ5p2h55uu5a656ZSZ6Kej5p6QIiwiZmlsZSI6InNyYy9jb25maWcvbWNwX2NvbmZpZy5yczo3NyIsImtpbmQiOiJhZGRlZCJ9LHsiaWQiOiJvayIsImxhYmVsIjoi5Yqg5YWlIHNlcnZlcnMg5YiX6KGoIn0seyJpZCI6Indhcm4iLCJsYWJlbCI6Iui3s+i/hyArIFdBUk4g5pel5b+XIn1dLCJlZGdlcyI6W3siZnJvbSI6ImZpbGUiLCJ0byI6InZhbHVlIn0seyJmcm9tIjoidmFsdWUiLCJ0byI6ImxlbmllbnQiLCJsYWJlbCI6Im1jcF9zZXJ2ZXJzIOWtl+autSJ9LHsiZnJvbSI6ImxlbmllbnQiLCJ0byI6Im9rIiwibGFiZWwiOiJzY2hlbWEg5Yy56YWNIn0seyJmcm9tIjoibGVuaWVudCIsInRvIjoid2FybiIsImxhYmVsIjoic2NoZW1hIOS4jeWMuemFjSJ9XX1dfQ==</template></body></html>

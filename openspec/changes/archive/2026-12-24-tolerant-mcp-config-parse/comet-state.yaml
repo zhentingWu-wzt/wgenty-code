@@ -1,0 +1,1379 @@
+# comet-execution: managed-run
+change_id: 64bc4073-0f1c-4c37-8e75-4ee5c9bb6726
+workflow: tweak
+language: zh-CN
+phase: archive
+context_compression: off
+build_mode: direct
+build_pause: null
+subagent_dispatch: null
+tdd_mode: direct
+review_mode: off
+isolation: current
+verify_mode: light
+auto_transition: true
+base_ref: 21ad9818e42fa3a1cb00f638621cc9f75bdd6705
+design_doc: null
+plan: null
+verify_result: pass
+verify_failures: 0
+verification_report: docs/superpowers/reports/2026-12-24-tolerant-mcp-config-parse-verify.md
+branch_status: pending
+created_at: 2026-12-24
+verified_at: 2026-12-24
+archive_confirmation: confirmed
+archived: true
+bound_branch: dev
+run_checkpoint:
+  schema: comet.workflow-run-checkpoint.v1
+  hash: debec9cf1233afe39060fc98e4b8056327266084b2bc054aecb52992f4e914bb
+  run:
+    protocolVersion: 1
+    schemaVersion: 1
+    runId: tolerant-mcp-config-parse
+    revision: 1
+    workflow:
+      id: comet-classic-tweak
+      version: "2"
+      hash: 518d3e8e12eb39899775cb7d2ddcc7ddeba10cb1f1d43cff7b03f2ca61a70c65
+    definitionHashes:
+      '["comet-classic-tweak","2"]': 518d3e8e12eb39899775cb7d2ddcc7ddeba10cb1f1d43cff7b03f2ca61a70c65
+    initialStateHash: 136d6dc1e1a2bcf823cf686bad0bdd1b8b29f00ac036fe50920517701f40c373
+    input:
+      change: tolerant-mcp-config-parse
+      changeDir: openspec/changes/tolerant-mcp-config-parse
+      workspaceBaseline:
+        ref: 8c4a934c-b655-4b6f-af81-f527c8d27fa1
+    state:
+      archiveConfirmation: confirmed
+      archived: true
+      autoTransition: true
+      baseRef: 21ad9818e42fa3a1cb00f638621cc9f75bdd6705
+      boundBranch: dev
+      branchStatus: pending
+      buildMode: direct
+      buildPause: null
+      checkEpoch: 5
+      classicMigration: null
+      classicProfile: null
+      contextCompression: off
+      createdAt: 2026-12-24
+      designDoc: null
+      directOverride: null
+      handoffContext: null
+      handoffHash: null
+      isolation: current
+      language: zh-CN
+      phase: archive
+      plan: null
+      reviewMode: off
+      subagentDispatch: null
+      tddMode: direct
+      verificationReport: docs/superpowers/reports/2026-12-24-tolerant-mcp-config-parse-verify.md
+      verifiedAt: 2026-12-24
+      verifyFailures: 0
+      verifyMode: light
+      verifyResult: pass
+      workflow: tweak
+    status: running
+    sequence: 10
+    actions:
+      - attempt: 1
+        claim:
+          executorId: comet-classic-guard
+          token: portable-f0fc9bef15aaf868dab9462e03021ae63ebfa1715541196bd76fdd344004557f
+        executionOrigin:
+          workflow:
+            hash: 518d3e8e12eb39899775cb7d2ddcc7ddeba10cb1f1d43cff7b03f2ca61a70c65
+            id: comet-classic-tweak
+            version: "2"
+        id: tolerant-mcp-config-parse:1
+        input:
+          input:
+            change: tolerant-mcp-config-parse
+            changeDir: openspec/changes/tolerant-mcp-config-parse
+            workspaceBaseline:
+              ref: 8c4a934c-b655-4b6f-af81-f527c8d27fa1
+          outputs: {}
+        inputHash: 136cc005d8d3fc177f8013ef99224b93f68ec4e36a76e1499862d845e933836e
+        outcome:
+          actionId: tolerant-mcp-config-parse:1
+          attempt: 1
+          claimToken: portable-f0fc9bef15aaf868dab9462e03021ae63ebfa1715541196bd76fdd344004557f
+          inputHash: 136cc005d8d3fc177f8013ef99224b93f68ec4e36a76e1499862d845e933836e
+          outcomeId: 02d835cf-4589-4abb-b23d-54e73b54a846
+          output:
+            event: open-complete
+            requirementsEvidence:
+              ref: openspec/changes/tolerant-mcp-config-parse
+          status: succeeded
+        protocolVersion: 1
+        receipts:
+          - hash: 093110f2fc2efb44b8e700f37d46ce1f4c82e6396430176059f21ead42935e64
+            outcomeId: 02d835cf-4589-4abb-b23d-54e73b54a846
+        reconciliations: []
+        ref: comet-tweak
+        requiredCapabilities: []
+        retry: manual
+        runId: tolerant-mcp-config-parse
+        status: succeeded
+        stepId: tweak.open
+        type: invoke_skill
+      - attempt: 1
+        claim:
+          executorId: comet-classic-state
+          sessionId: claude-code-tolerant-mcp-config-parse
+          token: portable-cd4d19c6e650c798c893e9dc32f7bb4da9932a17699e377a9fc0278144569320
+        executionOrigin:
+          workflow:
+            hash: 518d3e8e12eb39899775cb7d2ddcc7ddeba10cb1f1d43cff7b03f2ca61a70c65
+            id: comet-classic-tweak
+            version: "2"
+        id: tolerant-mcp-config-parse:3
+        input:
+          input:
+            change: tolerant-mcp-config-parse
+            changeDir: openspec/changes/tolerant-mcp-config-parse
+            workspaceBaseline:
+              ref: 8c4a934c-b655-4b6f-af81-f527c8d27fa1
+          outputs:
+            tweak.open:
+              event: open-complete
+              requirementsEvidence:
+                ref: openspec/changes/tolerant-mcp-config-parse
+            tweak.open.evidence:
+              contentHash: 136cc005d8d3fc177f8013ef99224b93f68ec4e36a76e1499862d845e933836e
+              ref: openspec/changes/tolerant-mcp-config-parse
+        inputHash: 9742953df8663aed7e2ac4484d10b49e71ece6bc0ba4999ff6d87cd4276187a1
+        outcome:
+          actionId: tolerant-mcp-config-parse:3
+          attempt: 1
+          claimToken: portable-cd4d19c6e650c798c893e9dc32f7bb4da9932a17699e377a9fc0278144569320
+          inputHash: 9742953df8663aed7e2ac4484d10b49e71ece6bc0ba4999ff6d87cd4276187a1
+          outcomeId: 999834bb-fdf9-4447-9a49-ad49ae4b8dde
+          output:
+            checks:
+              - name: "cargo test --lib config::"
+                note: "129 个 config 模块测试全部通过，含 4
+                  个新增容错测试（lenient_parse_skips_entry_without_command /
+                  lenient_parse_skips_non_object_entry /
+                  minimal_entry_parses_with_defaults /
+                  settings_json_template_matches_settings_default 回归），输出: test
+                  result: ok. 129 passed; 0 failed"
+                result: passed
+              - name: 手动回归：含 http 型坏条目的 settings.json 启动 daemon（WGENTY_HOME 隔离环境，端口 8391）
+                note: daemon 正常启动存活（修复前此配置直接报 missing field `command` 退出）；GET
+                  /api/v1/mcp/servers 仅返回 codegraph，坏条目 atlassian
+                  被跳过；logs/wgenty-code.log 记录 WARN skipping invalid MCP server
+                  entry in settings.json server=atlassian error=missing field
+                  `command`
+                result: passed
+            event: build-complete
+          status: succeeded
+        protocolVersion: 1
+        receipts:
+          - hash: e063b19df1632d686779ff42df9f0792af5741f383e3b471935751a7dd600e41
+            outcomeId: 999834bb-fdf9-4447-9a49-ad49ae4b8dde
+        reconciliations: []
+        ref: comet-build
+        requiredCapabilities: []
+        retry: manual
+        runId: tolerant-mcp-config-parse
+        status: succeeded
+        stepId: tweak.build.execute
+        type: invoke_skill
+      - attempt: 1
+        claim:
+          executorId: comet-classic-guard
+          token: portable-8db9b86311632caa3c50dcb9b5e33470e603812aab26379fdd09c7061e9cbdee
+        executionOrigin:
+          workflow:
+            hash: 518d3e8e12eb39899775cb7d2ddcc7ddeba10cb1f1d43cff7b03f2ca61a70c65
+            id: comet-classic-tweak
+            version: "2"
+        id: tolerant-mcp-config-parse:4
+        input:
+          input:
+            change: tolerant-mcp-config-parse
+            changeDir: openspec/changes/tolerant-mcp-config-parse
+            workspaceBaseline:
+              ref: 8c4a934c-b655-4b6f-af81-f527c8d27fa1
+          outputs:
+            tweak.build.execute:
+              checks:
+                - name: "cargo test --lib config::"
+                  note: "129 个 config 模块测试全部通过，含 4
+                    个新增容错测试（lenient_parse_skips_entry_without_command /
+                    lenient_parse_skips_non_object_entry /
+                    minimal_entry_parses_with_defaults /
+                    settings_json_template_matches_settings_default 回归），输出: test
+                    result: ok. 129 passed; 0 failed"
+                  result: passed
+                - name: 手动回归：含 http 型坏条目的 settings.json 启动 daemon（WGENTY_HOME 隔离环境，端口 8391）
+                  note: daemon 正常启动存活（修复前此配置直接报 missing field `command` 退出）；GET
+                    /api/v1/mcp/servers 仅返回 codegraph，坏条目 atlassian
+                    被跳过；logs/wgenty-code.log 记录 WARN skipping invalid MCP server
+                    entry in settings.json server=atlassian error=missing field
+                    `command`
+                  result: passed
+              event: build-complete
+            tweak.open:
+              event: open-complete
+              requirementsEvidence:
+                ref: openspec/changes/tolerant-mcp-config-parse
+            tweak.open.evidence:
+              contentHash: 136cc005d8d3fc177f8013ef99224b93f68ec4e36a76e1499862d845e933836e
+              ref: openspec/changes/tolerant-mcp-config-parse
+        inputHash: b1cc48b8739f625d35654f52b400663f3247fc11b7a72e6583892c493bdbe3cf
+        outcome:
+          actionId: tolerant-mcp-config-parse:4
+          attempt: 1
+          claimToken: portable-8db9b86311632caa3c50dcb9b5e33470e603812aab26379fdd09c7061e9cbdee
+          inputHash: b1cc48b8739f625d35654f52b400663f3247fc11b7a72e6583892c493bdbe3cf
+          outcomeId: 377befb9-a9a7-4960-bd36-74b50aaa0296
+          output:
+            checks:
+              - name: "cargo test --lib config::"
+                note: 129 passed / 0 failed，含 4 个新增容错测试与
+                  settings_json_template_matches_settings_default
+                  回归；证据时点在最终代码状态之后
+                result: passed
+              - name: 手动回归：含 http 型坏条目的 settings.json 启动 daemon（WGENTY_HOME 隔离，端口 8391）
+                note: daemon 存活；GET /api/v1/mcp/servers 仅返回 codegraph；logs/wgenty-code.log 记录
+                  WARN skipping invalid MCP server entry server=atlassian
+                  error=missing field `command`；测试环境已清理
+                result: passed
+              - name: openspec validate tolerant-mcp-config-parse
+                note: Change 'tolerant-mcp-config-parse' is valid
+                result: passed
+              - name: 规格一致性核查（delta spec 2 需求 4 场景）
+                note: 见 openspec/changes/tolerant-mcp-config-parse/verification.md：Completeness
+                  3/3 任务、2/2 需求；Correctness 4/4 场景；Coherence 与 design.md 一致
+                result: passed
+            event: verification-ready
+            verificationReport: docs/superpowers/reports/2026-12-24-tolerant-mcp-config-parse-verify.md
+          status: succeeded
+        protocolVersion: 1
+        receipts:
+          - hash: 0a92ffaaa7d6acdcdbbe5c232d8512d74b63f07d8368d90f05a7c8928cbb1b41
+            outcomeId: 377befb9-a9a7-4960-bd36-74b50aaa0296
+        reconciliations: []
+        ref: comet-verify
+        requiredCapabilities: []
+        retry: manual
+        runId: tolerant-mcp-config-parse
+        status: succeeded
+        stepId: tweak.verify.run
+        type: invoke_skill
+      - attempt: 1
+        claim:
+          executorId: comet-classic-state
+          token: portable-bdbaa0a6b4825d5fb40bfd8bb07f99955eea82daafd64506c8bd063a363b3cf2
+        executionOrigin:
+          workflow:
+            hash: 518d3e8e12eb39899775cb7d2ddcc7ddeba10cb1f1d43cff7b03f2ca61a70c65
+            id: comet-classic-tweak
+            version: "2"
+        id: tolerant-mcp-config-parse:6
+        input:
+          input:
+            change: tolerant-mcp-config-parse
+            changeDir: openspec/changes/tolerant-mcp-config-parse
+            workspaceBaseline:
+              ref: 8c4a934c-b655-4b6f-af81-f527c8d27fa1
+          outputs:
+            tweak.build.execute:
+              checks:
+                - name: "cargo test --lib config::"
+                  note: "129 个 config 模块测试全部通过，含 4
+                    个新增容错测试（lenient_parse_skips_entry_without_command /
+                    lenient_parse_skips_non_object_entry /
+                    minimal_entry_parses_with_defaults /
+                    settings_json_template_matches_settings_default 回归），输出: test
+                    result: ok. 129 passed; 0 failed"
+                  result: passed
+                - name: 手动回归：含 http 型坏条目的 settings.json 启动 daemon（WGENTY_HOME 隔离环境，端口 8391）
+                  note: daemon 正常启动存活（修复前此配置直接报 missing field `command` 退出）；GET
+                    /api/v1/mcp/servers 仅返回 codegraph，坏条目 atlassian
+                    被跳过；logs/wgenty-code.log 记录 WARN skipping invalid MCP server
+                    entry in settings.json server=atlassian error=missing field
+                    `command`
+                  result: passed
+              event: build-complete
+            tweak.open:
+              event: open-complete
+              requirementsEvidence:
+                ref: openspec/changes/tolerant-mcp-config-parse
+            tweak.open.evidence:
+              contentHash: 136cc005d8d3fc177f8013ef99224b93f68ec4e36a76e1499862d845e933836e
+              ref: openspec/changes/tolerant-mcp-config-parse
+            tweak.verify.report.evidence:
+              contentHash: b1cc48b8739f625d35654f52b400663f3247fc11b7a72e6583892c493bdbe3cf
+              ref: docs/superpowers/reports/2026-12-24-tolerant-mcp-config-parse-verify.md
+            tweak.verify.run:
+              checks:
+                - name: "cargo test --lib config::"
+                  note: 129 passed / 0 failed，含 4 个新增容错测试与
+                    settings_json_template_matches_settings_default
+                    回归；证据时点在最终代码状态之后
+                  result: passed
+                - name: 手动回归：含 http 型坏条目的 settings.json 启动 daemon（WGENTY_HOME 隔离，端口 8391）
+                  note: daemon 存活；GET /api/v1/mcp/servers 仅返回 codegraph；logs/wgenty-code.log 记录
+                    WARN skipping invalid MCP server entry server=atlassian
+                    error=missing field `command`；测试环境已清理
+                  result: passed
+                - name: openspec validate tolerant-mcp-config-parse
+                  note: Change 'tolerant-mcp-config-parse' is valid
+                  result: passed
+                - name: 规格一致性核查（delta spec 2 需求 4 场景）
+                  note: 见 openspec/changes/tolerant-mcp-config-parse/verification.md：Completeness
+                    3/3 任务、2/2 需求；Correctness 4/4 场景；Coherence 与 design.md 一致
+                  result: passed
+              event: verification-ready
+              verificationReport: docs/superpowers/reports/2026-12-24-tolerant-mcp-config-parse-verify.md
+        inputHash: 26f84d5ab9edefe56a095d7dcfbc7efb0b5c5acd21e34f643b4aa500c9a12e50
+        outcome:
+          actionId: tolerant-mcp-config-parse:6
+          attempt: 1
+          claimToken: portable-bdbaa0a6b4825d5fb40bfd8bb07f99955eea82daafd64506c8bd063a363b3cf2
+          inputHash: 26f84d5ab9edefe56a095d7dcfbc7efb0b5c5acd21e34f643b4aa500c9a12e50
+          outcomeId: 323c88f9-372d-4892-b3ad-424cd7474027
+          output:
+            summary: 归档 MCP 配置容错解析修复：settings.json 单个坏 MCP 条目不再阻断启动（逐条目容错跳过+警告），McpConfig
+              可选字段支持缺省。交付 2
+              个源码文件（src/config/mcp_config.rs、services.rs）、单元测试、OpenSpec 产物与验证报告至
+              dev 分支
+            targetBranch: dev
+          status: succeeded
+        protocolVersion: 1
+        receipts:
+          - hash: 9ab0884a5154dbace69e784c3bde9accd8d4f06f7976e9ae8dcbab7fb6a3818a
+            outcomeId: 323c88f9-372d-4892-b3ad-424cd7474027
+        reconciliations: []
+        ref: comet-archive
+        requiredCapabilities: []
+        retry: manual
+        runId: tolerant-mcp-config-parse
+        status: succeeded
+        stepId: tweak.archive.prepare
+        type: invoke_skill
+      - attempt: 1
+        claim:
+          executorId: comet-classic-archive-preflight
+          token: portable-decd95d459fb862325d0e339a221f2ac55bd1b424ba1e6775059b27d4ac1af58
+        executionOrigin:
+          workflow:
+            hash: 518d3e8e12eb39899775cb7d2ddcc7ddeba10cb1f1d43cff7b03f2ca61a70c65
+            id: comet-classic-tweak
+            version: "2"
+        id: tolerant-mcp-config-parse:8
+        input:
+          input:
+            change: tolerant-mcp-config-parse
+            changeDir: openspec/changes/tolerant-mcp-config-parse
+            workspaceBaseline:
+              ref: 8c4a934c-b655-4b6f-af81-f527c8d27fa1
+          outputs:
+            tweak.archive.confirm:
+              choice: local
+              proposal:
+                input:
+                  change: tolerant-mcp-config-parse
+                  changeDir: openspec/changes/tolerant-mcp-config-parse
+                  workspaceBaseline:
+                    ref: 8c4a934c-b655-4b6f-af81-f527c8d27fa1
+                outputs:
+                  tweak.archive.prepare:
+                    summary: 归档 MCP 配置容错解析修复：settings.json 单个坏 MCP 条目不再阻断启动（逐条目容错跳过+警告），McpConfig
+                      可选字段支持缺省。交付 2
+                      个源码文件（src/config/mcp_config.rs、services.rs）、单元测试、OpenSpec
+                      产物与验证报告至 dev 分支
+                    targetBranch: dev
+            tweak.archive.prepare:
+              summary: 归档 MCP 配置容错解析修复：settings.json 单个坏 MCP 条目不再阻断启动（逐条目容错跳过+警告），McpConfig
+                可选字段支持缺省。交付 2
+                个源码文件（src/config/mcp_config.rs、services.rs）、单元测试、OpenSpec
+                产物与验证报告至 dev 分支
+              targetBranch: dev
+            tweak.build.execute:
+              checks:
+                - name: "cargo test --lib config::"
+                  note: "129 个 config 模块测试全部通过，含 4
+                    个新增容错测试（lenient_parse_skips_entry_without_command /
+                    lenient_parse_skips_non_object_entry /
+                    minimal_entry_parses_with_defaults /
+                    settings_json_template_matches_settings_default 回归），输出: test
+                    result: ok. 129 passed; 0 failed"
+                  result: passed
+                - name: 手动回归：含 http 型坏条目的 settings.json 启动 daemon（WGENTY_HOME 隔离环境，端口 8391）
+                  note: daemon 正常启动存活（修复前此配置直接报 missing field `command` 退出）；GET
+                    /api/v1/mcp/servers 仅返回 codegraph，坏条目 atlassian
+                    被跳过；logs/wgenty-code.log 记录 WARN skipping invalid MCP server
+                    entry in settings.json server=atlassian error=missing field
+                    `command`
+                  result: passed
+              event: build-complete
+            tweak.open:
+              event: open-complete
+              requirementsEvidence:
+                ref: openspec/changes/tolerant-mcp-config-parse
+            tweak.open.evidence:
+              contentHash: 136cc005d8d3fc177f8013ef99224b93f68ec4e36a76e1499862d845e933836e
+              ref: openspec/changes/tolerant-mcp-config-parse
+            tweak.verify.report.evidence:
+              contentHash: b1cc48b8739f625d35654f52b400663f3247fc11b7a72e6583892c493bdbe3cf
+              ref: docs/superpowers/reports/2026-12-24-tolerant-mcp-config-parse-verify.md
+            tweak.verify.run:
+              checks:
+                - name: "cargo test --lib config::"
+                  note: 129 passed / 0 failed，含 4 个新增容错测试与
+                    settings_json_template_matches_settings_default
+                    回归；证据时点在最终代码状态之后
+                  result: passed
+                - name: 手动回归：含 http 型坏条目的 settings.json 启动 daemon（WGENTY_HOME 隔离，端口 8391）
+                  note: daemon 存活；GET /api/v1/mcp/servers 仅返回 codegraph；logs/wgenty-code.log 记录
+                    WARN skipping invalid MCP server entry server=atlassian
+                    error=missing field `command`；测试环境已清理
+                  result: passed
+                - name: openspec validate tolerant-mcp-config-parse
+                  note: Change 'tolerant-mcp-config-parse' is valid
+                  result: passed
+                - name: 规格一致性核查（delta spec 2 需求 4 场景）
+                  note: 见 openspec/changes/tolerant-mcp-config-parse/verification.md：Completeness
+                    3/3 任务、2/2 需求；Correctness 4/4 场景；Coherence 与 design.md 一致
+                  result: passed
+              event: verification-ready
+              verificationReport: docs/superpowers/reports/2026-12-24-tolerant-mcp-config-parse-verify.md
+        inputHash: 23f4033c4673efcd87b06948ed107384bf0c4243e13bd43661aac4f640171a18
+        outcome:
+          actionId: tolerant-mcp-config-parse:8
+          attempt: 1
+          claimToken: portable-decd95d459fb862325d0e339a221f2ac55bd1b424ba1e6775059b27d4ac1af58
+          inputHash: 23f4033c4673efcd87b06948ed107384bf0c4243e13bd43661aac4f640171a18
+          outcomeId: 2d14888f-8bfe-400b-b026-2e8768b509f3
+          output:
+            baseCommit: 21ad9818e42fa3a1cb00f638621cc9f75bdd6705
+            deliveryAction: local
+            deliveryPaths:
+              - src/config/mcp_config.rs
+              - src/config/services.rs
+            targetBranch: dev
+            verifiedBranch: dev
+          status: succeeded
+        protocolVersion: 1
+        receipts:
+          - hash: db3c758ae2a89ccd44da28a2e4accdfaab034cd1ae7e2a3d89b5488dcca9fa3f
+            outcomeId: 2d14888f-8bfe-400b-b026-2e8768b509f3
+        reconciliations: []
+        ref: classic-archive-preflight
+        requiredCapabilities: []
+        retry: manual
+        runId: tolerant-mcp-config-parse
+        status: succeeded
+        stepId: tweak.archive.preflight
+        type: call_tool
+      - attempt: 1
+        claim:
+          executorId: comet-classic-archive
+          token: portable-62db0d1e5566f77cba2a70ef1d6395f481a8d13ff6f245b16f30adffa29349fb
+        executionOrigin:
+          workflow:
+            hash: 518d3e8e12eb39899775cb7d2ddcc7ddeba10cb1f1d43cff7b03f2ca61a70c65
+            id: comet-classic-tweak
+            version: "2"
+        id: tolerant-mcp-config-parse:9
+        input:
+          input:
+            change: tolerant-mcp-config-parse
+            changeDir: openspec/changes/tolerant-mcp-config-parse
+            workspaceBaseline:
+              ref: 8c4a934c-b655-4b6f-af81-f527c8d27fa1
+          outputs:
+            tweak.archive.confirm:
+              choice: local
+              proposal:
+                input:
+                  change: tolerant-mcp-config-parse
+                  changeDir: openspec/changes/tolerant-mcp-config-parse
+                  workspaceBaseline:
+                    ref: 8c4a934c-b655-4b6f-af81-f527c8d27fa1
+                outputs:
+                  tweak.archive.prepare:
+                    summary: 归档 MCP 配置容错解析修复：settings.json 单个坏 MCP 条目不再阻断启动（逐条目容错跳过+警告），McpConfig
+                      可选字段支持缺省。交付 2
+                      个源码文件（src/config/mcp_config.rs、services.rs）、单元测试、OpenSpec
+                      产物与验证报告至 dev 分支
+                    targetBranch: dev
+            tweak.archive.preflight:
+              baseCommit: 21ad9818e42fa3a1cb00f638621cc9f75bdd6705
+              deliveryAction: local
+              deliveryPaths:
+                - src/config/mcp_config.rs
+                - src/config/services.rs
+              targetBranch: dev
+              verifiedBranch: dev
+            tweak.archive.prepare:
+              summary: 归档 MCP 配置容错解析修复：settings.json 单个坏 MCP 条目不再阻断启动（逐条目容错跳过+警告），McpConfig
+                可选字段支持缺省。交付 2
+                个源码文件（src/config/mcp_config.rs、services.rs）、单元测试、OpenSpec
+                产物与验证报告至 dev 分支
+              targetBranch: dev
+            tweak.build.execute:
+              checks:
+                - name: "cargo test --lib config::"
+                  note: "129 个 config 模块测试全部通过，含 4
+                    个新增容错测试（lenient_parse_skips_entry_without_command /
+                    lenient_parse_skips_non_object_entry /
+                    minimal_entry_parses_with_defaults /
+                    settings_json_template_matches_settings_default 回归），输出: test
+                    result: ok. 129 passed; 0 failed"
+                  result: passed
+                - name: 手动回归：含 http 型坏条目的 settings.json 启动 daemon（WGENTY_HOME 隔离环境，端口 8391）
+                  note: daemon 正常启动存活（修复前此配置直接报 missing field `command` 退出）；GET
+                    /api/v1/mcp/servers 仅返回 codegraph，坏条目 atlassian
+                    被跳过；logs/wgenty-code.log 记录 WARN skipping invalid MCP server
+                    entry in settings.json server=atlassian error=missing field
+                    `command`
+                  result: passed
+              event: build-complete
+            tweak.open:
+              event: open-complete
+              requirementsEvidence:
+                ref: openspec/changes/tolerant-mcp-config-parse
+            tweak.open.evidence:
+              contentHash: 136cc005d8d3fc177f8013ef99224b93f68ec4e36a76e1499862d845e933836e
+              ref: openspec/changes/tolerant-mcp-config-parse
+            tweak.verify.report.evidence:
+              contentHash: b1cc48b8739f625d35654f52b400663f3247fc11b7a72e6583892c493bdbe3cf
+              ref: docs/superpowers/reports/2026-12-24-tolerant-mcp-config-parse-verify.md
+            tweak.verify.run:
+              checks:
+                - name: "cargo test --lib config::"
+                  note: 129 passed / 0 failed，含 4 个新增容错测试与
+                    settings_json_template_matches_settings_default
+                    回归；证据时点在最终代码状态之后
+                  result: passed
+                - name: 手动回归：含 http 型坏条目的 settings.json 启动 daemon（WGENTY_HOME 隔离，端口 8391）
+                  note: daemon 存活；GET /api/v1/mcp/servers 仅返回 codegraph；logs/wgenty-code.log 记录
+                    WARN skipping invalid MCP server entry server=atlassian
+                    error=missing field `command`；测试环境已清理
+                  result: passed
+                - name: openspec validate tolerant-mcp-config-parse
+                  note: Change 'tolerant-mcp-config-parse' is valid
+                  result: passed
+                - name: 规格一致性核查（delta spec 2 需求 4 场景）
+                  note: 见 openspec/changes/tolerant-mcp-config-parse/verification.md：Completeness
+                    3/3 任务、2/2 需求；Correctness 4/4 场景；Coherence 与 design.md 一致
+                  result: passed
+              event: verification-ready
+              verificationReport: docs/superpowers/reports/2026-12-24-tolerant-mcp-config-parse-verify.md
+        inputHash: 7a61bd7db20448fe94ae6fd587ca0905bf936744e1c769918447357481b0b2f6
+        outcome:
+          actionId: tolerant-mcp-config-parse:9
+          artifacts: []
+          attempt: 1
+          claimToken: portable-62db0d1e5566f77cba2a70ef1d6395f481a8d13ff6f245b16f30adffa29349fb
+          inputHash: 7a61bd7db20448fe94ae6fd587ca0905bf936744e1c769918447357481b0b2f6
+          outcomeId: 53d17b20-2352-468f-9848-cceb40ece6fc
+          output:
+            archiveDirectory: openspec/changes/archive/2026-12-24-tolerant-mcp-config-parse
+          status: succeeded
+        protocolVersion: 1
+        receipts:
+          - hash: abc20253ba40372dd4d9ab8ad5b99eee37c59095cd887e1672aba7bfcad8c4bc
+            outcomeId: 53d17b20-2352-468f-9848-cceb40ece6fc
+        reconciliations: []
+        ref: classic-archive
+        requiredCapabilities: []
+        retry: manual
+        runId: tolerant-mcp-config-parse
+        status: succeeded
+        stepId: tweak.archive.execute
+        type: call_tool
+      - attempt: 1
+        id: tolerant-mcp-config-parse:10
+        input:
+          input:
+            change: tolerant-mcp-config-parse
+            changeDir: openspec/changes/tolerant-mcp-config-parse
+            workspaceBaseline:
+              ref: 8c4a934c-b655-4b6f-af81-f527c8d27fa1
+          outputs:
+            tweak.archive.confirm:
+              choice: local
+              proposal:
+                input:
+                  change: tolerant-mcp-config-parse
+                  changeDir: openspec/changes/tolerant-mcp-config-parse
+                  workspaceBaseline:
+                    ref: 8c4a934c-b655-4b6f-af81-f527c8d27fa1
+                outputs:
+                  tweak.archive.prepare:
+                    summary: 归档 MCP 配置容错解析修复：settings.json 单个坏 MCP 条目不再阻断启动（逐条目容错跳过+警告），McpConfig
+                      可选字段支持缺省。交付 2
+                      个源码文件（src/config/mcp_config.rs、services.rs）、单元测试、OpenSpec
+                      产物与验证报告至 dev 分支
+                    targetBranch: dev
+            tweak.archive.execute:
+              archiveDirectory: openspec/changes/archive/2026-12-24-tolerant-mcp-config-parse
+            tweak.archive.preflight:
+              baseCommit: 21ad9818e42fa3a1cb00f638621cc9f75bdd6705
+              deliveryAction: local
+              deliveryPaths:
+                - src/config/mcp_config.rs
+                - src/config/services.rs
+              targetBranch: dev
+              verifiedBranch: dev
+            tweak.archive.prepare:
+              summary: 归档 MCP 配置容错解析修复：settings.json 单个坏 MCP 条目不再阻断启动（逐条目容错跳过+警告），McpConfig
+                可选字段支持缺省。交付 2
+                个源码文件（src/config/mcp_config.rs、services.rs）、单元测试、OpenSpec
+                产物与验证报告至 dev 分支
+              targetBranch: dev
+            tweak.build.execute:
+              checks:
+                - name: "cargo test --lib config::"
+                  note: "129 个 config 模块测试全部通过，含 4
+                    个新增容错测试（lenient_parse_skips_entry_without_command /
+                    lenient_parse_skips_non_object_entry /
+                    minimal_entry_parses_with_defaults /
+                    settings_json_template_matches_settings_default 回归），输出: test
+                    result: ok. 129 passed; 0 failed"
+                  result: passed
+                - name: 手动回归：含 http 型坏条目的 settings.json 启动 daemon（WGENTY_HOME 隔离环境，端口 8391）
+                  note: daemon 正常启动存活（修复前此配置直接报 missing field `command` 退出）；GET
+                    /api/v1/mcp/servers 仅返回 codegraph，坏条目 atlassian
+                    被跳过；logs/wgenty-code.log 记录 WARN skipping invalid MCP server
+                    entry in settings.json server=atlassian error=missing field
+                    `command`
+                  result: passed
+              event: build-complete
+            tweak.open:
+              event: open-complete
+              requirementsEvidence:
+                ref: openspec/changes/tolerant-mcp-config-parse
+            tweak.open.evidence:
+              contentHash: 136cc005d8d3fc177f8013ef99224b93f68ec4e36a76e1499862d845e933836e
+              ref: openspec/changes/tolerant-mcp-config-parse
+            tweak.verify.report.evidence:
+              contentHash: b1cc48b8739f625d35654f52b400663f3247fc11b7a72e6583892c493bdbe3cf
+              ref: docs/superpowers/reports/2026-12-24-tolerant-mcp-config-parse-verify.md
+            tweak.verify.run:
+              checks:
+                - name: "cargo test --lib config::"
+                  note: 129 passed / 0 failed，含 4 个新增容错测试与
+                    settings_json_template_matches_settings_default
+                    回归；证据时点在最终代码状态之后
+                  result: passed
+                - name: 手动回归：含 http 型坏条目的 settings.json 启动 daemon（WGENTY_HOME 隔离，端口 8391）
+                  note: daemon 存活；GET /api/v1/mcp/servers 仅返回 codegraph；logs/wgenty-code.log 记录
+                    WARN skipping invalid MCP server entry server=atlassian
+                    error=missing field `command`；测试环境已清理
+                  result: passed
+                - name: openspec validate tolerant-mcp-config-parse
+                  note: Change 'tolerant-mcp-config-parse' is valid
+                  result: passed
+                - name: 规格一致性核查（delta spec 2 需求 4 场景）
+                  note: 见 openspec/changes/tolerant-mcp-config-parse/verification.md：Completeness
+                    3/3 任务、2/2 需求；Correctness 4/4 场景；Coherence 与 design.md 一致
+                  result: passed
+              event: verification-ready
+              verificationReport: docs/superpowers/reports/2026-12-24-tolerant-mcp-config-parse-verify.md
+        inputHash: 8962c84e7bd7aabae679a0d155374d07b0510a694b61c5c92336438568465b98
+        protocolVersion: 1
+        receipts: []
+        reconciliations: []
+        ref: comet-archive
+        requiredCapabilities: []
+        retry: manual
+        runId: tolerant-mcp-config-parse
+        status: pending
+        stepId: tweak.archive.deliver
+        type: invoke_skill
+    actionContexts:
+      tolerant-mcp-config-parse:1:
+        results: {}
+        sequence: 1
+      tolerant-mcp-config-parse:10:
+        results:
+          tweak.archive.confirm:
+            sequence: 7
+            value:
+              choice: local
+              proposal:
+                input:
+                  change: tolerant-mcp-config-parse
+                  changeDir: openspec/changes/tolerant-mcp-config-parse
+                  workspaceBaseline:
+                    ref: 8c4a934c-b655-4b6f-af81-f527c8d27fa1
+                outputs:
+                  tweak.archive.prepare:
+                    summary: 归档 MCP 配置容错解析修复：settings.json 单个坏 MCP 条目不再阻断启动（逐条目容错跳过+警告），McpConfig
+                      可选字段支持缺省。交付 2
+                      个源码文件（src/config/mcp_config.rs、services.rs）、单元测试、OpenSpec
+                      产物与验证报告至 dev 分支
+                    targetBranch: dev
+          tweak.archive.execute:
+            sequence: 9
+            value:
+              archiveDirectory: openspec/changes/archive/2026-12-24-tolerant-mcp-config-parse
+          tweak.archive.preflight:
+            sequence: 8
+            value:
+              baseCommit: 21ad9818e42fa3a1cb00f638621cc9f75bdd6705
+              deliveryAction: local
+              deliveryPaths:
+                - src/config/mcp_config.rs
+                - src/config/services.rs
+              targetBranch: dev
+              verifiedBranch: dev
+          tweak.archive.prepare:
+            sequence: 6
+            value:
+              summary: 归档 MCP 配置容错解析修复：settings.json 单个坏 MCP 条目不再阻断启动（逐条目容错跳过+警告），McpConfig
+                可选字段支持缺省。交付 2
+                个源码文件（src/config/mcp_config.rs、services.rs）、单元测试、OpenSpec
+                产物与验证报告至 dev 分支
+              targetBranch: dev
+          tweak.build.execute:
+            sequence: 3
+            value:
+              checks:
+                - name: "cargo test --lib config::"
+                  note: "129 个 config 模块测试全部通过，含 4
+                    个新增容错测试（lenient_parse_skips_entry_without_command /
+                    lenient_parse_skips_non_object_entry /
+                    minimal_entry_parses_with_defaults /
+                    settings_json_template_matches_settings_default 回归），输出: test
+                    result: ok. 129 passed; 0 failed"
+                  result: passed
+                - name: 手动回归：含 http 型坏条目的 settings.json 启动 daemon（WGENTY_HOME 隔离环境，端口 8391）
+                  note: daemon 正常启动存活（修复前此配置直接报 missing field `command` 退出）；GET
+                    /api/v1/mcp/servers 仅返回 codegraph，坏条目 atlassian
+                    被跳过；logs/wgenty-code.log 记录 WARN skipping invalid MCP server
+                    entry in settings.json server=atlassian error=missing field
+                    `command`
+                  result: passed
+              event: build-complete
+          tweak.open:
+            sequence: 1
+            value:
+              event: open-complete
+              requirementsEvidence:
+                ref: openspec/changes/tolerant-mcp-config-parse
+          tweak.open.evidence:
+            sequence: 2
+            value:
+              contentHash: 136cc005d8d3fc177f8013ef99224b93f68ec4e36a76e1499862d845e933836e
+              ref: openspec/changes/tolerant-mcp-config-parse
+          tweak.verify.report.evidence:
+            sequence: 5
+            value:
+              contentHash: b1cc48b8739f625d35654f52b400663f3247fc11b7a72e6583892c493bdbe3cf
+              ref: docs/superpowers/reports/2026-12-24-tolerant-mcp-config-parse-verify.md
+          tweak.verify.run:
+            sequence: 4
+            value:
+              checks:
+                - name: "cargo test --lib config::"
+                  note: 129 passed / 0 failed，含 4 个新增容错测试与
+                    settings_json_template_matches_settings_default
+                    回归；证据时点在最终代码状态之后
+                  result: passed
+                - name: 手动回归：含 http 型坏条目的 settings.json 启动 daemon（WGENTY_HOME 隔离，端口 8391）
+                  note: daemon 存活；GET /api/v1/mcp/servers 仅返回 codegraph；logs/wgenty-code.log 记录
+                    WARN skipping invalid MCP server entry server=atlassian
+                    error=missing field `command`；测试环境已清理
+                  result: passed
+                - name: openspec validate tolerant-mcp-config-parse
+                  note: Change 'tolerant-mcp-config-parse' is valid
+                  result: passed
+                - name: 规格一致性核查（delta spec 2 需求 4 场景）
+                  note: 见 openspec/changes/tolerant-mcp-config-parse/verification.md：Completeness
+                    3/3 任务、2/2 需求；Correctness 4/4 场景；Coherence 与 design.md 一致
+                  result: passed
+              event: verification-ready
+              verificationReport: docs/superpowers/reports/2026-12-24-tolerant-mcp-config-parse-verify.md
+        sequence: 10
+      tolerant-mcp-config-parse:3:
+        results:
+          tweak.open:
+            sequence: 1
+            value:
+              event: open-complete
+              requirementsEvidence:
+                ref: openspec/changes/tolerant-mcp-config-parse
+          tweak.open.evidence:
+            sequence: 2
+            value:
+              contentHash: 136cc005d8d3fc177f8013ef99224b93f68ec4e36a76e1499862d845e933836e
+              ref: openspec/changes/tolerant-mcp-config-parse
+        sequence: 3
+      tolerant-mcp-config-parse:4:
+        results:
+          tweak.build.execute:
+            sequence: 3
+            value:
+              checks:
+                - name: "cargo test --lib config::"
+                  note: "129 个 config 模块测试全部通过，含 4
+                    个新增容错测试（lenient_parse_skips_entry_without_command /
+                    lenient_parse_skips_non_object_entry /
+                    minimal_entry_parses_with_defaults /
+                    settings_json_template_matches_settings_default 回归），输出: test
+                    result: ok. 129 passed; 0 failed"
+                  result: passed
+                - name: 手动回归：含 http 型坏条目的 settings.json 启动 daemon（WGENTY_HOME 隔离环境，端口 8391）
+                  note: daemon 正常启动存活（修复前此配置直接报 missing field `command` 退出）；GET
+                    /api/v1/mcp/servers 仅返回 codegraph，坏条目 atlassian
+                    被跳过；logs/wgenty-code.log 记录 WARN skipping invalid MCP server
+                    entry in settings.json server=atlassian error=missing field
+                    `command`
+                  result: passed
+              event: build-complete
+          tweak.open:
+            sequence: 1
+            value:
+              event: open-complete
+              requirementsEvidence:
+                ref: openspec/changes/tolerant-mcp-config-parse
+          tweak.open.evidence:
+            sequence: 2
+            value:
+              contentHash: 136cc005d8d3fc177f8013ef99224b93f68ec4e36a76e1499862d845e933836e
+              ref: openspec/changes/tolerant-mcp-config-parse
+        sequence: 4
+      tolerant-mcp-config-parse:6:
+        results:
+          tweak.build.execute:
+            sequence: 3
+            value:
+              checks:
+                - name: "cargo test --lib config::"
+                  note: "129 个 config 模块测试全部通过，含 4
+                    个新增容错测试（lenient_parse_skips_entry_without_command /
+                    lenient_parse_skips_non_object_entry /
+                    minimal_entry_parses_with_defaults /
+                    settings_json_template_matches_settings_default 回归），输出: test
+                    result: ok. 129 passed; 0 failed"
+                  result: passed
+                - name: 手动回归：含 http 型坏条目的 settings.json 启动 daemon（WGENTY_HOME 隔离环境，端口 8391）
+                  note: daemon 正常启动存活（修复前此配置直接报 missing field `command` 退出）；GET
+                    /api/v1/mcp/servers 仅返回 codegraph，坏条目 atlassian
+                    被跳过；logs/wgenty-code.log 记录 WARN skipping invalid MCP server
+                    entry in settings.json server=atlassian error=missing field
+                    `command`
+                  result: passed
+              event: build-complete
+          tweak.open:
+            sequence: 1
+            value:
+              event: open-complete
+              requirementsEvidence:
+                ref: openspec/changes/tolerant-mcp-config-parse
+          tweak.open.evidence:
+            sequence: 2
+            value:
+              contentHash: 136cc005d8d3fc177f8013ef99224b93f68ec4e36a76e1499862d845e933836e
+              ref: openspec/changes/tolerant-mcp-config-parse
+          tweak.verify.report.evidence:
+            sequence: 5
+            value:
+              contentHash: b1cc48b8739f625d35654f52b400663f3247fc11b7a72e6583892c493bdbe3cf
+              ref: docs/superpowers/reports/2026-12-24-tolerant-mcp-config-parse-verify.md
+          tweak.verify.run:
+            sequence: 4
+            value:
+              checks:
+                - name: "cargo test --lib config::"
+                  note: 129 passed / 0 failed，含 4 个新增容错测试与
+                    settings_json_template_matches_settings_default
+                    回归；证据时点在最终代码状态之后
+                  result: passed
+                - name: 手动回归：含 http 型坏条目的 settings.json 启动 daemon（WGENTY_HOME 隔离，端口 8391）
+                  note: daemon 存活；GET /api/v1/mcp/servers 仅返回 codegraph；logs/wgenty-code.log 记录
+                    WARN skipping invalid MCP server entry server=atlassian
+                    error=missing field `command`；测试环境已清理
+                  result: passed
+                - name: openspec validate tolerant-mcp-config-parse
+                  note: Change 'tolerant-mcp-config-parse' is valid
+                  result: passed
+                - name: 规格一致性核查（delta spec 2 需求 4 场景）
+                  note: 见 openspec/changes/tolerant-mcp-config-parse/verification.md：Completeness
+                    3/3 任务、2/2 需求；Correctness 4/4 场景；Coherence 与 design.md 一致
+                  result: passed
+              event: verification-ready
+              verificationReport: docs/superpowers/reports/2026-12-24-tolerant-mcp-config-parse-verify.md
+        sequence: 6
+      tolerant-mcp-config-parse:8:
+        results:
+          tweak.archive.confirm:
+            sequence: 7
+            value:
+              choice: local
+              proposal:
+                input:
+                  change: tolerant-mcp-config-parse
+                  changeDir: openspec/changes/tolerant-mcp-config-parse
+                  workspaceBaseline:
+                    ref: 8c4a934c-b655-4b6f-af81-f527c8d27fa1
+                outputs:
+                  tweak.archive.prepare:
+                    summary: 归档 MCP 配置容错解析修复：settings.json 单个坏 MCP 条目不再阻断启动（逐条目容错跳过+警告），McpConfig
+                      可选字段支持缺省。交付 2
+                      个源码文件（src/config/mcp_config.rs、services.rs）、单元测试、OpenSpec
+                      产物与验证报告至 dev 分支
+                    targetBranch: dev
+          tweak.archive.prepare:
+            sequence: 6
+            value:
+              summary: 归档 MCP 配置容错解析修复：settings.json 单个坏 MCP 条目不再阻断启动（逐条目容错跳过+警告），McpConfig
+                可选字段支持缺省。交付 2
+                个源码文件（src/config/mcp_config.rs、services.rs）、单元测试、OpenSpec
+                产物与验证报告至 dev 分支
+              targetBranch: dev
+          tweak.build.execute:
+            sequence: 3
+            value:
+              checks:
+                - name: "cargo test --lib config::"
+                  note: "129 个 config 模块测试全部通过，含 4
+                    个新增容错测试（lenient_parse_skips_entry_without_command /
+                    lenient_parse_skips_non_object_entry /
+                    minimal_entry_parses_with_defaults /
+                    settings_json_template_matches_settings_default 回归），输出: test
+                    result: ok. 129 passed; 0 failed"
+                  result: passed
+                - name: 手动回归：含 http 型坏条目的 settings.json 启动 daemon（WGENTY_HOME 隔离环境，端口 8391）
+                  note: daemon 正常启动存活（修复前此配置直接报 missing field `command` 退出）；GET
+                    /api/v1/mcp/servers 仅返回 codegraph，坏条目 atlassian
+                    被跳过；logs/wgenty-code.log 记录 WARN skipping invalid MCP server
+                    entry in settings.json server=atlassian error=missing field
+                    `command`
+                  result: passed
+              event: build-complete
+          tweak.open:
+            sequence: 1
+            value:
+              event: open-complete
+              requirementsEvidence:
+                ref: openspec/changes/tolerant-mcp-config-parse
+          tweak.open.evidence:
+            sequence: 2
+            value:
+              contentHash: 136cc005d8d3fc177f8013ef99224b93f68ec4e36a76e1499862d845e933836e
+              ref: openspec/changes/tolerant-mcp-config-parse
+          tweak.verify.report.evidence:
+            sequence: 5
+            value:
+              contentHash: b1cc48b8739f625d35654f52b400663f3247fc11b7a72e6583892c493bdbe3cf
+              ref: docs/superpowers/reports/2026-12-24-tolerant-mcp-config-parse-verify.md
+          tweak.verify.run:
+            sequence: 4
+            value:
+              checks:
+                - name: "cargo test --lib config::"
+                  note: 129 passed / 0 failed，含 4 个新增容错测试与
+                    settings_json_template_matches_settings_default
+                    回归；证据时点在最终代码状态之后
+                  result: passed
+                - name: 手动回归：含 http 型坏条目的 settings.json 启动 daemon（WGENTY_HOME 隔离，端口 8391）
+                  note: daemon 存活；GET /api/v1/mcp/servers 仅返回 codegraph；logs/wgenty-code.log 记录
+                    WARN skipping invalid MCP server entry server=atlassian
+                    error=missing field `command`；测试环境已清理
+                  result: passed
+                - name: openspec validate tolerant-mcp-config-parse
+                  note: Change 'tolerant-mcp-config-parse' is valid
+                  result: passed
+                - name: 规格一致性核查（delta spec 2 需求 4 场景）
+                  note: 见 openspec/changes/tolerant-mcp-config-parse/verification.md：Completeness
+                    3/3 任务、2/2 需求；Correctness 4/4 场景；Coherence 与 design.md 一致
+                  result: passed
+              event: verification-ready
+              verificationReport: docs/superpowers/reports/2026-12-24-tolerant-mcp-config-parse-verify.md
+        sequence: 8
+      tolerant-mcp-config-parse:9:
+        results:
+          tweak.archive.confirm:
+            sequence: 7
+            value:
+              choice: local
+              proposal:
+                input:
+                  change: tolerant-mcp-config-parse
+                  changeDir: openspec/changes/tolerant-mcp-config-parse
+                  workspaceBaseline:
+                    ref: 8c4a934c-b655-4b6f-af81-f527c8d27fa1
+                outputs:
+                  tweak.archive.prepare:
+                    summary: 归档 MCP 配置容错解析修复：settings.json 单个坏 MCP 条目不再阻断启动（逐条目容错跳过+警告），McpConfig
+                      可选字段支持缺省。交付 2
+                      个源码文件（src/config/mcp_config.rs、services.rs）、单元测试、OpenSpec
+                      产物与验证报告至 dev 分支
+                    targetBranch: dev
+          tweak.archive.preflight:
+            sequence: 8
+            value:
+              baseCommit: 21ad9818e42fa3a1cb00f638621cc9f75bdd6705
+              deliveryAction: local
+              deliveryPaths:
+                - src/config/mcp_config.rs
+                - src/config/services.rs
+              targetBranch: dev
+              verifiedBranch: dev
+          tweak.archive.prepare:
+            sequence: 6
+            value:
+              summary: 归档 MCP 配置容错解析修复：settings.json 单个坏 MCP 条目不再阻断启动（逐条目容错跳过+警告），McpConfig
+                可选字段支持缺省。交付 2
+                个源码文件（src/config/mcp_config.rs、services.rs）、单元测试、OpenSpec
+                产物与验证报告至 dev 分支
+              targetBranch: dev
+          tweak.build.execute:
+            sequence: 3
+            value:
+              checks:
+                - name: "cargo test --lib config::"
+                  note: "129 个 config 模块测试全部通过，含 4
+                    个新增容错测试（lenient_parse_skips_entry_without_command /
+                    lenient_parse_skips_non_object_entry /
+                    minimal_entry_parses_with_defaults /
+                    settings_json_template_matches_settings_default 回归），输出: test
+                    result: ok. 129 passed; 0 failed"
+                  result: passed
+                - name: 手动回归：含 http 型坏条目的 settings.json 启动 daemon（WGENTY_HOME 隔离环境，端口 8391）
+                  note: daemon 正常启动存活（修复前此配置直接报 missing field `command` 退出）；GET
+                    /api/v1/mcp/servers 仅返回 codegraph，坏条目 atlassian
+                    被跳过；logs/wgenty-code.log 记录 WARN skipping invalid MCP server
+                    entry in settings.json server=atlassian error=missing field
+                    `command`
+                  result: passed
+              event: build-complete
+          tweak.open:
+            sequence: 1
+            value:
+              event: open-complete
+              requirementsEvidence:
+                ref: openspec/changes/tolerant-mcp-config-parse
+          tweak.open.evidence:
+            sequence: 2
+            value:
+              contentHash: 136cc005d8d3fc177f8013ef99224b93f68ec4e36a76e1499862d845e933836e
+              ref: openspec/changes/tolerant-mcp-config-parse
+          tweak.verify.report.evidence:
+            sequence: 5
+            value:
+              contentHash: b1cc48b8739f625d35654f52b400663f3247fc11b7a72e6583892c493bdbe3cf
+              ref: docs/superpowers/reports/2026-12-24-tolerant-mcp-config-parse-verify.md
+          tweak.verify.run:
+            sequence: 4
+            value:
+              checks:
+                - name: "cargo test --lib config::"
+                  note: 129 passed / 0 failed，含 4 个新增容错测试与
+                    settings_json_template_matches_settings_default
+                    回归；证据时点在最终代码状态之后
+                  result: passed
+                - name: 手动回归：含 http 型坏条目的 settings.json 启动 daemon（WGENTY_HOME 隔离，端口 8391）
+                  note: daemon 存活；GET /api/v1/mcp/servers 仅返回 codegraph；logs/wgenty-code.log 记录
+                    WARN skipping invalid MCP server entry server=atlassian
+                    error=missing field `command`；测试环境已清理
+                  result: passed
+                - name: openspec validate tolerant-mcp-config-parse
+                  note: Change 'tolerant-mcp-config-parse' is valid
+                  result: passed
+                - name: 规格一致性核查（delta spec 2 需求 4 场景）
+                  note: 见 openspec/changes/tolerant-mcp-config-parse/verification.md：Completeness
+                    3/3 任务、2/2 需求；Correctness 4/4 场景；Coherence 与 design.md 一致
+                  result: passed
+              event: verification-ready
+              verificationReport: docs/superpowers/reports/2026-12-24-tolerant-mcp-config-parse-verify.md
+        sequence: 9
+    waits:
+      - id: tolerant-mcp-config-parse:7
+        stepId: tweak.archive.confirm
+        sequence: 7
+        status: resolved
+        proposal:
+          input:
+            change: tolerant-mcp-config-parse
+            changeDir: openspec/changes/tolerant-mcp-config-parse
+            workspaceBaseline:
+              ref: 8c4a934c-b655-4b6f-af81-f527c8d27fa1
+          outputs:
+            tweak.archive.prepare:
+              summary: 归档 MCP 配置容错解析修复：settings.json 单个坏 MCP 条目不再阻断启动（逐条目容错跳过+警告），McpConfig
+                可选字段支持缺省。交付 2
+                个源码文件（src/config/mcp_config.rs、services.rs）、单元测试、OpenSpec
+                产物与验证报告至 dev 分支
+              targetBranch: dev
+        proposalHash: 37b266c85140b50756a70fba2bfbe045d8beb700ab1fe4d18e7e71b1f498ece8
+        choices:
+          - local
+          - push
+          - pr
+          - reverify
+          - later
+        results:
+          tweak.archive.prepare:
+            sequence: 6
+            value:
+              summary: 归档 MCP 配置容错解析修复：settings.json 单个坏 MCP 条目不再阻断启动（逐条目容错跳过+警告），McpConfig
+                可选字段支持缺省。交付 2
+                个源码文件（src/config/mcp_config.rs、services.rs）、单元测试、OpenSpec
+                产物与验证报告至 dev 分支
+              targetBranch: dev
+          tweak.build.execute:
+            sequence: 3
+            value:
+              checks:
+                - name: "cargo test --lib config::"
+                  note: "129 个 config 模块测试全部通过，含 4
+                    个新增容错测试（lenient_parse_skips_entry_without_command /
+                    lenient_parse_skips_non_object_entry /
+                    minimal_entry_parses_with_defaults /
+                    settings_json_template_matches_settings_default 回归），输出: test
+                    result: ok. 129 passed; 0 failed"
+                  result: passed
+                - name: 手动回归：含 http 型坏条目的 settings.json 启动 daemon（WGENTY_HOME 隔离环境，端口 8391）
+                  note: daemon 正常启动存活（修复前此配置直接报 missing field `command` 退出）；GET
+                    /api/v1/mcp/servers 仅返回 codegraph，坏条目 atlassian
+                    被跳过；logs/wgenty-code.log 记录 WARN skipping invalid MCP server
+                    entry in settings.json server=atlassian error=missing field
+                    `command`
+                  result: passed
+              event: build-complete
+          tweak.open:
+            sequence: 1
+            value:
+              event: open-complete
+              requirementsEvidence:
+                ref: openspec/changes/tolerant-mcp-config-parse
+          tweak.open.evidence:
+            sequence: 2
+            value:
+              contentHash: 136cc005d8d3fc177f8013ef99224b93f68ec4e36a76e1499862d845e933836e
+              ref: openspec/changes/tolerant-mcp-config-parse
+          tweak.verify.report.evidence:
+            sequence: 5
+            value:
+              contentHash: b1cc48b8739f625d35654f52b400663f3247fc11b7a72e6583892c493bdbe3cf
+              ref: docs/superpowers/reports/2026-12-24-tolerant-mcp-config-parse-verify.md
+          tweak.verify.run:
+            sequence: 4
+            value:
+              checks:
+                - name: "cargo test --lib config::"
+                  note: 129 passed / 0 failed，含 4 个新增容错测试与
+                    settings_json_template_matches_settings_default
+                    回归；证据时点在最终代码状态之后
+                  result: passed
+                - name: 手动回归：含 http 型坏条目的 settings.json 启动 daemon（WGENTY_HOME 隔离，端口 8391）
+                  note: daemon 存活；GET /api/v1/mcp/servers 仅返回 codegraph；logs/wgenty-code.log 记录
+                    WARN skipping invalid MCP server entry server=atlassian
+                    error=missing field `command`；测试环境已清理
+                  result: passed
+                - name: openspec validate tolerant-mcp-config-parse
+                  note: Change 'tolerant-mcp-config-parse' is valid
+                  result: passed
+                - name: 规格一致性核查（delta spec 2 需求 4 场景）
+                  note: 见 openspec/changes/tolerant-mcp-config-parse/verification.md：Completeness
+                    3/3 任务、2/2 需求；Correctness 4/4 场景；Coherence 与 design.md 一致
+                  result: passed
+              event: verification-ready
+              verificationReport: docs/superpowers/reports/2026-12-24-tolerant-mcp-config-parse-verify.md
+        decision:
+          id: classic-archive-37b266c85140b50756a70fba2bfbe045d8beb700ab1fe4d18e7e71b1f498ece8-local
+          choice: local
+          proposalHash: 37b266c85140b50756a70fba2bfbe045d8beb700ab1fe4d18e7e71b1f498ece8
+    evidenceWaits:
+      - id: tolerant-mcp-config-parse:2
+        stepId: tweak.open.evidence
+        sequence: 2
+        kind: classic-open-artifacts
+        status: resolved
+        results:
+          tweak.open:
+            sequence: 1
+            value:
+              event: open-complete
+              requirementsEvidence:
+                ref: openspec/changes/tolerant-mcp-config-parse
+        receipt:
+          ref: openspec/changes/tolerant-mcp-config-parse
+          contentHash: 136cc005d8d3fc177f8013ef99224b93f68ec4e36a76e1499862d845e933836e
+          submissionId: 7d5db36b-52c2-4d24-a91d-3409dd9e8d2e
+      - id: tolerant-mcp-config-parse:5
+        stepId: tweak.verify.report.evidence
+        sequence: 5
+        kind: classic-verification-report
+        status: resolved
+        results:
+          tweak.build.execute:
+            sequence: 3
+            value:
+              checks:
+                - name: "cargo test --lib config::"
+                  note: "129 个 config 模块测试全部通过，含 4
+                    个新增容错测试（lenient_parse_skips_entry_without_command /
+                    lenient_parse_skips_non_object_entry /
+                    minimal_entry_parses_with_defaults /
+                    settings_json_template_matches_settings_default 回归），输出: test
+                    result: ok. 129 passed; 0 failed"
+                  result: passed
+                - name: 手动回归：含 http 型坏条目的 settings.json 启动 daemon（WGENTY_HOME 隔离环境，端口 8391）
+                  note: daemon 正常启动存活（修复前此配置直接报 missing field `command` 退出）；GET
+                    /api/v1/mcp/servers 仅返回 codegraph，坏条目 atlassian
+                    被跳过；logs/wgenty-code.log 记录 WARN skipping invalid MCP server
+                    entry in settings.json server=atlassian error=missing field
+                    `command`
+                  result: passed
+              event: build-complete
+          tweak.open:
+            sequence: 1
+            value:
+              event: open-complete
+              requirementsEvidence:
+                ref: openspec/changes/tolerant-mcp-config-parse
+          tweak.open.evidence:
+            sequence: 2
+            value:
+              contentHash: 136cc005d8d3fc177f8013ef99224b93f68ec4e36a76e1499862d845e933836e
+              ref: openspec/changes/tolerant-mcp-config-parse
+          tweak.verify.run:
+            sequence: 4
+            value:
+              checks:
+                - name: "cargo test --lib config::"
+                  note: 129 passed / 0 failed，含 4 个新增容错测试与
+                    settings_json_template_matches_settings_default
+                    回归；证据时点在最终代码状态之后
+                  result: passed
+                - name: 手动回归：含 http 型坏条目的 settings.json 启动 daemon（WGENTY_HOME 隔离，端口 8391）
+                  note: daemon 存活；GET /api/v1/mcp/servers 仅返回 codegraph；logs/wgenty-code.log 记录
+                    WARN skipping invalid MCP server entry server=atlassian
+                    error=missing field `command`；测试环境已清理
+                  result: passed
+                - name: openspec validate tolerant-mcp-config-parse
+                  note: Change 'tolerant-mcp-config-parse' is valid
+                  result: passed
+                - name: 规格一致性核查（delta spec 2 需求 4 场景）
+                  note: 见 openspec/changes/tolerant-mcp-config-parse/verification.md：Completeness
+                    3/3 任务、2/2 需求；Correctness 4/4 场景；Coherence 与 design.md 一致
+                  result: passed
+              event: verification-ready
+              verificationReport: docs/superpowers/reports/2026-12-24-tolerant-mcp-config-parse-verify.md
+        receipt:
+          ref: docs/superpowers/reports/2026-12-24-tolerant-mcp-config-parse-verify.md
+          contentHash: b1cc48b8739f625d35654f52b400663f3247fc11b7a72e6583892c493bdbe3cf
+          submissionId: 683ff077-7cd5-4263-a018-b9b8188502a0
+    ready: []
+    joins: {}
+    outputs:
+      tweak.archive.confirm:
+        sequence: 7
+        value:
+          choice: local
+          proposal:
+            input:
+              change: tolerant-mcp-config-parse
+              changeDir: openspec/changes/tolerant-mcp-config-parse
+              workspaceBaseline:
+                ref: 8c4a934c-b655-4b6f-af81-f527c8d27fa1
+            outputs:
+              tweak.archive.prepare:
+                summary: 归档 MCP 配置容错解析修复：settings.json 单个坏 MCP 条目不再阻断启动（逐条目容错跳过+警告），McpConfig
+                  可选字段支持缺省。交付 2
+                  个源码文件（src/config/mcp_config.rs、services.rs）、单元测试、OpenSpec
+                  产物与验证报告至 dev 分支
+                targetBranch: dev
+      tweak.archive.execute:
+        sequence: 9
+        value:
+          archiveDirectory: openspec/changes/archive/2026-12-24-tolerant-mcp-config-parse
+      tweak.archive.preflight:
+        sequence: 8
+        value:
+          baseCommit: 21ad9818e42fa3a1cb00f638621cc9f75bdd6705
+          deliveryAction: local
+          deliveryPaths:
+            - src/config/mcp_config.rs
+            - src/config/services.rs
+          targetBranch: dev
+          verifiedBranch: dev
+      tweak.archive.prepare:
+        sequence: 6
+        value:
+          summary: 归档 MCP 配置容错解析修复：settings.json 单个坏 MCP 条目不再阻断启动（逐条目容错跳过+警告），McpConfig
+            可选字段支持缺省。交付 2
+            个源码文件（src/config/mcp_config.rs、services.rs）、单元测试、OpenSpec 产物与验证报告至
+            dev 分支
+          targetBranch: dev
+      tweak.build.execute:
+        sequence: 3
+        value:
+          checks:
+            - name: "cargo test --lib config::"
+              note: "129 个 config 模块测试全部通过，含 4
+                个新增容错测试（lenient_parse_skips_entry_without_command /
+                lenient_parse_skips_non_object_entry /
+                minimal_entry_parses_with_defaults /
+                settings_json_template_matches_settings_default 回归），输出: test
+                result: ok. 129 passed; 0 failed"
+              result: passed
+            - name: 手动回归：含 http 型坏条目的 settings.json 启动 daemon（WGENTY_HOME 隔离环境，端口 8391）
+              note: daemon 正常启动存活（修复前此配置直接报 missing field `command` 退出）；GET
+                /api/v1/mcp/servers 仅返回 codegraph，坏条目 atlassian
+                被跳过；logs/wgenty-code.log 记录 WARN skipping invalid MCP server
+                entry in settings.json server=atlassian error=missing field
+                `command`
+              result: passed
+          event: build-complete
+      tweak.open:
+        sequence: 1
+        value:
+          event: open-complete
+          requirementsEvidence:
+            ref: openspec/changes/tolerant-mcp-config-parse
+      tweak.open.evidence:
+        sequence: 2
+        value:
+          contentHash: 136cc005d8d3fc177f8013ef99224b93f68ec4e36a76e1499862d845e933836e
+          ref: openspec/changes/tolerant-mcp-config-parse
+      tweak.verify.report.evidence:
+        sequence: 5
+        value:
+          contentHash: b1cc48b8739f625d35654f52b400663f3247fc11b7a72e6583892c493bdbe3cf
+          ref: docs/superpowers/reports/2026-12-24-tolerant-mcp-config-parse-verify.md
+      tweak.verify.run:
+        sequence: 4
+        value:
+          checks:
+            - name: "cargo test --lib config::"
+              note: 129 passed / 0 failed，含 4 个新增容错测试与
+                settings_json_template_matches_settings_default 回归；证据时点在最终代码状态之后
+              result: passed
+            - name: 手动回归：含 http 型坏条目的 settings.json 启动 daemon（WGENTY_HOME 隔离，端口 8391）
+              note: daemon 存活；GET /api/v1/mcp/servers 仅返回 codegraph；logs/wgenty-code.log 记录
+                WARN skipping invalid MCP server entry server=atlassian
+                error=missing field `command`；测试环境已清理
+              result: passed
+            - name: openspec validate tolerant-mcp-config-parse
+              note: Change 'tolerant-mcp-config-parse' is valid
+              result: passed
+            - name: 规格一致性核查（delta spec 2 需求 4 场景）
+              note: 见 openspec/changes/tolerant-mcp-config-parse/verification.md：Completeness
+                3/3 任务、2/2 需求；Correctness 4/4 场景；Coherence 与 design.md 一致
+              result: passed
+          event: verification-ready
+          verificationReport: docs/superpowers/reports/2026-12-24-tolerant-mcp-config-parse-verify.md
+    children: []
+    lineage: []
+  sourceRevision: 16
+  sourceHash: d5bb6b8a387414deaeb402fdc5da0434be72ea131d109c335568cada286a0b68
+direct_override: null
+handoff_context: null
+handoff_hash: null
+classic_profile: null
+classic_migration: null
+check_epoch: 5
