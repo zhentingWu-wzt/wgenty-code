@@ -2,6 +2,7 @@
 change: align-tier-routing-with-judgment-vs-labor
 design-doc: docs/superpowers/specs/2026-12-24-align-tier-routing-with-judgment-vs-labor-design.md
 base-ref: 6902e5e3750bebf3128c4bcea9e20a55003a6679
+archived-with: 2026-12-24-align-tier-routing-with-judgment-vs-labor
 ---
 
 # 子代理 tier 路由对齐「判断 vs 劳动」 Implementation Plan
@@ -27,6 +28,7 @@ base-ref: 6902e5e3750bebf3128c4bcea9e20a55003a6679
 - 每个 task 完成后：`cargo test -p wgenty_code <filter>` 通过 → 勾选 `tasks.md` 对应编号 → `git commit`。连续 3 次 fmt 不过就报告，不要无限调。
 - 验证命令统一前缀：`cargo test -p wgenty_code --lib`（单元测试都在 lib 内）。
 
+archived-with: 2026-12-24-align-tier-routing-with-judgment-vs-labor
 ---
 
 ## 文件结构
@@ -47,6 +49,7 @@ base-ref: 6902e5e3750bebf3128c4bcea9e20a55003a6679
 
 依赖顺序：1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 → 9 → 10。任务 4 依赖 3 的类型；任务 8 依赖 3 的 `score_only_tier` 与 7 的 `Planner` 签名。
 
+archived-with: 2026-12-24-align-tier-routing-with-judgment-vs-labor
 ---
 
 ### Task 1: 配置——类型默认档位（tasks 1.1、1.2）
@@ -156,6 +159,7 @@ git commit -m "feat(config): add models.routing.type_tiers with builtin per-type
 
 勾选 `tasks.md` 1.1、1.2。
 
+archived-with: 2026-12-24-align-tier-routing-with-judgment-vs-labor
 ---
 
 ### Task 2: 判断密度打分 `judgment_score()`（tasks 4.1、4.2、4.4）
@@ -405,6 +409,7 @@ git commit -m "feat(heuristic): add judgment_score for judgment-density tier rou
 
 勾选 `tasks.md` 4.1、4.2、4.4（4.4 的阈值核对由测试 `> 0.7` / `<= 0.6` / `< 0.3` 三条断言直接证明）。
 
+archived-with: 2026-12-24-align-tier-routing-with-judgment-vs-labor
 ---
 
 ### Task 3: 判定链重构 `routing.rs`（tasks 2.1、2.2、2.3）
@@ -829,6 +834,7 @@ git commit -m "refactor(routing): tier chain explicit > type-default > judgment 
 
 勾选 `tasks.md` 2.1、2.2、2.3。
 
+archived-with: 2026-12-24-align-tier-routing-with-judgment-vs-labor
 ---
 
 ### Task 4: `task` 工具——schema、解析、调用点、日志（tasks 3.1、3.2、3.3、3.5）
@@ -1042,6 +1048,7 @@ git commit -m "feat(task): add model_tier param, deprecate use_small_model, rout
 
 勾选 `tasks.md` 3.1、3.2、3.3、3.5。
 
+archived-with: 2026-12-24-align-tier-routing-with-judgment-vs-labor
 ---
 
 ### Task 5: `lenient_json` 宽松解析 `model_tier`（tasks 3.4）
@@ -1088,6 +1095,7 @@ git commit -m "feat(lenient_json): recover model_tier from truncated task args"
 
 勾选 `tasks.md` 3.4。
 
+archived-with: 2026-12-24-align-tier-routing-with-judgment-vs-labor
 ---
 
 ### Task 6: 分类器提示词改为判断密度（tasks 4.3）
@@ -1158,6 +1166,7 @@ git commit -m "feat(classifier): score judgment density instead of step/file cou
 
 勾选 `tasks.md` 4.3。
 
+archived-with: 2026-12-24-align-tier-routing-with-judgment-vs-labor
 ---
 
 ### Task 7: `Planner` 接收客户端、`SubTask.model_tier`、提示词（tasks 5.2、5.3）
@@ -1311,6 +1320,7 @@ Expected: 3 个新测试 PASS。此时 `pipeline.rs:130` 与 `:620` 的调用会
 
 见 Task 8。
 
+archived-with: 2026-12-24-align-tier-routing-with-judgment-vs-labor
 ---
 
 ### Task 8: `pipeline.rs` 五阶段客户端（tasks 5.1、5.4）
@@ -1497,6 +1507,7 @@ git commit -m "feat(rlm): planner/replanner take a client (heavy when available)
 
 勾选 `tasks.md` 5.1、5.2、5.3、5.4。
 
+archived-with: 2026-12-24-align-tier-routing-with-judgment-vs-labor
 ---
 
 ### Task 9: 用户文档（tasks 6.3）
@@ -1530,6 +1541,7 @@ git commit -m "docs: document model_tier, type_tiers and the judgment-density ro
 
 勾选 `tasks.md` 6.3。
 
+archived-with: 2026-12-24-align-tier-routing-with-judgment-vs-labor
 ---
 
 ### Task 10: 回归、lint、场景对照（tasks 6.1、6.2、6.4）
@@ -1588,6 +1600,7 @@ git commit -m "docs(comet): scenario → test coverage map for align-tier-routin
 
 勾选 `tasks.md` 6.1、6.2、6.4。
 
+archived-with: 2026-12-24-align-tier-routing-with-judgment-vs-labor
 ---
 
 ## Self-Review

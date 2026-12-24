@@ -3,6 +3,7 @@ comet_change: align-tier-routing-with-judgment-vs-labor
 role: technical-design
 canonical_spec: openspec
 status: final
+archived-with: 2026-12-24-align-tier-routing-with-judgment-vs-labor
 ---
 
 # 子代理 tier 路由对齐「判断 vs 劳动」 — 技术设计
