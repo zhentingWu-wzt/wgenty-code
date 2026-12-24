@@ -1,7 +1,7 @@
 ## 1. 配置：类型默认档位
 
-- [ ] 1.1 `src/config/models.rs`：`ModelRoutingConfig` 新增 `type_tiers: HashMap<String, ModelTier>`（`#[serde(default, skip_serializing_if = "HashMap::is_empty")]`），新增 `default_tier_for_type(subagent_type) -> Option<ModelTier>`：先查配置覆盖，再查内置默认（`explore → Light`、`root-cause → Medium`、`plan → Heavy`、`general-purpose` 及未知类型 → `None`）；配置了未知类型名时忽略
-- [ ] 1.2 `src/config/tests.rs`：配置往返（缺省序列化不含 `type_tiers`、显式配置可解析）、覆盖生效、未配置走内置默认、非法取值反序列化失败的用例
+- [x] 1.1 `src/config/models.rs`：`ModelRoutingConfig` 新增 `type_tiers: HashMap<String, ModelTier>`（`#[serde(default, skip_serializing_if = "HashMap::is_empty")]`），新增 `default_tier_for_type(subagent_type) -> Option<ModelTier>`：先查配置覆盖，再查内置默认（`explore → Light`、`root-cause → Medium`、`plan → Heavy`、`general-purpose` 及未知类型 → `None`）；配置了未知类型名时忽略
+- [x] 1.2 `src/config/tests.rs`：配置往返（缺省序列化不含 `type_tiers`、显式配置可解析）、覆盖生效、未配置走内置默认、非法取值反序列化失败的用例
 
 ## 2. 判定链：`decide()` 接入显式档位与类型默认
 

@@ -58,7 +58,7 @@ base-ref: 6902e5e3750bebf3128c4bcea9e20a55003a6679
 **Interfaces:**
 - Produces: `ModelRoutingConfig.type_tiers: HashMap<String, ModelTier>`；`ModelRoutingConfig::default_tier_for_type(&self, subagent_type: &str) -> Option<ModelTier>`；`fn builtin_type_tier(subagent_type: &str) -> Option<ModelTier>`（私有）。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `src/config/tests.rs` 末尾追加：
 
@@ -98,12 +98,12 @@ fn type_tiers_invalid_value_rejected() {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test -p wgenty_code --lib type_tiers`
 Expected: 编译失败，`no field type_tiers` / `no method default_tier_for_type`。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 `src/config/models.rs` 的 `ModelRoutingConfig` 在 `boundary_high` 字段后追加（§4.1）：
 
@@ -142,12 +142,12 @@ fn builtin_type_tier(subagent_type: &str) -> Option<ModelTier> {
 
 同时更新 `ModelRoutingConfig` 的文档注释（`:271-275`）：把「based on task complexity … `use_small_model` field is absent」改为「based on explicit `model_tier` → subagent-type default → judgment-density score …」。`HashMap` 已在文件顶部 `use std::collections::HashMap;`。
 
-- [ ] **Step 4: 运行确认通过**
+- [x] **Step 4: 运行确认通过**
 
 Run: `cargo test -p wgenty_code --lib type_tiers && cargo test -p wgenty_code --lib test_routing_config_defaults`
 Expected: 4 个新测试 PASS，`test_routing_config_defaults` 仍 PASS。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add src/config/models.rs src/config/tests.rs
