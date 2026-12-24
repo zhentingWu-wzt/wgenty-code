@@ -19,10 +19,10 @@
 
 ## 4. 打分与分类器改为判断密度
 
-- [ ] 4.1 `src/tools/meta/task/heuristic.rs`：**新增** `judgment_score()`，与 `complexity_score()` 并列；`complexity_score()` 保持不动（`is_complex_task()` 与 RLM 分流仍使用它）。新增判断类信号提取（6 类中英文词表：方案比较与取舍、接口或数据结构决定、验收条件、兼容性与迁移、安全与权限边界、架构与依赖权衡）与「按方案执行」表述提取；合成规则：无判断信号 → 0，有判断信号 → 无「按方案执行」表述取 0.85、有则取 0.45；最终分数 = `max(judgment_score, complexity_score * 0.6)`，限定在 `[0, 1]`。词表与常数写成具名常量
-- [ ] 4.2 `heuristic.rs` 单测：「比较客户端/服务端筛选并定接口与验收条件」> 上阈值；「8 个文件 import 路径批量替换」不超过 0.6（落在边界带）；判断信号 + 「按以下步骤实现」落在边界带；中英文同义描述得分相同；6 类信号各至少一条用例；`complexity_score` 的原有用例全部保持不变
+- [x] 4.1 `src/tools/meta/task/heuristic.rs`：**新增** `judgment_score()`，与 `complexity_score()` 并列；`complexity_score()` 保持不动（`is_complex_task()` 与 RLM 分流仍使用它）。新增判断类信号提取（6 类中英文词表：方案比较与取舍、接口或数据结构决定、验收条件、兼容性与迁移、安全与权限边界、架构与依赖权衡）与「按方案执行」表述提取；合成规则：无判断信号 → 0，有判断信号 → 无「按方案执行」表述取 0.85、有则取 0.45；最终分数 = `max(judgment_score, complexity_score * 0.6)`，限定在 `[0, 1]`。词表与常数写成具名常量
+- [x] 4.2 `heuristic.rs` 单测：「比较客户端/服务端筛选并定接口与验收条件」> 上阈值；「8 个文件 import 路径批量替换」不超过 0.6（落在边界带）；判断信号 + 「按以下步骤实现」落在边界带；中英文同义描述得分相同；6 类信号各至少一条用例；`complexity_score` 的原有用例全部保持不变
 - [ ] 4.3 `src/tools/meta/rlm/classifier.rs`：评分说明两端改为「按既定规则执行、无需取舍」与「需要比较方案并承担取舍后果」，移除以步骤数、文件数描述的措辞；更新文档注释
-- [ ] 4.4 阈值核对：用 4.2 的样例跑 `judgment_score`，确认 0.85 与 0.45 两个档位相对 `boundary_low` / `boundary_high`（0.3 / 0.7）的位置符合设计；如调整默认阈值，在 Design Doc 记录取值依据后再改
+- [x] 4.4 阈值核对：用 4.2 的样例跑 `judgment_score`，确认 0.85 与 0.45 两个档位相对 `boundary_low` / `boundary_high`（0.3 / 0.7）的位置符合设计；如调整默认阈值，在 Design Doc 记录取值依据后再改
 
 ## 5. `delegate` 流水线：仅规划阶段使用 heavy
 

@@ -167,7 +167,7 @@ git commit -m "feat(config): add models.routing.type_tiers with builtin per-type
 **Interfaces:**
 - Produces: `pub const SHAPE_CAP: f64 = 0.6`；`pub struct JudgmentSignals { pub tradeoff: u32, pub interface: u32, pub acceptance: u32, pub compat: u32, pub security: u32, pub architecture: u32, pub preset: u32 }`（`Debug, Clone, Default, PartialEq, Eq`）；`pub fn extract_judgment_signals(prompt: &str) -> JudgmentSignals`；`pub fn judgment_score(prompt: &str) -> f64`。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `heuristic.rs` 的 `mod tests` 末尾（`score_is_in_unit_range` 之后、闭括号前）追加：
 
@@ -259,12 +259,12 @@ git commit -m "feat(config): add models.routing.type_tiers with builtin per-type
     }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test -p wgenty_code --lib judgment_score`
 Expected: 编译失败，`cannot find function judgment_score`。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 在 `heuristic.rs` 的 `complexity_score` 函数之后（`:112` 后）、`is_complex_task` 之前插入（§3.1–§3.3）：
 
@@ -389,14 +389,14 @@ pub fn judgment_score(prompt: &str) -> f64 {
 
 更新文件头注释（`:1-10`）：加一段「[`judgment_score`] scores judgment density for tier routing; [`complexity_score`] is kept for `is_complex_task`」。
 
-- [ ] **Step 4: 运行确认通过**
+- [x] **Step 4: 运行确认通过**
 
 Run: `cargo test -p wgenty_code --lib heuristic`
 Expected: 9 个旧测试 + 8 个新测试全部 PASS。
 
 **词表核对注意**：若 `judgment_score_bulk_import_edit_not_high` 因 `extract_judgment_signals` 命中而失败，检查 `BULK_IMPORT_ZH` 中「改成」「路径」等词是否误中词表——当前词表无此二词，应通过。若 `judgment_score_each_of_six_signal_classes_en` 的 "Decide the data model for the response" 未命中 `interface`，确认 `"data model"` 在词表内（已在）。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add src/tools/meta/task/heuristic.rs
