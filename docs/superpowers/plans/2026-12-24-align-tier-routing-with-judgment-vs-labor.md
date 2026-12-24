@@ -976,7 +976,7 @@ fn parse_tier_request(input: &serde_json::Value) -> Result<routing::TierRequest,
             |t| models.has_tier(t),
         );
 
-        let (tier, source): (Option<crate::config::models::ModelTier>, routing::RouteSource) = match choice {
+        let (tier, source): (Option<crate::config::models::ModelTier>, routing::RouteSource) = match &choice {
             routing::ModelChoice::NeedsLlm { .. } if routing_cfg.llm_fallback => {
                 // Borderline + LLM fallback enabled: ask the small model for a
                 // sharper score. Indeterminate or failed → session model.
