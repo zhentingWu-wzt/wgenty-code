@@ -1096,7 +1096,7 @@ git commit -m "feat(lenient_json): recover model_tier from truncated task args"
 - Modify: `src/tools/meta/rlm/classifier.rs:1-10`（模块注释）、`:15-30`（fn 注释 + 提示词）
 - Test: 同文件新增 `#[cfg(test)] mod tests`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 文件末尾追加：
 
@@ -1116,12 +1116,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test -p wgenty_code --lib classifier::`
 Expected: 编译失败，`build_prompts` 未定义。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 把 `classify_complexity` 内联的 `sys` / `user` 提取为（§5.1）：
 
@@ -1144,12 +1144,12 @@ fn build_prompts(snippet: &str) -> (String, String) {
 
 模块注释（`:1-10`）改为「LLM-based judgment-density classifier — the fallback for borderline `task::heuristic::judgment_score` values … two ends: execute an already-decided plan ↔ compare approaches and live with trade-offs」，链接改为 `crate::tools::meta::task::heuristic::judgment_score`。函数注释（`:15-18`）同步。
 
-- [ ] **Step 4: 运行确认通过**
+- [x] **Step 4: 运行确认通过**
 
 Run: `cargo test -p wgenty_code --lib classifier::`
 Expected: PASS。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add src/tools/meta/rlm/classifier.rs
