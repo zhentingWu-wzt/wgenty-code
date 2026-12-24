@@ -12,8 +12,8 @@ base_ref: 6902e5e3750bebf3128c4bcea9e20a55003a6679
 design_doc: docs/superpowers/specs/2026-12-24-align-tier-routing-with-judgment-vs-labor-design.md
 plan: docs/superpowers/plans/2026-12-24-align-tier-routing-with-judgment-vs-labor.md
 verify_result: pending
-verification_report: null
-branch_status: pending
+verification_report: docs/superpowers/reports/2026-12-24-align-tier-routing-with-judgment-vs-labor-verify.md
+branch_status: handled
 created_at: 2026-12-24
 verified_at: null
 archived: false
