@@ -1142,7 +1142,7 @@ fn build_prompts(snippet: &str) -> (String, String) {
 
 `classify_complexity` 改为 `let (sys, user) = build_prompts(&snippet); let messages = vec![ChatMessage::system(&sys), ChatMessage::user(&user)];`。
 
-模块注释（`:1-10`）改为「LLM-based judgment-density classifier — the fallback for borderline [`judgment_score`] values … two ends: execute an already-decided plan ↔ compare approaches and live with trade-offs」，链接改为 `crate::tools::meta::task::heuristic::judgment_score`。函数注释（`:15-18`）同步。
+模块注释（`:1-10`）改为「LLM-based judgment-density classifier — the fallback for borderline `task::heuristic::judgment_score` values … two ends: execute an already-decided plan ↔ compare approaches and live with trade-offs」，链接改为 `crate::tools::meta::task::heuristic::judgment_score`。函数注释（`:15-18`）同步。
 
 - [ ] **Step 4: 运行确认通过**
 
