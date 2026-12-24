@@ -46,6 +46,102 @@ pub struct McpServerInfo {
     pub last_error: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReloadAction {
+    Connect,
+    Reconnect,
+    Remove,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReloadPlan {
+    pub actions: Vec<(ReloadAction, McpConfig)>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServerReloadOutcome {
+    pub name: String,
+    pub action: ReloadAction,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReloadSummary {
+    pub changed: bool,
+    pub outcomes: Vec<ServerReloadOutcome>,
+}
+
+/// 统一 codegraph 注入 + cwd 归一：启动（connect_configured_tools）、
+/// 列表（list_servers_for_settings）与重载（reload）共用同一份归一化形态。
+pub(crate) fn resolve_effective_configs(settings: &crate::config::Settings) -> Vec<McpConfig> {
+    let mut configs = settings.integrations.mcp_servers.clone();
+    if !configs
+        .iter()
+        .any(|config| config.name.eq_ignore_ascii_case("codegraph"))
+    {
+        configs.push(McpConfig::codegraph_for_project(
+            &settings.storage.working_dir,
+        ));
+    }
+    for config in &mut configs {
+        if config.name.eq_ignore_ascii_case("codegraph") && config.cwd.is_none() {
+            config.cwd = Some(settings.storage.working_dir.clone());
+        }
+    }
+    configs
+}
+
+/// 纯函数 diff：新增 → Connect；参数变更 → Reconnect；消失 → Remove；
+/// 未变化（含仅 status 变化）不进 plan。`Remove` 的 config 取旧值。
+pub(crate) fn plan_reload(old: &[McpConfig], new: &[McpConfig]) -> ReloadPlan {
+    fn differs(a: &McpConfig, b: &McpConfig) -> bool {
+        a.command != b.command
+            || a.args != b.args
+            || a.env != b.env
+            || a.cwd != b.cwd
+            || a.auto_start != b.auto_start
+    }
+    let mut actions = Vec::new();
+    for old_config in old {
+        match new.iter().find(|c| c.name == old_config.name) {
+            None => actions.push((ReloadAction::Remove, old_config.clone())),
+            Some(new_config) if differs(old_config, new_config) => {
+                actions.push((ReloadAction::Reconnect, new_config.clone()))
+            }
+            Some(_) => {}
+        }
+    }
+    for new_config in new {
+        if !old.iter().any(|c| c.name == new_config.name) {
+            actions.push((ReloadAction::Connect, new_config.clone()));
+        }
+    }
+    ReloadPlan { actions }
+}
+
+/// MCP 配置指纹：对注入后的 effective configs 做规范化序列化，供 watcher
+/// 在专用线程内做纯内存比较。`env` 的 HashMap 顺序与 settings 中 server
+/// 的排列顺序不应造成伪变化，因此先排序再序列化。
+pub(crate) fn mcp_config_fingerprint(settings: &crate::config::Settings) -> String {
+    let mut configs = resolve_effective_configs(settings);
+    configs.sort_by(|a, b| a.name.cmp(&b.name));
+    let normalized: Vec<serde_json::Value> = configs
+        .into_iter()
+        .map(|config| {
+            serde_json::json!({
+                "name": config.name,
+                "command": config.command,
+                "args": config.args,
+                "env": config.env.into_iter().collect::<std::collections::BTreeMap<_, _>>(),
+                "cwd": config.cwd,
+                "auto_start": config.auto_start,
+            })
+        })
+        .collect();
+    serde_json::to_string(&normalized).unwrap_or_default()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpMessage {
     pub jsonrpc: String,
@@ -137,19 +233,7 @@ impl McpManager {
         settings: &crate::config::Settings,
     ) -> Vec<McpServerInfo> {
         let servers = self.servers.read().await;
-        let mut configs = settings.integrations.mcp_servers.clone();
-        if !configs
-            .iter()
-            .any(|config| config.name.eq_ignore_ascii_case("codegraph"))
-        {
-            let config = McpConfig::codegraph_for_project(&settings.storage.working_dir);
-            configs.push(config);
-        }
-        for config in &mut configs {
-            if config.name.eq_ignore_ascii_case("codegraph") && config.cwd.is_none() {
-                config.cwd = Some(settings.storage.working_dir.clone());
-            }
-        }
+        let configs = resolve_effective_configs(settings);
         configs
             .iter()
             .map(|config| {
@@ -261,19 +345,7 @@ impl McpManager {
         settings: &crate::config::Settings,
         reserved_names: &mut HashSet<String>,
     ) -> Vec<Box<dyn Tool>> {
-        let mut configs = settings.integrations.mcp_servers.clone();
-        if !configs
-            .iter()
-            .any(|config| config.name.eq_ignore_ascii_case("codegraph"))
-        {
-            let config = McpConfig::codegraph_for_project(&settings.storage.working_dir);
-            configs.push(config);
-        }
-        for config in &mut configs {
-            if config.name.eq_ignore_ascii_case("codegraph") && config.cwd.is_none() {
-                config.cwd = Some(settings.storage.working_dir.clone());
-            }
-        }
+        let configs = resolve_effective_configs(settings);
 
         // Probe CodeGraph availability. Skip the spawn entirely when the binary
         // is absent or the user dismissed guidance -- `codegraph serve` would
@@ -476,5 +548,110 @@ mod external_registration_tests {
         assert_eq!(proxies.len(), 1);
         assert_eq!(proxies[0].name(), "codegraph_node");
         assert!(proxies[0].is_read_only());
+    }
+}
+
+#[cfg(test)]
+mod reload_plan_tests {
+    use super::*;
+
+    fn cfg(name: &str) -> McpConfig {
+        McpConfig {
+            name: name.to_string(),
+            command: "cmd".to_string(),
+            args: vec![],
+            env: Default::default(),
+            cwd: None,
+            status: McpServerStatus::Unknown,
+            capabilities: vec![],
+            auto_start: true,
+            filesystem_path: None,
+        }
+    }
+
+    #[test]
+    fn plan_reload_table() {
+        let base = cfg("a");
+        let removed = plan_reload(&[base.clone()], &[]);
+        assert_eq!(removed.actions.len(), 1);
+        assert_eq!(removed.actions[0].0, ReloadAction::Remove);
+        assert_eq!(removed.actions[0].1.name, "a");
+
+        let added = plan_reload(&[], &[base.clone()]);
+        assert_eq!(added.actions.len(), 1);
+        assert_eq!(added.actions[0].0, ReloadAction::Connect);
+
+        let same = plan_reload(&[base.clone()], &[base.clone()]);
+        assert!(same.actions.is_empty(), "unchanged server 不进 plan");
+
+        // status 不参与比较
+        let mut running = base.clone();
+        running.status = McpServerStatus::Running;
+        assert!(plan_reload(&[base.clone()], &[running]).actions.is_empty());
+
+        // 逐字段变更均触发 Reconnect
+        let mut by_command = base.clone();
+        by_command.command = "other".to_string();
+        let mut by_args = base.clone();
+        by_args.args = vec!["--x".to_string()];
+        let mut by_env = base.clone();
+        by_env.env.insert("K".to_string(), "V".to_string());
+        let mut by_cwd = base.clone();
+        by_cwd.cwd = Some(std::path::PathBuf::from("/tmp"));
+        let mut by_auto = base.clone();
+        by_auto.auto_start = false;
+        for variant in [by_command, by_args, by_env, by_cwd, by_auto] {
+            let plan = plan_reload(&[base.clone()], &[variant]);
+            assert_eq!(plan.actions.len(), 1);
+            assert_eq!(plan.actions[0].0, ReloadAction::Reconnect);
+        }
+    }
+
+    #[test]
+    fn resolve_effective_configs_injects_codegraph_once() {
+        let mut settings = crate::config::Settings::default();
+        settings.storage.working_dir = std::path::PathBuf::from("/tmp/proj");
+        let configs = resolve_effective_configs(&settings);
+        assert!(configs
+            .iter()
+            .any(|c| c.name.eq_ignore_ascii_case("codegraph")));
+        // 已有 codegraph 条目不重复注入
+        settings
+            .integrations
+            .mcp_servers
+            .push(McpConfig::codegraph_for_project(
+                &settings.storage.working_dir,
+            ));
+        let configs = resolve_effective_configs(&settings);
+        assert_eq!(
+            configs
+                .iter()
+                .filter(|c| c.name.eq_ignore_ascii_case("codegraph"))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn mcp_config_fingerprint_ignores_server_and_env_order() {
+        let mut a = crate::config::Settings::default();
+        let mut first = cfg("a");
+        first.env.insert("Z".to_string(), "last".to_string());
+        first.env.insert("A".to_string(), "first".to_string());
+        let second = cfg("b");
+        a.integrations.mcp_servers = vec![first.clone(), second.clone()];
+        let mut b = a.clone();
+        b.integrations.mcp_servers.reverse();
+        b.integrations.mcp_servers[1].env = first
+            .env
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        assert_eq!(mcp_config_fingerprint(&a), mcp_config_fingerprint(&b));
+
+        b.integrations.mcp_servers[0]
+            .args
+            .push("--changed".to_string());
+        assert_ne!(mcp_config_fingerprint(&a), mcp_config_fingerprint(&b));
     }
 }
