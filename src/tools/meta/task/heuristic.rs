@@ -259,8 +259,6 @@ const JUDGMENT_VOCAB: [(&str, &[&str]); 7] = [
 ];
 
 /// Extract judgment-density signals from `prompt`.
-// Wired into routing in the next task (`align-tier-routing-with-judgment-vs-labor`).
-#[allow(dead_code)]
 pub fn extract_judgment_signals(prompt: &str) -> JudgmentSignals {
     let lower = prompt.to_lowercase();
     let mut hits = [0u32; 7];
@@ -286,8 +284,6 @@ pub fn extract_judgment_signals(prompt: &str) -> JudgmentSignals {
 /// - `final = max(judgment, complexity_score(prompt) * SHAPE_CAP)`.
 ///
 /// [`complexity_score`] itself is unchanged and still serves `is_complex_task`.
-// Wired into routing in the next task (`align-tier-routing-with-judgment-vs-labor`).
-#[allow(dead_code)]
 pub fn judgment_score(prompt: &str) -> f64 {
     let j = extract_judgment_signals(prompt);
     let hit = j.tradeoff + j.interface + j.acceptance + j.compat + j.security + j.architecture > 0;
@@ -448,7 +444,9 @@ mod tests {
             "preset wording must cap to borderline band, got {s}"
         );
         assert!(s >= 0.45, "judgment signal still present, got {s}");
-        let p_en = format!("Weigh the alternatives and decide the API contract; implement the following as designed: {PLAN_COMPARISON_EN}");
+        let p_en = format!(
+            "Weigh the alternatives and decide the API contract; implement the following as designed: {PLAN_COMPARISON_EN}"
+        );
         let s_en = judgment_score(&p_en);
         assert!(
             s_en <= 0.6 && s_en >= 0.45,

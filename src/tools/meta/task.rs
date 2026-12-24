@@ -876,11 +876,13 @@ impl Tool for TaskTool {
         let has_heavy = models.has_tier(crate::config::models::ModelTier::Heavy);
 
         let choice = routing::decide(
-            use_small_model_opt,
-            &full_prompt,
+            &routing::DecideInput {
+                request: routing::TierRequest::from_fields(None, use_small_model_opt),
+                prompt: &full_prompt,
+                subagent_type: _subagent_type,
+            },
             routing_cfg,
-            has_light,
-            has_heavy,
+            |t| models.has_tier(t),
         );
 
         let tier = match choice {
@@ -917,7 +919,9 @@ impl Tool for TaskTool {
                     }
                 }
             }
-            other => other.tier_or_medium(),
+            other => other
+                .tier()
+                .unwrap_or(crate::config::models::ModelTier::Medium),
         };
 
         let tier_endpoint = models.endpoint_for_tier(tier);
