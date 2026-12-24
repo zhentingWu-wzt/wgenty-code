@@ -1050,7 +1050,7 @@ git commit -m "feat(task): add model_tier param, deprecate use_small_model, rout
 - Modify: `src/utils/lenient_json.rs:135-153`（字符串字段表）
 - Test: 同文件 `mod tests`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 `mod tests` 末尾追加：
 
@@ -1065,21 +1065,21 @@ git commit -m "feat(task): add model_tier param, deprecate use_small_model, rout
     }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test -p wgenty_code --lib test_extract_model_tier`
 Expected: FAIL，`val["model_tier"]` 为 Null。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 `extract_partial_fields` 的字符串字段数组（`:135-153`）在 `"subagent_type",` 后加一行 `"model_tier",`。
 
-- [ ] **Step 4: 运行确认通过**
+- [x] **Step 4: 运行确认通过**
 
 Run: `cargo test -p wgenty_code --lib lenient_json`
 Expected: PASS。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add src/utils/lenient_json.rs
