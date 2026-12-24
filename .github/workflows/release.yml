@@ -327,9 +327,6 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
-    permissions:
-      id-token: write # npm trusted publishing (OIDC) + provenance
-      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -364,10 +361,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-
-      - name: Upgrade npm for trusted publishing
-        # npm >= 11.5.1 is required for OIDC trusted publishing
-        run: npm install -g npm@latest
+          registry-url: 'https://registry.npmjs.org'
 
       - name: Compute version
         id: ver
@@ -410,26 +404,23 @@ jobs:
           if npm view "${pkg}@${ver}" >/dev/null 2>&1; then
             echo "skip: ${pkg}@${ver} already published"
           else
-            (cd "npm-dist/${{ matrix.sub }}" && npm publish --access public --loglevel silly)
+            (cd "npm-dist/${{ matrix.sub }}" && npm publish --access public)
           fi
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   publish-main:
     name: Publish main package
     needs: publish-platform
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
-    permissions:
-      id-token: write # npm trusted publishing (OIDC) + provenance
-      contents: read
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-
-      - name: Upgrade npm for trusted publishing
-        run: npm install -g npm@latest
+          registry-url: 'https://registry.npmjs.org'
 
       - name: Compute version
         id: ver
@@ -467,5 +458,7 @@ jobs:
           if npm view "${pkg}@${ver}" >/dev/null 2>&1; then
             echo "skip: ${pkg}@${ver} already published"
           else
-            (cd "npm-dist/$pkg" && npm publish --access public --loglevel silly)
+            (cd "npm-dist/$pkg" && npm publish --access public)
           fi
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
