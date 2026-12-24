@@ -67,7 +67,7 @@ base-ref: 13760f306cb882b8fde7a5f553d5e2f94d73e38a
   - `pub(crate) fn mcp_config_fingerprint(settings: &crate::config::Settings) -> String` — `resolve_effective_configs` 的规范化序列化（`env` 排序、server 按 `name` 排序后 `serde_json::to_string`），供 Task 5 watcher 比较
   - `pub(crate) fn plan_reload(old: &[McpConfig], new: &[McpConfig]) -> ReloadPlan`
 
-- [ ] **Step 1: 写失败测试（表格驱动）**
+- [x] **Step 1: 写失败测试（表格驱动）**
 
 在 `src/mcp/mod.rs` 文件末尾（`external_registration_tests` 之后）追加：
 
@@ -175,12 +175,12 @@ mod reload_plan_tests {
 }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p wgenty-code --lib mcp::reload_plan_tests 2>&1 | tail -20`
 Expected: 编译失败，`cannot find function plan_reload` / `cannot find type ReloadAction`。
 
-- [ ] **Step 3: 实现类型与纯函数**
+- [x] **Step 3: 实现类型与纯函数**
 
 在 `McpServerInfo` 定义之后插入：
 
@@ -284,7 +284,7 @@ pub(crate) fn mcp_config_fingerprint(settings: &crate::config::Settings) -> Stri
 }
 ```
 
-- [ ] **Step 4: 替换两处重复的注入代码块**
+- [x] **Step 4: 替换两处重复的注入代码块**
 
 `list_servers_for_settings`（135-168 行）：把 `let mut configs = ...` 到 cwd 归一循环结束的整段（140-152 行）替换为：
 
@@ -300,12 +300,12 @@ let configs = resolve_effective_configs(settings);
 
 （`auto_start_configs` 的收集方式不变，仍为 `configs.iter().filter(...)`。）
 
-- [ ] **Step 5: 运行测试确认通过**
+- [x] **Step 5: 运行测试确认通过**
 
 Run: `cargo test -p wgenty-code --lib mcp 2>&1 | tail -20`
 Expected: `reload_plan_tests` 3 个测试 PASS，`external_registration_tests` 不回归。
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add src/mcp/mod.rs
