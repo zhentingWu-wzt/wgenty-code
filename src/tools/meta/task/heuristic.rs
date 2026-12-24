@@ -449,7 +449,7 @@ mod tests {
         );
         let s_en = judgment_score(&p_en);
         assert!(
-            s_en <= 0.6 && s_en >= 0.45,
+            (0.45..=0.6).contains(&s_en),
             "english preset wording, got {s_en}"
         );
     }

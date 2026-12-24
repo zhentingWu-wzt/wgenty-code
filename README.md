@@ -168,7 +168,8 @@ Settings live in `~/.wgenty-code/settings.json` (auto-generated on first run). K
 | `agent.subagent.timeout_secs` | `10800` | Per-subagent execution timeout (seconds; default 3h, covers long review/implementation subagents) |
 | `agent.token_budget.main_k` | `0` | Cumulative token limit (0 = unlimited) |
 | `models.profiles` | `{}` | Named model profiles for `/model` switching (each with an optional `tier`) |
-| `models.routing.enabled` | `true` | Sub-agent auto model routing by task complexity |
+| `models.routing.enabled` | `true` | Sub-agent auto model routing by judgment density (explicit model_tier → type default → score → session model) |
+| `models.routing.type_tiers` | *(built-in: explore→light, root-cause→medium, plan→heavy)* | Per-subagent-type default tier overrides (`light`/`medium`/`heavy`); unconfigured types use the built-in defaults, unlisted types go to scoring |
 | `integrations.guardian.enabled` | `true` | Toggle command safety review |
 | `storage.transcript.max_age_days` | `30` | Days to retain subagent transcripts |
 
