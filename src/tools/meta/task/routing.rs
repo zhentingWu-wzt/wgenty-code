@@ -183,8 +183,6 @@ pub fn decide(
 
 /// Score-only tier selection shared by `delegate` sub-tasks: never consults
 /// the classifier. Borderline (or unavailable tier) → `None` = session model.
-// Consumed by Task 5+ (delegate path); transitional until then.
-#[allow(dead_code)]
 pub fn score_only_tier(
     prompt: &str,
     routing: &ModelRoutingConfig,

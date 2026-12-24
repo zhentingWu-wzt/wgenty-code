@@ -3,10 +3,12 @@
 //! The core pipeline used by the `delegate` tool.
 
 use crate::api::{ApiClient, ChatMessage};
+use crate::config::models::ModelTier;
 use crate::config::Settings;
 use crate::progress::{ProgressCallback, SubagentProgress, SubagentStatus};
 use crate::teams::guarding_tool_port::SubagentPermissionContext;
 use crate::teams::subagent_loop::run_subagent_loop_with_permissions;
+use crate::tools::meta::task::routing::{score_only_tier, TierRequest};
 use crate::tools::meta::task::transcript::{new_transcript_id, save_minimal_transcript};
 use crate::tools::ToolRegistry;
 use crate::transcript::SubagentTranscriptStore;
@@ -99,6 +101,40 @@ async fn build_sub_progress(
     }))
 }
 
+/// Build an RLM-usage client whose `models.main` is `endpoint`.
+fn client_for_endpoint(
+    settings: &Settings,
+    endpoint: crate::config::models::ModelEndpoint,
+    session_id: &str,
+) -> ApiClient {
+    let mut s = settings.clone();
+    s.models.main = endpoint;
+    ApiClient::new(s).with_usage_context(
+        crate::usage::UsageContext::main(session_id).with_purpose(crate::usage::UsagePurpose::Rlm),
+    )
+}
+
+/// Planner / replanner model: heavy when a heavy tier exists, else session model.
+fn planner_endpoint(settings: &Settings) -> crate::config::models::ModelEndpoint {
+    if settings.models.has_tier(ModelTier::Heavy) {
+        settings.models.endpoint_for_tier(ModelTier::Heavy)
+    } else {
+        tracing::warn!(target: "rlm", phase = "plan", "No heavy-tier model configured, planner uses session model");
+        settings.models.main.clone()
+    }
+}
+
+/// Sub-task tier: explicit (if available) → score-only (no classifier) → None.
+fn tier_for_subtask(settings: &Settings, request: TierRequest, prompt: &str) -> Option<ModelTier> {
+    match request {
+        TierRequest::Explicit(t) if settings.models.has_tier(t) => Some(t),
+        TierRequest::Explicit(_) => None,
+        TierRequest::Unspecified => score_only_tier(prompt, &settings.models.routing, |t| {
+            settings.models.has_tier(t)
+        }),
+    }
+}
+
 /// Run the full RLM pipeline: Planner → Executor → Aggregator.
 /// Used by the `delegate` tool.
 ///
@@ -127,8 +163,12 @@ pub async fn run_rlm_pipeline(
         "RLM pipeline: starting planner phase"
     );
 
-    let sub_tasks: Vec<SubTask> =
-        Planner::plan(settings, task, context, caller.session_id.as_str()).await?;
+    let planner_client = client_for_endpoint(
+        settings,
+        planner_endpoint(settings),
+        caller.session_id.as_str(),
+    );
+    let sub_tasks: Vec<SubTask> = Planner::plan(&planner_client, task, context).await?;
 
     // ── Budget allocation ──────────────────────────────────────────
     let budget_used = token_budget_k.unwrap_or(0);
@@ -144,46 +184,9 @@ pub async fn run_rlm_pipeline(
         .map(|a| a.distribute_to_tasks(sub_tasks.len()));
 
     // ── Executor phase ────────────────────────────────────────────────
-    // Build per-tier clients so RLM sub-tasks follow the same routing as the
-    // `task` tool. The planner's per-subtask `use_small_model` boolean maps to
-    // Heavy (false) / Light (true) tiers; `endpoint_for_tier` resolves each to
-    // the matching profile, falling back to `main`/`small` as appropriate.
-    use crate::config::models::ModelTier;
-    let heavy_endpoint = settings.models.endpoint_for_tier(ModelTier::Heavy);
-    let light_endpoint = settings.models.endpoint_for_tier(ModelTier::Light);
-
-    // Compare names first (cheap) so we only move the endpoints when they
-    // actually differ from what's already on `main`.
-    let heavy_differs = heavy_endpoint.name != settings.models.main.name;
-    let light_is_distinct = light_endpoint.name != heavy_endpoint.name;
-
-    let main_client = {
-        let mut s = settings.clone();
-        if heavy_differs {
-            s.models.main = heavy_endpoint;
-        }
-        ApiClient::new(s).with_usage_context(
-            crate::usage::UsageContext::main(caller.session_id.as_str())
-                .with_purpose(crate::usage::UsagePurpose::Rlm),
-        )
-    };
-    // `small_client` is Some only when a Light-tier endpoint is actually
-    // available (a profile with `tier: light`, or a legacy `models.small`).
-    // `endpoint_for_tier(Light)` falls back to `main` when neither exists, so
-    // detect that to preserve the old "no small model → use main" behavior.
-    let small_client = if light_is_distinct {
-        let mut s = settings.clone();
-        s.models.main = light_endpoint;
-        Some(
-            ApiClient::new(s).with_usage_context(
-                crate::usage::UsageContext::main(caller.session_id.as_str())
-                    .with_purpose(crate::usage::UsagePurpose::Rlm),
-            ),
-        )
-    } else {
-        tracing::warn!(target: "rlm", phase = "execute", "No light-tier model configured, using main model");
-        None
-    };
+    // Per-sub-task client: explicit tier → scored tier → session model.
+    // No pre-built heavy/light clients: a heavy endpoint existing must not
+    // lift the execution phase as a whole.
 
     let allowed_tools: Vec<String> = tool_registry
         .list()
@@ -238,11 +241,19 @@ pub async fn run_rlm_pipeline(
             .filter(|(i, _)| depth[*i] == level)
             .map(|(idx, task_def)| {
                 let prompt = task_def.prompt.clone();
-                let use_small = task_def.use_small_model;
-                let client = if use_small {
-                    small_client.clone().unwrap_or_else(|| main_client.clone())
-                } else {
-                    main_client.clone()
+                let request =
+                    TierRequest::from_fields(task_def.model_tier, Some(task_def.use_small_model));
+                let client = match tier_for_subtask(settings, request, &prompt) {
+                    Some(t) => client_for_endpoint(
+                        settings,
+                        settings.models.endpoint_for_tier(t),
+                        caller.session_id.as_str(),
+                    ),
+                    None => client_for_endpoint(
+                        settings,
+                        settings.models.main.clone(),
+                        caller.session_id.as_str(),
+                    ),
                 };
                 (
                     idx,
@@ -618,13 +629,17 @@ pub async fn run_rlm_pipeline(
                 "RLM pipeline: incremental replan"
             );
 
-            let replacements = match Planner::replan_incremental(
+            let replanner_client = client_for_endpoint(
                 settings,
+                planner_endpoint(settings),
+                caller.session_id.as_str(),
+            );
+            let replacements = match Planner::replan_incremental(
+                &replanner_client,
                 &sub_tasks,
                 &replace_ids,
                 &failure_reasons,
                 &partial_results,
-                caller.session_id.as_str(),
             )
             .await
             {
@@ -677,10 +692,18 @@ pub async fn run_rlm_pipeline(
             for repl in accepted {
                 let replaces_id = repl.replaces_id;
                 let prompt = repl.prompt.clone();
-                let client = if repl.use_small_model {
-                    small_client.clone().unwrap_or_else(|| main_client.clone())
-                } else {
-                    main_client.clone()
+                let request = TierRequest::from_fields(repl.model_tier, Some(repl.use_small_model));
+                let client = match tier_for_subtask(settings, request, &prompt) {
+                    Some(t) => client_for_endpoint(
+                        settings,
+                        settings.models.endpoint_for_tier(t),
+                        caller.session_id.as_str(),
+                    ),
+                    None => client_for_endpoint(
+                        settings,
+                        settings.models.main.clone(),
+                        caller.session_id.as_str(),
+                    ),
                 };
                 let registry = tool_registry.clone();
                 let allowed = allowed_tools.clone();
@@ -934,13 +957,17 @@ Provide a merged, complete response."#,
 
     tracing::info!(target: "rlm", phase = "aggregate", "RLM pipeline: starting aggregator phase");
 
-    let aggregator_response = main_client
-        .chat(aggregator_messages, None)
-        .await
-        .map_err(|e| {
-            tracing::error!(target: "rlm", phase = "aggregate", error = %e, "RLM pipeline: aggregator failed");
-            format!("RLM aggregator failed: {}", e)
-        })?;
+    let aggregator_response = client_for_endpoint(
+        settings,
+        settings.models.main.clone(),
+        caller.session_id.as_str(),
+    )
+    .chat(aggregator_messages, None)
+    .await
+    .map_err(|e| {
+        tracing::error!(target: "rlm", phase = "aggregate", error = %e, "RLM pipeline: aggregator failed");
+        format!("RLM aggregator failed: {}", e)
+    })?;
 
     let aggregated = aggregator_response
         .choices
@@ -1183,6 +1210,7 @@ mod replan_tests {
         let sub_tasks = vec![SubTask {
             prompt: "Read the auth module and analyze the login flow".to_string(),
             use_small_model: true,
+            model_tier: None,
             depends_on: vec![],
         }];
         let replacements = vec![
@@ -1190,12 +1218,14 @@ mod replan_tests {
                 replaces_id: 0,
                 prompt: "Read the auth module and analyze the login flow".to_string(),
                 use_small_model: true,
+                model_tier: None,
                 depends_on: vec![],
             },
             ReplacementSubTask {
                 replaces_id: 0,
                 prompt: "Inspect the authentication service for session token handling".to_string(),
                 use_small_model: true,
+                model_tier: None,
                 depends_on: vec![],
             },
         ];
@@ -1209,6 +1239,7 @@ mod replan_tests {
         let sub_tasks = vec![SubTask {
             prompt: "original prompt".to_string(),
             use_small_model: false,
+            model_tier: None,
             depends_on: vec![],
         }];
         let replacements = vec![
@@ -1216,12 +1247,14 @@ mod replan_tests {
                 replaces_id: 0,
                 prompt: "Use a hash map to cache the results".to_string(),
                 use_small_model: false,
+                model_tier: None,
                 depends_on: vec![],
             },
             ReplacementSubTask {
                 replaces_id: 0,
                 prompt: "Use a hash map to cache the results".to_string(),
                 use_small_model: false,
+                model_tier: None,
                 depends_on: vec![],
             },
         ];
@@ -1234,6 +1267,7 @@ mod replan_tests {
         let sub_tasks = vec![SubTask {
             prompt: "Read the auth module and analyze the login flow".to_string(),
             use_small_model: true,
+            model_tier: None,
             depends_on: vec![],
         }];
         let replacements = vec![
@@ -1241,12 +1275,14 @@ mod replan_tests {
                 replaces_id: 0,
                 prompt: "Search for JWT library options in Cargo.toml".to_string(),
                 use_small_model: true,
+                model_tier: None,
                 depends_on: vec![],
             },
             ReplacementSubTask {
                 replaces_id: 0,
                 prompt: "Write integration tests for the token refresh endpoint".to_string(),
                 use_small_model: false,
+                model_tier: None,
                 depends_on: vec![],
             },
         ];
@@ -1301,5 +1337,98 @@ mod replan_tests {
         assert_eq!(eff.retry_enabled, settings.agent.rlm.retry_enabled);
         assert_eq!(eff.max_replan_cycles, settings.agent.rlm.max_replan_cycles);
         assert!((eff.jaccard_threshold - settings.agent.rlm.jaccard_threshold).abs() < 1e-9);
+    }
+}
+
+/// Per-tier client selection for the `delegate` pipeline (design §6).
+#[cfg(test)]
+mod routing_tests {
+    use super::*;
+    use crate::config::models::ModelTier;
+    use crate::tools::meta::task::routing::TierRequest;
+
+    /// Settings with only the given tier profiles; legacy `profiles` /
+    /// `providers` are cleared so `has_tier` reflects exactly the inputs.
+    fn settings_with_tiers(light: bool, heavy: bool) -> Settings {
+        let mut s = Settings::default();
+        s.models.profiles.clear();
+        s.models.providers.clear();
+        if light {
+            s.models.profiles.insert(
+                "lite".into(),
+                crate::config::models::ModelEndpoint {
+                    name: "lite-model".into(),
+                    tier: Some(ModelTier::Light),
+                    ..Default::default()
+                },
+            );
+        }
+        if heavy {
+            s.models.profiles.insert(
+                "strong".into(),
+                crate::config::models::ModelEndpoint {
+                    name: "strong-model".into(),
+                    tier: Some(ModelTier::Heavy),
+                    ..Default::default()
+                },
+            );
+        }
+        s
+    }
+
+    #[test]
+    fn planner_endpoint_is_heavy_when_available_else_main() {
+        let s = settings_with_tiers(true, true);
+        assert_eq!(planner_endpoint(&s).name, "strong-model");
+        let s = settings_with_tiers(true, false);
+        assert_eq!(planner_endpoint(&s).name, s.models.main.name);
+    }
+
+    #[test]
+    fn tier_for_subtask_explicit_tier_wins_and_unavailable_falls_back() {
+        let s = settings_with_tiers(true, true);
+        assert_eq!(
+            tier_for_subtask(&s, TierRequest::Explicit(ModelTier::Heavy), "read"),
+            Some(ModelTier::Heavy)
+        );
+        let s = settings_with_tiers(true, false);
+        assert_eq!(
+            tier_for_subtask(&s, TierRequest::Explicit(ModelTier::Heavy), "read"),
+            None,
+            "explicit heavy without heavy profile → session model"
+        );
+    }
+
+    #[test]
+    fn tier_for_subtask_unspecified_scores_without_classifier() {
+        let s = settings_with_tiers(true, true);
+        assert_eq!(
+            tier_for_subtask(&s, TierRequest::Unspecified, "read the file"),
+            Some(ModelTier::Light)
+        );
+        assert_eq!(
+            tier_for_subtask(
+                &s,
+                TierRequest::Unspecified,
+                "比较两种方案的取舍并决定接口签名"
+            ),
+            Some(ModelTier::Heavy)
+        );
+        let bulk = "把 `src/a.rs`、`src/b.rs`、`src/c.rs`、`src/d.rs`、`src/e.rs`、`src/f.rs`、`src/g.rs`、`src/h.rs` 这 8 个文件的 import 路径从 `old_mod` 改成 `new_mod`";
+        assert_eq!(
+            tier_for_subtask(&s, TierRequest::Unspecified, bulk),
+            None,
+            "borderline → session model, no classifier"
+        );
+    }
+
+    #[test]
+    fn tier_for_subtask_legacy_small_model_is_light() {
+        let s = settings_with_tiers(true, true);
+        let r = TierRequest::from_fields(None, Some(true));
+        assert_eq!(
+            tier_for_subtask(&s, r, "compare approaches and decide the interface"),
+            Some(ModelTier::Light)
+        );
     }
 }

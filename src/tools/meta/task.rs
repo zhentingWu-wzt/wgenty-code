@@ -46,7 +46,7 @@ fn subagent_workdir(
 }
 
 mod heuristic;
-mod routing;
+pub(crate) mod routing;
 pub(crate) mod transcript;
 
 use self::transcript::{new_transcript_id, save_minimal_transcript};
