@@ -665,6 +665,8 @@ impl Tool for TaskTool {
             })?;
         let description = input["description"].as_str().unwrap_or("Subagent task");
         let prompt = input["prompt"].as_str().unwrap_or("");
+        // Fail fast on invalid model_tier BEFORE reserving a child slot: a `?` after reservation would leak the permit and leave a Pending agent record.
+        let tier_request = parse_tier_request(&input)?;
         // `background` is a legacy mode switch that is now ignored: every
         // `task` call spawns asynchronously. Track whether the model supplied
         // it so the acknowledgement can report it as ignored rather than
@@ -865,7 +867,7 @@ impl Tool for TaskTool {
         // Resolve the model for this subagent (see `routing::decide`):
         //   explicit model_tier → type default → judgment score (+ classifier)
         //   → session's current model. `Fallback` never calls endpoint_for_tier.
-        let tier_request = parse_tier_request(&input)?;
+        // `tier_request` was already parsed above, before the reservation.
         let models = &settings.models;
         let routing_cfg = &models.routing;
         let has_light = models.has_tier(crate::config::models::ModelTier::Light);

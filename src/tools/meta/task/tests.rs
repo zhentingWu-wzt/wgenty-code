@@ -1000,3 +1000,50 @@ fn task_schema_declares_model_tier_and_deprecates_use_small_model() {
     assert!(usm.contains("model_tier"), "{usm}");
     assert!(!usm.contains("Default: false"), "{usm}");
 }
+
+// ── fail-fast ordering: model_tier is validated BEFORE a child slot is reserved ──
+//
+// `execute_with_context` cannot be driven from a unit test (it needs a trusted
+// `ToolContext`, a live `AgentCoordinator` and a tool registry), so the
+// ordering invariant is asserted on the source itself. A `?` return after
+// `reserve_child_in_group` would leak the permit and leave a Pending agent
+// record that never gets `finish_child`, so the group would never be ready.
+#[test]
+fn parse_tier_request_runs_before_child_reservation() {
+    const TASK_SRC: &str = include_str!("../task.rs");
+
+    let fn_start = TASK_SRC
+        .find("async fn execute_with_context(")
+        .expect("execute_with_context must exist in task.rs");
+    let body = &TASK_SRC[fn_start..];
+
+    let parse_offset = body
+        .find("parse_tier_request(&input)?")
+        .expect("execute_with_context must call parse_tier_request(&input)?");
+    // Exactly one call site: a second one after the reservation would
+    // reintroduce the leak.
+    assert!(
+        !body[parse_offset + 1..].contains("parse_tier_request(&input)"),
+        "parse_tier_request(&input) must have exactly one call site in execute_with_context"
+    );
+
+    let reserve_offset = body
+        .find(".reserve_child_in_group(")
+        .expect("execute_with_context must reserve a child slot");
+    assert!(
+        parse_offset < reserve_offset,
+        "parse_tier_request(&input)? (byte {parse_offset}) must run BEFORE \
+         reserve_child_in_group (byte {reserve_offset}); a `?` after the \
+         reservation leaks the permit and leaves a Pending agent record"
+    );
+
+    // The controller's placement: right after the early `description`/`prompt`
+    // reads, before `full_prompt` is assembled.
+    let full_prompt_offset = body
+        .find("let full_prompt = format!(")
+        .expect("execute_with_context must build full_prompt");
+    assert!(
+        parse_offset < full_prompt_offset,
+        "parse_tier_request(&input)? must be hoisted above full_prompt construction"
+    );
+}
