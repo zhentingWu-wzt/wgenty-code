@@ -268,26 +268,37 @@ fn default_context_window() -> usize {
     200_000
 }
 
-/// Configuration for automatic per-subagent model routing. Routing resolves the
-/// tier based on explicit `model_tier` → subagent-type default → judgment-density
-/// score (and an optional LLM fallback for borderline cases). Explicit
-/// `use_small_model = true/false` always wins and is unaffected by this config.
+/// Configuration for automatic per-subagent model routing.
+///
+/// When the caller does not name a tier, the router resolves it in this order:
+/// explicit `model_tier` → subagent-type default (`type_tiers` override, else
+/// the built-in table) → judgment-density score (with an optional LLM
+/// classifier for borderline scores) → the session's current model.
+///
+/// Legacy `use_small_model: true` is equivalent to `model_tier: "light"`;
+/// `use_small_model: false` means "unspecified" and no longer upgrades the
+/// task to a heavier tier. A requested tier that has no model in the session's
+/// provider falls back to the session model — never across providers and never
+/// to a lower tier.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelRoutingConfig {
-    /// Master switch. When `false`, absent `use_small_model` always falls back
-    /// to the main model (pre-routing behavior).
+    /// Master switch for the automatic chain (type defaults and scoring).
+    /// When `false`, a task without an explicit `model_tier` uses the session's
+    /// current model; an explicit `model_tier` is still honored.
     #[serde(default = "default_routing_enabled")]
     pub enabled: bool,
-    /// When `true`, borderline heuristic scores (between `boundary_low` and
-    /// `boundary_high`) trigger a one-shot LLM classification call (on the
-    /// small model) for a more accurate score. When `false`, borderline cases
-    /// resolve to `Medium` without an extra call.
+    /// When `true`, a borderline judgment-density score (between `boundary_low`
+    /// and `boundary_high`) triggers a one-shot LLM classification call (on the
+    /// small model) for a more accurate score. When `false` — or when the
+    /// classifier is indeterminate or fails — borderline cases use the
+    /// session's current model without an extra call. Only the `task` tool
+    /// consults the classifier; `delegate` sub-tasks never do.
     #[serde(default = "default_llm_fallback")]
     pub llm_fallback: bool,
-    /// Heuristic scores below this threshold route to [`ModelTier::Light`].
+    /// Judgment-density scores below this threshold route to [`ModelTier::Light`].
     #[serde(default = "default_boundary_low")]
     pub boundary_low: f64,
-    /// Heuristic scores above this threshold route to [`ModelTier::Heavy`].
+    /// Judgment-density scores above this threshold route to [`ModelTier::Heavy`].
     #[serde(default = "default_boundary_high")]
     pub boundary_high: f64,
     /// 按子代理类型覆盖默认档位。键为 `subagent_type`，值为 light / medium / heavy。

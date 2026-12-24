@@ -188,10 +188,11 @@ Prompt 分层（10+ 层）：base_instructions → context_assembler → permiss
 | `models.active_profile` | Option | null | 当前激活的 profile key。`/model` 切换后自动写入并持久化；重启后保持上次选择 |
 | `models.main.display_name` | Option | null | 人类可读标签（如 "Vanguard"），picker 与状态栏展示用；缺省回退到 `name` |
 | `models.profiles.*.tier` | Option | null | 该 profile 的能力层级（`light`/`medium`/`heavy`），供子 agent 自动路由使用。与 profile 名解耦，路由器只认 tier |
-| `models.routing.enabled` | bool | true | 子 agent 自动模型路由总开关。`agent.rlm.auto_routing=false` 也会强制关闭（AND 逻辑） |
-| `models.routing.llm_fallback` | bool | true | 启发式分数落在边界区间时，是否用 small 模型发一次 LLM 分类调用 |
-| `models.routing.boundary_low` | f64 | 0.3 | 复杂度分数 < 此值 → light tier |
-| `models.routing.boundary_high` | f64 | 0.7 | 复杂度分数 > 此值 → heavy tier |
+| `models.routing.enabled` | bool | true | 子 agent 自动模型路由总开关。关闭后未显式指定 `model_tier` 的子代理一律用会话当前模型（类型默认与打分都不生效）；显式 `model_tier` 仍然生效。`agent.rlm.auto_routing=false` 也会强制关闭（AND 逻辑） |
+| `models.routing.llm_fallback` | bool | true | `task` 工具的判断密度分数落在边界区间时，是否用 small 模型发一次 LLM 分类调用。`delegate` 子任务不看此项，边界带直接用会话当前模型 |
+| `models.routing.boundary_low` | f64 | 0.3 | 判断密度分数 < 此值 → light tier |
+| `models.routing.boundary_high` | f64 | 0.7 | 判断密度分数 > 此值 → heavy tier |
+| `models.routing.type_tiers` | Map | `{}` | 按子代理类型覆盖默认档位，键为 `subagent_type`，值为 `light`/`medium`/`heavy`，例如 `{"explore": "medium"}`。未配置的类型走内置默认：`explore` → light，`root-cause` → medium，`plan` → heavy；`general-purpose` 与未知类型不打类型默认，直接进入打分 |
 | `models.transport.max_tokens` | usize | 4096 | 最大 token 数 |
 | `models.transport.timeout` | u64 | 120 | 请求超时(秒) |
 | `agent.plan_mode` | bool | false | 规划模式 |
@@ -266,22 +267,39 @@ Prompt 分层（10+ 层）：base_instructions → context_assembler → permiss
 
 #### 自动模型路由（子代理）
 
-子 agent 的模型选择支持**三档自动路由**，优先级如下：
+子 agent 的模型选择支持**三档路由**（`light` / `medium` / `heavy`）。调用方通过 `task` 工具的参数声明意图：
 
-1. **显式指定（最高）**：调用方 LLM 传 `use_small_model: true/false` → 固定 light/heavy（与旧行为完全一致）
-2. **启发式路由**：字段缺省时，分析任务 prompt 的结构信号（编号步骤数、文件引用、依赖标记、长度）得出 0.0–1.0 分数，低分→light、高分→heavy
-3. **LLM 兜底**：分数落在边界区间 `[boundary_low, boundary_high]` 时，用 small 模型发一次极简分类调用以求更准
-4. **回退**：路由关闭 / 无对应 tier 的 profile / LLM 失败 → 用主模型
+- `model_tier`（可选）：`light` / `medium` / `heavy`，显式指定子代理档位。非法取值返回参数错误。
+- `use_small_model` 已废弃：`true` 等价于 `model_tier: "light"`；`false` 不再升档，表示「未指定」。
+
+未指定档位时的判定顺序（先命中先生效）：
+
+1. **显式 `model_tier`（最高）**：路由总开关关闭时也生效
+2. **路由关闭 / 会话厂商内没有任何 tier 模型**：用会话当前模型
+3. **子代理类型默认**：`explore` → light，`root-cause` → medium，`plan` → heavy（`general-purpose` 与未知类型没有类型默认，直接进入下一步）。类型默认要求的档位不可用时**直接用会话当前模型**，不会落到打分
+4. **判断密度打分**：分析任务 prompt 里的判断信号（方案取舍、接口/数据结构决定、验收条件、兼容性、安全边界、架构权衡）得出 0.0–1.0 分数；没有判断信号时只看结构信号（编号步骤、文件引用、依赖标记、长度，封顶 0.6）。低分→light、高分→heavy
+5. **边界带**：分数落在 `[boundary_low, boundary_high]` 时，`llm_fallback=true` 则用 small 模型发一次极简分类调用以求更准，分类结果仍不明确或调用失败→用会话当前模型；`llm_fallback=false` 时直接用会话当前模型
+
+补充规则：
+
+- 类型默认可在 `settings.json` 的 `models.routing.type_tiers` 覆盖，例如 `{"explore": "medium"}`。
+- 所选档位在当前厂商内没有模型时直接用会话当前模型，不跨厂商、不降档（显式 `heavy` 没有 heavy 就用会话当前模型，不会退到 medium）。
+- `delegate`：规划与重规划在 heavy 可用时用 heavy；子任务按各自 `model_tier` 或打分执行，边界带直接用会话当前模型（不调分类器）；聚合用会话当前模型。
 
 `tier` 字段（`light`/`medium`/`heavy`）声明每个 profile 在路由中的角色，**与 profile 名解耦**——路由器只认 tier，不认名字。`light` 缺省回退到 `models.small`，`medium`/`heavy` 回退到 `models.main`。
 
 ```json
 "models": {
   "routing": {
-    "enabled": true,           // 总开关（agent.rlm.auto_routing=false 也会关掉它）
-    "llm_fallback": true,      // 边界分数时是否调 LLM 兜底
+    "enabled": true,           // 总开关（agent.rlm.auto_routing=false 也会关掉它；显式 model_tier 不受影响）
+    "llm_fallback": true,      // 边界分数时是否调 LLM 兜底（仅 task 工具；delegate 子任务不调）
     "boundary_low": 0.3,       // < 此值 → light
-    "boundary_high": 0.7       // > 此值 → heavy
+    "boundary_high": 0.7,      // > 此值 → heavy
+    "type_tiers": {            // 可选：按子代理类型覆盖默认档位
+      "explore": "light",
+      "root-cause": "medium",
+      "plan": "heavy"
+    }
   }
 }
 ```
