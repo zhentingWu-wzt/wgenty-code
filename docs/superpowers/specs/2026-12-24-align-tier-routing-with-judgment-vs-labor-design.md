@@ -635,3 +635,37 @@ impl TierRequest {
 | `src/tools/meta/rlm/planner.rs` | `plan` / `replan_incremental` 签名；`SubTask.model_tier`；解析；提示词 |
 | `src/tools/meta/rlm/pipeline.rs` | `client_for_endpoint`；规划/重规划客户端；执行阶段 `tier_for_subtask`；聚合客户端；单测 |
 
+
+## 11. Implementation Divergence
+
+> 本节由 Comet verify 阶段追加（2026-12-24），记录实现过程中相对 §2–§6 的接口扩展。
+> 行为语义与判定链不变，仅扩展了日志所需的来源/分数信息。
+
+### 11.1 `tier_for_subtask` 返回三元组（§6.3）
+
+- 设计：`tier_for_subtask(settings, request, prompt) -> Option<ModelTier>`
+- 实现：`pipeline.rs:142` `-> (Option<ModelTier>, RouteSource, Option<f64>)`
+- 原因：终审（final whole-branch review）I-2 指出 `delegate` 子任务路由没有任何 `tracing` 输出，与规格「路由依据可追溯」的「每次自动路由」不符。补日志需要 `RouteSource` 与分数。
+- 来源映射：`Explicit` 可用 → `RouteSource::Explicit`；`Explicit` 不可用 → `Fallback`；`Unspecified` 且 `score_only_tier` 返回 `Some` → `Scored`；`Unspecified` 且返回 `None` → `Fallback`。分数仅在 `Unspecified` 路径计算（`judgment_score(prompt)`）。
+- 日志落点：`pipeline.rs:170` `subtask_client` 统一发出 `tracing::debug!(target: "routing", tier, source, model, score, "delegate sub-task routed")`，子任务执行（`:300`）与替换执行（`:739`）两处调用点均经此 helper。
+- 已知取舍：`Unspecified` 路径下 `judgment_score` 被纯文本计算两次（`tier_for_subtask` 一次、`score_only_tier` 内部一次）。为保持 `score_only_tier` 签名不变的有意选择，开销可忽略。
+
+### 11.2 `judgment_score` 经 `routing.rs` 再导出
+
+- `task::heuristic` 是私有模块，`pipeline.rs` 无法直达。`routing.rs:26` 新增 `pub use crate::tools::meta::task::heuristic::judgment_score;`（`routing` 已是 `pub(crate) mod`）。
+
+### 11.3 `ModelChoice::score()`（§2.1）
+
+- 设计：`ModelChoice` 访问器只有 `tier()` / `source()` / `fallback_reason()`。
+- 实现：`routing.rs:127` 新增 `pub fn score(&self) -> Option<f64>`，仅 `NeedsLlm { score, .. }` 返回 `Some`。
+- 原因：终审 M-2 要求 `task.rs` 路由日志携带 `score` 字段。
+
+### 11.4 `parse_tier_request` 对 `null` 的处理（§2.5）
+
+- 设计：`model_tier` 存在但不是字符串即报错。
+- 实现：`task.rs:1455` 先 `filter(|v| !v.is_null())`，JSON `null` 视为字段缺失（再走旧布尔回退）；非 `null` 非字符串（`true` / `42`）仍报错。
+- 原因：终审 I-1——OpenAI 兼容 API 常把可选参数显式置 `null`；`dev` 上 `use_small_model: null` 本就被 `as_bool()` 静默当作缺省，对新字段收紧为硬失败是行为回归。
+
+### 11.5 规格场景「机械批量修改」的措辞修订
+
+- 本 change 的 delta spec 在 design 守卫阶段已把「机械批量修改得到低分」改为「机械批量修改不因文件数得到高分」（分数介于两阈值之间、不因文件数用 heavy）。此处记录以便归档时对照：实现 `heuristic.rs` 的 `SHAPE_CAP = 0.6` 使 8 文件批量改得 ≈0.48，与修订后的规格一致，与 §3.3 的阈值表一致。
