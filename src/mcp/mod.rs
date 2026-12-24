@@ -589,22 +589,45 @@ mod reload_plan_tests {
         running.status = McpServerStatus::Running;
         assert!(plan_reload(&[base.clone()], &[running]).actions.is_empty());
 
-        // 逐字段变更均触发 Reconnect
+        // 逐字段变更均触发 Reconnect，且 plan 携带的是新配置
+        // （T2 执行器依赖此契约：用新参数重连，而非沿用旧值）
         let mut by_command = base.clone();
         by_command.command = "other".to_string();
+        let plan = plan_reload(&[base.clone()], &[by_command.clone()]);
+        assert_eq!(plan.actions.len(), 1);
+        assert_eq!(plan.actions[0].0, ReloadAction::Reconnect);
+        assert_eq!(plan.actions[0].1.command, "other");
+
         let mut by_args = base.clone();
         by_args.args = vec!["--x".to_string()];
+        let plan = plan_reload(&[base.clone()], &[by_args.clone()]);
+        assert_eq!(plan.actions.len(), 1);
+        assert_eq!(plan.actions[0].0, ReloadAction::Reconnect);
+        assert_eq!(plan.actions[0].1.args, vec!["--x".to_string()]);
+
         let mut by_env = base.clone();
         by_env.env.insert("K".to_string(), "V".to_string());
+        let plan = plan_reload(&[base.clone()], &[by_env.clone()]);
+        assert_eq!(plan.actions.len(), 1);
+        assert_eq!(plan.actions[0].0, ReloadAction::Reconnect);
+        assert_eq!(plan.actions[0].1.env.get("K").unwrap(), "V");
+
         let mut by_cwd = base.clone();
         by_cwd.cwd = Some(std::path::PathBuf::from("/tmp"));
+        let plan = plan_reload(&[base.clone()], &[by_cwd.clone()]);
+        assert_eq!(plan.actions.len(), 1);
+        assert_eq!(plan.actions[0].0, ReloadAction::Reconnect);
+        assert_eq!(
+            plan.actions[0].1.cwd.as_deref(),
+            Some(std::path::Path::new("/tmp"))
+        );
+
         let mut by_auto = base.clone();
         by_auto.auto_start = false;
-        for variant in [by_command, by_args, by_env, by_cwd, by_auto] {
-            let plan = plan_reload(&[base.clone()], &[variant]);
-            assert_eq!(plan.actions.len(), 1);
-            assert_eq!(plan.actions[0].0, ReloadAction::Reconnect);
-        }
+        let plan = plan_reload(&[base.clone()], &[by_auto.clone()]);
+        assert_eq!(plan.actions.len(), 1);
+        assert_eq!(plan.actions[0].0, ReloadAction::Reconnect);
+        assert!(!plan.actions[0].1.auto_start);
     }
 
     #[test]
@@ -629,6 +652,49 @@ mod reload_plan_tests {
                 .filter(|c| c.name.eq_ignore_ascii_case("codegraph"))
                 .count(),
             1
+        );
+    }
+
+    #[test]
+    fn resolve_effective_configs_normalizes_existing_codegraph_cwd() {
+        // 显式 codegraph 条目且 cwd: None → 归一为 working_dir
+        let mut settings = crate::config::Settings::default();
+        settings.storage.working_dir = std::path::PathBuf::from("/tmp/proj");
+        settings
+            .integrations
+            .mcp_servers
+            .push(McpConfig::codegraph_for_project(
+                &settings.storage.working_dir,
+            ));
+        settings.integrations.mcp_servers[0].cwd = None;
+        let configs = resolve_effective_configs(&settings);
+        assert_eq!(configs.len(), 1, "已有条目不应重复注入");
+        let codegraph = configs
+            .iter()
+            .find(|c| c.name.eq_ignore_ascii_case("codegraph"))
+            .expect("explicit codegraph entry must survive resolve");
+        assert_eq!(
+            codegraph.cwd.as_deref(),
+            Some(settings.storage.working_dir.as_path())
+        );
+
+        // cwd 已有值时不被覆盖
+        let mut settings = crate::config::Settings::default();
+        settings.storage.working_dir = std::path::PathBuf::from("/tmp/proj");
+        settings
+            .integrations
+            .mcp_servers
+            .push(McpConfig::codegraph_for_project(std::path::Path::new(
+                "/elsewhere",
+            )));
+        let configs = resolve_effective_configs(&settings);
+        let codegraph = configs
+            .iter()
+            .find(|c| c.name.eq_ignore_ascii_case("codegraph"))
+            .expect("explicit codegraph entry must survive resolve");
+        assert_eq!(
+            codegraph.cwd.as_deref(),
+            Some(std::path::Path::new("/elsewhere"))
         );
     }
 
