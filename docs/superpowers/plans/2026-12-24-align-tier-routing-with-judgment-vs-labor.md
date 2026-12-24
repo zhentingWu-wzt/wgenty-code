@@ -1181,9 +1181,9 @@ mod tests {
 
     #[test]
     fn parse_model_tier_valid_invalid_absent() {
-        assert_eq!(parse_model_tier(&serde_json::json!("light")), Some(ModelTier::Light));
-        assert_eq!(parse_model_tier(&serde_json::json!(" heavy ")), Some(ModelTier::Heavy));
-        assert_eq!(parse_model_tier(&serde_json::json!("ultra")), None, "planner output is LLM-generated: invalid → unspecified");
+        assert_eq!(parse_model_tier(&serde_json::json!({"model_tier":"light"})), Some(ModelTier::Light));
+        assert_eq!(parse_model_tier(&serde_json::json!({"model_tier":" heavy "})), Some(ModelTier::Heavy));
+        assert_eq!(parse_model_tier(&serde_json::json!({"model_tier":"ultra"})), None, "planner output is LLM-generated: invalid → unspecified");
         assert_eq!(parse_model_tier(&serde_json::json!(true)), None);
         assert_eq!(parse_model_tier(&serde_json::json!(null)), None);
     }
@@ -1479,7 +1479,7 @@ fn tier_for_subtask(settings: &Settings, request: TierRequest, prompt: &str) -> 
 
 (g) 聚合（`:936`）：`main_client.chat(` → `client_for_endpoint(settings, settings.models.main.clone(), caller.session_id.as_str()).chat(`。
 
-(h) 顶部 `use`：加 `use crate::tools::meta::task::routing::{score_only_tier, TierRequest};`，`ModelTier` 已在函数内 `use`，提到文件顶部。
+(h) 顶部 `use`：加 `use crate::tools::meta::task::routing::{score_only_tier, TierRequest};`。**前置**：`src/tools/meta/task.rs:49` 的 `mod routing;` 须改为 `pub(crate) mod routing;`，否则 `E0603` 私有模块错误——把这一行纳入本任务改动范围。，`ModelTier` 已在函数内 `use`，提到文件顶部。
 
 (i) 测试里 `SubTask { … }` / `ReplacementSubTask { … }` 字面量（`:1183-1250`）每个加 `model_tier: None,`。
 
