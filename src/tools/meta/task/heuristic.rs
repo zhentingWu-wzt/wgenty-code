@@ -174,7 +174,6 @@ const JUDGMENT_VOCAB: [(&str, &[&str]); 7] = [
             "interface",
             "data model",
             "signature",
-            "schema",
             "contract",
         ],
     ),
@@ -457,21 +456,60 @@ mod tests {
         );
     }
 
+    /// Each prompt must fire exactly ONE judgment class (§3.1 class isolation),
+    /// so the full `JudgmentSignals` value is asserted — not just the target class.
     #[test]
     fn judgment_score_each_of_six_signal_classes_zh() {
-        let cases: [(&str, fn(&JudgmentSignals) -> u32); 6] = [
-            ("请比较两个方案的优缺点", |j| j.tradeoff),
-            ("需要决定返回结构的数据结构设计", |j| {
-                j.interface
-            }),
-            ("给出验收标准", |j| j.acceptance),
-            ("检查向后兼容", |j| j.compat),
-            ("确认权限边界", |j| j.security),
-            ("评估模块边界的耦合", |j| j.architecture),
+        let cases: [(&str, JudgmentSignals); 6] = [
+            (
+                "请比较两个方案的优缺点",
+                JudgmentSignals {
+                    tradeoff: 1,
+                    ..Default::default()
+                },
+            ),
+            (
+                "需要决定返回结构的数据结构设计",
+                JudgmentSignals {
+                    interface: 1,
+                    ..Default::default()
+                },
+            ),
+            (
+                "给出验收标准",
+                JudgmentSignals {
+                    acceptance: 1,
+                    ..Default::default()
+                },
+            ),
+            (
+                "检查向后兼容",
+                JudgmentSignals {
+                    compat: 1,
+                    ..Default::default()
+                },
+            ),
+            (
+                "确认权限边界",
+                JudgmentSignals {
+                    security: 1,
+                    ..Default::default()
+                },
+            ),
+            (
+                "评估模块边界的耦合",
+                JudgmentSignals {
+                    architecture: 1,
+                    ..Default::default()
+                },
+            ),
         ];
-        for (p, get) in cases {
-            let j = extract_judgment_signals(p);
-            assert!(get(&j) > 0, "signal should fire for {p}: {j:?}");
+        for (p, expected) in cases {
+            assert_eq!(
+                extract_judgment_signals(p),
+                expected,
+                "prompt must fire exactly one class: {p}"
+            );
             assert!(
                 judgment_score(p) > 0.7,
                 "single judgment signal must be high, got {} for {p}",
@@ -480,24 +518,65 @@ mod tests {
         }
     }
 
+    /// Each prompt must fire exactly ONE judgment class (§3.1 class isolation),
+    /// so the full `JudgmentSignals` value is asserted — not just the target class.
     #[test]
     fn judgment_score_each_of_six_signal_classes_en() {
-        let cases: [(&str, fn(&JudgmentSignals) -> u32); 6] = [
-            ("Compare the pros and cons of both approaches", |j| {
-                j.tradeoff
-            }),
-            ("Decide the data model for the response", |j| j.interface),
-            ("Define the acceptance criteria", |j| j.acceptance),
-            ("Check backward compatibility", |j| j.compat),
-            ("Review the permission boundary", |j| j.security),
-            ("Assess the coupling at the module boundary", |j| {
-                j.architecture
-            }),
+        let cases: [(&str, JudgmentSignals); 6] = [
+            (
+                "Compare the pros and cons of both approaches",
+                JudgmentSignals {
+                    tradeoff: 1,
+                    ..Default::default()
+                },
+            ),
+            (
+                "Decide the data model for the response",
+                JudgmentSignals {
+                    interface: 1,
+                    ..Default::default()
+                },
+            ),
+            (
+                "Define the acceptance criteria",
+                JudgmentSignals {
+                    acceptance: 1,
+                    ..Default::default()
+                },
+            ),
+            (
+                "Check backward compatibility",
+                JudgmentSignals {
+                    compat: 1,
+                    ..Default::default()
+                },
+            ),
+            (
+                "Review the permission boundary",
+                JudgmentSignals {
+                    security: 1,
+                    ..Default::default()
+                },
+            ),
+            (
+                "Assess the coupling at the module boundary",
+                JudgmentSignals {
+                    architecture: 1,
+                    ..Default::default()
+                },
+            ),
         ];
-        for (p, get) in cases {
-            let j = extract_judgment_signals(p);
-            assert!(get(&j) > 0, "signal should fire for {p}: {j:?}");
-            assert!(judgment_score(p) > 0.7, "got {} for {p}", judgment_score(p));
+        for (p, expected) in cases {
+            assert_eq!(
+                extract_judgment_signals(p),
+                expected,
+                "prompt must fire exactly one class: {p}"
+            );
+            assert!(
+                judgment_score(p) > 0.7,
+                "single judgment signal must be high, got {} for {p}",
+                judgment_score(p)
+            );
         }
     }
 
