@@ -35,7 +35,7 @@
 
 - [ ] 6.1 运行受影响模块的测试（`config`、`tools::meta`、`utils`）与相关集成测试（`tests/task*_tiered_*`）
 - [ ] 6.2 `cargo fmt -- --check`、`cargo clippy --all-targets -- -D warnings`
-- [ ] 6.3 更新用户文档中 `use_small_model` 与 tier 路由的说明（`WGENTY.md` / `docs` 下相关段落），写明 `model_tier`、类型默认与 `type_tiers`
+- [x] 6.3 更新用户文档中 `use_small_model` 与 tier 路由的说明（`WGENTY.md` / `docs` 下相关段落），写明 `model_tier`、类型默认与 `type_tiers`
 - [ ] 6.4 场景对照：逐条核对 `specs/subagent-tier-routing/spec.md` 的场景有对应测试或验证说明，结果写入验证报告
 
 ## Verification — 场景 → 任务

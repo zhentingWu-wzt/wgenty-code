@@ -1504,11 +1504,11 @@ git commit -m "feat(rlm): planner/replanner take a client (heavy when available)
 **Files:**
 - Modify: `WGENTY.md`（搜索 `use_small_model` 段落）；`docs/` 下若存在 tier routing 说明则同步
 
-- [ ] **Step 1: 定位**
+- [x] **Step 1: 定位**
 
 Run: `grep -rn "use_small_model\|tier routing\|models.routing\|boundary_low" WGENTY.md docs/*.md docs/**/*.md 2>/dev/null | grep -v superpowers | head -20`
 
-- [ ] **Step 2: 编辑**
+- [x] **Step 2: 编辑**
 
 在每处 `use_small_model` 说明旁追加（中文，与周边风格一致）：
 
@@ -1521,7 +1521,7 @@ Run: `grep -rn "use_small_model\|tier routing\|models.routing\|boundary_low" WGE
 - `delegate`：规划与重规划在 heavy 可用时用 heavy；子任务按各自 `model_tier` 或打分执行，边界带直接用会话当前模型（不调分类器）；聚合用会话当前模型。
 ```
 
-- [ ] **Step 3: 提交**
+- [x] **Step 3: 提交**
 
 ```bash
 git add WGENTY.md docs/
