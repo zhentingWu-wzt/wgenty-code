@@ -375,7 +375,7 @@ pub fn extract_judgment_signals(prompt: &str) -> JudgmentSignals {
 pub fn judgment_score(prompt: &str) -> f64 {
     let j = extract_judgment_signals(prompt);
     let hit = j.tradeoff + j.interface + j.acceptance + j.compat + j.security + j.architecture > 0;
-    let judgment = if !hit {
+    let judgment: f64 = if !hit {
         0.0
     } else if j.preset > 0 {
         0.45
