@@ -46,8 +46,6 @@ impl TierRequest {
 }
 
 /// 档位判定的来源，进路由日志。
-// Consumed by Task 4 (routing log in `task.rs`); transitional until then.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RouteSource {
     Explicit,
@@ -69,7 +67,8 @@ pub enum FallbackReason {
     /// 分数落在边界带且未咨询分类器。
     Borderline,
     /// 分类器调用失败。
-    // Constructed by Task 4 (classifier failure path in `task.rs`); transitional.
+    // Not constructed by Task 4 (classifier failure maps to `RouteSource::Fallback`
+    // without a reason); kept for a later task that logs the distinction.
     #[allow(dead_code)]
     ClassifierFailed,
 }
@@ -107,8 +106,6 @@ impl ModelChoice {
         }
     }
 
-    // Both consumed by Task 4 (routing log in `task.rs`); transitional.
-    #[allow(dead_code)]
     pub fn source(&self) -> RouteSource {
         match self {
             ModelChoice::Explicit(_) => RouteSource::Explicit,
@@ -118,7 +115,6 @@ impl ModelChoice {
         }
     }
 
-    #[allow(dead_code)]
     pub fn fallback_reason(&self) -> Option<FallbackReason> {
         match self {
             ModelChoice::NeedsLlm { fallback, .. } => Some(*fallback),
@@ -416,7 +412,7 @@ mod tests {
     }
 
     #[test]
-    fn low_score_without_light_is_needs_llm() {
+    fn high_score_without_heavy_is_needs_llm() {
         // 高分但无 heavy：不降级到 light，交调用方回退
         let c = decide(
             &input(TierRequest::Unspecified, JUDGMENT, "general-purpose"),

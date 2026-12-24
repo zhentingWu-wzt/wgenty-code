@@ -579,9 +579,14 @@ impl Tool for TaskTool {
                     "type": "string",
                     "description": "Short (3-5 word) description of the task"
                 },
+                "model_tier": {
+                    "type": "string",
+                    "enum": ["light", "medium", "heavy"],
+                    "description": "Model tier for this subagent: 'light' (fast/cheap, for mechanical work with a clear spec), 'medium' (balanced), 'heavy' (strong reasoning, for design judgment). Omit to let auto-routing decide (type default, then prompt scoring, then the session's current model)."
+                },
                 "use_small_model": {
                     "type": "boolean",
-                    "description": "When true and a small model is configured, run the subagent with a smaller/cheaper model. Use for simple, self-contained tasks (e.g., reading files, searching, running a single command). Default: false"
+                    "description": "DEPRECATED — use model_tier instead. true is equivalent to model_tier: \"light\". false no longer upgrades to a heavy model; it means \"not specified\"."
                 },
                 "token_budget": {
                     "type": "integer",
@@ -857,19 +862,10 @@ impl Tool for TaskTool {
         let child_context = reservation.context.clone();
         let child_id = child_context.agent_id.clone();
 
-        // Resolve the model for this subagent.
-        //
-        // Priority chain (see `routing::decide`):
-        //   1. Explicit `use_small_model` from the caller LLM → Light/Heavy
-        //      (preserves the pre-routing binary behavior exactly).
-        //   2. Absent hint + auto-routing enabled → heuristic complexity score
-        //      picks a tier (Light/Medium/Heavy), with optional LLM fallback
-        //      for borderline scores.
-        //   3. Routing disabled / no tier profiles / LLM fails → main model.
-        //
-        // `use_small_model` is read as Option<bool> so we can distinguish
-        // "absent" (eligible for auto-routing) from "explicitly false".
-        let use_small_model_opt = input.get("use_small_model").and_then(|v| v.as_bool());
+        // Resolve the model for this subagent (see `routing::decide`):
+        //   explicit model_tier → type default → judgment score (+ classifier)
+        //   → session's current model. `Fallback` never calls endpoint_for_tier.
+        let tier_request = parse_tier_request(&input)?;
         let models = &settings.models;
         let routing_cfg = &models.routing;
         let has_light = models.has_tier(crate::config::models::ModelTier::Light);
@@ -877,7 +873,7 @@ impl Tool for TaskTool {
 
         let choice = routing::decide(
             &routing::DecideInput {
-                request: routing::TierRequest::from_fields(None, use_small_model_opt),
+                request: tier_request,
                 prompt: &full_prompt,
                 subagent_type: _subagent_type,
             },
@@ -885,10 +881,13 @@ impl Tool for TaskTool {
             |t| models.has_tier(t),
         );
 
-        let tier = match choice {
+        let (tier, source): (
+            Option<crate::config::models::ModelTier>,
+            routing::RouteSource,
+        ) = match &choice {
             routing::ModelChoice::NeedsLlm { .. } if routing_cfg.llm_fallback => {
                 // Borderline + LLM fallback enabled: ask the small model for a
-                // sharper score. On any failure, fall back to Medium.
+                // sharper score. Indeterminate or failed → session model.
                 let classifier_client = ApiClient::new(settings.small_model_settings())
                     .with_usage_context(
                         crate::usage::UsageContext::main(session_id.clone())
@@ -900,36 +899,39 @@ impl Tool for TaskTool {
                 )
                 .await
                 {
-                    Ok(score) => {
-                        if score < routing_cfg.boundary_low && has_light {
-                            crate::config::models::ModelTier::Light
-                        } else if score > routing_cfg.boundary_high && has_heavy {
-                            crate::config::models::ModelTier::Heavy
-                        } else {
-                            crate::config::models::ModelTier::Medium
-                        }
-                    }
+                    Ok(score) if score < routing_cfg.boundary_low && has_light => (
+                        Some(crate::config::models::ModelTier::Light),
+                        routing::RouteSource::Classified,
+                    ),
+                    Ok(score) if score > routing_cfg.boundary_high && has_heavy => (
+                        Some(crate::config::models::ModelTier::Heavy),
+                        routing::RouteSource::Classified,
+                    ),
+                    Ok(_) => (None, routing::RouteSource::Fallback),
                     Err(e) => {
                         tracing::debug!(
                             target: "routing",
                             error = %e,
-                            "LLM complexity classifier failed, falling back to Medium"
+                            "LLM complexity classifier failed, falling back to session model"
                         );
-                        crate::config::models::ModelTier::Medium
+                        (None, routing::RouteSource::Fallback)
                     }
                 }
             }
-            other => other
-                .tier()
-                .unwrap_or(crate::config::models::ModelTier::Medium),
+            other => (other.tier(), other.source()),
         };
 
-        let tier_endpoint = models.endpoint_for_tier(tier);
+        let tier_endpoint = match tier {
+            Some(t) => models.endpoint_for_tier(t),
+            None => models.main.clone(),
+        };
         tracing::debug!(
             target: "routing",
             tier = ?tier,
+            source = ?source,
+            fallback_reason = ?choice.fallback_reason(),
             model = %tier_endpoint.name,
-            explicit = ?use_small_model_opt,
+            subagent_type = _subagent_type,
             "subagent model routed"
         );
 
@@ -1414,6 +1416,31 @@ fn resolve_spawn_limits(
         .filter(|&v| v > 0)
         .unwrap_or(settings_timeout_secs);
     (max_rounds, timeout_secs)
+}
+
+/// Parse `model_tier` + legacy `use_small_model` into a [`routing::TierRequest`].
+/// Invalid `model_tier` → error listing the valid values (schema enums are
+/// not enforced by every provider).
+pub(super) fn parse_tier_request(
+    input: &serde_json::Value,
+) -> Result<routing::TierRequest, ToolError> {
+    if let Some(v) = input.get("model_tier") {
+        let tier = match v.as_str().map(str::trim) {
+            Some("light") => Some(crate::config::models::ModelTier::Light),
+            Some("medium") => Some(crate::config::models::ModelTier::Medium),
+            Some("heavy") => Some(crate::config::models::ModelTier::Heavy),
+            _ => None,
+        };
+        return match tier {
+            Some(t) => Ok(routing::TierRequest::Explicit(t)),
+            None => Err(ToolError::coded(
+                format!("invalid model_tier {v}; expected one of: light, medium, heavy"),
+                "invalid_param",
+            )),
+        };
+    }
+    let legacy = input.get("use_small_model").and_then(|v| v.as_bool());
+    Ok(routing::TierRequest::from_fields(None, legacy))
 }
 
 fn parse_node_type(s: &str) -> crate::org_graph::NodeType {

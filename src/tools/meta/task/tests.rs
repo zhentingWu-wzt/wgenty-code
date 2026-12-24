@@ -917,3 +917,86 @@ fn task_input_schema_documents_override_params() {
     assert!(!required.iter().any(|r| r == "max_rounds_override"));
     assert!(!required.iter().any(|r| r == "timeout_secs_override"));
 }
+
+// ── model_tier parsing ─────────────────────────────────────────────
+
+#[test]
+fn parse_tier_request_explicit_values() {
+    use super::parse_tier_request;
+    use crate::config::models::ModelTier;
+    use crate::tools::meta::task::routing::TierRequest;
+    assert_eq!(
+        parse_tier_request(&serde_json::json!({"model_tier": "light"})).unwrap(),
+        TierRequest::Explicit(ModelTier::Light)
+    );
+    assert_eq!(
+        parse_tier_request(&serde_json::json!({"model_tier": "heavy"})).unwrap(),
+        TierRequest::Explicit(ModelTier::Heavy)
+    );
+    assert_eq!(
+        parse_tier_request(&serde_json::json!({"model_tier": " medium "})).unwrap(),
+        TierRequest::Explicit(ModelTier::Medium)
+    );
+}
+
+#[test]
+fn parse_tier_request_invalid_value_lists_options() {
+    use super::parse_tier_request;
+    let err = parse_tier_request(&serde_json::json!({"model_tier": "ultra"})).unwrap_err();
+    assert!(
+        err.message.contains("light")
+            && err.message.contains("medium")
+            && err.message.contains("heavy"),
+        "{}",
+        err.message
+    );
+    assert!(err.code.as_deref() == Some("invalid_param"));
+    // 非字符串也拒绝
+    assert!(parse_tier_request(&serde_json::json!({"model_tier": true})).is_err());
+}
+
+#[test]
+fn parse_tier_request_legacy_bool_mapping() {
+    use super::parse_tier_request;
+    use crate::config::models::ModelTier;
+    use crate::tools::meta::task::routing::TierRequest;
+    assert_eq!(
+        parse_tier_request(&serde_json::json!({"use_small_model": true})).unwrap(),
+        TierRequest::Explicit(ModelTier::Light)
+    );
+    assert_eq!(
+        parse_tier_request(&serde_json::json!({"use_small_model": false})).unwrap(),
+        TierRequest::Unspecified
+    );
+    assert_eq!(
+        parse_tier_request(&serde_json::json!({})).unwrap(),
+        TierRequest::Unspecified
+    );
+    // 同时出现：新字段优先
+    assert_eq!(
+        parse_tier_request(&serde_json::json!({"use_small_model": true, "model_tier": "heavy"}))
+            .unwrap(),
+        TierRequest::Explicit(ModelTier::Heavy)
+    );
+}
+
+#[test]
+fn task_schema_declares_model_tier_and_deprecates_use_small_model() {
+    let schema = TaskTool::new(
+        std::sync::Arc::new(std::sync::RwLock::new(Settings::default())),
+        std::sync::Weak::new(),
+        std::sync::Arc::new(crate::agent::AgentCoordinator::new(5, 3)),
+        std::sync::Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
+        None, // transcript_store
+    )
+    .input_schema();
+    let mt = &schema["properties"]["model_tier"];
+    assert_eq!(mt["type"], "string");
+    assert_eq!(mt["enum"], serde_json::json!(["light", "medium", "heavy"]));
+    let usm = &schema["properties"]["use_small_model"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(usm.contains("DEPRECATED"), "{usm}");
+    assert!(usm.contains("model_tier"), "{usm}");
+    assert!(!usm.contains("Default: false"), "{usm}");
+}
