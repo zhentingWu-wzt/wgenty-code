@@ -477,6 +477,23 @@ impl ToolRegistry {
         exposed_name
     }
 
+    /// Register a proxy whose exposed name was already de-duplicated by the
+    /// caller (e.g. `build_tool_proxies`). Writes `tool_sources` so the tool is
+    /// covered by `remove_external_tools_for`. Semantically identical to
+    /// `register_external` minus the prefixing pass.
+    pub fn register_external_pre_exposed(&self, server_name: &str, tool: Box<dyn Tool>) -> String {
+        let exposed_name = tool.name().to_string();
+        self.tool_sources
+            .write()
+            .expect("lock poisoned: tool sources")
+            .insert(exposed_name.clone(), server_name.to_string());
+        self.tools
+            .write()
+            .expect("lock poisoned: tools")
+            .insert(exposed_name.clone(), Arc::from(tool));
+        exposed_name
+    }
+
     /// Remove every external tool contributed by `server_name`, cleaning both
     /// the `tools` map and the `tool_sources` mapping. Built-in tools (no
     /// source entry) and other servers' tools are untouched. Returns the

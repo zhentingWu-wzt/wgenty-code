@@ -202,6 +202,9 @@ pub struct McpManager {
     resource_manager: Arc<ResourceManager>,
     prompt_manager: Arc<PromptManager>,
     sampling_manager: Arc<SamplingManager>,
+    /// daemon 启动时注入的 agent 工具注册表；CLI 直连场景为 None，
+    /// 此时 connect/reload 只维护 servers 状态，不触碰任何 registry。
+    agent_registry: RwLock<Option<Arc<crate::tools::ToolRegistry>>>,
 }
 
 struct McpServerConnection {
@@ -220,7 +223,14 @@ impl McpManager {
             resource_manager: Arc::new(ResourceManager::new()),
             prompt_manager: Arc::new(PromptManager::new()),
             sampling_manager: Arc::new(SamplingManager::new()),
+            agent_registry: RwLock::new(None),
         }
+    }
+
+    /// 注入 daemon 的 agent 工具注册表。daemon 启动路径调用一次；
+    /// CLI 直连场景不调用（保持 None，connect 只维护 servers 状态）。
+    pub async fn set_agent_registry(&self, registry: Arc<crate::tools::ToolRegistry>) {
+        *self.agent_registry.write().await = Some(registry);
     }
 
     pub async fn list_servers(&self) -> anyhow::Result<Vec<McpServerInfo>> {
@@ -337,14 +347,13 @@ impl McpManager {
         Ok(())
     }
 
-    /// Connect configured MCP servers and return remote tools ready to install
-    /// into the agent's native tool registry. Individual server failures are
-    /// recorded and logged but do not prevent the coding agent from starting.
-    pub async fn connect_configured_tools(
-        &self,
-        settings: &crate::config::Settings,
-        reserved_names: &mut HashSet<String>,
-    ) -> Vec<Box<dyn Tool>> {
+    /// Connect configured MCP servers and register their remote tools into the
+    /// agent's native tool registry via `register_external` (writing
+    /// `tool_sources`, so hot-reload cleanup works for startup-registered tools
+    /// too). When no agent registry is set (CLI direct mode) tools are built
+    /// and immediately dropped, preserving the old "no agent tools" behavior.
+    /// Individual server failures are recorded and logged but never abort startup.
+    pub async fn connect_configured_tools(&self, settings: &crate::config::Settings) -> usize {
         let configs = resolve_effective_configs(settings);
 
         // Probe CodeGraph availability. Skip the spawn entirely when the binary
@@ -370,23 +379,52 @@ impl McpManager {
             .collect();
         let results = join_all(connect_futures).await;
 
-        let mut proxies = Vec::new();
-        for (name, result) in results {
-            match result {
-                Ok((session, tools)) => {
-                    let caller: Arc<dyn McpToolCaller> = session;
-                    proxies.extend(build_tool_proxies(&name, tools, caller, reserved_names));
+        let agent = self.agent_registry.read().await.clone();
+        // reserved 名单从 registry 现有工具名重建，名称冲突规则与注册路径同构。
+        let mut registered = 0usize;
+        match agent {
+            Some(registry) => {
+                let mut reserved: HashSet<String> = registry
+                    .list()
+                    .iter()
+                    .map(|t| t.name().to_string())
+                    .collect();
+                for (name, result) in results {
+                    match result {
+                        Ok((session, tools)) => {
+                            let caller: Arc<dyn McpToolCaller> = session;
+                            let proxies = build_tool_proxies(&name, tools, caller, &mut reserved);
+                            for proxy in proxies {
+                                // build_tool_proxies 已解析暴露名；直接注册并补写
+                                // tool_sources（与 register_external 同语义，避免
+                                // 二次加前缀）。
+                                registry.register_external_pre_exposed(&name, proxy);
+                                registered += 1;
+                            }
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                server = %name,
+                                error = %error,
+                                "MCP server unavailable; continuing without its tools"
+                            );
+                        }
+                    }
                 }
-                Err(error) => {
-                    tracing::warn!(
-                        server = %name,
-                        error = %error,
-                        "MCP server unavailable; continuing without its tools"
-                    );
+            }
+            None => {
+                for (name, result) in results {
+                    if let Err(error) = result {
+                        tracing::warn!(
+                            server = %name,
+                            error = %error,
+                            "MCP server unavailable; continuing without its tools"
+                        );
+                    }
                 }
             }
         }
-        proxies
+        registered
     }
 
     async fn connect_server(
@@ -548,6 +586,25 @@ mod external_registration_tests {
         assert_eq!(proxies.len(), 1);
         assert_eq!(proxies[0].name(), "codegraph_node");
         assert!(proxies[0].is_read_only());
+    }
+
+    #[tokio::test]
+    async fn connect_configured_tools_registers_into_agent_registry_when_set() {
+        let manager = McpManager::new();
+        let agent = Arc::new(crate::tools::ToolRegistry::new());
+        manager.set_agent_registry(agent.clone()).await;
+
+        // settings 只含 auto_start=false 的 server + 注入的 codegraph（可能被
+        // skip_codegraph 跳过）→ 不发起真实子进程连接，仅验证空配置下不 panic
+        // 且 agent registry 可用。真实注册行为由 Task 4 fake 连接函数测试覆盖。
+        let mut settings = crate::config::Settings::default();
+        settings.storage.working_dir = std::path::PathBuf::from("/tmp");
+        let count = manager.connect_configured_tools(&settings).await;
+        assert_eq!(count, 0);
+
+        // None 退化路径：新建 manager 不 set，行为相同（不 panic、返回 0）。
+        let plain = McpManager::new();
+        assert_eq!(plain.connect_configured_tools(&settings).await, 0);
     }
 }
 

@@ -1434,39 +1434,27 @@ impl DaemonState {
             });
         }
 
-        // Extract reserved tool names from the real registry (no throwaway
-        // construction needed - avoids a second ToolRegistry::new() which
-        // re-creates all built-in tool instances).
-        let reserved_tool_names: HashSet<String> = tool_registry
-            .list()
-            .into_iter()
-            .map(|tool| tool.name().to_string())
-            .collect();
-
         // ── Background MCP tool connection (non-blocking) ────────────────
         // Connect to configured MCP servers in the background so the daemon
         // starts (and the TUI renders its first frame) without waiting for
         // subprocess spawns + initialize/tools/list handshakes. External tools
-        // are registered into the live registry via register(&self) once each
-        // server handshake completes. If the user submits a prompt before MCP
-        // tools are ready, the request proceeds with built-in tools only - the
-        // model never sees MCP tools until they are registered.
+        // are registered into the live agent registry via
+        // register_external_pre_exposed (writing tool_sources) once each
+        // server handshake completes, so hot-reload cleanup can remove them
+        // per server later. If the user submits a prompt before MCP tools are
+        // ready, the request proceeds with built-in tools only - the model
+        // never sees MCP tools until they are registered.
         {
             let mcp_manager = Arc::clone(&mcp_manager);
-            let tool_registry = Arc::clone(&tool_registry);
             let settings = app_state.settings.clone();
-            let mut reserved = reserved_tool_names;
+            mcp_manager
+                .set_agent_registry(Arc::clone(&tool_registry))
+                .await;
             tokio::spawn(async move {
-                let external_tools = mcp_manager
-                    .connect_configured_tools(&settings, &mut reserved)
-                    .await;
+                let count = mcp_manager.connect_configured_tools(&settings).await;
                 crate::utils::startup_timing::mark(
                     "daemon state: mcp tools connected (background)",
                 );
-                let count = external_tools.len();
-                for tool in external_tools {
-                    tool_registry.register(tool);
-                }
                 crate::utils::startup_timing::mark("daemon state: mcp tools registered");
                 tracing::info!(
                     registered = count,
