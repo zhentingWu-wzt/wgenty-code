@@ -841,7 +841,7 @@ git commit -m "refactor(routing): tier chain explicit > type-default > judgment 
 - Consumes: Task 3 的 `TierRequest`、`DecideInput`、`ModelChoice`、`decide`。
 - Produces: `fn parse_tier_request(input: &serde_json::Value) -> Result<TierRequest, ToolError>`（私有，`task.rs` 内）。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 `src/tools/meta/task/tests.rs` 末尾追加：
 
@@ -906,12 +906,12 @@ fn task_schema_declares_model_tier_and_deprecates_use_small_model() {
     assert!(!usm.contains("Default: false"), "{usm}");
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test -p wgenty_code --lib parse_tier_request`
 Expected: 编译失败，`parse_tier_request` 未定义。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 (a) schema（`task.rs:582-585` 替换，§2.7）：
 
@@ -1028,12 +1028,12 @@ fn parse_tier_request(input: &serde_json::Value) -> Result<routing::TierRequest,
 
 把 `// Priority chain …` 旧注释块（`:861-871`）一并替换。`session_id` 变量名沿用当前作用域。
 
-- [ ] **Step 4: 运行确认通过**
+- [x] **Step 4: 运行确认通过**
 
 Run: `cargo test -p wgenty_code --lib task::tests`
 Expected: 全部 PASS（含新增 4 条 + 既有 `is_complex_task` 5 条不变）。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add src/tools/meta/task.rs src/tools/meta/task/tests.rs

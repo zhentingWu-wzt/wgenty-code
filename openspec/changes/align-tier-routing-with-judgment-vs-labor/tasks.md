@@ -11,11 +11,11 @@
 
 ## 3. `task` 工具：schema、解析与日志
 
-- [ ] 3.1 `src/tools/meta/task.rs`：`input_schema` 新增 `model_tier`（enum `light|medium|heavy`，说明其含义与默认行为）；`use_small_model` 描述改为「已废弃，等价于 `model_tier: "light"`；传 `false` 不再升档」，移除与实现不符的 `Default: false`
-- [ ] 3.2 `task.rs` 执行路径：解析 `model_tier`；取值不合法时返回参数错误并在消息中列出可选取值；构造 `TierRequest` 并与 `_subagent_type` 传给 `decide()`；`Fallback` 时直接沿用 `settings.models.main`，不调用 `endpoint_for_tier`；其余结果沿用 `has_tier` 判定，不跨厂商
-- [ ] 3.3 `task.rs`：路由日志增加判定来源与最终模型名（`tracing::debug!(target: "routing", ...)`）
+- [x] 3.1 `src/tools/meta/task.rs`：`input_schema` 新增 `model_tier`（enum `light|medium|heavy`，说明其含义与默认行为）；`use_small_model` 描述改为「已废弃，等价于 `model_tier: "light"`；传 `false` 不再升档」，移除与实现不符的 `Default: false`
+- [x] 3.2 `task.rs` 执行路径：解析 `model_tier`；取值不合法时返回参数错误并在消息中列出可选取值；构造 `TierRequest` 并与 `_subagent_type` 传给 `decide()`；`Fallback` 时直接沿用 `settings.models.main`，不调用 `endpoint_for_tier`；其余结果沿用 `has_tier` 判定，不跨厂商
+- [x] 3.3 `task.rs`：路由日志增加判定来源与最终模型名（`tracing::debug!(target: "routing", ...)`）
 - [ ] 3.4 `src/utils/lenient_json.rs`：`model_tier` 加入字符串字段宽松解析列表；补对应单测
-- [ ] 3.5 `src/tools/meta/task/tests.rs`：更新断言 `is_complex_task` 与旧映射的用例；新增 `model_tier` 解析、非法取值报错、旧字段兼容的用例
+- [x] 3.5 `src/tools/meta/task/tests.rs`：更新断言 `is_complex_task` 与旧映射的用例；新增 `model_tier` 解析、非法取值报错、旧字段兼容的用例
 
 ## 4. 打分与分类器改为判断密度
 
