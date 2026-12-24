@@ -7,6 +7,9 @@
 //!
 //! [`ModelRoutingConfig`]: crate::config::models::ModelRoutingConfig
 //! [`ModelTier`]: crate::config::models::ModelTier
+//!
+//! [`judgment_score`] scores judgment density for tier routing; [`complexity_score`]
+//! is kept for `is_complex_task`.
 
 /// Raw structural signals extracted from a prompt. Exposed so the router and
 /// tests can inspect *why* a score came out the way it did.
@@ -111,6 +114,195 @@ pub fn complexity_score(prompt: &str) -> f64 {
     blended.clamp(0.0, 1.0)
 }
 
+/// Shape-signal ceiling inside [`judgment_score`]: structural complexity can
+/// keep a task in the borderline band but never push it to heavy on its own.
+pub const SHAPE_CAP: f64 = 0.6;
+
+/// Judgment-density signals: whether the task asks for design decisions or
+/// trade-offs, plus "execute the given plan" wording that caps them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct JudgmentSignals {
+    /// 方案比较与取舍
+    pub tradeoff: u32,
+    /// 接口或数据结构的决定
+    pub interface: u32,
+    /// 验收条件的确定
+    pub acceptance: u32,
+    /// 兼容性或迁移影响
+    pub compat: u32,
+    /// 安全或权限边界
+    pub security: u32,
+    /// 架构或依赖关系的权衡
+    pub architecture: u32,
+    /// 「按已定方案执行」类表述（压制判断信号）
+    pub preset: u32,
+}
+
+/// 判断类词表（中英文），每类一组，子串匹配，每类布尔化。
+const JUDGMENT_VOCAB: [(&str, &[&str]); 7] = [
+    (
+        "tradeoff",
+        &[
+            "取舍",
+            "权衡",
+            "比较",
+            "对比",
+            "方案 a",
+            "方案 b",
+            "哪个更好",
+            "优缺点",
+            "trade-off",
+            "tradeoff",
+            "weigh",
+            "compare",
+            "pros and cons",
+            "which approach",
+            "alternative",
+        ],
+    ),
+    (
+        "interface",
+        &[
+            "接口定义",
+            "接口设计",
+            "数据结构",
+            "签名",
+            "字段设计",
+            "schema",
+            "返回结构",
+            "api design",
+            "interface",
+            "data model",
+            "signature",
+            "schema",
+            "contract",
+        ],
+    ),
+    (
+        "acceptance",
+        &[
+            "验收",
+            "怎样算完成",
+            "done 的标准",
+            "acceptance",
+            "definition of done",
+            "test plan",
+        ],
+    ),
+    (
+        "compat",
+        &[
+            "兼容",
+            "迁移",
+            "破坏性变更",
+            "降级",
+            "旧版本",
+            "旧接口",
+            "backward",
+            "compat",
+            "migration",
+            "breaking change",
+            "legacy",
+        ],
+    ),
+    (
+        "security",
+        &[
+            "安全",
+            "权限",
+            "鉴权",
+            "越权",
+            "注入",
+            "审计日志",
+            "security",
+            "permission",
+            "authz",
+            "authentication",
+            "injection",
+            "audit log",
+        ],
+    ),
+    (
+        "architecture",
+        &[
+            "架构",
+            "依赖关系",
+            "模块边界",
+            "耦合",
+            "分层",
+            "循环依赖",
+            "architecture",
+            "dependency graph",
+            "module boundary",
+            "coupling",
+            "layered",
+            "circular dependency",
+        ],
+    ),
+    (
+        "preset",
+        &[
+            "按以下步骤",
+            "按方案实现",
+            "照着",
+            "参照已确定",
+            "按既定",
+            "严格按",
+            "不要改动设计",
+            "implement the following",
+            "as designed",
+            "as specified in",
+            "follow the spec",
+            "exactly as",
+            "do not change the design",
+        ],
+    ),
+];
+
+/// Extract judgment-density signals from `prompt`.
+// Wired into routing in the next task (`align-tier-routing-with-judgment-vs-labor`).
+#[allow(dead_code)]
+pub fn extract_judgment_signals(prompt: &str) -> JudgmentSignals {
+    let lower = prompt.to_lowercase();
+    let mut hits = [0u32; 7];
+    for (i, (_, words)) in JUDGMENT_VOCAB.iter().enumerate() {
+        hits[i] = words.iter().any(|w| lower.contains(w)) as u32;
+    }
+    JudgmentSignals {
+        tradeoff: hits[0],
+        interface: hits[1],
+        acceptance: hits[2],
+        compat: hits[3],
+        security: hits[4],
+        architecture: hits[5],
+        preset: hits[6],
+    }
+}
+
+/// Judgment-density score in `[0.0, 1.0]` for tier routing (§3.3).
+///
+/// - No judgment signal → 0.0 (shape signals decide, capped at [`SHAPE_CAP`]).
+/// - Judgment signal + "execute the given plan" wording → 0.45 (borderline).
+/// - Judgment signal alone → 0.85 (decisively heavy).
+/// - `final = max(judgment, complexity_score(prompt) * SHAPE_CAP)`.
+///
+/// [`complexity_score`] itself is unchanged and still serves `is_complex_task`.
+// Wired into routing in the next task (`align-tier-routing-with-judgment-vs-labor`).
+#[allow(dead_code)]
+pub fn judgment_score(prompt: &str) -> f64 {
+    let j = extract_judgment_signals(prompt);
+    let hit = j.tradeoff + j.interface + j.acceptance + j.compat + j.security + j.architecture > 0;
+    let judgment: f64 = if !hit {
+        0.0
+    } else if j.preset > 0 {
+        0.45
+    } else {
+        0.85
+    };
+    let shape = complexity_score(prompt) * SHAPE_CAP;
+    judgment.max(shape).clamp(0.0, 1.0)
+}
+
 /// Legacy boolean classifier, retained for compatibility.
 ///
 /// Returns `true` when [`complexity_score`] exceeds `0.7` (clearly complex) and
@@ -203,5 +395,123 @@ mod tests {
         }
         let score = complexity_score(&prompt);
         assert!(score <= 1.0, "score must be clamped to <= 1.0, got {score}");
+    }
+
+    // ── judgment_score ──────────────────────────────────────────────
+
+    /// 规格场景「方案比较类任务得到高分」原文。
+    const PLAN_COMPARISON_ZH: &str =
+        "比较客户端筛选和服务端筛选的取舍，检查分页和旧接口兼容性，给出改动范围与验收用例";
+    const PLAN_COMPARISON_EN: &str = "Compare the trade-offs of client-side vs server-side filtering, check pagination and legacy API compatibility, and give the change scope and acceptance criteria";
+
+    /// 规格场景「机械批量修改不因文件数得到高分」原文。
+    const BULK_IMPORT_ZH: &str = "把 `src/a.rs`、`src/b.rs`、`src/c.rs`、`src/d.rs`、`src/e.rs`、`src/f.rs`、`src/g.rs`、`src/h.rs` 这 8 个文件的 import 路径从 `old_mod` 改成 `new_mod`";
+
+    #[test]
+    fn judgment_score_plan_comparison_is_high_zh_and_en() {
+        for p in [PLAN_COMPARISON_ZH, PLAN_COMPARISON_EN] {
+            let s = judgment_score(p);
+            assert!(s > 0.7, "plan comparison must be > 0.7, got {s} for {p}");
+        }
+    }
+
+    #[test]
+    fn judgment_score_same_meaning_zh_en_equal() {
+        assert_eq!(
+            judgment_score(PLAN_COMPARISON_ZH),
+            judgment_score(PLAN_COMPARISON_EN)
+        );
+    }
+
+    #[test]
+    fn judgment_score_bulk_import_edit_not_high() {
+        let s = judgment_score(BULK_IMPORT_ZH);
+        assert!(
+            s <= 0.6,
+            "bulk mechanical edit must not exceed SHAPE_CAP, got {s}"
+        );
+        assert!(
+            s > 0.3,
+            "shape signal should keep it in the borderline band, got {s}"
+        );
+        assert_eq!(
+            extract_judgment_signals(BULK_IMPORT_ZH),
+            JudgmentSignals::default()
+        );
+    }
+
+    #[test]
+    fn judgment_score_preset_wording_caps_to_borderline() {
+        let p = format!("比较两种方案的取舍，决定接口签名；按以下步骤实现：{PLAN_COMPARISON_ZH}");
+        let s = judgment_score(&p);
+        assert!(
+            s <= 0.6,
+            "preset wording must cap to borderline band, got {s}"
+        );
+        assert!(s >= 0.45, "judgment signal still present, got {s}");
+        let p_en = format!("Weigh the alternatives and decide the API contract; implement the following as designed: {PLAN_COMPARISON_EN}");
+        let s_en = judgment_score(&p_en);
+        assert!(
+            s_en <= 0.6 && s_en >= 0.45,
+            "english preset wording, got {s_en}"
+        );
+    }
+
+    #[test]
+    fn judgment_score_each_of_six_signal_classes_zh() {
+        let cases: [(&str, fn(&JudgmentSignals) -> u32); 6] = [
+            ("请比较两个方案的优缺点", |j| j.tradeoff),
+            ("需要决定返回结构的数据结构设计", |j| {
+                j.interface
+            }),
+            ("给出验收标准", |j| j.acceptance),
+            ("检查向后兼容", |j| j.compat),
+            ("确认权限边界", |j| j.security),
+            ("评估模块边界的耦合", |j| j.architecture),
+        ];
+        for (p, get) in cases {
+            let j = extract_judgment_signals(p);
+            assert!(get(&j) > 0, "signal should fire for {p}: {j:?}");
+            assert!(
+                judgment_score(p) > 0.7,
+                "single judgment signal must be high, got {} for {p}",
+                judgment_score(p)
+            );
+        }
+    }
+
+    #[test]
+    fn judgment_score_each_of_six_signal_classes_en() {
+        let cases: [(&str, fn(&JudgmentSignals) -> u32); 6] = [
+            ("Compare the pros and cons of both approaches", |j| {
+                j.tradeoff
+            }),
+            ("Decide the data model for the response", |j| j.interface),
+            ("Define the acceptance criteria", |j| j.acceptance),
+            ("Check backward compatibility", |j| j.compat),
+            ("Review the permission boundary", |j| j.security),
+            ("Assess the coupling at the module boundary", |j| {
+                j.architecture
+            }),
+        ];
+        for (p, get) in cases {
+            let j = extract_judgment_signals(p);
+            assert!(get(&j) > 0, "signal should fire for {p}: {j:?}");
+            assert!(judgment_score(p) > 0.7, "got {} for {p}", judgment_score(p));
+        }
+    }
+
+    #[test]
+    fn judgment_score_no_judgment_simple_task_is_low() {
+        let s = judgment_score("read the file src/main.rs and summarize it");
+        assert!(
+            s < 0.3,
+            "no judgment signal + simple shape must be < 0.3, got {s}"
+        );
+    }
+
+    #[test]
+    fn judgment_score_empty_is_zero() {
+        assert_eq!(judgment_score(""), 0.0);
     }
 }
