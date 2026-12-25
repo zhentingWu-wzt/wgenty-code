@@ -9,7 +9,7 @@ use crate::progress::{ProgressCallback, SubagentProgress, SubagentStatus};
 use crate::teams::guarding_tool_port::SubagentPermissionContext;
 use crate::teams::subagent_loop::run_subagent_loop_with_permissions;
 use crate::tools::meta::task::routing::{
-    judgment_score, score_only_tier, RouteSource, TierRequest,
+    judgment_score, score_only_tier, FallbackReason, RouteSource, TierRequest,
 };
 use crate::tools::meta::task::transcript::{new_transcript_id, save_minimal_transcript};
 use crate::tools::ToolRegistry;
@@ -30,7 +30,14 @@ pub struct RlmResult {
 }
 
 /// Tuple for a single sub-task execution entry in a dependency level.
-type SubTaskExecItem = (usize, Arc<ToolRegistry>, ApiClient, String, Vec<String>);
+type SubTaskExecItem = (
+    usize,
+    Arc<ToolRegistry>,
+    ApiClient,
+    crate::progress::ModelRoutingInfo,
+    String,
+    Vec<String>,
+);
 type ProgressStore = Arc<RwLock<HashMap<String, HashMap<String, SubagentProgress>>>>;
 type ProgressContext = (ProgressStore, String);
 
@@ -43,6 +50,7 @@ async fn build_sub_progress(
     node_id: &str,
     label: &str,
     max_rounds: usize,
+    routing: Option<crate::progress::ModelRoutingInfo>,
 ) -> Option<ProgressCallback> {
     let (store, session_id) = progress_store?;
     let store = store.clone();
@@ -77,7 +85,7 @@ async fn build_sub_progress(
                 text_delta: None,
                 reasoning_delta: None,
                 llm_phase: None,
-                model_routing: None,
+                model_routing: routing,
             },
         );
     }
@@ -118,13 +126,17 @@ fn client_for_endpoint(
 }
 
 /// Planner / replanner model: heavy when a heavy tier exists, else session model.
-fn planner_endpoint(settings: &Settings) -> crate::config::models::ModelEndpoint {
+pub(crate) fn planner_endpoint(settings: &Settings) -> crate::config::models::TierResolution {
     if settings.models.has_tier(ModelTier::Heavy) {
-        settings.models.endpoint_for_tier(ModelTier::Heavy)
+        settings.models.endpoint_for_tier_affine(ModelTier::Heavy)
     } else {
         // Normal for single-model setups — not a warning.
         tracing::debug!(target: "rlm", phase = "plan", "No heavy-tier model configured, planner uses session model");
-        settings.models.main.clone()
+        crate::config::models::TierResolution {
+            endpoint: settings.models.main.clone(),
+            cross_provider: false,
+            matched_provider: None,
+        }
     }
 }
 
@@ -144,23 +156,41 @@ fn tier_for_subtask(
     settings: &Settings,
     request: TierRequest,
     prompt: &str,
-) -> (Option<ModelTier>, RouteSource, Option<f64>) {
+) -> (
+    Option<ModelTier>,
+    RouteSource,
+    Option<FallbackReason>,
+    Option<f64>,
+) {
     match request {
         TierRequest::Explicit(t) if settings.models.has_tier(t) => {
-            (Some(t), RouteSource::Explicit, None)
+            (Some(t), RouteSource::Explicit, None, None)
         }
-        TierRequest::Explicit(_) => (None, RouteSource::Fallback, None),
+        TierRequest::Explicit(t) => (
+            None,
+            RouteSource::Fallback,
+            Some(FallbackReason::TierUnavailable(t)),
+            None,
+        ),
         TierRequest::Unspecified => {
             let score = judgment_score(prompt);
             let tier = score_only_tier(prompt, &settings.models.routing, |t| {
                 settings.models.has_tier(t)
             });
-            let source = if tier.is_some() {
-                RouteSource::Scored
-            } else {
-                RouteSource::Fallback
+            let (source, reason) = match tier {
+                Some(_) => (RouteSource::Scored, None),
+                None if !settings.models.routing.enabled => {
+                    (RouteSource::Fallback, Some(FallbackReason::RoutingDisabled))
+                }
+                None
+                    if score >= settings.models.routing.boundary_low
+                        && score <= settings.models.routing.boundary_high =>
+                {
+                    (RouteSource::Fallback, Some(FallbackReason::Borderline))
+                }
+                None => (RouteSource::Fallback, Some(FallbackReason::NoTierModels)),
             };
-            (tier, source, Some(score))
+            (tier, source, reason, Some(score))
         }
     }
 }
@@ -173,21 +203,42 @@ fn subtask_client(
     request: TierRequest,
     prompt: &str,
     session_id: &str,
-) -> ApiClient {
-    let (tier, source, score) = tier_for_subtask(settings, request, prompt);
-    let endpoint = match tier {
-        Some(t) => settings.models.endpoint_for_tier(t),
-        None => settings.models.main.clone(),
+) -> (ApiClient, crate::progress::ModelRoutingInfo) {
+    let (tier, source, fallback_reason, score) = tier_for_subtask(settings, request, prompt);
+    let resolution = tier.map(|tier| settings.models.endpoint_for_tier_affine(tier));
+    let endpoint = resolution
+        .as_ref()
+        .map(|resolution| resolution.endpoint.clone())
+        .unwrap_or_else(|| settings.models.main.clone());
+    let routing = crate::progress::ModelRoutingInfo {
+        provider: resolution
+            .as_ref()
+            .and_then(|resolution| resolution.matched_provider.clone())
+            .or_else(|| settings.models.session_provider().map(str::to_string))
+            .unwrap_or_else(|| "legacy".to_string()),
+        model: endpoint.name.clone(),
+        tier,
+        route_source: source,
+        fallback_reason,
+        cross_provider: resolution
+            .as_ref()
+            .map(|resolution| resolution.cross_provider)
+            .unwrap_or(false),
+        score,
+        returned_to_session: false,
     };
     tracing::debug!(
         target: "routing",
         tier = ?tier,
         source = ?source,
         model = %endpoint.name,
+        provider = %routing.provider,
+        cross_provider = %routing.cross_provider,
+        fallback_reason = ?fallback_reason,
         score = ?score,
         "delegate sub-task routed"
     );
-    client_for_endpoint(settings, endpoint, session_id)
+    (client_for_endpoint(settings, endpoint, session_id), routing)
 }
 
 /// Run the full RLM pipeline: Planner → Executor → Aggregator.
@@ -220,7 +271,7 @@ pub async fn run_rlm_pipeline(
 
     let planner_client = client_for_endpoint(
         settings,
-        planner_endpoint(settings),
+        planner_endpoint(settings).endpoint,
         caller.session_id.as_str(),
     );
     let sub_tasks: Vec<SubTask> = Planner::plan(&planner_client, task, context).await?;
@@ -298,11 +349,13 @@ pub async fn run_rlm_pipeline(
                 let prompt = task_def.prompt.clone();
                 let request =
                     TierRequest::from_fields(task_def.model_tier, Some(task_def.use_small_model));
-                let client = subtask_client(settings, request, &prompt, caller.session_id.as_str());
+                let (client, routing) =
+                    subtask_client(settings, request, &prompt, caller.session_id.as_str());
                 (
                     idx,
                     tool_registry.clone(),
                     client,
+                    routing,
                     prompt,
                     allowed_tools.clone(),
                 )
@@ -324,7 +377,7 @@ pub async fn run_rlm_pipeline(
         let mut handles = Vec::new();
         let timeout_secs = settings.agent.subagent.timeout_secs;
 
-        for (idx, registry, api_client, prompt, allowed) in level_data {
+        for (idx, registry, api_client, routing, prompt, allowed) in level_data {
             // ── Create a per-sub-task progress callback with unique node_id ──
             let sub_label = {
                 // Truncate prompt to ~50 chars for a readable label.
@@ -355,7 +408,8 @@ pub async fn run_rlm_pipeline(
                 .reserve_child(
                     caller,
                     crate::agent::SpawnChildRequest::new(&prompt)
-                        .with_node_type(crate::org_graph::NodeType::GeneralPurpose),
+                        .with_node_type(crate::org_graph::NodeType::GeneralPurpose)
+                        .with_model_routing(routing.clone()),
                 )
                 .await
             {
@@ -405,6 +459,7 @@ pub async fn run_rlm_pipeline(
                         &ghost_node_id,
                         &sub_label,
                         settings.subagent_effective_max_rounds(),
+                        None,
                     )
                     .await;
                     let sub_coordinator = coordinator.clone();
@@ -499,6 +554,7 @@ pub async fn run_rlm_pipeline(
                 &sub_node_id,
                 &sub_label,
                 settings.subagent_effective_max_rounds(),
+                Some(routing.clone()),
             )
             .await;
             let sub_coordinator = coordinator.clone();
@@ -679,7 +735,7 @@ pub async fn run_rlm_pipeline(
 
             let replanner_client = client_for_endpoint(
                 settings,
-                planner_endpoint(settings),
+                planner_endpoint(settings).endpoint,
                 caller.session_id.as_str(),
             );
             let replacements = match Planner::replan_incremental(
@@ -741,7 +797,8 @@ pub async fn run_rlm_pipeline(
                 let replaces_id = repl.replaces_id;
                 let prompt = repl.prompt.clone();
                 let request = TierRequest::from_fields(repl.model_tier, Some(repl.use_small_model));
-                let client = subtask_client(settings, request, &prompt, caller.session_id.as_str());
+                let (client, routing) =
+                    subtask_client(settings, request, &prompt, caller.session_id.as_str());
                 let registry = tool_registry.clone();
                 let allowed = allowed_tools.clone();
 
@@ -777,7 +834,8 @@ pub async fn run_rlm_pipeline(
                     .reserve_child(
                         caller,
                         crate::agent::SpawnChildRequest::new(&prompt)
-                            .with_node_type(crate::org_graph::NodeType::GeneralPurpose),
+                            .with_node_type(crate::org_graph::NodeType::GeneralPurpose)
+                            .with_model_routing(routing.clone()),
                     )
                     .await
                 {
@@ -801,6 +859,7 @@ pub async fn run_rlm_pipeline(
                     &sub_node_id,
                     &sub_label,
                     settings.subagent_effective_max_rounds(),
+                    Some(routing.clone()),
                 )
                 .await;
                 let sub_coordinator = coordinator.clone();
@@ -837,7 +896,7 @@ pub async fn run_rlm_pipeline(
                         sub_transcript_store.clone(),
                         None,
                         None,
-                        None, // model_routing
+                        Some(routing.clone()), // model_routing
                         None, // progress_patcher
                     )
                     .await;
@@ -1415,12 +1474,102 @@ mod routing_tests {
         s
     }
 
+    fn add_affine_provider(
+        settings: &mut Settings,
+        provider: &str,
+        models: &[(&str, Option<ModelTier>)],
+    ) {
+        settings.models.providers.insert(
+            provider.to_string(),
+            crate::config::models::ProviderGroup {
+                display_name: None,
+                base_url: format!("https://{provider}.example"),
+                api_key: Some("test-key".to_string()),
+                protocol: Some("openai".to_string()),
+                models: models
+                    .iter()
+                    .map(|(name, tier)| crate::config::models::ProviderModel {
+                        name: (*name).to_string(),
+                        profile_key: None,
+                        tier: *tier,
+                        api_key: None,
+                        base_url: None,
+                        context_window: None,
+                        temperature: None,
+                    })
+                    .collect(),
+            },
+        );
+    }
+
+    #[test]
+    fn subtask_client_uses_override_provider_light() {
+        let mut settings = settings_with_tiers(false, false);
+        add_affine_provider(&mut settings, "k", &[("k-light", Some(ModelTier::Light))]);
+        add_affine_provider(
+            &mut settings,
+            "z",
+            &[("z-main", None), ("z-light", Some(ModelTier::Light))],
+        );
+        settings.models.active_model = Some(crate::config::models::ActiveModelRef {
+            provider: "z".to_string(),
+            model: "z-main".to_string(),
+        });
+        settings.models.main = settings.models.resolve_endpoint("z", "z-main").unwrap();
+        settings.models.providers.retain(|provider, _| provider == "z");
+        let (_client, routing) = subtask_client(
+            &settings,
+            TierRequest::Explicit(ModelTier::Light),
+            "read",
+            "session",
+        );
+        assert_eq!(routing.provider, "z");
+        assert_eq!(routing.model, "z-light");
+        assert!(!routing.cross_provider);
+    }
+
+    #[test]
+    fn subtask_client_cross_provider_heavy_marks_flag() {
+        let mut settings = settings_with_tiers(false, false);
+        add_affine_provider(&mut settings, "z", &[("z-main", None)]);
+        add_affine_provider(&mut settings, "k", &[("k-heavy", Some(ModelTier::Heavy))]);
+        settings.models.active_model = Some(crate::config::models::ActiveModelRef {
+            provider: "z".to_string(),
+            model: "z-main".to_string(),
+        });
+        let (_client, routing) = subtask_client(
+            &settings,
+            TierRequest::Explicit(ModelTier::Heavy),
+            "solve",
+            "session",
+        );
+        assert_eq!(routing.provider, "k");
+        assert_eq!(routing.model, "k-heavy");
+        assert!(routing.cross_provider);
+    }
+
+    #[test]
+    fn planner_endpoint_affine_prefers_session_provider_heavy() {
+        let mut settings = settings_with_tiers(false, false);
+        add_affine_provider(&mut settings, "a", &[("a-heavy", Some(ModelTier::Heavy))]);
+        add_affine_provider(
+            &mut settings,
+            "z",
+            &[("z-main", None), ("z-heavy", Some(ModelTier::Heavy))],
+        );
+        settings.models.active_model = Some(crate::config::models::ActiveModelRef {
+            provider: "z".to_string(),
+            model: "z-main".to_string(),
+        });
+        assert_eq!(planner_endpoint(&settings).endpoint.name, "z-heavy");
+    }
+
     #[test]
     fn planner_endpoint_is_heavy_when_available_else_main() {
         let s = settings_with_tiers(true, true);
-        assert_eq!(planner_endpoint(&s).name, "strong-model");
+        assert_eq!(planner_endpoint(&s).endpoint.name, "strong-model");
         let s = settings_with_tiers(true, false);
-        assert_eq!(planner_endpoint(&s).name, s.models.main.name);
+        assert_eq!(planner_endpoint(&s).endpoint.name, s.models.main.name);
     }
 
     #[test]
@@ -1428,12 +1577,17 @@ mod routing_tests {
         let s = settings_with_tiers(true, true);
         assert_eq!(
             tier_for_subtask(&s, TierRequest::Explicit(ModelTier::Heavy), "read"),
-            (Some(ModelTier::Heavy), RouteSource::Explicit, None)
+            (Some(ModelTier::Heavy), RouteSource::Explicit, None, None)
         );
         let s = settings_with_tiers(true, false);
         assert_eq!(
             tier_for_subtask(&s, TierRequest::Explicit(ModelTier::Heavy), "read"),
-            (None, RouteSource::Fallback, None),
+            (
+                None,
+                RouteSource::Fallback,
+                Some(FallbackReason::TierUnavailable(ModelTier::Heavy)),
+                None
+            ),
             "explicit heavy without heavy profile → session model"
         );
     }
@@ -1441,7 +1595,8 @@ mod routing_tests {
     #[test]
     fn tier_for_subtask_unspecified_scores_without_classifier() {
         let s = settings_with_tiers(true, true);
-        let (tier, source, score) = tier_for_subtask(&s, TierRequest::Unspecified, "read the file");
+        let (tier, source, _, score) =
+            tier_for_subtask(&s, TierRequest::Unspecified, "read the file");
         assert_eq!(
             (tier, source),
             (Some(ModelTier::Light), RouteSource::Scored)
@@ -1450,7 +1605,7 @@ mod routing_tests {
             score.is_some(),
             "Unspecified always reports the judgment score"
         );
-        let (tier, source, score) = tier_for_subtask(
+        let (tier, source, _, score) = tier_for_subtask(
             &s,
             TierRequest::Unspecified,
             "比较两种方案的取舍并决定接口签名",
@@ -1461,7 +1616,8 @@ mod routing_tests {
         );
         assert!(score.is_some());
         let bulk = "把 `src/a.rs`、`src/b.rs`、`src/c.rs`、`src/d.rs`、`src/e.rs`、`src/f.rs`、`src/g.rs`、`src/h.rs` 这 8 个文件的 import 路径从 `old_mod` 改成 `new_mod`";
-        let (tier, source, score) = tier_for_subtask(&s, TierRequest::Unspecified, bulk);
+        let (tier, source, reason, score) = tier_for_subtask(&s, TierRequest::Unspecified, bulk);
+        assert_eq!(reason, Some(FallbackReason::Borderline));
         assert_eq!(
             (tier, source),
             (None, RouteSource::Fallback),
@@ -1482,7 +1638,12 @@ mod routing_tests {
         assert_eq!(judgment_score(JUDGMENT), 0.85, "heuristic contract changed");
         assert_eq!(
             tier_for_subtask(&s, TierRequest::Unspecified, JUDGMENT),
-            (None, RouteSource::Fallback, Some(0.85)),
+            (
+                None,
+                RouteSource::Fallback,
+                Some(FallbackReason::RoutingDisabled),
+                Some(0.85)
+            ),
             "routing disabled → session model, but the score is still logged"
         );
     }
@@ -1493,7 +1654,7 @@ mod routing_tests {
         let r = TierRequest::from_fields(None, Some(true));
         assert_eq!(
             tier_for_subtask(&s, r, "compare approaches and decide the interface"),
-            (Some(ModelTier::Light), RouteSource::Explicit, None)
+            (Some(ModelTier::Light), RouteSource::Explicit, None, None)
         );
     }
 }
