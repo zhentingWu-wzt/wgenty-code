@@ -1039,7 +1039,7 @@ git commit -m "feat(mcp): add reload executor with injectable connect function"
   - `pub async fn reload_mcp(self: &Arc<Self>) -> anyhow::Result<crate::mcp::ReloadSummary>` — 唯一执行入口：拿锁 → 读 `settings_handle` 当前值二次 diff（`McpManager::reload` 内部 plan 为空即返回 `changed:false`）→ 若 `changed` 广播 `ConfigChanged` → 返回 summary
   - `pub fn start_settings_watcher(self: &Arc<Self>)` — 在 Arc 构造完成后启动 settings watcher；初始指纹取 `mcp_config_fingerprint` 当前值，避免首次文件变化误触发；回调只做指纹比较和 `tokio::spawn`
 
-- [ ] **Step 1: 写失败测试（幂等 no-op）**
+- [x] **Step 1: 写失败测试（幂等 no-op）**
 
 在 `src/daemon/handlers/tests.rs` 追加：
 
@@ -1058,12 +1058,12 @@ async fn reload_mcp_is_noop_when_config_unchanged() {
 }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p wgenty-code --lib daemon::handlers::tests::reload_mcp_is_noop 2>&1 | tail -20`
 Expected: 编译失败，`reload_mcp` 不存在。
 
-- [ ] **Step 3: 实现 DaemonState 字段、执行入口与 watcher 派发**
+- [x] **Step 3: 实现 DaemonState 字段、执行入口与 watcher 派发**
 
 `DaemonState` 结构体加字段并在 `Self { ... }` 初始化中补 `mcp_reload_mutex: Arc::new(tokio::sync::Mutex::new(())),`：
 
@@ -1168,12 +1168,12 @@ daemon_state.start_settings_watcher();
 
 测试构造的 `DaemonState` 不调用 `start_settings_watcher()`，因此 hermetic handler 测试不会启动真实 settings 文件 watcher。
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cargo test -p wgenty-code --lib daemon:: 2>&1 | tail -20 && cargo check -p wgenty-code 2>&1 | tail -5`
 Expected: 新测试 PASS；既有 daemon 测试不回归；编译无 error。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/daemon/state.rs src/daemon/mod.rs src/tui/util.rs src/daemon/handlers/tests.rs
