@@ -3130,6 +3130,7 @@ mod tests {
         let path = temp.path().join("child-1.jsonl");
         Mailbox::new(path.clone())
             .send(&TeamMessage::Message {
+                id: None,
                 from: "peer".to_string(),
                 to: "child-1".to_string(),
                 content: "ping".to_string(),
@@ -3235,6 +3236,7 @@ mod tests {
         let mailbox = Mailbox::new(path);
         mailbox
             .send(&TeamMessage::Message {
+                id: None,
                 from: "user".to_string(),
                 to: "agent-1".to_string(),
                 content: "please also check the tests".to_string(),

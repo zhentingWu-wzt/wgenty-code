@@ -17,6 +17,10 @@ use tokio::sync::Mutex;
 pub enum TeamMessage {
     /// Direct message to a team member
     Message {
+        /// 发送方为用户消息分配的标识（daemon `send_child_message` 生成 uuid）。
+        /// `None` = agent 间消息或升级前的记录；不参与待投递队列。
+        #[serde(default)]
+        id: Option<String>,
         from: String,
         to: String,
         content: String,
@@ -211,6 +215,50 @@ impl Mailbox {
         Ok(messages)
     }
 
+    /// Remove the single `Message` whose `id` equals `id`. Returns `true` if a
+    /// line was removed, `false` if no record matched (already drained, legacy
+    /// record without id, or unknown id). Atomic: the rewritten file replaces
+    /// the old one via rename, so a concurrent reader never sees a half file.
+    pub async fn remove(&self, id: &str) -> std::io::Result<bool> {
+        let _guard = self.lock.lock().await;
+
+        if !self.path.exists() {
+            return Ok(false);
+        }
+
+        let file = fs::File::open(&self.path).await?;
+        let reader = BufReader::new(file);
+        let mut lines = reader.lines();
+
+        let mut kept: Vec<String> = Vec::new();
+        let mut removed = false;
+        while let Some(line) = lines.next_line().await? {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let is_target = serde_json::from_str::<TeamMessage>(&line).ok().is_some_and(
+                |m| matches!(m, TeamMessage::Message { id: Some(ref x), .. } if x == id),
+            );
+            if is_target {
+                removed = true;
+            } else {
+                kept.push(line);
+            }
+        }
+
+        if !removed {
+            return Ok(false);
+        }
+
+        let tmp = self.path.with_extension("jsonl.tmp");
+        let mut out = fs::File::create(&tmp).await?;
+        out.write_all((kept.join("\n") + "\n").as_bytes()).await?;
+        out.flush().await?;
+        drop(out);
+        fs::rename(&tmp, &self.path).await?;
+        Ok(true)
+    }
+
     /// Check if there are pending messages (without draining)
     pub async fn has_messages(&self) -> std::io::Result<bool> {
         let _guard = self.lock.lock().await;
@@ -284,6 +332,7 @@ impl TeamManager {
     /// Send direct message
     pub async fn send_message(&self, from: &str, to: &str, content: &str) -> std::io::Result<()> {
         let msg = TeamMessage::Message {
+            id: None,
             from: from.to_string(),
             to: to.to_string(),
             content: content.to_string(),
@@ -314,5 +363,109 @@ impl TeamManager {
     /// Check if team is configured
     pub fn is_active(&self) -> bool {
         !self.config.members.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod mailbox_tests {
+    use super::*;
+
+    fn temp_mailbox() -> (Mailbox, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("wgenty_mailbox_{}", uuid::Uuid::new_v4()));
+        let path = dir.join("inbox.jsonl");
+        (Mailbox::new(path.clone()), path)
+    }
+
+    fn user_msg(id: &str, content: &str) -> TeamMessage {
+        TeamMessage::Message {
+            id: Some(id.to_string()),
+            from: "user".to_string(),
+            to: "agent-1".to_string(),
+            content: content.to_string(),
+            timestamp: "2026-01-01T00:00:00Z".to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn remove_deletes_only_the_matching_id() {
+        let (mailbox, path) = temp_mailbox();
+        mailbox.send(&user_msg("a", "first")).await.unwrap();
+        mailbox.send(&user_msg("b", "second")).await.unwrap();
+        mailbox.send(&user_msg("c", "third")).await.unwrap();
+
+        assert!(mailbox.remove("b").await.unwrap(), "b must be removed");
+        let left = mailbox.receive_all().await.unwrap();
+        let ids: Vec<&str> = left
+            .iter()
+            .map(|m| match m {
+                TeamMessage::Message { id, .. } => id.as_deref().unwrap_or(""),
+                _ => "",
+            })
+            .collect();
+        assert_eq!(ids, vec!["a", "c"], "order preserved, b gone");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn remove_missing_id_returns_false_and_keeps_file() {
+        let (mailbox, path) = temp_mailbox();
+        mailbox.send(&user_msg("a", "first")).await.unwrap();
+
+        assert!(!mailbox.remove("zzz").await.unwrap(), "no hit -> false");
+        assert!(path.exists(), "file must not vanish on a miss");
+        let left = mailbox.receive_all().await.unwrap();
+        assert_eq!(left.len(), 1);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn remove_skips_records_without_id_and_other_variants() {
+        let (mailbox, path) = temp_mailbox();
+        // 升级前的记录：无 id 字段。
+        mailbox
+            .send(&TeamMessage::Message {
+                id: None,
+                from: "user".to_string(),
+                to: "agent-1".to_string(),
+                content: "legacy".to_string(),
+                timestamp: "2026-01-01T00:00:00Z".to_string(),
+            })
+            .await
+            .unwrap();
+        mailbox
+            .send(&TeamMessage::Broadcast {
+                from: "root".to_string(),
+                content: "hello all".to_string(),
+                timestamp: "2026-01-01T00:00:00Z".to_string(),
+            })
+            .await
+            .unwrap();
+        mailbox.send(&user_msg("x", "target")).await.unwrap();
+
+        assert!(mailbox.remove("x").await.unwrap());
+        let left = mailbox.receive_all().await.unwrap();
+        assert_eq!(left.len(), 2, "legacy + broadcast untouched");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn legacy_json_without_id_still_deserializes() {
+        let line = r#"{"type":"message","from":"user","to":"a","content":"old","timestamp":"t"}"#;
+        let msg: TeamMessage = serde_json::from_str(line).expect("legacy record must parse");
+        assert!(matches!(msg, TeamMessage::Message { id: None, .. }));
+    }
+
+    #[tokio::test]
+    async fn remove_racing_with_send_never_loses_the_new_message() {
+        let (mailbox, path) = temp_mailbox();
+        mailbox.send(&user_msg("a", "first")).await.unwrap();
+        // 并发：删除 a 的同时追加 b。二者共用同一把 tokio 锁，串行化后
+        // 无论谁先拿锁，b 都必须存活。
+        let late = user_msg("b", "late");
+        let (removed, _) = tokio::join!(mailbox.remove("a"), mailbox.send(&late));
+        assert!(removed.unwrap());
+        let left = mailbox.receive_all().await.unwrap();
+        assert_eq!(left.len(), 1, "exactly the late message survives");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

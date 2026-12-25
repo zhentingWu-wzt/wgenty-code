@@ -553,6 +553,7 @@ pub async fn send_child_message(
         ))?;
     let mailbox = crate::teams::mailbox::Mailbox::new(path);
     let message = crate::teams::mailbox::TeamMessage::Message {
+        id: None,
         from: "user".to_string(),
         to: target_context.agent_id.as_str().to_string(),
         content: content.to_string(),
