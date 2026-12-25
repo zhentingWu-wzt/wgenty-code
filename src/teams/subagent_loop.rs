@@ -1122,6 +1122,7 @@ impl SubagentSynthesis {
                     error_code: None,
                     partial_result: None,
                     failure: None,
+                    model_routing: failed.model_routing.clone(),
                 })
             }
             Err(e) => Err(format!("fallback execution failed: {}", e.full_message())),
@@ -2177,6 +2178,7 @@ mod tests {
                 suggestion: "Increase agent.subagent.timeout_secs".to_string(),
                 progress: None,
             }),
+            model_routing: None,
         };
         let completed = crate::agent::coordinator::AgentCoordinator::sanitize_child_result(
             crate::agent::AgentId::new("child-b"),

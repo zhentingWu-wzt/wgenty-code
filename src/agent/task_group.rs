@@ -298,6 +298,7 @@ impl TaskGroupStore {
                         error_code: Some("timeout".to_owned()),
                         partial_result: None,
                         failure: None,
+                        model_routing: None,
                     },
                 );
             }
@@ -580,6 +581,7 @@ mod tests {
             error_code: None,
             partial_result: None,
             failure: None,
+            model_routing: None,
         }
     }
 
