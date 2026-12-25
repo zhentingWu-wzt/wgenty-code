@@ -32,6 +32,7 @@ import type {
   ListTasksResponse,
   LocalAgentViewResponse,
   McpServerInfo,
+  McpReloadResponse,
   MemoryListQuery,
   MemoryListResponse,
   MemoryItem,
@@ -895,6 +896,11 @@ export class DaemonClient {
       await this.authedFetch(`${this.base}/mcp/servers`),
     );
     return res.servers;
+  }
+
+  /** POST /mcp/reload — trigger MCP hot reload from the live settings handle. */
+  async reloadMcp(): Promise<McpReloadResponse> {
+    return jsonOrThrow(await this.authedFetch(`${this.base}/mcp/reload`, { method: "POST" }));
   }
 
   async addMcpServer(req: AddMcpServerRequest): Promise<void> {

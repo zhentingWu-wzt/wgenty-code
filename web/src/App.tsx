@@ -401,6 +401,34 @@ export function App() {
           })
           .catch((e) => toast.error(`Skills reload failed: ${String(e).slice(0, 120)}`));
         break;
+      case "/mcp":
+        client
+          .listMcpServers()
+          .then((servers) => {
+            const text = servers
+              .map((s) => `${s.name}: ${s.status} (${s.tools_count} tools)`)
+              .join("\n");
+            toast.info(text || "No MCP servers configured");
+          })
+          .catch((e) => toast.error(`MCP list failed: ${String(e).slice(0, 120)}`));
+        break;
+      case "/mcp reload":
+        client
+          .reloadMcp()
+          .then((res) => {
+            if (!res.changed) {
+              toast.success("MCP config unchanged (no-op)");
+            } else {
+              const failed = res.actions.filter((a) => a.error);
+              const text = res.actions
+                .map((a) => `${a.action} ${a.name}${a.error ? ` — ${a.error}` : ""}`)
+                .join("\n");
+              if (failed.length > 0) toast.warning(`MCP reloaded with errors:\n${text}`);
+              else toast.success(`MCP reloaded:\n${text}`);
+            }
+          })
+          .catch((e) => toast.error(`MCP reload failed: ${String(e).slice(0, 120)}`));
+        break;
     }
   };
 

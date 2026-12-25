@@ -124,6 +124,20 @@ export interface McpServerInfo {
   resources_count: number;
 }
 
+/** One per-server outcome from POST /mcp/reload. `action` is one of
+ *  "connect" | "reconnect" | "remove"; `error` is null unless that server
+ *  failed to apply. */
+export interface McpReloadAction {
+  name: string;
+  action: string;
+  error: string | null;
+}
+
+export interface McpReloadResponse {
+  changed: boolean;
+  actions: McpReloadAction[];
+}
+
 export interface AddMcpServerRequest {
   name: string;
   command: string;
