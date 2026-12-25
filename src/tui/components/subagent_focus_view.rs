@@ -373,6 +373,57 @@ impl FocusViewState {
 /// Full-screen focus view renderer.
 pub struct FocusView;
 
+/// 格式化 header 路由行：`provider/model · tier · 来源 [跨厂商] [已回归]`。
+///
+/// - `tier` 缺失（回退到会话模型）时显示 `-` 占位。
+/// - `来源` 是 `route_source` 的中文标签。
+/// - `fallback_reason` 追加 ` · 回退:<原因>`，与现有 header/status 风格一致。
+/// - 跨厂商与跨厂商回归重派分别以 `[跨厂商]` / `[已回归]` 标记追加。
+pub(crate) fn routing_line(r: &crate::progress::ModelRoutingInfo) -> String {
+    use crate::config::models::ModelTier;
+    use crate::progress::{FallbackReason, RouteSource};
+
+    let tier_str = match r.tier {
+        Some(ModelTier::Light) => "light",
+        Some(ModelTier::Medium) => "medium",
+        Some(ModelTier::Heavy) => "heavy",
+        None => "-",
+    };
+    let source_str = match r.route_source {
+        RouteSource::Explicit => "显式指定",
+        RouteSource::TypeDefault => "类型默认",
+        RouteSource::Scored => "打分判定",
+        RouteSource::Classified => "分类判定",
+        RouteSource::Fallback => "回退",
+    };
+    let mut line = format!("{}/{} · {} · {}", r.provider, r.model, tier_str, source_str);
+    if let Some(reason) = r.fallback_reason {
+        let reason_str = match reason {
+            FallbackReason::RoutingDisabled => "路由未启用".to_string(),
+            FallbackReason::NoTierModels => "无档位模型".to_string(),
+            FallbackReason::TierUnavailable(t) => format!(
+                "会话厂商无{}档模型",
+                match t {
+                    ModelTier::Light => "light",
+                    ModelTier::Medium => "medium",
+                    ModelTier::Heavy => "heavy",
+                }
+            ),
+            FallbackReason::Borderline => "分数临界".to_string(),
+            FallbackReason::ClassifierFailed => "分类器失败".to_string(),
+            FallbackReason::CrossProviderReturn => "跨厂商回归".to_string(),
+        };
+        line.push_str(&format!(" · 回退:{}", reason_str));
+    }
+    if r.cross_provider {
+        line.push_str(" [跨厂商]");
+    }
+    if r.returned_to_session {
+        line.push_str(" [已回归]");
+    }
+    line
+}
+
 impl FocusView {
     /// Render the focus view full-screen.
     pub fn render(
@@ -387,7 +438,7 @@ impl FocusView {
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(5), // header (compact: label wrap + info + error)
+                Constraint::Length(6), // header (compact: label wrap + info + routing/error)
                 Constraint::Min(5),    // timeline
                 Constraint::Length(8), // selector
                 Constraint::Length(1), // help
@@ -461,6 +512,22 @@ impl FocusView {
                 Style::default().fg(Color::Rgb(180, 180, 200)),
             ),
         ]));
+
+        // 路由依据行（Task 6.2）：provider/model · tier · 来源 [跨厂商] [已回归]，
+        // 在 status/elapsed 行之后、Error 行之前展示。
+        if let Some(ref mr) = state.model_routing {
+            header_lines.push(Line::from(vec![
+                Span::styled(" Route: ", Style::default().fg(Color::Rgb(108, 112, 134))),
+                Span::styled(
+                    routing_line(mr),
+                    Style::default().fg(if mr.cross_provider {
+                        Color::Rgb(250, 200, 120)
+                    } else {
+                        Color::Rgb(180, 180, 200)
+                    }),
+                ),
+            ]));
+        }
 
         if let Some(ref err) = state.error_message {
             let err_display = truncate(err, label_w);
@@ -987,6 +1054,195 @@ mod tests {
     fn test_build_missing_node_returns_none() {
         let tree = SubagentTree::default();
         assert!(FocusViewState::build("nonexistent", &tree).is_none());
+    }
+
+    // ── Task 6.2: header 路由行（provider/model · tier · 来源 [跨厂商] [已回归]）──
+
+    use crate::config::models::ModelTier;
+    use crate::progress::{FallbackReason, ModelRoutingInfo, RouteSource};
+
+    fn make_routing(
+        provider: &str,
+        model: &str,
+        tier: Option<ModelTier>,
+        route_source: RouteSource,
+        fallback_reason: Option<FallbackReason>,
+        cross_provider: bool,
+        returned_to_session: bool,
+    ) -> ModelRoutingInfo {
+        ModelRoutingInfo {
+            provider: provider.to_string(),
+            model: model.to_string(),
+            tier,
+            route_source,
+            fallback_reason,
+            cross_provider,
+            score: None,
+            returned_to_session,
+        }
+    }
+
+    #[test]
+    fn test_build_carries_model_routing_from_progress() {
+        let mut tree = SubagentTree::default();
+        let mut node = make_node("r1", vec![]);
+        node.progress.model_routing = Some(make_routing(
+            "anthropic",
+            "claude-sonnet-4",
+            Some(ModelTier::Heavy),
+            RouteSource::TypeDefault,
+            None,
+            false,
+            false,
+        ));
+        tree.nodes.insert("r1".to_string(), node);
+        tree.root_id = Some("r1".to_string());
+
+        let state = FocusViewState::build("r1", &tree).expect("should build");
+        let mr = state.model_routing.expect("routing must be carried");
+        assert_eq!(mr.provider, "anthropic");
+        assert_eq!(mr.model, "claude-sonnet-4");
+        assert_eq!(mr.tier, Some(ModelTier::Heavy));
+    }
+
+    #[test]
+    fn test_routing_line_provider_model_tier_source() {
+        let line = routing_line(&make_routing(
+            "openai",
+            "gpt-5",
+            Some(ModelTier::Medium),
+            RouteSource::Explicit,
+            None,
+            false,
+            false,
+        ));
+        assert!(
+            line.contains("openai/gpt-5"),
+            "provider/model must render: {line}"
+        );
+        assert!(line.contains("medium"), "tier must render: {line}");
+        assert!(
+            line.contains("显式指定"),
+            "route source label must render: {line}"
+        );
+    }
+
+    #[test]
+    fn test_routing_line_marks_cross_provider() {
+        let line = routing_line(&make_routing(
+            "glm",
+            "glm-5.3-flash",
+            Some(ModelTier::Light),
+            RouteSource::TypeDefault,
+            None,
+            true,
+            false,
+        ));
+        assert!(
+            line.contains("[跨厂商]"),
+            "cross-provider marker must render: {line}"
+        );
+    }
+
+    #[test]
+    fn test_routing_line_marks_returned_to_session() {
+        let line = routing_line(&make_routing(
+            "anthropic",
+            "claude-sonnet-4",
+            None,
+            RouteSource::Fallback,
+            Some(FallbackReason::CrossProviderReturn),
+            false,
+            true,
+        ));
+        assert!(
+            line.contains("[已回归]"),
+            "returned-to-session marker must render: {line}"
+        );
+        // 回退原因也应有可读展示。
+        assert!(
+            line.contains("回退"),
+            "fallback reason must be surfaced: {line}"
+        );
+    }
+
+    #[test]
+    fn test_routing_line_tier_none_shows_dash() {
+        let line = routing_line(&make_routing(
+            "legacy",
+            "gpt-4o",
+            None,
+            RouteSource::Fallback,
+            Some(FallbackReason::RoutingDisabled),
+            false,
+            false,
+        ));
+        assert!(
+            line.contains("legacy/gpt-4o"),
+            "provider/model must render: {line}"
+        );
+        // tier 缺失时展示占位符而非留空。
+        assert!(
+            line.contains('-'),
+            "missing tier placeholder must render: {line}"
+        );
+        assert!(
+            line.contains("回退"),
+            "fallback source label must render: {line}"
+        );
+    }
+
+    #[test]
+    fn test_focus_view_header_renders_routing_line() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let mut tree = SubagentTree::default();
+        let mut node = make_node("hdr", vec![make_event("x")]);
+        node.progress.model_routing = Some(make_routing(
+            "anthropic",
+            "claude-sonnet-4",
+            Some(ModelTier::Heavy),
+            RouteSource::TypeDefault,
+            None,
+            true,
+            false,
+        ));
+        tree.nodes.insert("hdr".to_string(), node);
+        tree.root_id = Some("hdr".to_string());
+
+        let state = FocusViewState::build("hdr", &tree).unwrap();
+        let backend = TestBackend::new(120, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let completed_at: HashMap<String, Instant> = HashMap::new();
+        terminal
+            .draw(|frame| {
+                FocusView::render(
+                    frame,
+                    frame.area(),
+                    &state,
+                    &tree,
+                    &completed_at,
+                    Instant::now(),
+                    0,
+                );
+            })
+            .unwrap();
+        let rendered = terminal.backend().to_string();
+
+        assert!(
+            rendered.contains("anthropic/claude-sonnet-4"),
+            "header must render provider/model: {rendered}"
+        );
+        assert!(rendered.contains("heavy"), "header must render tier: {rendered}");
+        assert!(
+            rendered.contains("类型默认"),
+            "header must render route source: {rendered}"
+        );
+        assert!(
+            rendered.contains("[跨厂商]"),
+            "header must render cross-provider marker: {rendered}"
+        );
     }
 
     #[test]
