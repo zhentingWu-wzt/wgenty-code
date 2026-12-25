@@ -769,15 +769,15 @@ export interface ModelRoutingInfo {
 - Create: `web/src/features/panels/ModelRoutingBadge.tsx`
 - Create: `web/src/features/panels/ModelRoutingBadge.test.tsx`
 
-- [ ] **Step 1: 写失败测试**（tier 为 null 不渲染 `TierBadge`；`cross_provider = true` 显示警示；`returned_to_session = true` 显示已回归）
+- [x] **Step 1: 写失败测试**（tier 为 null 不渲染 `TierBadge`；`cross_provider = true` 显示警示；`returned_to_session = true` 显示已回归）
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
-- [ ] **Step 3: 实现**（`TierBadge({ tier }: { tier: ModelTier | null })` → `null` 返回 `null`，否则 `<span className="...">{tier}</span>`；`CrossProviderTag` / `ReturnedToSessionTag` 各返回一个小标签，`title` 属性中文说明；颜色用面板现有 Tailwind token）
+- [x] **Step 3: 实现**（`TierBadge({ tier }: { tier: ModelTier | null })` → `null` 返回 `null`，否则 `<span className="...">{tier}</span>`；`CrossProviderTag` / `ReturnedToSessionTag` 各返回一个小标签，`title` 属性中文说明；颜色用面板现有 Tailwind token）
 
-- [ ] **Step 4: 运行转绿**
+- [x] **Step 4: 运行转绿**
 
-- [ ] **Step 5: Commit**（`git commit -m "feat(web): ModelRoutingBadge（tier / 跨厂商 / 已回归）"`）
+- [x] **Step 5: Commit**（`git commit -m "feat(web): ModelRoutingBadge（tier / 跨厂商 / 已回归）"`）
 
 ---
 
