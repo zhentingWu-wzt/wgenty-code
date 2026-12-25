@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Composer } from "./Composer";
+import { toast } from "sonner";
 import { SessionStoreContext } from "../../state/sessionContext";
 import { createSessionStore, type SessionStore } from "../../state/sessionStore";
 import { useSessionManager } from "../../state/sessionManager";
@@ -279,6 +280,7 @@ describe("Composer child queue", () => {
   });
 
   it("✕ 调 onRemoveChildMessage；not_found 也移出", async () => {
+    const infoSpy = vi.spyOn(toast, "info").mockImplementation(() => "");
     const onRemoveChildMessage = vi.fn(async () => "not_found" as const);
     renderComposerWithChildQueue(() => {}, [{ messageId: "m-1", text: "x", sentAt: 1 }], { onRemoveChildMessage });
     await userEvent.setup().click(screen.getByLabelText("Remove queued child message"));
@@ -286,9 +288,12 @@ describe("Composer child queue", () => {
     await waitFor(() =>
       expect(useSubagentComposerStore.getState().pendingChildMessages.n1 ?? []).toHaveLength(0),
     );
+    expect(infoSpy).toHaveBeenCalledWith("消息已被子代理读取，无法撤回。");
   });
 
   it("✕ 在 removed 时同样移出；409 时保留并提示", async () => {
+    const infoSpy = vi.spyOn(toast, "info").mockImplementation(() => "");
+    const errorSpy = vi.spyOn(toast, "error").mockImplementation(() => "");
     const onRemoveChildMessage = vi
       .fn()
       .mockResolvedValueOnce("removed")
@@ -304,8 +309,37 @@ describe("Composer child queue", () => {
     const user = userEvent.setup();
     await user.click(screen.getAllByLabelText("Remove queued child message")[0]);
     expect(useSubagentComposerStore.getState().pendingChildMessages.n1.map((m) => m.messageId)).toEqual(["m-2"]);
+    expect(infoSpy).not.toHaveBeenCalled();
     await user.click(screen.getAllByLabelText("Remove queued child message")[0]);
     expect(useSubagentComposerStore.getState().pendingChildMessages.n1.map((m) => m.messageId)).toEqual(["m-2"]);
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining("删除失败"));
+  });
+
+  it("编辑后点 ✕ 只删除，不触发重发（blur 不得先于 click 提交）", async () => {
+    const onResendChildMessage = vi.fn(async () => {});
+    const onRemoveChildMessage = vi.fn(async () => "removed" as const);
+    renderComposerWithChildQueue(() => {}, [{ messageId: "m-1", text: "old", sentAt: 1 }], {
+      onResendChildMessage,
+      onRemoveChildMessage,
+    });
+    const user = userEvent.setup();
+    await user.click(screen.getByLabelText("Queued child message 1"));
+    await user.keyboard(" more");
+    await user.click(screen.getByLabelText("Remove queued child message"));
+    expect(onResendChildMessage).not.toHaveBeenCalled();
+    expect(onRemoveChildMessage).toHaveBeenCalledTimes(1);
+    expect(onRemoveChildMessage).toHaveBeenCalledWith("m-1");
+    await waitFor(() =>
+      expect(useSubagentComposerStore.getState().pendingChildMessages.n1 ?? []).toHaveLength(0),
+    );
+  });
+
+  it("双击 ✕ 只发一次删除请求", async () => {
+    const onRemoveChildMessage = vi.fn(async () => "removed" as const);
+    renderComposerWithChildQueue(() => {}, [{ messageId: "m-1", text: "x", sentAt: 1 }], { onRemoveChildMessage });
+    const btn = screen.getByLabelText("Remove queued child message");
+    await userEvent.setup().dblClick(btn);
+    expect(onRemoveChildMessage).toHaveBeenCalledTimes(1);
   });
 
   it("编辑后失焦触发删除+重发（文本未变不触发）", async () => {
@@ -336,6 +370,7 @@ describe("Composer child queue", () => {
     await userEvent.setup().click(ta);
     await userEvent.setup().keyboard("{Enter}");
     expect(onSend).not.toHaveBeenCalled();
+    expect(ta).toHaveValue("x\n");
   });
 });
 

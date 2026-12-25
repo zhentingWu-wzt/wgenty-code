@@ -560,17 +560,17 @@ export function App() {
                       if (activeId) void steerQueuedInput(client, activeId, index);
                     }}
                     onRemoveChildMessage={async (id) => {
-                      const t = useSubagentComposerStore.getState();
-                      if (!t.targetCap || !t.rootSessionId) throw new Error("no subagent target");
-                      return client.removeChildMessage(t.rootSessionId, t.targetCap, id);
+                      const route = resolveComposerTarget(activeTabId, useSubagentComposerStore.getState());
+                      if (route.kind !== "child") throw new Error("子代理已结束或不可寻址");
+                      return client.removeChildMessage(route.sessionId, route.cap, id);
                     }}
                     onResendChildMessage={async (oldId, newText) => {
-                      const t = useSubagentComposerStore.getState();
-                      if (!t.targetCap || !t.rootSessionId || !t.agentId) return;
-                      await client.removeChildMessage(t.rootSessionId, t.targetCap, oldId).catch(() => {});
-                      useSubagentComposerStore.getState().removeChildMessage(t.agentId, oldId);
+                      const route = resolveComposerTarget(activeTabId, useSubagentComposerStore.getState());
+                      if (route.kind !== "child") return;
+                      await client.removeChildMessage(route.sessionId, route.cap, oldId).catch(() => {});
+                      useSubagentComposerStore.getState().removeChildMessage(route.agentId, oldId);
                       await sendChildMessageOrReport(
-                        { sessionId: t.rootSessionId, cap: t.targetCap, agentId: t.agentId },
+                        route,
                         newText,
                         client.sendChildMessage.bind(client),
                       );

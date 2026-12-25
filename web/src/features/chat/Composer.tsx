@@ -1,4 +1,4 @@
-import { useState, type KeyboardEvent } from "react";
+import { useRef, useState, type KeyboardEvent } from "react";
 import { Clock, Send, Square, X } from "lucide-react";
 import { toast } from "sonner";
 import { useSessionStore } from "../../state/sessionContext";
@@ -277,6 +277,8 @@ function ChildQueueItem({
   // this only matters when the row is not swapped out.
   const [committed, setCommitted] = useState(message.text);
   const removeLocal = useSubagentComposerStore((s) => s.removeChildMessage);
+  // Gates the delete so a double-click issues a single request.
+  const deleteInFlightRef = useRef(false);
 
   // Edit commit happens on blur only (spec decision D-C); Enter is a newline.
   const onBlur = async () => {
@@ -285,13 +287,25 @@ function ChildQueueItem({
       setDraft(committed);
       return;
     }
-    if (onResend) {
+    if (!onResend) {
+      // No handler (tests / not wired) — do not leave a phantom edit on screen.
+      setDraft(committed);
+      return;
+    }
+    try {
       await onResend(message.messageId, next);
       setCommitted(next);
+    } catch (e) {
+      // Resend failed — roll the draft back so the row shows what the daemon
+      // actually holds, and surface why.
+      setDraft(committed);
+      toast.error(`重发失败：${e instanceof Error ? e.message : String(e)}`);
     }
   };
 
   const onRemoveClick = async () => {
+    if (deleteInFlightRef.current) return;
+    deleteInFlightRef.current = true;
     if (!onRemove) {
       removeLocal(agentId, message.messageId);
       return;
@@ -305,6 +319,7 @@ function ChildQueueItem({
     } catch (e) {
       // Daemon rejected the delete (e.g. 409) — keep the row so the user can retry.
       toast.error(`删除失败：${e instanceof Error ? e.message : String(e)}`);
+      deleteInFlightRef.current = false;
     }
   };
 
@@ -321,6 +336,12 @@ function ChildQueueItem({
       <button
         type="button"
         className="mt-0.5 shrink-0 text-muted-foreground hover:text-destructive"
+        onMouseDown={(e) => {
+          // Mousedown would move focus off the textarea (firing blur → an
+          // edited draft would be committed as a resend before the click
+          // deletes it). Keep focus where it is so ✕ only deletes.
+          e.preventDefault();
+        }}
         onClick={() => void onRemoveClick()}
         aria-label="Remove queued child message"
       >
