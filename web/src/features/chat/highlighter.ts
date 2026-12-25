@@ -83,4 +83,3 @@ export function isRegisteredLang(language: string): boolean {
 export function resolveLanguage(language: string): string {
   return ALIASES[language] ?? language;
 }
-

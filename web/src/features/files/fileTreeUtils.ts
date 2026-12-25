@@ -166,4 +166,3 @@ export function aggregateDirStatus(
   }
   return out;
 }
-

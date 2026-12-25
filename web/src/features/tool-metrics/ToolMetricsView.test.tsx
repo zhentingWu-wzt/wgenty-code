@@ -161,6 +161,40 @@ describe("ToolMetricsView", () => {
     expect(screen.queryByText("77")).not.toBeInTheDocument();
   });
 
+  it("shows loading instead of the previous summary while a new request is pending", async () => {
+    const next = deferred<ToolMetricsSummary>();
+    const getToolMetricsSummary = vi
+      .fn()
+      .mockResolvedValueOnce(summaryWithCalls(12))
+      .mockImplementationOnce(() => next.promise);
+    const client = { getToolMetricsSummary } as unknown as Pick<DaemonClient, "getToolMetricsSummary">;
+    render(<ToolMetricsView client={client} />);
+    expect(await screen.findByText("12")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Tool"), { target: { value: "other" } });
+
+    expect(screen.getByText("Loading tool metrics…")).toBeInTheDocument();
+    expect(screen.queryByText("12")).not.toBeInTheDocument();
+
+    await act(async () => next.resolve(summaryWithCalls(34)));
+    expect(await screen.findByText("34")).toBeInTheDocument();
+  });
+
+  it("drops the previous summary when the new request fails", async () => {
+    const getToolMetricsSummary = vi
+      .fn()
+      .mockResolvedValueOnce(summaryWithCalls(12))
+      .mockRejectedValueOnce(new Error("offline"));
+    const client = { getToolMetricsSummary } as unknown as Pick<DaemonClient, "getToolMetricsSummary">;
+    render(<ToolMetricsView client={client} />);
+    expect(await screen.findByText("12")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Tool"), { target: { value: "other" } });
+
+    expect(await screen.findByText(/Failed to load tool metrics: offline/)).toBeInTheDocument();
+    expect(screen.queryByText("12")).not.toBeInTheDocument();
+  });
+
   it("shows loading immediately when filters change after a failed request", async () => {
     let rejectNext!: (reason: Error) => void;
     const getToolMetricsSummary = vi

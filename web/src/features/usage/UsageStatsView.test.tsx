@@ -102,6 +102,40 @@ describe("UsageStatsView", () => {
     expect(screen.queryByText("77")).not.toBeInTheDocument();
   });
 
+  it("shows loading instead of the previous summary while a new request is pending", async () => {
+    const next = deferred<UsageSummary>();
+    const getUsageSummary = vi
+      .fn()
+      .mockResolvedValueOnce(summaryWithCalls(2))
+      .mockImplementationOnce(() => next.promise);
+    const client = { getUsageSummary } as unknown as Pick<DaemonClient, "getUsageSummary">;
+    render(<UsageStatsView client={client} />);
+    expect(await screen.findByText("2")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Provider" }));
+
+    expect(screen.getByText("Loading usage…")).toBeInTheDocument();
+    expect(screen.queryByText("2")).not.toBeInTheDocument();
+
+    await act(async () => next.resolve(summaryWithCalls(3)));
+    expect(await screen.findByText("3")).toBeInTheDocument();
+  });
+
+  it("drops the previous summary when the new request fails", async () => {
+    const getUsageSummary = vi
+      .fn()
+      .mockResolvedValueOnce(summaryWithCalls(2))
+      .mockRejectedValueOnce(new Error("offline"));
+    const client = { getUsageSummary } as unknown as Pick<DaemonClient, "getUsageSummary">;
+    render(<UsageStatsView client={client} />);
+    expect(await screen.findByText("2")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Provider" }));
+
+    expect(await screen.findByText(/Failed to load usage: offline/)).toBeInTheDocument();
+    expect(screen.queryByText("2")).not.toBeInTheDocument();
+  });
+
   it("shows loading immediately when filters change after a failed request", async () => {
     let rejectNext!: (reason: Error) => void;
     const getUsageSummary = vi

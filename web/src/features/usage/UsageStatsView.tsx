@@ -68,7 +68,6 @@ export function UsageStatsView({
   const [dimension, setDimension] = useState<UsageDimension>("total");
   const [since, setSince] = useState("");
   const [until, setUntil] = useState("");
-  const [summary, setSummary] = useState<UsageSummary | null>(null);
 
   const groupBy = useMemo(
     () => DIMENSIONS.find((d) => d.id === dimension)?.groupBy ?? "none",
@@ -80,14 +79,12 @@ export function UsageStatsView({
   );
   const [result, setResult] = useState<{
     request: typeof request;
+    summary: UsageSummary | null;
     error: string | null;
   } | null>(null);
   const loading = result?.request !== request;
   const error = loading ? null : result.error;
-
-  if (result !== null && result.request !== request) {
-    setResult(null);
-  }
+  const summary = loading ? null : result.summary;
 
   useEffect(() => {
     let cancelled = false;
@@ -99,12 +96,11 @@ export function UsageStatsView({
       })
       .then((res) => {
         if (cancelled) return;
-        setSummary(res);
-        setResult({ request, error: null });
+        setResult({ request, summary: res, error: null });
       })
       .catch((e: unknown) => {
         if (cancelled) return;
-        setResult({ request, error: e instanceof Error ? e.message : String(e) });
+        setResult({ request, summary: null, error: e instanceof Error ? e.message : String(e) });
       });
     return () => {
       cancelled = true;
@@ -170,7 +166,7 @@ export function UsageStatsView({
 
       <div className="mt-4 flex flex-col gap-4">
         {error && <div className="text-[12px] text-danger">Failed to load usage: {error}</div>}
-        {!error && loading && !summary && (
+        {!error && loading && (
           <div className="text-[12px] text-muted-foreground">Loading usage…</div>
         )}
         {summary && (

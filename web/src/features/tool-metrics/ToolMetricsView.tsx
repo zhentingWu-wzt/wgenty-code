@@ -54,21 +54,18 @@ export function ToolMetricsView({
   const [until, setUntil] = useState("");
   const [tool, setTool] = useState("");
   const [failuresOnly, setFailuresOnly] = useState(false);
-  const [summary, setSummary] = useState<ToolMetricsSummary | null>(null);
   const request = useMemo(
     () => ({ client, since, until, tool, failuresOnly }),
     [client, since, until, tool, failuresOnly],
   );
   const [result, setResult] = useState<{
     request: typeof request;
+    summary: ToolMetricsSummary | null;
     error: string | null;
   } | null>(null);
   const loading = result?.request !== request;
   const error = loading ? null : result.error;
-
-  if (result !== null && result.request !== request) {
-    setResult(null);
-  }
+  const summary = loading ? null : result.summary;
 
   useEffect(() => {
     let cancelled = false;
@@ -81,12 +78,11 @@ export function ToolMetricsView({
       })
       .then((res) => {
         if (cancelled) return;
-        setSummary(res);
-        setResult({ request, error: null });
+        setResult({ request, summary: res, error: null });
       })
       .catch((e: unknown) => {
         if (cancelled) return;
-        setResult({ request, error: e instanceof Error ? e.message : String(e) });
+        setResult({ request, summary: null, error: e instanceof Error ? e.message : String(e) });
       });
     return () => {
       cancelled = true;
@@ -153,7 +149,7 @@ export function ToolMetricsView({
 
       <div className="mt-4 flex flex-col gap-4">
         {error && <div className="text-[12px] text-danger">Failed to load tool metrics: {error}</div>}
-        {!error && loading && !summary && (
+        {!error && loading && (
           <div className="text-[12px] text-muted-foreground">Loading tool metrics…</div>
         )}
         {summary && (
