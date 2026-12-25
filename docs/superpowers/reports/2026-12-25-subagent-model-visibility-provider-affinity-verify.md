@@ -113,3 +113,12 @@ Build 阶段未对 delta spec 做增量修改；design doc 与 delta spec 无矛
 ## 7. 安全
 
 无硬编码密钥；无新增 `unsafe`；无 `#[allow]` 绕过 lint/clippy；无 eslint-disable 新增（Web lint 修复净增减为 0）。所有新序列化字段均 `#[serde(default)]`，旧 trace 可读。
+
+## 8. 分支处理（用户决定：先同步 dev 再本地合并）
+
+- 合并前 `dev` 领先 merge-base 41 个提交（mcp-hot-reload 归档、remove-toast 合并、background task cancel、stuck detector 哈希）。
+- `git merge dev`：13 个重叠文件中 12 个自动合并；唯一冲突 `src/daemon/handlers/tests.rs` 为"两边均在 `mod tests` 末尾追加测试"（本分支 3 个 `model_routing` 测试 vs dev 4 个 mcp reload 测试），两组无关，全部保留。
+- **顺手修复 dev 带入的 14 个 clippy 错误**（用户决定）：全部位于 `src/mcp/mod.rs`（mcp-hot-reload 新增，本分支从未触碰），模式 `&[x.clone()]` → `std::slice::from_ref(&x)`；两个被调函数参数均为 `&[McpConfig]` 不可变借用、内部只读比较，语义等价。纯 `dev` 在该修复前 clippy 门禁为红。
+- **合并树门禁（新鲜证据）**：`cargo fmt --check` ✅ · `cargo clippy --all-targets -D warnings` 0 · `cargo test --all` **2755 passed / 0 failed / 4 ignored** · `npm run lint` 0/0 · `tsc --noEmit` ✅ · `npm test` **63 files / 534 passed** · `npm run build` ✅。
+- 合并提交 `310fb4b3`；`dev` fast-forward 到同一提交（`git merge --ff-only`），主工作区干净。
+- 本地 `dev` 领先 `origin/dev`，未推送（用户未要求）。
