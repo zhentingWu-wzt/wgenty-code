@@ -216,6 +216,13 @@ pub struct McpManager {
     /// old 侧由此而来，而非 `servers` 运行时态；启动后台任务完成后由
     /// `connect_configured_tools` 写入。
     last_effective_configs: RwLock<Vec<McpConfig>>,
+    /// 上一次 reload 中 action 失败的 server 名字（final review I1）。
+    /// `advance_snapshot` 只回退配置快照，运行态（session + 已注册工具）
+    /// 没有回滚——若用户随后把配置改回旧值，plan_reload(old==new) 会得出
+    /// 空 plan，工具静默永久丢失。此记名集合在下一次 reload 时强制补发
+    /// action 重建运行态。std::sync::Mutex：仅在同步代码段短持有，绝不跨
+    /// await，避免与 tokio 锁混用。
+    pending_retry: std::sync::Mutex<HashSet<String>>,
 }
 
 struct McpServerConnection {
@@ -236,6 +243,7 @@ impl McpManager {
             sampling_manager: Arc::new(SamplingManager::new()),
             agent_registry: RwLock::new(None),
             last_effective_configs: RwLock::new(Vec::new()),
+            pending_retry: std::sync::Mutex::new(HashSet::new()),
         }
     }
 
@@ -532,7 +540,8 @@ impl McpManager {
     pub async fn reload(&self, settings: &crate::config::Settings) -> ReloadSummary {
         let new = resolve_effective_configs(settings);
         let old = self.last_effective_configs.read().await.clone();
-        let plan = plan_reload(&old, &new);
+        let mut plan = plan_reload(&old, &new);
+        self.augment_plan_with_pending_retries(&mut plan, &old, &new);
         if plan.actions.is_empty() {
             return ReloadSummary {
                 changed: false,
@@ -548,14 +557,17 @@ impl McpManager {
             let result = self
                 .apply_reload_action(&action, &config, skip_codegraph, agent.as_ref(), None)
                 .await;
+            let error = result.err().map(|e| format!("{e:#}"));
+            self.record_pending_retry(&name, &error);
             outcomes.push(ServerReloadOutcome {
                 name,
                 action,
-                error: result.err().map(|e| format!("{e:#}")),
+                error,
             });
         }
-        // 失败项保留旧快照，使下一次 watcher/手动 reload 能重试；成功项推进
-        // 快照，避免成功 server 被重复 Connect/Remove。
+        // 失败项保留旧快照（并已记入 pending_retry，改回旧配置时强制补发
+        // action 恢复运行态）；成功项推进快照，避免成功 server 被重复
+        // Connect/Remove。
         let next = Self::advance_snapshot(old, new, &outcomes);
         *self.last_effective_configs.write().await = next;
         ReloadSummary {
@@ -575,7 +587,8 @@ impl McpManager {
     ) -> ReloadSummary {
         let new = resolve_effective_configs(settings);
         let old = self.last_effective_configs.read().await.clone();
-        let plan = plan_reload(&old, &new);
+        let mut plan = plan_reload(&old, &new);
+        self.augment_plan_with_pending_retries(&mut plan, &old, &new);
         if plan.actions.is_empty() {
             return ReloadSummary {
                 changed: false,
@@ -589,18 +602,82 @@ impl McpManager {
             let result = self
                 .apply_reload_action(&action, &config, false, agent.as_ref(), Some(connect))
                 .await;
+            let error = result.err().map(|e| format!("{e:#}"));
+            self.record_pending_retry(&name, &error);
             outcomes.push(ServerReloadOutcome {
                 name,
                 action,
-                error: result.err().map(|e| format!("{e:#}")),
+                error,
             });
         }
-        // 与生产 reload 相同：失败项不推进快照，保留后续重试机会。
+        // 与生产 reload 相同：失败项不推进快照（并记入 pending_retry），保留
+        // 后续重试机会。
         let next = Self::advance_snapshot(old, new, &outcomes);
         *self.last_effective_configs.write().await = next;
         ReloadSummary {
             changed: true,
             outcomes,
+        }
+    }
+
+    /// pending_retry 记账（final review I1）：action 失败 → 记名（下一次
+    /// reload 强制补发）；成功（含 skipped 空操作）→ 清名。锁在同步段内
+    /// 短持有，不跨 await。
+    fn record_pending_retry(&self, name: &str, error: &Option<String>) {
+        let mut pending = self.pending_retry.lock().expect("pending_retry poisoned");
+        if error.is_some() {
+            pending.insert(name.to_string());
+        } else {
+            pending.remove(name);
+        }
+    }
+
+    /// 对 pending_retry 中未被 plan 覆盖的名字强制补发 action（final
+    /// review I1）：快照回滚只恢复配置态，运行态（session + 工具）需要
+    /// 补发重建。action 类型按 old/new 判定：new 中有该名字 → old 中有则
+    /// Reconnect 否则 Connect（config 取 new）；new 中无 → Remove（config
+    /// 取 old）。名字在 old/new 均不存在（陈旧记名）直接清除，避免泄漏。
+    fn augment_plan_with_pending_retries(
+        &self,
+        plan: &mut ReloadPlan,
+        old: &[McpConfig],
+        new: &[McpConfig],
+    ) {
+        let pending_names: Vec<String> = self
+            .pending_retry
+            .lock()
+            .expect("pending_retry poisoned")
+            .iter()
+            .cloned()
+            .collect();
+        for name in pending_names {
+            if plan.actions.iter().any(|(_, config)| config.name == name) {
+                // plan 已含该名字的 action（如失败后未改配置的下一轮），
+                // 由 plan 自行重试，不重复补发。
+                continue;
+            }
+            let new_config = new.iter().find(|config| config.name == name);
+            let old_config = old.iter().find(|config| config.name == name);
+            match (new_config, old_config) {
+                (Some(new_config), Some(_)) => {
+                    plan.actions
+                        .push((ReloadAction::Reconnect, new_config.clone()));
+                }
+                (Some(new_config), None) => {
+                    plan.actions
+                        .push((ReloadAction::Connect, new_config.clone()));
+                }
+                (None, Some(old_config)) => {
+                    plan.actions
+                        .push((ReloadAction::Remove, old_config.clone()));
+                }
+                (None, None) => {
+                    self.pending_retry
+                        .lock()
+                        .expect("pending_retry poisoned")
+                        .remove(&name);
+                }
+            }
         }
     }
 
@@ -1150,6 +1227,186 @@ mod reload_executor_tests {
         assert_eq!(
             agent.external_tool_source("alpha_tool").as_deref(),
             Some("alpha")
+        );
+    }
+
+    /// 回归（final review I1）：Reconnect 失败后用户把配置改回旧值时，
+    /// 仅靠快照回滚会让 plan_reload 得出空 plan（old == new），工具静默
+    /// 永久丢失。pending_retry 机制必须在空 plan 时强制补发 Reconnect，
+    /// 恢复运行态（session + 已注册工具），并在成功后清除记名。
+    #[tokio::test]
+    async fn reload_after_failed_reconnect_and_revert_restores_tools() {
+        let manager = McpManager::new();
+        let agent = Arc::new(crate::tools::ToolRegistry::new());
+        manager.set_agent_registry(agent.clone()).await;
+
+        // fake：cmd=B 连接失败，其余（cmd=A、codegraph）成功。
+        let connect: &ConnectFn = &|config: &McpConfig| {
+            let config = config.clone();
+            Box::pin(async move {
+                if config.command == "B" {
+                    anyhow::bail!("bad command")
+                } else if config.name.eq_ignore_ascii_case("codegraph") {
+                    Ok(vec![])
+                } else {
+                    Ok(vec![tool("alpha_tool")])
+                }
+            })
+        };
+
+        // 轮 1：cmd=A 连接成功，工具注册。
+        let mut settings = crate::config::Settings::default();
+        settings.integrations.mcp_servers = vec![cfg("alpha")];
+        settings.integrations.mcp_servers[0].command = "A".to_string();
+        let first = manager.reload_with_connector(&settings, connect).await;
+        assert!(first.changed);
+        let alpha = outcome(&first, "alpha");
+        assert_eq!(alpha.action, ReloadAction::Connect);
+        assert!(alpha.error.is_none());
+        assert!(agent.get("alpha_tool").is_some());
+
+        // 轮 2：改 cmd=B（坏）→ Reconnect 失败：旧 session 已杀、工具已移除。
+        settings.integrations.mcp_servers[0].command = "B".to_string();
+        let second = manager.reload_with_connector(&settings, connect).await;
+        assert!(second.changed);
+        let alpha = outcome(&second, "alpha");
+        assert_eq!(alpha.action, ReloadAction::Reconnect);
+        assert!(alpha.error.as_deref().unwrap().contains("bad command"));
+        assert!(agent.get("alpha_tool").is_none(), "失败后旧工具已被移除");
+
+        // 轮 3：用户改回 cmd=A → 快照已回滚为 [A]，diff 为空；
+        // pending_retry 必须强制补发 Reconnect(cmd=A) 并恢复工具。
+        settings.integrations.mcp_servers[0].command = "A".to_string();
+        let third = manager.reload_with_connector(&settings, connect).await;
+        assert!(
+            third.changed,
+            "改回旧值后必须补发 action 而非报 no-op: {third:?}"
+        );
+        let alpha = outcome(&third, "alpha");
+        assert_eq!(alpha.action, ReloadAction::Reconnect);
+        assert!(alpha.error.is_none(), "强制补发必须成功: {alpha:?}");
+        assert!(agent.get("alpha_tool").is_some(), "工具必须恢复注册");
+
+        // 轮 4：恢复完成 → 记名清除，配置一致 → 空跑 changed=false。
+        let fourth = manager.reload_with_connector(&settings, connect).await;
+        assert!(!fourth.changed, "恢复后不应重复补发: {fourth:?}");
+        assert!(fourth.outcomes.is_empty());
+    }
+
+    /// 回归（final review I1 附）：失败 Connect 的名字会被快照丢弃；用户随后
+    /// 把该条目从配置中删除时，old/new 均无此名 → 记名直接清除（不补发、
+    /// 不报 changed），避免陈旧记名造成每轮 reload 永久 changed:true。
+    #[tokio::test]
+    async fn reload_clears_stale_pending_name_removed_from_settings() {
+        let manager = McpManager::new();
+        let agent = Arc::new(crate::tools::ToolRegistry::new());
+        manager.set_agent_registry(agent.clone()).await;
+
+        // 轮 1：alpha 是全新条目，Connect 失败（快照会丢弃该名字）。
+        let mut settings = crate::config::Settings::default();
+        settings.integrations.mcp_servers = vec![cfg("alpha")];
+        let connect: &ConnectFn = &|config: &McpConfig| {
+            let name = config.name.clone();
+            Box::pin(async move {
+                if name == "alpha" {
+                    anyhow::bail!("boom")
+                } else {
+                    Ok(vec![])
+                }
+            })
+        };
+        let first = manager.reload_with_connector(&settings, connect).await;
+        assert!(outcome(&first, "alpha").error.is_some());
+        assert!(
+            manager
+                .pending_retry
+                .lock()
+                .expect("pending_retry poisoned")
+                .contains("alpha"),
+            "失败项必须记入 pending_retry"
+        );
+
+        // 轮 2：用户删掉 alpha 条目。快照已丢弃 alpha、new 也没有它 →
+        // 陈旧记名被清除，本轮 no-op（不是永久 changed）。
+        settings.integrations.mcp_servers = vec![];
+        let second = manager.reload_with_connector(&settings, connect).await;
+        assert!(!second.changed, "陈旧记名清除后应 no-op: {second:?}");
+        assert!(second.outcomes.is_empty());
+        assert!(
+            !manager
+                .pending_retry
+                .lock()
+                .expect("pending_retry poisoned")
+                .contains("alpha"),
+            "陈旧记名必须被清除"
+        );
+
+        // 轮 3：保持一致 → 依旧 no-op（无永久抖动）。
+        let third = manager.reload_with_connector(&settings, connect).await;
+        assert!(!third.changed, "{third:?}");
+    }
+
+    /// `augment_plan_with_pending_retries` 的分支表（final review I1）：
+    /// 直接驱动私有方法，覆盖集成路径不可达的强制 Remove / Connect 分支
+    /// （old 有 new 无时 plan_reload 本就给出 Remove；old 无 new 有时本就
+    /// 给出 Connect——直接注入空 plan 以隔离补发逻辑本身）。
+    #[test]
+    fn augment_plan_covers_all_pending_branches() {
+        let manager = McpManager::new();
+        let mut alpha_a = cfg("alpha");
+        alpha_a.command = "A".to_string();
+        let mut alpha_b = cfg("alpha");
+        alpha_b.command = "B".to_string();
+        let beta = cfg("beta");
+
+        // pending∩plan 有名字 → 不重复补发。
+        manager
+            .pending_retry
+            .lock()
+            .expect("pending_retry poisoned")
+            .insert("alpha".to_string());
+        let mut plan = ReloadPlan {
+            actions: vec![(ReloadAction::Remove, alpha_a.clone())],
+        };
+        manager.augment_plan_with_pending_retries(&mut plan, &[alpha_a.clone()], &[]);
+        assert_eq!(plan.actions.len(), 1, "{:?}", plan.actions);
+
+        // new 有、old 有（plan 恰未覆盖，如用户改回旧值）→ Reconnect 取 new。
+        let mut plan = ReloadPlan { actions: vec![] };
+        manager.augment_plan_with_pending_retries(
+            &mut plan,
+            &[alpha_a.clone()],
+            &[alpha_b.clone()],
+        );
+        assert_eq!(plan.actions.len(), 1);
+        assert_eq!(plan.actions[0].0, ReloadAction::Reconnect);
+        assert_eq!(plan.actions[0].1.command, "B", "补发 action 取 new 配置");
+
+        // new 有、old 无 → Connect 取 new。
+        let mut plan = ReloadPlan { actions: vec![] };
+        manager.augment_plan_with_pending_retries(&mut plan, &[beta.clone()], &[alpha_b.clone()]);
+        assert_eq!(plan.actions.len(), 1);
+        assert_eq!(plan.actions[0].0, ReloadAction::Connect);
+        assert_eq!(plan.actions[0].1.command, "B");
+
+        // new 无、old 有 → Remove 取 old。
+        let mut plan = ReloadPlan { actions: vec![] };
+        manager.augment_plan_with_pending_retries(&mut plan, &[alpha_a.clone()], &[beta.clone()]);
+        assert_eq!(plan.actions.len(), 1);
+        assert_eq!(plan.actions[0].0, ReloadAction::Remove);
+        assert_eq!(plan.actions[0].1.command, "A", "Remove 补发取 old 配置");
+
+        // new 无、old 无（快照已丢弃 + 用户已删除）→ 清名不补发。
+        let mut plan = ReloadPlan { actions: vec![] };
+        manager.augment_plan_with_pending_retries(&mut plan, &[beta.clone()], &[beta.clone()]);
+        assert!(plan.actions.is_empty(), "{:?}", plan.actions);
+        assert!(
+            !manager
+                .pending_retry
+                .lock()
+                .expect("pending_retry poisoned")
+                .contains("alpha"),
+            "old/new 均无的名字必须清名"
         );
     }
 
