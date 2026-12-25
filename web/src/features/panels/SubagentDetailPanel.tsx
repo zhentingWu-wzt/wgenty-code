@@ -12,7 +12,12 @@ import {
   Timer,
 } from "lucide-react";
 import type { DaemonClient } from "../../api/client";
-import type { ChatMessage, LocalAgentViewResponse } from "../../api/types";
+import type {
+  ChatMessage,
+  FallbackReason,
+  LocalAgentViewResponse,
+  RouteSource,
+} from "../../api/types";
 import { buildAncestorChain, useSubagentTraceStore } from "../../state/subagentTraceStore";
 import { useRateLimitStore } from "../../state/rateLimitStore";
 import {
@@ -25,6 +30,7 @@ import { stripSteeredUserMessage } from "../../agent/steering";
 import { cn } from "../../lib/utils";
 import { Button } from "../../components/ui/button";
 import { RunningToolCard, ToolCallCard } from "../chat/ToolCallCard";
+import { CrossProviderTag, ReturnedToSessionTag, TierBadge } from "./ModelRoutingBadge";
 
 /**
  * Subagent detail panel - the content of a `subagent:<nodeId>` tab.
@@ -66,6 +72,34 @@ function statusColor(status: string): string {
 function isTerminal(status: string): boolean {
   const s = status.toLowerCase();
   return s === "completed" || s === "done" || s === "failed" || s === "error" || s === "cancelled";
+}
+
+/** route_source → 中文来源文案（与树面板硬编码风格一致，不引 i18n）。 */
+const ROUTE_SOURCE_TEXT: Record<RouteSource, string> = {
+  explicit: "显式",
+  type_default: "类型默认",
+  scored: "打分",
+  classified: "分类器",
+  fallback: "回退",
+};
+
+/** fallback_reason → 中文原因文案；带参数的 TierUnavailable 展开为档位名。 */
+function fallbackReasonText(reason: FallbackReason): string {
+  if (typeof reason === "string") {
+    switch (reason) {
+      case "routing_disabled":
+        return "路由未启用";
+      case "no_tier_models":
+        return "档位无可用模型";
+      case "borderline":
+        return "打分处于边界";
+      case "classifier_failed":
+        return "分类器失败";
+      case "cross_provider_return":
+        return "跨厂商回归";
+    }
+  }
+  return `${reason.tier_unavailable} 档位不可用`;
 }
 
 export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Props) {
@@ -290,6 +324,12 @@ export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Pr
   const tokens = liveNode?.cumulativeTokens ?? self.cumulative_tokens;
   const terminal = isTerminal(curStatus);
   const failed = curStatus.toLowerCase() === "failed" || curStatus.toLowerCase() === "error";
+  // 路由依据数据源优先级：self_view → 父级 children 中的本节点 → live trace。
+  const routing =
+    self.model_routing ??
+    view.children.find((c) => c.agent_id === nodeId)?.model_routing ??
+    liveNode?.model_routing ??
+    null;
 
   return (
     <div className="mx-auto flex max-w-[1100px] flex-col gap-3 px-3 py-4 sm:px-6">
@@ -326,6 +366,19 @@ export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Pr
 
       {/* Meta */}
       <div className="flex flex-wrap gap-3 text-[12px] text-muted-foreground">
+        {routing && (
+          <span className="inline-flex items-center gap-1">
+            <span>{`${routing.provider}/${routing.model}`}</span>
+            <TierBadge tier={routing.tier} />
+            <span>
+              {`来源：${ROUTE_SOURCE_TEXT[routing.route_source]}`}
+              {routing.fallback_reason != null &&
+                `（${fallbackReasonText(routing.fallback_reason)}）`}
+            </span>
+            {routing.cross_provider && <CrossProviderTag />}
+            {routing.returned_to_session && <ReturnedToSessionTag />}
+          </span>
+        )}
         <span>⏱ {(elapsed / 1000).toFixed(1)}s</span>
         {tokens > 0 && <span>{(tokens / 1000).toFixed(1)}k tokens</span>}
         {self.round != null && (

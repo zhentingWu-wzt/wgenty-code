@@ -686,3 +686,126 @@ describe("SubagentDetailPanel scroll pinning", () => {
     expect(scroller.scrollTop).toBe(1000);
   });
 });
+
+/**
+ * 头部路由依据测试：self_view.model_routing 非空时，头部状态行展示
+ * provider/model、TierBadge、route_source 中文文案与 fallback_reason；
+ * cross_provider / returned_to_session 触发对应标签。
+ */
+function routingStubFetch(childStatus: string, routing: Record<string, unknown>) {
+  return vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/__daemon-info")) return new Response("nf", { status: 404 });
+    if (url.includes("/api/v1/ui/viewers")) {
+      return jsonResponse({ viewer_token: "vt-test" });
+    }
+    if (url.includes("/api/v1/agents/children/nav-1")) {
+      return jsonResponse({
+        self_view: {
+          agent_id: NODE_ID,
+          status: childStatus,
+          label: "task: analyze the auth flow",
+          text_snapshot: null,
+          cumulative_tokens: 500,
+          started_at: 1,
+          elapsed_ms: 1000,
+          round: 2,
+          max_rounds: 100,
+          messages: [],
+          model_routing: routing,
+        },
+        children: [],
+      });
+    }
+    if (url.includes("/api/v1/agents/self")) {
+      return jsonResponse({
+        self_view: {
+          agent_id: "root-agent",
+          status: "Running",
+          label: "root",
+          text_snapshot: null,
+          cumulative_tokens: 0,
+          started_at: 1,
+          elapsed_ms: 1,
+          round: null,
+          max_rounds: null,
+          messages: [],
+        },
+        children: [
+          {
+            agent_id: NODE_ID,
+            status: childStatus,
+            label: "task: analyze the auth flow",
+            summary: null,
+            navigation_capability: "nav-1",
+            text_snapshot: null,
+            cumulative_tokens: 500,
+            started_at: 1,
+            elapsed_ms: 1000,
+            round: 2,
+            max_rounds: 100,
+            messages: [],
+            model_routing: routing,
+          },
+        ],
+      });
+    }
+    return new Response("not found", { status: 404 });
+  });
+}
+
+describe("SubagentDetailPanel 头部路由依据", () => {
+  beforeEach(resetStores);
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("完整路由依据：展示 provider/model、档位、来源与回退原因、跨厂商标签", async () => {
+    const routing = {
+      provider: "anthropic",
+      model: "claude-haiku-4-5",
+      tier: "light",
+      route_source: "fallback",
+      fallback_reason: { tier_unavailable: "heavy" },
+      cross_provider: true,
+      score: null,
+      returned_to_session: false,
+    };
+    vi.stubGlobal("fetch", routingStubFetch("Running", routing));
+    seedDirectory("Running");
+
+    renderPanel();
+
+    expect(await screen.findByText("anthropic/claude-haiku-4-5")).toBeInTheDocument();
+    // TierBadge：档位小徽章。
+    expect(screen.getByText("light")).toBeInTheDocument();
+    // 来源文案 + 回退原因追加。
+    expect(
+      screen.getByText(/来源：回退（heavy 档位不可用）/),
+    ).toBeInTheDocument();
+    // 跨厂商标签展示，且未回归时不展示已回归标签。
+    expect(screen.getByText("跨厂商")).toBeInTheDocument();
+    expect(screen.queryByText("已回归")).not.toBeInTheDocument();
+  });
+
+  it("回归状态：路由回归到会话锁定模型时展示已回归标签", async () => {
+    const routing = {
+      provider: "openai",
+      model: "gpt-5.2",
+      tier: "medium",
+      route_source: "scored",
+      fallback_reason: null,
+      cross_provider: false,
+      score: 0.9,
+      returned_to_session: true,
+    };
+    vi.stubGlobal("fetch", routingStubFetch("Completed", routing));
+    seedDirectory("Completed");
+
+    renderPanel();
+
+    expect(await screen.findByText("openai/gpt-5.2")).toBeInTheDocument();
+    expect(screen.getByText("medium")).toBeInTheDocument();
+    expect(screen.getByText(/来源：打分/)).toBeInTheDocument();
+    expect(screen.getByText("已回归")).toBeInTheDocument();
+    expect(screen.queryByText("跨厂商")).not.toBeInTheDocument();
+  });
+});
