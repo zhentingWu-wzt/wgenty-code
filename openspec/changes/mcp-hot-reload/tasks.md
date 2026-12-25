@@ -26,3 +26,7 @@
 - [x] 5.1 `cargo fmt` + `cargo test -p wgenty-code mcp` 相关测试全绿
 - [x] 5.2 web 端 `vitest` 相关测试全绿 + `tsc --noEmit`
 - [x] 5.3 `openspec validate mcp-hot-reload --strict` 通过
+
+<!-- 
+Post-final-review note (not tasks): 24 deferred minors triaged as can-defer by final whole-branch review; 4 Important-class findings (I1 pending_retry / I2 WGENTY_HOME / I3 skipped flag / T7 skills phase guard) fixed in d77df781..b7b7a4db. Follow-up candidates: injectable watcher for C2 regression test, dup-name server validation at config layer, reload concurrency (join_all like startup path), sonner multiline toast rendering.
+-->
