@@ -379,6 +379,10 @@ async fn spawn_embedded_daemon(
     use crate::daemon::{auth, routes};
     use std::sync::Arc;
     let daemon_state = Arc::new(DaemonState::new(app_state).await);
+    // Background MCP tool connection（完成时打开 startup-ready 门闸），
+    // 与独立 daemon（daemon::run）行为一致。从 `new()` 提取出来，由持有
+    // Arc 的启动点显式调用。
+    daemon_state.spawn_mcp_startup_connect();
     // Settings watcher：MCP 配置指纹变化 → reload_mcp（热重载），与独立
     // daemon（daemon::run）行为一致。必须在 Arc 构造后调用。
     daemon_state.start_settings_watcher();

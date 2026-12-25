@@ -54,6 +54,10 @@ pub async fn run(
     spawned_by: Option<String>,
 ) -> anyhow::Result<()> {
     let daemon_state = Arc::new(DaemonState::new(app_state).await);
+    // Background MCP tool connection (opens the startup-ready gate when done;
+    // `reload_mcp` waits on it). Extracted from `new()` so tests can drive
+    // the exact production wiring.
+    daemon_state.spawn_mcp_startup_connect();
     // Settings watcher：MCP 配置指纹变化 → reload_mcp（热重载）。
     // 必须在 Arc 构造后调用（回调经 Weak 升级拿 state）。
     daemon_state.start_settings_watcher();
