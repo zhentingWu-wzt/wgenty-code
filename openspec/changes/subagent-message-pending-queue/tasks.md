@@ -6,7 +6,7 @@
 
 ## 2. daemon API
 
-- [ ] 2.1 `src/daemon/handlers/agents.rs` + `src/daemon/models.rs` + `src/daemon/routes.rs`：`send_child_message` 生成 `uuid` 写入 `id`，`SendChildMessageResponse` 新增 `message_id: Option<String>`（与 Design Doc D1 一致）；新增 `DELETE /api/v1/agents/children/:capability/message/:message_id?session_id=`（capability 解析复用 `resolve_navigation_context`；调 `Mailbox::remove`；404 当 id 不存在/已消费；409 当子代理终态）；补 handler 测试「响应含 message_id」「删除后 inbox 文件不含该行」「删除已消费的 id 返回 404」
+- [x] 2.1 `src/daemon/handlers/agents.rs` + `src/daemon/models.rs` + `src/daemon/routes.rs`：`send_child_message` 生成 `uuid` 写入 `id`，`SendChildMessageResponse` 新增 `message_id: Option<String>`（与 Design Doc D1 一致）；新增 `DELETE /api/v1/agents/children/:capability/message/:message_id?session_id=`（capability 解析复用 `resolve_navigation_context`；调 `Mailbox::remove`；404 当 id 不存在/已消费；409 当子代理终态）；补 handler 测试「响应含 message_id」「删除后 inbox 文件不含该行」「删除已消费的 id 返回 404」
 - [ ] 2.2 `src/teams/trace_sink.rs`：`TraceEvent` 新增 `#[serde(default, skip_serializing_if = "Vec::is_empty")] consumed_message_ids`，`from_progress` 透传；补单测「事件 JSON 含字段且空时不序列化」
 - [ ] 2.3 `src/daemon/models.rs` + `src/daemon/handlers/agents.rs`：`SelfAgentResponse` / `DirectChildResponse` / `AgentDirectoryEntry` 新增 `consumed_message_ids`，`assemble_local_view` 与 `to_directory_entry` 交叉填充；补 handler 测试；**移交（Task 2 审查）**：TUI `subagent_tree.rs::replace_local`（:110/:130）从 `LocalAgentViewResponse` 构造 `SubagentProgress`，须透传 `self_view.consumed_message_ids` / `child.consumed_message_ids`，否则 local view 轮询会把 trace upsert 带来的回执归零
 

@@ -633,7 +633,7 @@ git commit -m "feat(subagent): record consumed user message ids on drain and car
 - Consumes: `TeamMessage::Message.id`、`Mailbox::remove`（Task 1）；`resolve_navigation_context`、terminal 409 检查（既有）。
 - Produces: `SendChildMessageResponse { queued: bool, message_id: Option<String> }`；`pub async fn remove_child_message(State, Path<(String, String)>, Query, HeaderMap) -> Result<StatusCode, (StatusCode, String)>`；路由 `DELETE /api/v1/agents/children/:capability/message/:message_id?session_id=`。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 `src/daemon/handlers/tests.rs` 末尾追加共享夹具 + 两个测试（克隆自 `transcript_and_cancel_endpoints_work_via_navigation_capability` 的启动流程）：
 
@@ -811,12 +811,12 @@ async fn remove_child_message_on_terminal_child_is_409() {
 
 > 第三个测试的 progress 注入需要 `state` 句柄。实现步骤里把 `child_message_fixture` 的返回值再加一个 `Arc<DaemonState>`，并据此把上面的占位改成真实断言（Step 3 给出完整版本）。
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo build -p wgenty_code --all-targets`
 Expected: 编译错误 —— `Path<(String, String)>` 形参的 handler 不存在、`message_id` 字段不存在、`use super::*` 无法解析 `remove_child_message`（测试里还没引用，主要是前两者）。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 (a) `models.rs`：
 
@@ -1008,12 +1008,12 @@ async fn remove_child_message_on_terminal_child_is_409() {
 
 > `directory_progress(&child_id, …)` 的第一参数按其签名（`agent_id: &str`）传入即可；若其返回类型字段与当前 `SubagentProgress` 不一致，先在 Task 2 补齐。
 
-- [ ] **Step 4: 运行确认通过**
+- [x] **Step 4: 运行确认通过**
 
 Run: `cargo test -p wgenty_code daemon::handlers::tests:: -- send_child_message remove_child_message`
 Expected: 3 个新测试 + 既有 `send_child_message_without_session_id_is_rejected` 全 PASS。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/daemon/models.rs src/daemon/handlers/agents.rs src/daemon/routes.rs src/daemon/handlers/tests.rs
