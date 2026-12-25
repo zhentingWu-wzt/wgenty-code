@@ -805,15 +805,15 @@ export interface ModelRoutingInfo {
 - Modify: `web/src/features/panels/SubagentDetailPanel.tsx`
 - Modify: `web/src/features/panels/SubagentDetailPanel.test.tsx`
 
-- [ ] **Step 1: 写 2 个失败测试**（完整路由依据展示 / 回归重试标识）
+- [x] **Step 1: 写 2 个失败测试**（完整路由依据展示 / 回归重试标识）
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
-- [ ] **Step 3: 实现**（头部状态行（tokens / round 附近）加 `{routing.provider}/{routing.model}` + `<TierBadge>` + 来源文案（`route_source` 映射：explicit → 显式、type_default → 类型默认、scored → 打分、classified → 分类器、fallback → 回退；fallback_reason 非空时追加）+ `<CrossProviderTag>` / `<ReturnedToSessionTag>`；数据源 `self_view.model_routing ?? children.find(c => c.agent_id === nodeId)?.model_routing ?? traceNode?.model_routing`）
+- [x] **Step 3: 实现**（头部状态行（tokens / round 附近）加 `{routing.provider}/{routing.model}` + `<TierBadge>` + 来源文案（`route_source` 映射：explicit → 显式、type_default → 类型默认、scored → 打分、classified → 分类器、fallback → 回退；fallback_reason 非空时追加）+ `<CrossProviderTag>` / `<ReturnedToSessionTag>`；数据源 `self_view.model_routing ?? children.find(c => c.agent_id === nodeId)?.model_routing ?? traceNode?.model_routing`）
 
-- [ ] **Step 4: 运行转绿**
+- [x] **Step 4: 运行转绿**
 
-- [ ] **Step 5: Commit**（`git commit -m "feat(web): SubagentDetailPanel 头部路由依据"`）
+- [x] **Step 5: Commit**（`git commit -m "feat(web): SubagentDetailPanel 头部路由依据"`）
 
 ---
 
