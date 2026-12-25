@@ -117,6 +117,9 @@ pub struct TraceEvent {
     /// that don't track phases (older traces, scoped-view replays).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub llm_phase: Option<SubagentPhase>,
+    /// 本次派发的模型路由信息（厂商 / 模型 / 档位 / 来源 / 跨厂商 / 回归标记）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_routing: Option<crate::progress::ModelRoutingInfo>,
     /// Event discriminant. `"progress"` (default, the original subagent-progress
     /// event) or `"permission_pending"` / `"permission_resolved"` (subagent
     /// policy-Ask lifecycle, carried in `permission`). Defaults to `"progress"`
@@ -233,6 +236,7 @@ impl TraceEvent {
             } else {
                 p.llm_phase.clone()
             },
+            model_routing: p.model_routing.clone(),
             kind: if p.reasoning_delta.is_some() && !p.status.is_terminal() {
                 TraceEventKind::ReasoningDelta
             } else {
@@ -275,6 +279,7 @@ impl TraceEvent {
             text_delta: None,
             reasoning_delta: None,
             llm_phase: None,
+            model_routing: None,
             kind: if resolved {
                 TraceEventKind::PermissionResolved
             } else {
@@ -314,6 +319,7 @@ impl TraceEvent {
             text_delta: None,
             reasoning_delta: None,
             llm_phase: None,
+            model_routing: None,
             kind: if resolved {
                 TraceEventKind::QuestionResolved
             } else {
@@ -357,6 +363,7 @@ impl TraceEvent {
             text_delta: None,
             reasoning_delta: None,
             llm_phase: None,
+            model_routing: None,
             kind: if cleared {
                 TraceEventKind::RateLimitCleared
             } else {
@@ -701,6 +708,7 @@ mod tests {
             text_delta: None,
             reasoning_delta: None,
             llm_phase: None,
+            model_routing: None,
         }
     }
 

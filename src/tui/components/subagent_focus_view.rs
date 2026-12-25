@@ -200,6 +200,7 @@ pub struct FocusViewState {
     /// view matches the main agent's status bar. `None` for terminal nodes
     /// and producers that don't track phases.
     pub llm_phase: Option<crate::progress::SubagentPhase>,
+    pub model_routing: Option<crate::progress::ModelRoutingInfo>,
     pub scroll_offset: usize,
     pub auto_scroll: bool,
     pub selector_index: usize,
@@ -254,6 +255,7 @@ impl FocusViewState {
             current_tool: p.current_tool.clone(),
             current_params: p.current_params.clone(),
             llm_phase: p.llm_phase.clone(),
+            model_routing: p.model_routing.clone(),
             scroll_offset: 0,
             auto_scroll: true,
             selector_index,
@@ -938,6 +940,7 @@ mod tests {
                 text_delta: None,
                 reasoning_delta: None,
                 llm_phase: None,
+                model_routing: None,
             },
             children: vec![],
         }
@@ -1408,6 +1411,7 @@ mod tests {
             text_delta: delta.map(str::to_string),
             reasoning_delta: None,
             llm_phase: None,
+            model_routing: None,
         }
     }
 

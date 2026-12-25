@@ -1269,6 +1269,7 @@ fn directory_progress(
         text_delta: None,
         reasoning_delta: None,
         llm_phase: None,
+        model_routing: None,
     }
 }
 
@@ -1865,6 +1866,7 @@ fn should_emit_live_filters_session_and_since() {
         text_delta: None,
         reasoning_delta: None,
         llm_phase: None,
+        model_routing: None,
         kind: crate::teams::trace_sink::TraceEventKind::Progress,
         permission: None,
         question: None,

@@ -142,6 +142,7 @@ impl Tool for RlmDelegateTool {
                     text_delta: None,
                     reasoning_delta: None,
                     llm_phase: None,
+                    model_routing: None,
                 },
             );
         }

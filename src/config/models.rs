@@ -488,6 +488,12 @@ pub struct ModelsConfig {
     /// context usage percentage. Default: 200_000 (200k tokens).
     #[serde(default = "default_context_window")]
     pub context_window: usize,
+    /// 根会话生效模型。由 `DaemonState::resolve_session_model` 写入，
+    /// `#[serde(skip)]` 不落盘；随 `child_settings = settings.clone()` 保留，
+    /// 让嵌套子代理（root→child→grandchild）的 interception-2 仍能回归
+    /// 根会话模型。`None`（无 resolver 的路径）时回退 `main`。
+    #[serde(skip)]
+    pub session_model: Option<ModelEndpoint>,
 }
 
 impl Default for ModelsConfig {
@@ -518,6 +524,7 @@ impl Default for ModelsConfig {
             roles: ModelRoles::default(),
             routing: ModelRoutingConfig::default(),
             context_window: 200_000,
+            session_model: None,
         }
     }
 }

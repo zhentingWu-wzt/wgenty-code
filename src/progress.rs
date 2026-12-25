@@ -7,12 +7,68 @@
 //! for rendering rather than polling a flat progress map.
 
 use crate::api::ChatMessage;
+use crate::config::models::ModelTier;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 use crate::teams::failure_diagnostics::{
     FailedRoundContext, FailureRootCause, RetryAttempt, ToolCallStep,
 };
+
+/// 档位判定的来源，进路由日志与子代理路由信息。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RouteSource {
+    Explicit,
+    TypeDefault,
+    Scored,
+    /// 仅 `task` 路径：分类器返回的分数落在阈值之外，据此刻意选档。
+    Classified,
+    /// 使用会话当前模型。
+    Fallback,
+}
+
+/// 回退到会话当前模型的原因，进路由日志与子代理路由信息。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FallbackReason {
+    RoutingDisabled,
+    NoTierModels,
+    /// 显式或类型默认要求的档位在会话厂商内没有候选。
+    TierUnavailable(ModelTier),
+    /// 分数落在边界带且未咨询分类器。
+    Borderline,
+    /// 分类器调用失败。
+    ClassifierFailed,
+    /// 跨厂商派发的子代理遭遇模型不可用后，用会话模型重派（interception-2）。
+    CrossProviderReturn,
+}
+
+/// 一次子代理派发的模型路由结果：实际使用的厂商与模型、所属档位、判定
+/// 来源、回退原因、是否跨厂商，以及是否经历过跨厂商回归重试。作为
+/// [`SubagentProgress::model_routing`] 透出到 daemon API / trace / TUI / Web。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelRoutingInfo {
+    /// 实际使用的厂商 key（兜底路径取会话厂商；无法确定时为 `"legacy"`）。
+    pub provider: String,
+    /// 实际使用的模型名。
+    pub model: String,
+    /// 所属档位；未使用档位模型（回退到会话模型）时为 `None`。
+    pub tier: Option<ModelTier>,
+    pub route_source: RouteSource,
+    pub fallback_reason: Option<FallbackReason>,
+    /// 命中的厂商不是会话厂商（跨厂商兜底）。
+    pub cross_provider: bool,
+    /// 判断密度分数（进行过打分时）。
+    pub score: Option<f64>,
+    /// 跨厂商派发失败后回归会话模型重派的标记。
+    #[serde(default)]
+    pub returned_to_session: bool,
+}
+
+/// 按 child_id 更新已有 progress 记录的 `model_routing`（字段级 patch，
+/// 不覆盖 status / messages 等其他字段）。节点不存在则跳过。
+pub type ProgressPatcher = Arc<dyn Fn(&str, &ModelRoutingInfo) + Send + Sync>;
 
 /// Fine-grained LLM-call phase for a running subagent.
 ///
@@ -192,6 +248,10 @@ pub struct SubagentProgress {
     /// Full conversation messages from the subagent's loop,
     /// for rendering the focus view as a chat history.
     pub messages: Vec<ChatMessage>,
+    /// 本次派发的模型路由结果；未经自动路由的记录（结构性回退叶子、
+    /// 父代理自执行、从旧 trace 恢复）为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_routing: Option<ModelRoutingInfo>,
 }
 
 /// Serializable lifecycle state reported by a subagent.
@@ -554,6 +614,7 @@ mod tests {
             text_delta: None,
             reasoning_delta: None,
             llm_phase: None,
+            model_routing: None,
         };
         let json = serde_json::to_string(&progress).unwrap();
         assert!(json.contains("progress_delta"));
@@ -598,6 +659,7 @@ mod tests {
             text_delta: None,
             reasoning_delta: None,
             llm_phase: None,
+            model_routing: None,
         };
         let json = serde_json::to_string(&progress).unwrap();
         let deserialized: SubagentProgress = serde_json::from_str(&json).unwrap();
@@ -728,5 +790,83 @@ mod tests {
             new_types2.len() as f32 / tool_types_used.len() as f32
         };
         assert_eq!(delta2, 0.0f32, "Repeated tool types should yield delta=0.0");
+    }
+
+    #[test]
+    fn model_routing_info_round_trips_with_fallback_reason() {
+        let info = ModelRoutingInfo {
+            provider: "kimi".to_string(),
+            model: "kimi-k3".to_string(),
+            tier: Some(crate::config::models::ModelTier::Heavy),
+            route_source: RouteSource::TypeDefault,
+            fallback_reason: Some(FallbackReason::TierUnavailable(
+                crate::config::models::ModelTier::Heavy,
+            )),
+            cross_provider: true,
+            score: Some(0.82),
+            returned_to_session: false,
+        };
+        let json = serde_json::to_string(&info).unwrap();
+        let back: ModelRoutingInfo = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, info);
+    }
+
+    #[test]
+    fn model_routing_info_tier_unavailable_serializes_externally_tagged() {
+        let info = ModelRoutingInfo {
+            provider: "kimi".to_string(),
+            model: "kimi-k3".to_string(),
+            tier: Some(crate::config::models::ModelTier::Heavy),
+            route_source: RouteSource::TypeDefault,
+            fallback_reason: Some(FallbackReason::TierUnavailable(
+                crate::config::models::ModelTier::Heavy,
+            )),
+            cross_provider: true,
+            score: None,
+            returned_to_session: false,
+        };
+        let v = serde_json::to_value(&info).unwrap();
+        assert_eq!(v["route_source"], "type_default");
+        assert_eq!(v["tier"], "heavy");
+        assert_eq!(v["fallback_reason"]["tier_unavailable"], "heavy");
+    }
+
+    #[test]
+    fn subagent_progress_omits_model_routing_when_none() {
+        let p = SubagentProgress {
+            node_id: "n".to_string(),
+            parent_id: None,
+            label: String::new(),
+            status: SubagentStatus::Running,
+            round: None,
+            max_rounds: None,
+            current_tool: None,
+            current_params: None,
+            action_log: Vec::new(),
+            text_snapshot: None,
+            started_at: 0,
+            elapsed_ms: 0,
+            metadata: None,
+            progress_delta: None,
+            token_budget_k: None,
+            cumulative_tokens: 0,
+            error_details: None,
+            events: Vec::new(),
+            messages: Vec::new(),
+            text_delta: None,
+            reasoning_delta: None,
+            llm_phase: None,
+            model_routing: None,
+        };
+        let json = serde_json::to_string(&p).unwrap();
+        assert!(!json.contains("model_routing"));
+    }
+
+    #[test]
+    fn cross_provider_return_variant_serializes_snake_case() {
+        assert_eq!(
+            serde_json::to_string(&FallbackReason::CrossProviderReturn).unwrap(),
+            "\"cross_provider_return\""
+        );
     }
 }

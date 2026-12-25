@@ -110,6 +110,7 @@ impl SubagentTree {
                     text_delta: None,
                     reasoning_delta: None,
                     llm_phase: None,
+                    model_routing: None,
                 },
                 children: child_ids,
             },
@@ -141,6 +142,7 @@ impl SubagentTree {
                         text_delta: None,
                         reasoning_delta: None,
                         llm_phase: None,
+                        model_routing: None,
                     },
                     children: Vec::new(),
                 },
@@ -373,6 +375,7 @@ mod tests {
             text_delta: None,
             reasoning_delta: None,
             llm_phase: None,
+            model_routing: None,
             events: Vec::new(),
             messages: Vec::new(),
         }

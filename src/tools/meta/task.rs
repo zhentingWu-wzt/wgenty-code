@@ -480,6 +480,8 @@ impl TaskTool {
             self.transcript_store.clone(),
             context.origin_turn_id.map(|s| s.to_string()),
             self.agent_background_results.clone(),
+            None, // model_routing
+            None, // progress_patcher
         )
         .await;
 
@@ -1026,6 +1028,7 @@ impl Tool for TaskTool {
                     text_delta: None,
                     reasoning_delta: None,
                     llm_phase: None,
+                    model_routing: None,
                 },
             );
         }
@@ -1151,6 +1154,8 @@ impl Tool for TaskTool {
                     transcript_store_bg.clone(),
                     origin_turn_id_bg,
                     agent_background_results_bg,
+                    None, // model_routing
+                    None, // progress_patcher
                 )
                 .await
             };

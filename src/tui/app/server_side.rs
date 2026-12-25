@@ -497,6 +497,7 @@ fn trace_event_to_progress(ev: &TraceEvent) -> SubagentProgress {
         reasoning_delta: ev.reasoning_delta.clone(),
         // Fine-grained LLM phase (connecting / streaming / thinking).
         llm_phase: ev.llm_phase.clone(),
+        model_routing: ev.model_routing.clone(),
     }
 }
 
@@ -1333,6 +1334,7 @@ mod tests {
             text_delta: None,
             reasoning_delta: None,
             llm_phase: None,
+            model_routing: None,
             kind,
             permission: None,
             question: None,

@@ -767,6 +767,9 @@ struct SubagentSynthesis {
     settings: Arc<crate::config::Settings>,
     transcript_store: Option<Arc<crate::transcript::SubagentTranscriptStore>>,
     tool_registry: Arc<ToolRegistry>,
+    /// interception-2 跨厂商回归成功后，把更新后的路由信息写回原 child 的
+    /// progress（由 task spawn 路径注入；delegate / 其他路径为 None）。
+    progress_patcher: Option<crate::progress::ProgressPatcher>,
 }
 
 #[async_trait]
@@ -1066,6 +1069,8 @@ impl SubagentSynthesis {
             self.transcript_store.clone(),
             None, // interception-2 ghost has no root turn id
             None, // ghost 有自己的 agent_id，不继承父 agent 的 background 结果归属
+            None, // model_routing
+            None, // progress_patcher
         )
         .await;
 
@@ -1141,6 +1146,10 @@ struct SubagentObserver {
     /// status the main agent's status bar does. `None` until the first
     /// phase signal arrives (non-streaming runs, or pre-round Pending).
     llm_phase: Mutex<Option<crate::progress::SubagentPhase>>,
+    /// 本次派发的路由信息，每次构造 `SubagentProgress` 时透传。若为 `None`
+    /// 且首次回调前 progress store 中已有 `Some`，则首次回调会把它覆盖成
+    /// `None`——所以 task/pipeline 路径必须在 spawn 时传入 `Some`。
+    model_routing: Option<crate::progress::ModelRoutingInfo>,
     /// Latest round number observed via `on_round_start` / `on_tool_start`.
     /// Used to populate `round` in terminal emits (timeout / runtime error)
     /// so `actual_rounds` is not always 0 in the persisted transcript.
@@ -1293,6 +1302,7 @@ impl SubagentObserver {
                 .lock()
                 .expect("lock poisoned: llm_phase")
                 .clone(),
+            model_routing: self.model_routing.clone(),
         });
     }
 }
@@ -1772,6 +1782,8 @@ pub async fn run_subagent_loop_with_permissions(
     transcript_store: Option<Arc<crate::transcript::SubagentTranscriptStore>>,
     origin_turn_id: Option<String>,
     background_result_source: Option<Arc<dyn crate::teams::AgentBackgroundResults>>,
+    model_routing: Option<crate::progress::ModelRoutingInfo>,
+    progress_patcher: Option<crate::progress::ProgressPatcher>,
 ) -> Result<String, SubagentError> {
     let timeout_duration = Duration::from_secs(timeout_secs);
     static SUBAGENT_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -1846,6 +1858,7 @@ pub async fn run_subagent_loop_with_permissions(
         settings: Arc::clone(&settings),
         transcript_store,
         tool_registry: Arc::clone(&tool_registry),
+        progress_patcher,
     };
 
     let observer = SubagentObserver {
@@ -1861,6 +1874,7 @@ pub async fn run_subagent_loop_with_permissions(
         current_params: Mutex::new(None),
         cumulative_tokens: Mutex::new(0),
         llm_phase: Mutex::new(None),
+        model_routing,
         current_round: AtomicUsize::new(0),
         messages: Mutex::new(history.get().await),
         permission_events: event_log,
@@ -2942,6 +2956,7 @@ mod tests {
             settings: Arc::new(crate::config::Settings::default()),
             transcript_store: None,
             tool_registry: Arc::new(ToolRegistry::new()),
+            progress_patcher: None,
         }
     }
 
@@ -3209,6 +3224,7 @@ mod tests {
             current_params: Mutex::new(None),
             cumulative_tokens: Mutex::new(0),
             llm_phase: Mutex::new(None),
+            model_routing: None,
             current_round: AtomicUsize::new(0),
             messages: Mutex::new(Vec::new()),
             permission_events: Arc::new(Mutex::new(Vec::new())),

@@ -77,6 +77,7 @@ async fn build_sub_progress(
                 text_delta: None,
                 reasoning_delta: None,
                 llm_phase: None,
+                model_routing: None,
             },
         );
     }
@@ -448,6 +449,8 @@ pub async fn run_rlm_pipeline(
                             sub_transcript_store.clone(),
                             None,
                             None,
+                            None, // model_routing
+                            None, // progress_patcher
                         )
                         .await;
                         if let Some(ref store) = sub_transcript_store {
@@ -531,6 +534,8 @@ pub async fn run_rlm_pipeline(
                     sub_transcript_store.clone(),
                     None,
                     None,
+                    None, // model_routing
+                    None, // progress_patcher
                 )
                 .await;
                 if let Some(ref store) = sub_transcript_store {
@@ -832,6 +837,8 @@ pub async fn run_rlm_pipeline(
                         sub_transcript_store.clone(),
                         None,
                         None,
+                        None, // model_routing
+                        None, // progress_patcher
                     )
                     .await;
                     if let Some(ref store) = sub_transcript_store {
