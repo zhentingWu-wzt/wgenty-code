@@ -852,7 +852,10 @@ fn affine_cfg(providers: &[(&str, &str, ModelTier)], active: Option<(&str, &str)
 fn affine_prefers_session_provider() {
     // 会话厂商 z 与字典序更前的 a 都有 light → 选 z/light。
     let cfg = affine_cfg(
-        &[("a", "a-light", ModelTier::Light), ("z", "z-light", ModelTier::Light)],
+        &[
+            ("a", "a-light", ModelTier::Light),
+            ("z", "z-light", ModelTier::Light),
+        ],
         Some(("z", "z-light")),
     );
     let r = cfg.endpoint_for_tier_affine(ModelTier::Light);
@@ -865,7 +868,10 @@ fn affine_prefers_session_provider() {
 fn affine_cross_provider_when_session_provider_missing_tier() {
     // 会话厂商 z 只有 light，k/heavy 有 → heavy 选 k/heavy，cross_provider = true。
     let cfg = affine_cfg(
-        &[("z", "z-light", ModelTier::Light), ("k", "k-heavy", ModelTier::Heavy)],
+        &[
+            ("z", "z-light", ModelTier::Light),
+            ("k", "k-heavy", ModelTier::Heavy),
+        ],
         Some(("z", "z-light")),
     );
     let r = cfg.endpoint_for_tier_affine(ModelTier::Heavy);
@@ -877,11 +883,17 @@ fn affine_cross_provider_when_session_provider_missing_tier() {
 #[test]
 fn affine_without_active_model_matches_legacy() {
     let cfg = affine_cfg(
-        &[("a", "a-light", ModelTier::Light), ("b", "b-light", ModelTier::Light)],
+        &[
+            ("a", "a-light", ModelTier::Light),
+            ("b", "b-light", ModelTier::Light),
+        ],
         None,
     );
     let r = cfg.endpoint_for_tier_affine(ModelTier::Light);
-    assert_eq!(r.endpoint.name, cfg.endpoint_for_tier(ModelTier::Light).name);
+    assert_eq!(
+        r.endpoint.name,
+        cfg.endpoint_for_tier(ModelTier::Light).name
+    );
     assert!(!r.cross_provider);
 }
 
@@ -889,7 +901,10 @@ fn affine_without_active_model_matches_legacy() {
 fn affine_deterministic_across_other_providers() {
     // z 无 light；k 与 d 都有 → 两次调用选同一个（字典序）。
     let cfg = affine_cfg(
-        &[("k", "k-light", ModelTier::Light), ("d", "d-light", ModelTier::Light)],
+        &[
+            ("k", "k-light", ModelTier::Light),
+            ("d", "d-light", ModelTier::Light),
+        ],
         Some(("z", "z-heavy")),
     );
     let r1 = cfg.endpoint_for_tier_affine(ModelTier::Light);
@@ -902,10 +917,12 @@ fn affine_deterministic_across_other_providers() {
 #[test]
 fn affine_falls_through_to_legacy_profiles() {
     // providers 全空，profiles 有 tier → matched_provider = None。
+    let ep = ModelEndpoint {
+        name: "legacy-light".into(),
+        tier: Some(ModelTier::Light),
+        ..Default::default()
+    };
     let mut cfg = ModelsConfig::default();
-    let mut ep = ModelEndpoint::default();
-    ep.name = "legacy-light".into();
-    ep.tier = Some(ModelTier::Light);
     cfg.profiles.insert("light".into(), ep);
     let r = cfg.endpoint_for_tier_affine(ModelTier::Light);
     assert_eq!(r.endpoint.name, "legacy-light");
@@ -916,11 +933,13 @@ fn affine_falls_through_to_legacy_profiles() {
 #[test]
 fn affine_light_falls_back_to_small_then_main() {
     // 无任何 tier 声明 → Light 用 small 覆盖 main；无 small 用 main。
-    let mut cfg = ModelsConfig::default();
-    cfg.small = Some(ModelEndpoint {
-        name: "small-model".into(),
+    let cfg = ModelsConfig {
+        small: Some(ModelEndpoint {
+            name: "small-model".into(),
+            ..Default::default()
+        }),
         ..Default::default()
-    });
+    };
     let r = cfg.endpoint_for_tier_affine(ModelTier::Light);
     assert_eq!(r.endpoint.name, "small-model");
     assert!(r.matched_provider.is_none());
@@ -935,7 +954,10 @@ fn affine_light_falls_back_to_small_then_main() {
 fn affine_after_override_retain_sees_single_provider() {
     // 模拟 resolve_session_model 的 providers.retain：只剩 z。
     let mut cfg = affine_cfg(
-        &[("z", "z-light", ModelTier::Light), ("k", "k-heavy", ModelTier::Heavy)],
+        &[
+            ("z", "z-light", ModelTier::Light),
+            ("k", "k-heavy", ModelTier::Heavy),
+        ],
         Some(("z", "z-light")),
     );
     cfg.providers.retain(|p, _| p == "z");

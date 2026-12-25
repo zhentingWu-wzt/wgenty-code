@@ -182,9 +182,8 @@ fn tier_for_subtask(
                 None if !settings.models.routing.enabled => {
                     (RouteSource::Fallback, Some(FallbackReason::RoutingDisabled))
                 }
-                None
-                    if score >= settings.models.routing.boundary_low
-                        && score <= settings.models.routing.boundary_high =>
+                None if score >= settings.models.routing.boundary_low
+                    && score <= settings.models.routing.boundary_high =>
                 {
                     (RouteSource::Fallback, Some(FallbackReason::Borderline))
                 }
@@ -897,7 +896,7 @@ pub async fn run_rlm_pipeline(
                         None,
                         None,
                         Some(routing.clone()), // model_routing
-                        None, // progress_patcher
+                        None,                  // progress_patcher
                     )
                     .await;
                     if let Some(ref store) = sub_transcript_store {
@@ -1516,7 +1515,10 @@ mod routing_tests {
             model: "z-main".to_string(),
         });
         settings.models.main = settings.models.resolve_endpoint("z", "z-main").unwrap();
-        settings.models.providers.retain(|provider, _| provider == "z");
+        settings
+            .models
+            .providers
+            .retain(|provider, _| provider == "z");
         let (_client, routing) = subtask_client(
             &settings,
             TierRequest::Explicit(ModelTier::Light),

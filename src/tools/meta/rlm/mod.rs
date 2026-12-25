@@ -20,12 +20,12 @@ pub use pipeline::{extract_json, run_rlm_pipeline, RlmResult};
 pub use planner::{Planner, SubTask};
 
 use crate::agent::AgentCoordinator;
-use crate::config::watcher::SettingsHandle;
 use crate::config::models::ModelTier;
+use crate::config::watcher::SettingsHandle;
 use crate::config::Settings;
 use crate::progress::{ModelRoutingInfo, SubagentProgress, SubagentStatus};
-use crate::tools::meta::task::SessionSettingsResolver;
 use crate::tools::context::ToolContext;
+use crate::tools::meta::task::SessionSettingsResolver;
 use crate::tools::{Tool, ToolError, ToolOutput, ToolRegistry};
 use async_trait::async_trait;
 use std::collections::HashMap;

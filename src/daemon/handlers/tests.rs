@@ -4996,10 +4996,7 @@ async fn assemble_local_view_carries_model_routing_for_self_and_children() {
     let view = assemble_local_view(&coordinator, &service, &progress, &root, &viewer)
         .await
         .unwrap();
-    assert_eq!(
-        view.self_view.model_routing.as_ref(),
-        Some(&routing_info())
-    );
+    assert_eq!(view.self_view.model_routing.as_ref(), Some(&routing_info()));
     assert_eq!(view.children.len(), 1);
     assert_eq!(
         view.children[0].model_routing.as_ref(),
@@ -5089,13 +5086,18 @@ fn to_directory_entry_carries_model_routing_and_omits_none() {
     // "plain" stays in the progress map without routing.
     progress.insert(
         "plain".to_string(),
-        directory_progress("plain", crate::agent::SubagentStatus::Running, 1, 2, 3, None, None),
+        directory_progress(
+            "plain",
+            crate::agent::SubagentStatus::Running,
+            1,
+            2,
+            3,
+            None,
+            None,
+        ),
     );
 
-    let root = entry(
-        "root",
-        vec![entry("child", vec![]), entry("plain", vec![])],
-    );
+    let root = entry("root", vec![entry("child", vec![]), entry("plain", vec![])]);
     let directory = to_directory_entry(root, &progress);
     assert_eq!(directory.model_routing, None);
     assert_eq!(directory.children.len(), 2);

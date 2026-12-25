@@ -442,8 +442,7 @@ impl FocusView {
         let header_label_w = area.width.saturating_sub(9).max(10) as usize;
         let label_rows = textwrap_wrap(&state.label, header_label_w)
             .len()
-            .min(2)
-            .max(1) as u16;
+            .clamp(1, 2) as u16;
         let header_inner_lines = label_rows
             + 1 // status/elapsed 行
             + u16::from(state.model_routing.is_some())

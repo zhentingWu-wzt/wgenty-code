@@ -3178,15 +3178,26 @@ mod tests {
             let state = DaemonState::new(AppState::new(session_model_settings(temp.path()))).await;
             let missing = state.resolve_session_model("missing").await.unwrap();
             assert_eq!(
-                missing.models.session_model.as_ref().map(|endpoint| endpoint.name.as_str()),
+                missing
+                    .models
+                    .session_model
+                    .as_ref()
+                    .map(|endpoint| endpoint.name.as_str()),
                 Some("global-model")
             );
 
             let plain = crate::context::memory_session::Session::with_id("plain-all-paths", None);
             state.session_manager.save(&plain).await.unwrap();
-            let plain = state.resolve_session_model("plain-all-paths").await.unwrap();
+            let plain = state
+                .resolve_session_model("plain-all-paths")
+                .await
+                .unwrap();
             assert_eq!(
-                plain.models.session_model.as_ref().map(|endpoint| endpoint.name.as_str()),
+                plain
+                    .models
+                    .session_model
+                    .as_ref()
+                    .map(|endpoint| endpoint.name.as_str()),
                 Some("global-model")
             );
 
@@ -3194,12 +3205,20 @@ mod tests {
                 provider: "zhipu".to_string(),
                 model: "glm-5.3-flash".to_string(),
             };
-            let session = crate::context::memory_session::Session::with_id("override-all-paths", None)
-                .with_model_override(model_override);
+            let session =
+                crate::context::memory_session::Session::with_id("override-all-paths", None)
+                    .with_model_override(model_override);
             state.session_manager.save(&session).await.unwrap();
-            let resolved = state.resolve_session_model("override-all-paths").await.unwrap();
+            let resolved = state
+                .resolve_session_model("override-all-paths")
+                .await
+                .unwrap();
             assert_eq!(
-                resolved.models.session_model.as_ref().map(|endpoint| endpoint.name.as_str()),
+                resolved
+                    .models
+                    .session_model
+                    .as_ref()
+                    .map(|endpoint| endpoint.name.as_str()),
                 Some("glm-5.3-flash")
             );
             assert_eq!(resolved.models.main.name, "glm-5.3-flash");
