@@ -115,15 +115,19 @@ fn args_signature(args_json: &str) -> String {
 /// value (verbatim when short, hashed when long). Previously they collapsed
 /// to `[len=N]` / `{…}`, so two rounds with different-but-equal-length arrays
 /// looked identical — the same false-positive class as the string prefix bug.
+/// Fragments are type-tagged so a JSON-literal *string* (`"[1,2]"`) never
+/// equals the structured value it spells out (`[1,2]`). Nested-object key
+/// order follows serde_json's default sorted map; enabling `preserve_order`
+/// would make equal objects serialize differently (missed detection, never a
+/// false abort).
 fn value_fragment(v: &serde_json::Value) -> String {
     match v {
-        serde_json::Value::String(s) => string_fragment(s),
-        serde_json::Value::Number(n) => n.to_string(),
-        serde_json::Value::Bool(b) => b.to_string(),
-        serde_json::Value::Null => "null".to_string(),
-        serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
-            string_fragment(&v.to_string())
-        }
+        serde_json::Value::String(s) => format!("s:{}", string_fragment(s)),
+        serde_json::Value::Number(n) => format!("n:{n}"),
+        serde_json::Value::Bool(b) => format!("b:{b}"),
+        serde_json::Value::Null => "z:null".to_string(),
+        serde_json::Value::Array(_) => format!("a:{}", string_fragment(&v.to_string())),
+        serde_json::Value::Object(_) => format!("o:{}", string_fragment(&v.to_string())),
     }
 }
 
@@ -134,8 +138,9 @@ fn value_fragment(v: &serde_json::Value) -> String {
 /// differ only after the 80th byte look identical, which surfaced as false
 /// "stuck" aborts during exploration-heavy turns. `DefaultHasher` is
 /// process-stable, which is all a detector needs (see struct docs). The hash
-/// fragment carries the input length so it can never equal a verbatim short
-/// value and two long values must match in both length and hash.
+/// fragment carries the input length, so two hashed values must match in both
+/// length and 64-bit hash, and a verbatim short value equals a hash fragment
+/// only via a targeted preimage (~2⁻⁶⁴, no adversarial input here).
 fn string_fragment(s: &str) -> String {
     if s.len() > 80 {
         use std::hash::{Hash, Hasher};
@@ -267,17 +272,38 @@ mod tests {
 
     #[test]
     fn multibyte_strings_sharing_an_80_byte_prefix_stay_distinct() {
-        // 40 CJK chars = 120 bytes: exceeds the threshold and would have been
-        // truncated to the same 80-char prefix by the old code.
-        let prefix = "内".repeat(40);
+        // Old code gated on `s.len() > 80` (bytes) but truncated with `{:.80}`
+        // (chars). 100 CJK chars = 300 bytes > 80 (triggers truncation) and
+        // 100 chars > 80 (so the 81st+ chars are actually cut). The differing
+        // suffix sits at char 100 — inside the truncated tail — so the old code
+        // saw three identical 80-char prefixes. Assert on the counter, not on
+        // `Ok`: rounds 1..=8 of a true repeat also return `Ok`.
+        let prefix = "内".repeat(100);
         let mut d = StuckDetector::new();
         for suffix in ["甲", "乙", "丙"] {
-            let status = d.record_round(&[shell(&format!("{prefix}{suffix}"))]);
-            assert!(
-                matches!(status, StuckStatus::Ok),
-                "suffix {suffix} must be distinct"
-            );
+            d.record_round(&[shell(&format!("{prefix}{suffix}"))]);
+            assert_eq!(d.stale_rounds, 0, "suffix {suffix} must be distinct");
         }
+        // Sanity: the same string twice *does* repeat (the detector still works
+        // on multibyte input).
+        let same = shell(&format!("{prefix}甲"));
+        d.record_round(std::slice::from_ref(&same));
+        d.record_round(std::slice::from_ref(&same));
+        assert_eq!(d.stale_rounds, 1);
+    }
+
+    #[test]
+    fn json_literal_string_does_not_equal_the_structured_value() {
+        // "[1,2]" (string) vs [1,2] (array): same serialized text, different types.
+        let as_string = call("t", r#"{"v":"[1,2]"}"#);
+        let as_array = call("t", r#"{"v":[1,2]}"#);
+        let mut d = StuckDetector::new();
+        d.record_round(std::slice::from_ref(&as_string));
+        d.record_round(std::slice::from_ref(&as_array));
+        assert_eq!(
+            d.stale_rounds, 0,
+            "type tag must keep string and array apart"
+        );
     }
 
     #[test]
@@ -294,6 +320,10 @@ mod tests {
             d.record_round(std::slice::from_ref(&b)),
             StuckStatus::Ok
         ));
+        assert_eq!(
+            d.stale_rounds, 0,
+            "different arrays must not count as a repeat"
+        );
         // Identical arrays still repeat.
         assert!(matches!(
             d.record_round(std::slice::from_ref(&b)),
