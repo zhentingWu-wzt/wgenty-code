@@ -420,8 +420,13 @@ export function App() {
               toast.success("MCP config unchanged (no-op)");
             } else {
               const failed = res.actions.filter((a) => a.error);
+              // skipped: deliberately not applied (auto_start=false etc.) —
+              // neither a success nor a failure; rendered inline per line.
               const text = res.actions
-                .map((a) => `${a.action} ${a.name}${a.error ? ` — ${a.error}` : ""}`)
+                .map((a) => {
+                  const suffix = a.error ? ` — ${a.error}` : a.skipped ? " — skipped" : "";
+                  return `${a.action} ${a.name}${suffix}`;
+                })
                 .join("\n");
               if (failed.length > 0) toast.warning(`MCP reloaded with errors:\n${text}`);
               else toast.success(`MCP reloaded:\n${text}`);

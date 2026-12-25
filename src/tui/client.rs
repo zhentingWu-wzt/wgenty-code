@@ -89,11 +89,16 @@ pub struct McpServerInfoDto {
 }
 
 /// One action from `POST /api/v1/mcp/reload`: a per-server connect/reconnect/
-/// remove outcome. `error` is set when that action failed.
+/// remove outcome. `error` is set when that action failed; `skipped` marks a
+/// deliberately not-applied action (auto_start=false etc.) — a no-op, not an
+/// error. `serde(default)` keeps the DTO decodable against older daemons
+/// that predate the field.
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct ReloadMcpActionDto {
     pub name: String,
     pub action: String,
+    #[serde(default)]
+    pub skipped: bool,
     pub error: Option<String>,
 }
 

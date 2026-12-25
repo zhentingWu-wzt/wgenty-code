@@ -63,6 +63,12 @@ pub struct ReloadPlan {
 pub struct ServerReloadOutcome {
     pub name: String,
     pub action: ReloadAction,
+    /// The action was deliberately not applied (auto_start=false entry, the
+    /// `filesystem` builtin, or a skipped codegraph probe) — a successful
+    /// no-op, not an error. `serde(default)` keeps old serialized forms
+    /// (without the field) decodable.
+    #[serde(default)]
+    pub skipped: bool,
     pub error: Option<String>,
 }
 
@@ -194,6 +200,18 @@ impl McpMessage {
 pub struct McpError {
     pub code: i32,
     pub message: String,
+}
+
+/// 结果 of executing a single reload action: applied normally, deliberately
+/// skipped, or failed (Err).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ActionApplied {
+    /// Action executed (connect / reconnect done, or removal applied).
+    Applied,
+    /// Deliberately not executed: `auto_start=false`, the `filesystem`
+    /// builtin, or a skipped codegraph probe. A successful no-op — the
+    /// outcome is reported with `skipped: true` instead of a success mark.
+    Skipped,
 }
 
 /// Injectable connect function used by the reload executor: takes a config,
@@ -557,11 +575,13 @@ impl McpManager {
             let result = self
                 .apply_reload_action(&action, &config, skip_codegraph, agent.as_ref(), None)
                 .await;
+            let skipped = matches!(result, Ok(ActionApplied::Skipped));
             let error = result.err().map(|e| format!("{e:#}"));
             self.record_pending_retry(&name, &error);
             outcomes.push(ServerReloadOutcome {
                 name,
                 action,
+                skipped,
                 error,
             });
         }
@@ -602,11 +622,13 @@ impl McpManager {
             let result = self
                 .apply_reload_action(&action, &config, false, agent.as_ref(), Some(connect))
                 .await;
+            let skipped = matches!(result, Ok(ActionApplied::Skipped));
             let error = result.err().map(|e| format!("{e:#}"));
             self.record_pending_retry(&name, &error);
             outcomes.push(ServerReloadOutcome {
                 name,
                 action,
+                skipped,
                 error,
             });
         }
@@ -682,6 +704,8 @@ impl McpManager {
     }
 
     /// 单个 action 的执行体。`fake_connect` 为 None 时走真实 connect_server。
+    /// 返回 `ActionApplied::Skipped` 表示有意不执行（auto_start=false /
+    /// filesystem 内建 / codegraph skip）——是成功空操作，不是错误。
     async fn apply_reload_action(
         &self,
         action: &ReloadAction,
@@ -689,7 +713,7 @@ impl McpManager {
         skip_codegraph: bool,
         agent: Option<&Arc<crate::tools::ToolRegistry>>,
         fake_connect: Option<&ConnectFn>,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<ActionApplied> {
         let name = config.name.clone();
         match action {
             ReloadAction::Remove => {
@@ -697,7 +721,7 @@ impl McpManager {
                 if let Some(registry) = agent {
                     registry.remove_external_tools_for(&name);
                 }
-                Ok(())
+                Ok(ActionApplied::Applied)
             }
             ReloadAction::Connect | ReloadAction::Reconnect => {
                 if matches!(action, ReloadAction::Reconnect) {
@@ -711,7 +735,7 @@ impl McpManager {
                     || (skip_codegraph && name.eq_ignore_ascii_case("codegraph"))
                 {
                     // auto_start=false 的新条目不主动连接，视为成功空操作。
-                    return Ok(());
+                    return Ok(ActionApplied::Skipped);
                 }
                 let tools = match fake_connect {
                     Some(connect) => connect(config).await?,
@@ -744,7 +768,7 @@ impl McpManager {
                         registry.register_external_pre_exposed(&name, proxy);
                     }
                 }
-                Ok(())
+                Ok(ActionApplied::Applied)
             }
         }
     }
@@ -1410,10 +1434,96 @@ mod reload_executor_tests {
         );
     }
 
+    /// 回归（final review I3）：auto_start=false 的条目进 plan 后执行为
+    /// "有意跳过"的空操作——outcome 必须标注 skipped=true 且 error=None，
+    /// 不注册任何工具（skip 分支在连接之前返回，fake 不应被调用）。
+    #[tokio::test]
+    async fn reload_marks_auto_start_disabled_outcome_as_skipped() {
+        let manager = McpManager::new();
+        let agent = Arc::new(crate::tools::ToolRegistry::new());
+        manager.set_agent_registry(agent.clone()).await;
+
+        let mut settings = crate::config::Settings::default();
+        let mut alpha = cfg("alpha");
+        alpha.auto_start = false;
+        settings.integrations.mcp_servers = vec![alpha];
+        let connect: &ConnectFn = &|config: &McpConfig| {
+            let name = config.name.clone();
+            Box::pin(async move {
+                // alpha 不应走到连接；其余（codegraph）返回空工具。
+                assert_ne!(name, "alpha", "skipped action must not attempt connect");
+                Ok(vec![])
+            })
+        };
+        let summary = manager.reload_with_connector(&settings, connect).await;
+        assert!(summary.changed, "{summary:?}");
+        let alpha = outcome(&summary, "alpha");
+        assert_eq!(alpha.action, ReloadAction::Connect);
+        assert!(
+            alpha.skipped,
+            "auto_start=false 必须标注 skipped: {alpha:?}"
+        );
+        assert!(alpha.error.is_none(), "{alpha:?}");
+        assert!(agent.get("alpha_tool").is_none());
+    }
+
+    /// 回归（final review I1 附）：pending_retry 中被强制补发的 action 若
+    /// 判定为 skipped（如用户把失败 server 改为 auto_start=false），按
+    /// "成功空操作"清除记名，避免后续每轮 reload 永远 changed:true。
+    #[tokio::test]
+    async fn reload_clears_pending_when_forced_action_is_skipped() {
+        let manager = McpManager::new();
+        let agent = Arc::new(crate::tools::ToolRegistry::new());
+        manager.set_agent_registry(agent.clone()).await;
+
+        let mut settings = crate::config::Settings::default();
+        settings.integrations.mcp_servers = vec![cfg("alpha")];
+        let connect: &ConnectFn = &|config: &McpConfig| {
+            let name = config.name.clone();
+            Box::pin(async move {
+                if name == "alpha" {
+                    anyhow::bail!("boom")
+                } else {
+                    Ok(vec![])
+                }
+            })
+        };
+        // 轮 1：alpha Connect 失败 → pending={alpha}（快照无 old 条目，
+        // advance_snapshot 会丢弃 alpha）。
+        let first = manager.reload_with_connector(&settings, connect).await;
+        assert!(outcome(&first, "alpha").error.is_some());
+        assert!(manager
+            .pending_retry
+            .lock()
+            .expect("pending_retry poisoned")
+            .contains("alpha"));
+
+        // 轮 2：用户把 alpha 改为 auto_start=false。old/new 参数有差异 →
+        // plan 自然给出 Reconnect → 执行为 skipped → 记名必须清除。
+        settings.integrations.mcp_servers[0].auto_start = false;
+        let second = manager.reload_with_connector(&settings, connect).await;
+        assert!(second.changed, "{second:?}");
+        let alpha = outcome(&second, "alpha");
+        assert!(alpha.skipped, "{alpha:?}");
+        assert!(
+            !manager
+                .pending_retry
+                .lock()
+                .expect("pending_retry poisoned")
+                .contains("alpha"),
+            "skipped 视为已决，清除记名"
+        );
+
+        // 轮 3：配置一致、无记名 → no-op（不永久抖动）。
+        let third = manager.reload_with_connector(&settings, connect).await;
+        assert!(!third.changed, "{third:?}");
+    }
+
     fn out(name: &str, action: ReloadAction, error: Option<&str>) -> ServerReloadOutcome {
         ServerReloadOutcome {
             name: name.to_string(),
             action,
+            skipped: false,
             error: error.map(str::to_string),
         }
     }

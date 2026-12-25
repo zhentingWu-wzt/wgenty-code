@@ -5066,3 +5066,64 @@ async fn reload_mcp_endpoint_contract_and_auth() {
     assert_eq!(value["changed"], serde_json::json!(false));
     assert_eq!(value["actions"], serde_json::json!([]));
 }
+
+/// 回归（final review I3）：auto_start=false 的 server 在 reload 中是"有意
+/// 不连接"的空操作，但结果摘要必须如实标注 `skipped: true`（而非
+/// connect + 无 error 的成功假象）。走生产 reload 路径（不 spawn 子进程：
+/// skip 分支在连接之前返回），经 HTTP 端点断言 wire 契约。
+#[tokio::test]
+async fn reload_mcp_endpoint_marks_skipped_actions() {
+    use tower::Service as _;
+
+    let mut settings = crate::config::Settings::default();
+    settings.integrations.mcp_servers = vec![crate::config::mcp_config::McpConfig {
+        name: "alpha".to_string(),
+        command: "cmd".to_string(),
+        args: vec![],
+        env: Default::default(),
+        cwd: None,
+        status: crate::config::mcp_config::McpServerStatus::Unknown,
+        capabilities: vec![],
+        auto_start: false,
+        filesystem_path: None,
+    }];
+    let (state, _temp) = test_app_state(settings).await;
+    let state = std::sync::Arc::new(state);
+
+    // 首轮 reload 经 HTTP 端点：快照为空 → alpha 进 plan（Connect）→
+    // auto_start=false → skipped 空操作（不 spawn 子进程：skip 分支在连接
+    // 之前返回；codegraph 注入条目经 dismissed 也走 skip）。
+    let (_health, mut protected) =
+        crate::daemon::routes::create_routers(state.clone(), "test-token".to_string());
+    let response = protected
+        .call(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/v1/mcp/reload")
+                .header("authorization", "Bearer test-token")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["changed"], serde_json::json!(true), "{value}");
+    let alpha_action = value["actions"]
+        .as_array()
+        .and_then(|actions| {
+            actions
+                .iter()
+                .find(|action| action["name"] == serde_json::json!("alpha"))
+        })
+        .unwrap_or_else(|| panic!("missing alpha action: {value}"));
+    assert_eq!(
+        alpha_action["skipped"],
+        serde_json::json!(true),
+        "auto_start=false 条目必须标注 skipped: {alpha_action}"
+    );
+    assert_eq!(alpha_action["error"], serde_json::json!(null));
+}

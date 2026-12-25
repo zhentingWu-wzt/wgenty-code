@@ -130,6 +130,7 @@ pub async fn reload_mcp_servers(
                     crate::mcp::ReloadAction::Remove => "remove",
                 }
                 .to_string(),
+                skipped: o.skipped,
                 error: o.error,
             })
             .collect(),
