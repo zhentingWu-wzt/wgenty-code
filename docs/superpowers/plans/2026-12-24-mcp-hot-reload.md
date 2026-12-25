@@ -2,6 +2,7 @@
 change: mcp-hot-reload
 design-doc: docs/superpowers/specs/2026-12-24-mcp-hot-reload-design.md
 base-ref: 13760f306cb882b8fde7a5f553d5e2f94d73e38a
+archived-with: 2026-12-25-mcp-hot-reload
 ---
 
 # MCP 热重载 Implementation Plan
@@ -48,6 +49,7 @@ base-ref: 13760f306cb882b8fde7a5f553d5e2f94d73e38a
 | `web/src/App.tsx` | `handleCommand` 分发 `/mcp` | Modify |
 | `web/src/components/slashCommands.test.ts` | `/mcp` 补全测试扩展 | Modify |
 
+archived-with: 2026-12-25-mcp-hot-reload
 ---
 
 ### Task 1: `plan_reload` 纯函数 + `resolve_effective_configs` 抽取
@@ -312,6 +314,7 @@ git add src/mcp/mod.rs
 git commit -m "feat(mcp): add plan_reload diff and shared resolve_effective_configs"
 ```
 
+archived-with: 2026-12-25-mcp-hot-reload
 ---
 
 ### Task 2: `ToolRegistry::remove_external_tools_for`
@@ -421,6 +424,7 @@ git add src/tools/mod.rs
 git commit -m "feat(tools): add ToolRegistry::remove_external_tools_for"
 ```
 
+archived-with: 2026-12-25-mcp-hot-reload
 ---
 
 ### Task 3: `McpManager` 持有 agent registry + 启动路径统一 `register_external`
@@ -616,6 +620,7 @@ git add src/mcp/mod.rs src/tools/mod.rs src/daemon/state.rs
 git commit -m "feat(mcp): register startup MCP tools via register_external path"
 ```
 
+archived-with: 2026-12-25-mcp-hot-reload
 ---
 
 ### Task 4: `McpManager::reload` 执行器（fake 连接函数注入）
@@ -1022,6 +1027,7 @@ git add src/mcp/mod.rs
 git commit -m "feat(mcp): add reload executor with injectable connect function"
 ```
 
+archived-with: 2026-12-25-mcp-hot-reload
 ---
 
 ### Task 5: daemon state 挂接（reload 互斥 + watcher 指纹派发 + 共享执行入口）
@@ -1180,6 +1186,7 @@ git add src/daemon/state.rs src/daemon/mod.rs src/tui/util.rs src/daemon/handler
 git commit -m "feat(daemon): wire MCP hot reload into settings watcher with fingerprint dispatch"
 ```
 
+archived-with: 2026-12-25-mcp-hot-reload
 ---
 
 ### Task 6: `POST /api/v1/mcp/reload` 端点 + 契约测试
@@ -1330,6 +1337,7 @@ git add src/daemon/models.rs src/daemon/handlers/mcp.rs src/daemon/routes.rs src
 git commit -m "feat(daemon): add POST /api/v1/mcp/reload endpoint"
 ```
 
+archived-with: 2026-12-25-mcp-hot-reload
 ---
 
 ### Task 7: TUI `/mcp` 命令（client + 输入路由 + 补全）
@@ -1575,6 +1583,7 @@ git add src/tui/client.rs src/tui/app/input.rs src/tui/app/types.rs src/tui/app/
 git commit -m "feat(tui): add /mcp slash command with reload support"
 ```
 
+archived-with: 2026-12-25-mcp-hot-reload
 ---
 
 ### Task 8: Web `/mcp` 命令（types + client + 注册 + 分发 + 测试）
@@ -1730,6 +1739,7 @@ git add web/src/api/types.ts web/src/api/client.ts web/src/components/slashComma
 git commit -m "feat(web): add /mcp slash command with reload support"
 ```
 
+archived-with: 2026-12-25-mcp-hot-reload
 ---
 
 ### Task 9: 全量验证收尾
@@ -1770,6 +1780,7 @@ git add openspec/changes/mcp-hot-reload/tasks.md
 git commit -m "chore(openspec): mark mcp-hot-reload tasks complete"
 ```
 
+archived-with: 2026-12-25-mcp-hot-reload
 ---
 
 ## Self-Review 记录

@@ -2,6 +2,8 @@
 comet_change: mcp-hot-reload
 role: technical-design
 canonical_spec: openspec
+archived-with: 2026-12-25-mcp-hot-reload
+status: final
 ---
 
 # Design Doc: mcp-hot-reload
