@@ -23,6 +23,12 @@ impl App {
         //    This layer sits BEFORE the `if let Some(ref mut focus)` block so
         //    the `node_id` / capability are pre-extracted and never borrowed
         //    across the `focus_input.as_mut()` mutable borrow.
+        // Guard: the event loop may close the focus view while a draft is open
+        // (TurnStarted / cancel). Drop the stale input instead of letting an
+        // invisible textarea swallow every key on the main screen.
+        if self.focus_input.is_some() && self.subagent_focus.is_none() {
+            self.focus_input = None;
+        }
         if self.focus_input.is_some() {
             if key.code == KeyCode::Esc {
                 // Leave input mode only; the focus view stays open (spec:
@@ -39,6 +45,16 @@ impl App {
                     .as_deref()
                     .and_then(|id| self.subagent_tree.capability_for_child(id));
                 if let Some(input) = self.focus_input.as_mut() {
+                    // Ctrl+J arrives as Char('j')+CONTROL in raw mode. The
+                    // textarea binds it to delete_line_by_head by default, so
+                    // intercept it exactly like the main input box does.
+                    if key.code == KeyCode::Char('j')
+                        && key.modifiers.contains(KeyModifiers::CONTROL)
+                    {
+                        input.textarea.insert_char('\n');
+                        input.update_style();
+                        return;
+                    }
                     if is_submit_key(key) {
                         let text = input.take_text().trim().to_string();
                         self.focus_input = None; // sent → exit input mode
@@ -56,9 +72,8 @@ impl App {
                         }
                         return;
                     }
-                    // Everything else (incl. Ctrl+J → Char('j')+CONTROL in raw
-                    // mode, which the textarea turns into a newline, and
-                    // Shift+Enter) is edited by the textarea.
+                    // Everything else (incl. Shift+Enter, which tui-textarea
+                    // maps to a newline) is edited by the textarea.
                     input.textarea.input(key);
                     input.update_style();
                     return;
@@ -1574,6 +1589,49 @@ mod tests {
         assert!(
             app.event_rx.try_recv().is_err(),
             "Shift+Enter must not emit a send"
+        );
+    }
+
+    #[tokio::test]
+    async fn ctrl_j_inserts_newline_in_input_mode() {
+        // tui-textarea binds Ctrl+J to delete_line_by_head by default; the
+        // focus-view input must intercept it like the main input box does,
+        // otherwise the documented "newline" key wipes the current line on
+        // non-kitty terminals.
+        let mut app = build_app();
+        seed_running_node(&mut app, "n1");
+        enter_input_mode(&mut app);
+        app.handle_key_event(KeyCode::Char('h').into());
+        app.handle_key_event(KeyCode::Char('i').into());
+        app.handle_key_event(crossterm::event::KeyEvent::new(
+            KeyCode::Char('j'),
+            crossterm::event::KeyModifiers::CONTROL,
+        ));
+        assert_eq!(
+            app.focus_input.as_ref().unwrap().text(),
+            "hi\n",
+            "Ctrl+J appends a newline and keeps the typed text"
+        );
+    }
+
+    #[tokio::test]
+    async fn focus_closed_externally_while_in_input_mode_drops_the_input() {
+        // The event loop can close the focus view (TurnStarted/cancel) while a
+        // draft is open. The next key must not be swallowed by an invisible
+        // textarea: the layer drops `focus_input` and falls through.
+        let mut app = build_app();
+        seed_running_node(&mut app, "n1");
+        enter_input_mode(&mut app);
+        app.subagent_focus = None; // simulated external close (event.rs)
+        app.handle_key_event(KeyCode::Char('x').into());
+        assert!(
+            app.focus_input.is_none(),
+            "stale focus_input is dropped when no focus view is open"
+        );
+        assert_eq!(
+            app.input_box.text(),
+            "x",
+            "the keystroke falls through to the main input box"
         );
     }
 
