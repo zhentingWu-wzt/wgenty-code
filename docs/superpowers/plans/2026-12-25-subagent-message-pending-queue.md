@@ -388,7 +388,7 @@ git commit -m "feat(subagent): add consumed_message_ids to SubagentProgress"
 - Consumes: `TeamMessage::Message.id`（Task 1）、`SubagentProgress.consumed_message_ids`（Task 2）。
 - Produces: `MailboxInbox { consumed_user_ids: Arc<Mutex<Vec<String>>>, … }`；`MailboxInbox::for_agent(agent_id, cancellation, pending_approvals, consumed_user_ids: Arc<Mutex<Vec<String>>>)`；`SubagentObserver { consumed_user_ids: Arc<Mutex<Vec<String>>>, … }`。两个字段都是 `std::sync::Mutex`。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `subagent_loop.rs` 测试模块末尾（现有 `mailbox_inbox_delivers_user_message_as_user_role` 之后）追加：
 
@@ -502,12 +502,12 @@ git commit -m "feat(subagent): add consumed_message_ids to SubagentProgress"
     }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test -p wgenty_code teams::subagent_loop::tests::drain_records_consumed_user_ids`
 Expected: 编译错误 —— `no field `consumed_user_ids``。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 (a) `MailboxInbox` struct 加字段 + `for_agent` / `for_test` 带上：
 
@@ -606,12 +606,12 @@ struct MailboxInbox {
 
 (e) 测试模块内其余 `SubagentObserver {` / `MailboxInbox {` 字面量（:3148 附近、:3197 附近、:3229 现有 drain 测试）各补 `consumed_user_ids: Arc::new(Mutex::new(Vec::new())),`。
 
-- [ ] **Step 4: 运行确认通过**
+- [x] **Step 4: 运行确认通过**
 
 Run: `cargo test -p wgenty_code teams::subagent_loop::tests`
 Expected: 全部 PASS（含新测试 2 个与既有 `mailbox_inbox_delivers_user_message_as_user_role`）。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/teams/subagent_loop.rs
