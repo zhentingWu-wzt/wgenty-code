@@ -78,7 +78,7 @@ base-ref: 9fa77f4e409f79c990d0baf974482fca86383ae3
 **Interfaces:**
 - Produces: `TeamMessage::Message { id: Option<String>, from, to, content, timestamp }`；`pub async fn remove(&self, id: &str) -> std::io::Result<bool>`（`true` = 删掉一行，`false` = 未命中）。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `src/teams/mailbox.rs` 末尾追加：
 
@@ -190,12 +190,12 @@ mod mailbox_tests {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test -p wgenty_code teams::mailbox::mailbox_tests`
 Expected: 编译错误 —— `no field `id``、`no method named `remove``。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 enum 变体加字段：
 
@@ -274,12 +274,12 @@ enum 变体加字段：
 
 `subagent_loop.rs:3132`、`:3237` 两个测试字面量先加 `id: None,` 让编译通过（Task 3 会把 `:3237` 改成 `Some(...)`）。`handlers/agents.rs:555` 由 Task 4 处理，此时先写 `id: None,` 占位。
 
-- [ ] **Step 4: 运行确认通过**
+- [x] **Step 4: 运行确认通过**
 
 Run: `cargo test -p wgenty_code teams::mailbox`
 Expected: 5 passed（含新测试）。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/teams/mailbox.rs src/tools/meta/team_message.rs tests/integration/multiagent_collab.rs src/teams/subagent_loop.rs src/daemon/handlers/agents.rs

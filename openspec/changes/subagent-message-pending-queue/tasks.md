@@ -1,6 +1,6 @@
 ## 1. 数据层：消息标识与消费回执（纯逻辑，无 UI）
 
-- [ ] 1.1 `src/teams/mailbox.rs`：`TeamMessage::Message` 新增 `#[serde(default)] id: Option<String>`；补全 6 处构造点（`team_message.rs:124,260`、`handlers/agents.rs:555`、`subagent_loop.rs:3132,3237`、`mailbox.rs:286`）；新增 `Mailbox::remove(id: &str) -> Result<bool>`（读全文件 → 过滤 `Message{id: Some(x) if x == id}` → 写临时文件 + rename 原子替换）；补单测「旧 jsonl 行无 id 可反序列化」「remove 只删目标行且保留其他行顺序」「remove 不存在的 id 返回 false」
+- [x] 1.1 `src/teams/mailbox.rs`：`TeamMessage::Message` 新增 `#[serde(default)] id: Option<String>`；补全 6 处构造点（`team_message.rs:124,260`、`handlers/agents.rs:555`、`subagent_loop.rs:3132,3237`、`mailbox.rs:286`）；新增 `Mailbox::remove(id: &str) -> Result<bool>`（读全文件 → 过滤 `Message{id: Some(x) if x == id}` → 写临时文件 + rename 原子替换）；补单测「旧 jsonl 行无 id 可反序列化」「remove 只删目标行且保留其他行顺序」「remove 不存在的 id 返回 false」
 - [ ] 1.2 `src/progress.rs`：`SubagentProgress` 新增 `#[serde(default, skip_serializing_if = "Vec::is_empty")] consumed_message_ids: Vec<String>`；逐处补全 `SubagentProgress { .. }` 字面量（13 个文件，不加 `Default`）；确认 `cargo build` 通过
 - [ ] 1.3 `src/teams/subagent_loop.rs`：`MailboxInbox` 新增 `consumed_user_ids: Arc<Mutex<Vec<String>>>`，`drain` 开头 `clear()` 再 push 本轮 `from == "user" && id.is_some()` 的 id；`SubagentObserver` 持有同一 `Arc`，每次构造 `SubagentProgress` 时只读写入 `consumed_message_ids`（不清空，整轮携带）；`run_subagent_loop_with_permissions` 构造处共享该 `Arc`；补单测「消费两条用户消息后该轮 progress 携带两个 id」「下一轮 drain 后被新一轮覆盖」「agent 间消息（id=None / from!=user）不计入」
 
