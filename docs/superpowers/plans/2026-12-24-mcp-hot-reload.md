@@ -438,7 +438,7 @@ git commit -m "feat(tools): add ToolRegistry::remove_external_tools_for"
   - `pub async fn set_agent_registry(&self, registry: Arc<ToolRegistry>)`
   - 改造后签名：`pub async fn connect_configured_tools(&self, settings: &crate::config::Settings) -> usize`（返回注册工具数；不再返回 `Vec<Box<dyn Tool>>`，不再接收 `reserved_names`）
 
-- [ ] **Step 1: 写失败测试（agent registry None 退化 + 有 registry 时写 sources）**
+- [x] **Step 1: 写失败测试（agent registry None 退化 + 有 registry 时写 sources）**
 
 在 `external_registration_tests` 模块中追加：
 
@@ -465,12 +465,12 @@ async fn connect_configured_tools_registers_into_agent_registry_when_set() {
 
 （真实连接需要子进程，单测只覆盖"无 auto_start server 时安全空跑 + 签名正确"；注册路径的完整验证在 Task 4 用 fake 连接函数做。）
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p wgenty-code --lib mcp 2>&1 | tail -20`
 Expected: 编译失败，`set_agent_registry` 不存在、参数数量不匹配。
 
-- [ ] **Step 3: 实现 McpManager 字段与启动路径改造**
+- [x] **Step 3: 实现 McpManager 字段与启动路径改造**
 
 `McpManager` 结构体加字段，`new()` 初始化为 `RwLock::new(None)`：
 
@@ -604,12 +604,12 @@ pub fn register_external_prexposed(&self, server_name: &str, tool: Box<dyn Tool>
 
 同时删除 1437-1444 行的 `reserved_tool_names` 提取块（不再使用）。
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cargo test -p wgenty-code --lib mcp 2>&1 | tail -20 && cargo check -p wgenty-code 2>&1 | tail -5`
 Expected: mcp 测试 PASS；全 crate 编译无 error（`state.rs` 调用点已同步更新）。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/mcp/mod.rs src/tools/mod.rs src/daemon/state.rs
