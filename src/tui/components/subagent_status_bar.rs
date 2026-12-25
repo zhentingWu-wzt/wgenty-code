@@ -83,7 +83,40 @@ pub fn render(
     for (i, node) in active.iter().enumerate() {
         let abs_index = i + 1;
         let (icon, icon_color) = status_icon(&node.progress.status);
-        let label = &node.progress.label;
+        let tier_tag = node
+            .progress
+            .model_routing
+            .as_ref()
+            .and_then(|m| m.tier)
+            .map(|t| match t {
+                crate::config::models::ModelTier::Light => "[L]",
+                crate::config::models::ModelTier::Medium => "[M]",
+                crate::config::models::ModelTier::Heavy => "[H]",
+            })
+            .unwrap_or("");
+        let label = if tier_tag.is_empty() {
+            node.progress.label.clone()
+        } else {
+            format!("{} {}", tier_tag, node.progress.label)
+        };
+        let label = &label;
+
+        // Wide bars (>= 100 cols) also show the routed provider/model;
+        // cross-provider dispatches get a warning color.
+        let provider_model = if inner.width >= 100 {
+            node.progress.model_routing.as_ref().map(|m| {
+                (
+                    format!("{}/{}", m.provider, m.model),
+                    if m.cross_provider {
+                        Color::Rgb(250, 200, 120)
+                    } else {
+                        Color::Rgb(108, 112, 134)
+                    },
+                )
+            })
+        } else {
+            None
+        };
 
         // Elapsed time from the progress entry.
         let elapsed_secs = node.progress.elapsed_ms as f64 / 1000.0;
@@ -137,7 +170,7 @@ pub fn render(
         // Dynamic label width: up to 40 chars, but at least 15.
         let label_width = (inner.width as usize).saturating_sub(20).clamp(15, 40);
 
-        lines.push(Line::from(vec![
+        let mut spans = vec![
             Span::styled(selector, selector_style),
             Span::styled(format!("{} ", icon), Style::default().fg(icon_color)),
             Span::styled(
@@ -154,14 +187,24 @@ pub fn render(
                 format!("{:>6} ", time_str),
                 Style::default().fg(Color::Rgb(108, 112, 134)),
             ),
-            Span::styled(
-                truncate_str(
-                    &detail,
-                    (inner.width as usize).saturating_sub(label_width + 12),
-                ),
-                Style::default().fg(Color::Rgb(148, 148, 165)),
+        ];
+        let pm_width = if let Some((pm, pm_color)) = &provider_model {
+            spans.push(Span::styled(
+                format!("{} ", pm),
+                Style::default().fg(*pm_color),
+            ));
+            pm.chars().count() + 1
+        } else {
+            0
+        };
+        spans.push(Span::styled(
+            truncate_str(
+                &detail,
+                (inner.width as usize).saturating_sub(label_width + 12 + pm_width),
             ),
-        ]));
+            Style::default().fg(Color::Rgb(148, 148, 165)),
+        ));
+        lines.push(Line::from(spans));
     }
 
     let paragraph = Paragraph::new(lines).style(Style::default().bg(Color::Rgb(26, 26, 46)));
@@ -445,6 +488,194 @@ mod tests {
             rendered.contains("…streamed tail"),
             "live delta summary must be appended after the tool summary: {rendered}"
         );
+    }
+
+    // ── model routing tier tag + provider/model display ──
+
+    use crate::config::models::ModelTier;
+    use crate::progress::{ModelRoutingInfo, RouteSource};
+
+    fn routing(
+        provider: &str,
+        model: &str,
+        tier: Option<ModelTier>,
+        cross: bool,
+    ) -> ModelRoutingInfo {
+        ModelRoutingInfo {
+            provider: provider.to_string(),
+            model: model.to_string(),
+            tier,
+            route_source: RouteSource::TypeDefault,
+            fallback_reason: None,
+            cross_provider: cross,
+            score: None,
+            returned_to_session: false,
+        }
+    }
+
+    fn tree_with_routing(id: &str, model_routing: Option<ModelRoutingInfo>) -> SubagentTree {
+        let mut tree = SubagentTree::default();
+        let mut node = make_node(id, SubagentStatus::Running);
+        node.progress.model_routing = model_routing;
+        tree.nodes.insert(id.to_string(), node);
+        tree.root_id = Some(id.to_string());
+        tree
+    }
+
+    fn render_to_string(tree: &SubagentTree, width: u16) -> String {
+        let backend = TestBackend::new(width, 4);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| render(frame, frame.area(), tree, 1, true))
+            .unwrap();
+        terminal.backend().to_string()
+    }
+
+    #[test]
+    fn test_tier_tag_rendered_for_each_tier() {
+        for (tier, tag) in [
+            (ModelTier::Light, "[L]"),
+            (ModelTier::Medium, "[M]"),
+            (ModelTier::Heavy, "[H]"),
+        ] {
+            let tree = tree_with_routing(
+                "r",
+                Some(routing("glm", "glm-5.3-flash", Some(tier), false)),
+            );
+            let rendered = render_to_string(&tree, 80);
+            assert!(
+                rendered.contains(tag),
+                "tier tag {tag} must render inline: {rendered}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_provider_model_hidden_below_width_100() {
+        let tree = tree_with_routing(
+            "narrow",
+            Some(routing(
+                "glm",
+                "glm-5.3-flash",
+                Some(ModelTier::Light),
+                false,
+            )),
+        );
+        let rendered = render_to_string(&tree, 99);
+        assert!(
+            rendered.contains("[L]"),
+            "tier tag always renders: {rendered}"
+        );
+        assert!(
+            !rendered.contains("glm-5.3-flash"),
+            "provider/model hidden when width < 100: {rendered}"
+        );
+    }
+
+    #[test]
+    fn test_provider_model_shown_at_width_100() {
+        let tree = tree_with_routing(
+            "wide",
+            Some(routing(
+                "glm",
+                "glm-5.3-flash",
+                Some(ModelTier::Light),
+                false,
+            )),
+        );
+        let rendered = render_to_string(&tree, 140);
+        assert!(rendered.contains("[L]"), "tier tag renders: {rendered}");
+        assert!(
+            rendered.contains("glm/glm-5.3-flash"),
+            "provider/model appended when width >= 100: {rendered}"
+        );
+    }
+
+    #[test]
+    fn test_no_routing_keeps_existing_display() {
+        let tree = tree_with_routing("plain", None);
+        let rendered = render_to_string(&tree, 140);
+        assert!(
+            rendered.contains("Task plain"),
+            "label still renders without routing: {rendered}"
+        );
+        assert!(
+            !rendered.contains("[L]") && !rendered.contains("[M]") && !rendered.contains("[H]"),
+            "no tier tag without routing: {rendered}"
+        );
+    }
+
+    #[test]
+    fn test_cross_provider_uses_warning_color() {
+        let tree = tree_with_routing(
+            "xcross",
+            Some(routing("k", "k-heavy", Some(ModelTier::Heavy), true)),
+        );
+        let backend = TestBackend::new(140, 4);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| render(frame, frame.area(), &tree, 1, true))
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+
+        // Find the cell where the provider/model span starts and verify its
+        // foreground is the cross-provider warning color.
+        let warning = Color::Rgb(250, 200, 120);
+        let needle = "k/k-heavy";
+        let mut found = false;
+        for y in 0..buffer.area.height {
+            let row: String = (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol().chars().next().unwrap_or(' '))
+                .collect();
+            if let Some(col) = row.find(needle) {
+                let x = col as u16;
+                assert_eq!(
+                    buffer[(x, y)].fg,
+                    warning,
+                    "cross-provider provider/model must use warning color at ({x},{y})"
+                );
+                found = true;
+            }
+        }
+        assert!(found, "provider/model must render for cross-provider row");
+    }
+
+    #[test]
+    fn test_same_provider_uses_normal_color() {
+        let tree = tree_with_routing(
+            "samep",
+            Some(routing(
+                "glm",
+                "glm-5.3-flash",
+                Some(ModelTier::Light),
+                false,
+            )),
+        );
+        let backend = TestBackend::new(140, 4);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| render(frame, frame.area(), &tree, 1, true))
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+
+        let warning = Color::Rgb(250, 200, 120);
+        let needle = "glm/glm-5.3-flash";
+        let mut found = false;
+        for y in 0..buffer.area.height {
+            let row: String = (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol().chars().next().unwrap_or(' '))
+                .collect();
+            if let Some(col) = row.find(needle) {
+                let x = col as u16;
+                assert_ne!(
+                    buffer[(x, y)].fg,
+                    warning,
+                    "same-provider provider/model must NOT use warning color"
+                );
+                found = true;
+            }
+        }
+        assert!(found, "provider/model must render at width >= 100");
     }
 
     #[test]
