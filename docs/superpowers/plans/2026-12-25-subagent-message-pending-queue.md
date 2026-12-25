@@ -2068,7 +2068,7 @@ git commit -m "feat(web): drop consumed child messages from the queue and clear 
   - `AppEvent::SendChildMessageRequested { capability: String, text: String }`、`AppEvent::RemoveHeadChildMessageRequested`、`AppEvent::ChildMessagesUndelivered { node_id: String, count: usize }`
   - `App.pending_child_messages: HashMap<String, Vec<PendingChildMessage>>`、`App.focus_input: Option<InputBox>`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 `src/tui/components/input.rs` 末尾新增：
 
@@ -2110,12 +2110,12 @@ mod submit_key_tests {
 
 > **注意**：上面第一条断言 `Shift+Enter` 为 submit 与主输入框现有行为（Shift+Enter = 换行）矛盾——这是刻意写错的「红灯」版本吗？不是。正确语义：**Shift+Enter / Ctrl+J = 换行，不 submit**。把 `plain_enter_submits` 里的第二条改为 `assert!(!is_submit_key(key(KeyCode::Enter, KeyModifiers::SHIFT)));`，并把测试名改为 `plain_enter_submits_shift_enter_does_not`。
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test -p wgenty_code tui::components::input::submit_key_tests`
 Expected: 编译错误 `cannot find function is_submit_key`。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 `input.rs`：
 
@@ -2244,12 +2244,12 @@ pub struct PendingChildMessage {
 
 `App::new` 字面量加 `pending_child_messages: HashMap::new(),` 与 `focus_input: None,`。`server_side.rs::trace_event_to_progress` 的字面量把 Task 2 填的 `consumed_message_ids: Vec::new()` 改为 `consumed_message_ids: ev.consumed_message_ids.clone(),`（Task 6 已让 `TraceEvent` 带字段）。
 
-- [ ] **Step 4: 运行确认通过**
+- [x] **Step 4: 运行确认通过**
 
 Run: `cargo test -p wgenty_code tui::components::input && cargo build -p wgenty_code`
 Expected: 测试 PASS，构建零错误。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/tui/client.rs src/tui/components/input.rs src/tui/app/types.rs src/tui/app/mod.rs src/tui/app/server_side.rs

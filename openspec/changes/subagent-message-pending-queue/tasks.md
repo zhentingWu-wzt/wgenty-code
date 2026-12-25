@@ -21,7 +21,7 @@
 
 ## 4. TUI：输入模式与队列
 
-- [ ] 4.1 `src/tui/client.rs`：新增 `send_child_message(session_id, capability, content) -> anyhow::Result<String>`（复用 `send_scoped_request`，解析 `message_id`）与 `remove_child_message(session_id, capability, message_id)`；404 映射为特定错误文案「消息已被读取」
+- [x] 4.1 `src/tui/client.rs`：新增 `send_child_message(session_id, capability, content) -> anyhow::Result<String>`（复用 `send_scoped_request`，解析 `message_id`）与 `remove_child_message(session_id, capability, message_id)`；404 映射为特定错误文案「消息已被读取」
 - [ ] 4.2 `src/tui/app/types.rs` + `src/tui/app/mod.rs`：新增 `PendingChildMessage { message_id, text }`、`App.pending_child_messages: HashMap<String, Vec<PendingChildMessage>>`、`App.focus_input: Option<InputBox>`；`components/input.rs` 抽出 `pub fn is_submit_key(key: KeyEvent) -> bool`（Enter 无 Shift；Ctrl+J 由 textarea 处理）并让主输入框复用
 - [ ] 4.3 `src/tui/app/event_key.rs`：focus view 分支开头加输入模式路由（Esc 退出 / `is_submit_key` 发送 / 其余交 `textarea.input`，`Ctrl+P` `Ctrl+L` passthrough）；非输入模式下 `i` 且当前节点非终态 → 进入输入模式；补单测「输入模式下 ↑↓ 不移动 selector」「输入模式下 Esc 不关闭 focus view」「终态节点按 i 无反应」「i 进入后 textarea 收到字符」
 - [ ] 4.4 `src/tui/app/event.rs`：发送事件处理（`SendChildMessageRequested` → 调 client → 成功入队 / 失败 notice 且保留草稿）；trace 事件 upsert 后读 `progress.consumed_message_ids` 移出队列；节点终态且队列非空 → 清空 + notice；补单测；**移交（Task 5 审查）**：剥离逻辑须抽成共用函数，`AgentLocalView` 处理器在 `replace_local` 之后也要调用——客户端侧模式（`server_side_loop == false`）不处理 trace upsert，回执唯一来源是轮询帧
