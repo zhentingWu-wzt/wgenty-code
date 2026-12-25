@@ -1,5 +1,5 @@
 workflow: full
-phase: design
+phase: build
 context_compression: off
 build_mode: null
 build_pause: null
@@ -9,11 +9,13 @@ isolation: null
 verify_mode: null
 auto_transition: true
 base_ref: 0242e4a7ad77658e66d986a2031f552d66e78b6f
-design_doc: null
-plan: null
+design_doc: docs/superpowers/specs/2026-12-25-subagent-message-pending-queue-design.md
+plan: docs/superpowers/plans/2026-12-25-subagent-message-pending-queue.md
 verify_result: pending
 verification_report: null
 branch_status: pending
 created_at: 2026-12-25
 verified_at: null
 archived: false
+handoff_context: openspec/changes/subagent-message-pending-queue/.comet/handoff/design-context.json
+handoff_hash: 0c2d1b38a1e2030a2fbc086cfe1ba797cbb7b055494b27a939491f65bbe306fb

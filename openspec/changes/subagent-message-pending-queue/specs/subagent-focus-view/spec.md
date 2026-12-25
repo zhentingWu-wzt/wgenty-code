@@ -69,6 +69,13 @@ The focus view SHALL use the subagent selector as the sole keyboard-interactive 
 - **THEN** no input box SHALL appear
 - **AND** the selector SHALL remain the interactive area
 
+#### Scenario: d deletes the head of the queue
+- **WHEN** the displayed subagent has one or more queued messages and the user presses `d` (not in input mode)
+- **THEN** the focus view SHALL request deletion of the oldest queued message via the message deletion endpoint
+- **AND** on success the queue row SHALL reflect the remaining count (or disappear when empty)
+- **AND** if the message was already consumed (deletion rejected as not found), the queue item SHALL be removed and the user SHALL see a notice that it was already read
+- **AND** when the queue is empty `d` SHALL be a no-op
+
 ### Requirement: Focus view subagent selector bar
 The focus view SHALL include a subagent selector bar at the bottom of the screen, listing a "main" entry (for returning to the main chat) followed by all real subagents (active and completed) with their status icons and labels. Placeholder/wrapper nodes that carry no execution information SHALL NOT appear in the selector — this includes both 1:1 wrapper nodes (e.g., a "task:" entry wrapping a single subagent) and 1:N grouping nodes (e.g., a "delegate:" entry that groups several sub-tasks but has no events or messages of its own). Grouping nodes SHALL be excluded from the selector, from active/total counts, and from the active-node list used by the status bar. The selector allows direct switching between subagent views without returning to the main chat. The selector SHALL be the sole keyboard-interactive area in the focus view, except while input mode is active (see 「Focus view navigation and exit」).
 
@@ -129,7 +136,7 @@ The focus view SHALL include a subagent selector bar at the bottom of the screen
 
 ### Requirement: Focus view pending-message queue row
 
-While the focus view displays a subagent that has one or more messages waiting to be consumed, the focus view SHALL render a pending queue row directly below the header showing the number of queued messages and the text of the oldest queued message. The row SHALL disappear when the queue becomes empty. When the displayed subagent reaches a terminal state with messages still queued, the queue SHALL be cleared and the row SHALL be replaced by a transient notice stating that the subagent ended with N messages undelivered. The queue SHALL be keyed per subagent so that switching the displayed subagent shows that subagent's own queue.
+While the focus view displays a subagent that has one or more messages waiting to be consumed, the focus view SHALL render a pending queue row directly below the header showing the number of queued messages and the text of the oldest queued message. The row SHALL disappear when the queue becomes empty. When the displayed subagent reaches a terminal state with messages still queued, the queue SHALL be cleared and the row SHALL be replaced by a transient notice stating that the subagent ended with N messages undelivered; the transient notice SHALL be displayed for no more than 5 seconds. The queue SHALL be keyed per subagent so that switching the displayed subagent shows that subagent's own queue.
 
 #### Scenario: Queue row appears after sending
 - **WHEN** the user sends a message from input mode

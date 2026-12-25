@@ -6,8 +6,8 @@
 
 ## 2. daemon API
 
-- [ ] 2.1 `src/daemon/handlers/agents.rs` + `src/daemon/models.rs` + `src/daemon/routes.rs`：`send_child_message` 生成 `uuid` 写入 `id`，`SendChildMessageResponse` 新增 `message_id: String`；新增 `DELETE /api/v1/agents/children/:capability/message/:message_id?session_id=`（capability 解析复用 `resolve_navigation_context`；调 `Mailbox::remove`；404 当 id 不存在/已消费；409 当子代理终态）；补 handler 测试「响应含 message_id」「删除后 inbox 文件不含该行」「删除已消费的 id 返回 404」
-- [ ] 2.2 `src/teams/trace_sink.rs`：`SubagentProgressEvent` 新增 `#[serde(default, skip_serializing_if = "Vec::is_empty")] consumed_message_ids`，`from_progress` 透传；补单测「事件 JSON 含字段且空时不序列化」
+- [ ] 2.1 `src/daemon/handlers/agents.rs` + `src/daemon/models.rs` + `src/daemon/routes.rs`：`send_child_message` 生成 `uuid` 写入 `id`，`SendChildMessageResponse` 新增 `message_id: Option<String>`（与 Design Doc D1 一致）；新增 `DELETE /api/v1/agents/children/:capability/message/:message_id?session_id=`（capability 解析复用 `resolve_navigation_context`；调 `Mailbox::remove`；404 当 id 不存在/已消费；409 当子代理终态）；补 handler 测试「响应含 message_id」「删除后 inbox 文件不含该行」「删除已消费的 id 返回 404」
+- [ ] 2.2 `src/teams/trace_sink.rs`：`TraceEvent` 新增 `#[serde(default, skip_serializing_if = "Vec::is_empty")] consumed_message_ids`，`from_progress` 透传；补单测「事件 JSON 含字段且空时不序列化」
 - [ ] 2.3 `src/daemon/models.rs` + `src/daemon/handlers/agents.rs`：`SelfAgentResponse` / `DirectChildResponse` / `AgentDirectoryEntry` 新增 `consumed_message_ids`，`assemble_local_view` 与 `to_directory_entry` 交叉填充；补 handler 测试
 
 ## 3. Web：待投递队列
@@ -27,7 +27,7 @@
 - [ ] 4.4 `src/tui/app/event.rs`：发送事件处理（`SendChildMessageRequested` → 调 client → 成功入队 / 失败 notice 且保留草稿）；trace 事件 upsert 后读 `progress.consumed_message_ids` 移出队列；节点终态且队列非空 → 清空 + notice；补单测
 - [ ] 4.5 `src/tui/app/server_side.rs`：`trace_event_to_progress` 透传 `consumed_message_ids`；补单测
 - [ ] 4.6 `src/tui/components/subagent_focus_view.rs`：`render` 布局改为 `[header, queue_row(0|2), input(0|n), timeline(Min), selector, help]`；队列行 `⏳ N queued — 子代理下一轮读取 · <最旧一条文本截断>`；输入模式渲染 `InputBox`，selector 边框在输入模式下不高亮；help 文案在非终态节点追加 `i 发送消息`；补渲染单测「有队列显示行 / 无队列不占行 / 输入模式显示输入框」
-- [ ] 4.7 删除能力（可选，若实现）：输入模式外按 `d` 删除队首 → 调 `remove_child_message`；不做则记录在勾选说明
+- [ ] 4.7 删除队首（已确认 D-B，必做）：非输入模式下按 `d` 且队列非空 → 调 `remove_child_message` 删队首；404 → notice「已被读取」并移出，409 → notice error；补单测「d 删队首」「队列空时 d 无操作」
 
 ## 5. 全量验证
 
