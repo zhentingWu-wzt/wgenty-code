@@ -409,23 +409,40 @@ export function App() {
             }
           });
         break;
+      // MCP feedback follows the post-toast pattern (see /reload-skills):
+      // results land as inline notice cards on the ACTIVE session's
+      // timeline; without a session there is nowhere to show them, so we
+      // silently no-op just like /reload-skills.
       case "/mcp":
         client
           .listMcpServers()
           .then((servers) => {
-            const text = servers
-              .map((s) => `${s.name}: ${s.status} (${s.tools_count} tools)`)
-              .join("\n");
-            toast.info(text || "No MCP servers configured");
+            const entry = activeId ? useSessionManager.getState().entries[activeId] : null;
+            if (entry) {
+              const text = servers
+                .map((s) => `${s.name}: ${s.status} (${s.tools_count} tools)`)
+                .join("\n");
+              pushSessionNotice(entry.store, "MCP servers", text || "No MCP servers configured");
+            }
           })
-          .catch((e) => toast.error(`MCP list failed: ${String(e).slice(0, 120)}`));
+          .catch((e) => {
+            const entry = activeId ? useSessionManager.getState().entries[activeId] : null;
+            if (entry) {
+              entry.store.getState().setError({
+                message: `MCP list failed: ${String(e).slice(0, 120)}`,
+                kind: "upstream",
+              });
+            }
+          });
         break;
       case "/mcp reload":
         client
           .reloadMcp()
           .then((res) => {
+            const entry = activeId ? useSessionManager.getState().entries[activeId] : null;
+            if (!entry) return;
             if (!res.changed) {
-              toast.success("MCP config unchanged (no-op)");
+              pushSessionNotice(entry.store, "MCP 配置无变化", "no-op：配置未变化，未执行重载。");
             } else {
               const failed = res.actions.filter((a) => a.error);
               // skipped: deliberately not applied (auto_start=false etc.) —
@@ -436,11 +453,25 @@ export function App() {
                   return `${a.action} ${a.name}${suffix}`;
                 })
                 .join("\n");
-              if (failed.length > 0) toast.warning(`MCP reloaded with errors:\n${text}`);
-              else toast.success(`MCP reloaded:\n${text}`);
+              // Partial failure is domain-level feedback, not a session
+              // error (the turn/session itself is healthy) — the per-line
+              // "— <error>" suffixes carry the failure detail inline.
+              if (failed.length > 0) {
+                pushSessionNotice(entry.store, "MCP reloaded（部分失败）", text);
+              } else {
+                pushSessionNotice(entry.store, "MCP reloaded", text);
+              }
             }
           })
-          .catch((e) => toast.error(`MCP reload failed: ${String(e).slice(0, 120)}`));
+          .catch((e) => {
+            const entry = activeId ? useSessionManager.getState().entries[activeId] : null;
+            if (entry) {
+              entry.store.getState().setError({
+                message: `MCP reload failed: ${String(e).slice(0, 120)}`,
+                kind: "upstream",
+              });
+            }
+          });
         break;
     }
   };
