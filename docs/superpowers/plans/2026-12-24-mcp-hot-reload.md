@@ -1352,7 +1352,7 @@ git commit -m "feat(daemon): add POST /api/v1/mcp/reload endpoint"
   - TUI 命令 `/mcp`（无参 → 状态列表）、`/mcp reload`（触发热重载并回显摘要）
   - `CommandEntry { name: "mcp", description: "List MCP servers or hot-reload config", args_hint: Some("[reload]"), category: "Built-in" }`
 
-- [ ] **Step 1: 更新补全测试（失败先行）**
+- [x] **Step 1: 更新补全测试（失败先行）**
 
 `src/tui/completion.rs` 的 `test_default_commands_include_builtin_slash_commands_with_category`（401-417 行）在 expected 数组中加入 `"mcp"`：
 
@@ -1370,12 +1370,12 @@ for expected in [
 
 （保持原测试的 contains 断言风格，只把 `skills`/`help` 一并补入已有覆盖，并新增 `mcp`。）
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p wgenty-code --lib tui::completion 2>&1 | tail -20`
 Expected: 断言失败，列表缺少 `mcp`。
 
-- [ ] **Step 3: 注册补全 + client 方法 + 输入路由**
+- [x] **Step 3: 注册补全 + client 方法 + 输入路由**
 
 `completion.rs` 的 `default_builtin_commands` 在 `skills` 条目后插入：
 
@@ -1556,19 +1556,19 @@ AppEvent::McpReloaded(Err(error)) => {
 | AppEvent::McpReloaded(_) => None,
 ```
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cargo test -p wgenty-code --lib tui:: 2>&1 | tail -20 && cargo check -p wgenty-code 2>&1 | tail -5`
 Expected: completion 测试 PASS；编译无 error。
 
-- [ ] **Step 5: 手动验证脚本（不可自动化部分）**
+- [x] **Step 5: 手动验证脚本（不可自动化部分）**
 
 记录到 commit message 或 PR 描述：
 1. 启动 daemon + TUI，输入 `/` 确认补全列表出现 `mcp`。
 2. 输入 `/mcp` 回车，确认显示各 server 名称/状态/工具数。
 3. 编辑 `~/.wgenty-code/settings.json` 改一个 server 的 args，输入 `/mcp reload`，确认回显 reconnect 摘要，随后 `/mcp` 列表工具数更新。
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add src/tui/client.rs src/tui/app/input.rs src/tui/app/types.rs src/tui/app/event.rs src/tui/util.rs src/tui/completion.rs

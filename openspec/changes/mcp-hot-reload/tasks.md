@@ -12,7 +12,7 @@
 
 ## 3. TUI /mcp 命令
 
-- [ ] 3.1 输入路由新增 `/mcp`：无参→本地状态列表（读 daemon `list_mcp_servers`）；`/mcp reload`→调 reload 端点回显摘要；补全数据源注册 `/mcp`
+- [x] 3.1 输入路由新增 `/mcp`：无参→本地状态列表（读 daemon `list_mcp_servers`）；`/mcp reload`→调 reload 端点回显摘要；补全数据源注册 `/mcp`
 - [ ] 3.2 TUI 测试或可验证的手动验证脚本路径
 
 ## 4. Web /mcp 命令
