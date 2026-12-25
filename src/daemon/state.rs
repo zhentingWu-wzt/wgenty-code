@@ -2837,12 +2837,13 @@ impl DaemonState {
         &self,
         session_id: &str,
     ) -> anyhow::Result<crate::config::Settings> {
-        let global = {
+        let mut global = {
             self.settings_handle
                 .read()
                 .expect("settings lock poisoned")
                 .clone()
         };
+        global.models.session_model = Some(global.models.main.clone());
         let Some((_, session)) = self.resolve_session(session_id).await else {
             return Ok(global);
         };
@@ -2874,6 +2875,7 @@ impl DaemonState {
             .providers
             .retain(|provider, _| *provider == model_override.provider);
         resolved.models.active_model = Some(model_override);
+        resolved.models.session_model = Some(resolved.models.main.clone());
         Ok(resolved)
     }
 
@@ -3163,6 +3165,55 @@ mod tests {
         }
         root.cancellation.cancel();
         server.abort();
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn resolve_session_model_sets_session_model_on_all_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let fake_home = tempfile::tempdir().unwrap();
+        let previous_home = std::env::var_os("WGENTY_HOME");
+        std::env::set_var("WGENTY_HOME", fake_home.path());
+        let run = async {
+            let state = DaemonState::new(AppState::new(session_model_settings(temp.path()))).await;
+            let missing = state.resolve_session_model("missing").await.unwrap();
+            assert_eq!(
+                missing.models.session_model.as_ref().map(|endpoint| endpoint.name.as_str()),
+                Some("global-model")
+            );
+
+            let plain = crate::context::memory_session::Session::with_id("plain-all-paths", None);
+            state.session_manager.save(&plain).await.unwrap();
+            let plain = state.resolve_session_model("plain-all-paths").await.unwrap();
+            assert_eq!(
+                plain.models.session_model.as_ref().map(|endpoint| endpoint.name.as_str()),
+                Some("global-model")
+            );
+
+            let model_override = crate::config::models::ActiveModelRef {
+                provider: "zhipu".to_string(),
+                model: "glm-5.3-flash".to_string(),
+            };
+            let session = crate::context::memory_session::Session::with_id("override-all-paths", None)
+                .with_model_override(model_override);
+            state.session_manager.save(&session).await.unwrap();
+            let resolved = state.resolve_session_model("override-all-paths").await.unwrap();
+            assert_eq!(
+                resolved.models.session_model.as_ref().map(|endpoint| endpoint.name.as_str()),
+                Some("glm-5.3-flash")
+            );
+            assert_eq!(resolved.models.main.name, "glm-5.3-flash");
+
+            let global = state.settings_handle.read().unwrap();
+            assert!(global.models.session_model.is_none());
+            assert_eq!(global.models.main.name, "global-model");
+        }
+        .await;
+        match previous_home {
+            Some(value) => std::env::set_var("WGENTY_HOME", value),
+            None => std::env::remove_var("WGENTY_HOME"),
+        }
+        run
     }
 
     #[tokio::test]
