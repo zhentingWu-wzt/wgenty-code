@@ -848,15 +848,15 @@ export interface ModelRoutingInfo {
 **Files:**
 - Modify: `src/tui/components/subagent_focus_view.rs:376-420`
 
-- [ ] **Step 1: 写失败测试**（header 含 `provider/model · tier · 来源`，跨厂商 / 已回归标识）
+- [x] **Step 1: 写失败测试**（header 含 `provider/model · tier · 来源`，跨厂商 / 已回归标识）
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
-- [ ] **Step 3: 实现**（header 块在现有 status / elapsed 行之后新增一行；`FocusViewState` 需要持有 `model_routing`——`FocusViewState::build` 从 `subagent_tree` 的 progress 读取）
+- [x] **Step 3: 实现**（header 块在现有 status / elapsed 行之后新增一行；`FocusViewState` 需要持有 `model_routing`——`FocusViewState::build` 从 `subagent_tree` 的 progress 读取）
 
-- [ ] **Step 4: 运行转绿**
+- [x] **Step 4: 运行转绿**
 
-- [ ] **Step 5: Commit**（`git commit -m "feat(tui): focus view 头部路由依据"`）
+- [x] **Step 5: Commit**（`git commit -m "feat(tui): focus view 头部路由依据"`）
 
 ---
 
