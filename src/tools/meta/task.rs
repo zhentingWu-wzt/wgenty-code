@@ -100,7 +100,8 @@ mod tests;
 
 use transcript::build_transcript;
 
-type SessionSettingsResolver = Arc<dyn Fn(&str) -> anyhow::Result<Settings> + Send + Sync>;
+pub(crate) type SessionSettingsResolver =
+    Arc<dyn Fn(&str) -> anyhow::Result<Settings> + Send + Sync>;
 type SessionPermissionResolver =
     Arc<dyn Fn(&str) -> crate::permissions::PermissionModeEntry + Send + Sync>;
 

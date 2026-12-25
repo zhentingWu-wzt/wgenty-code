@@ -1367,7 +1367,8 @@ impl DaemonState {
                     coordinator.clone(),
                     progress_store.clone(),
                     transcript_store.clone(),
-                );
+                )
+                .with_session_settings_resolver(session_settings_resolver.clone());
                 registry.register(Box::new(rlm_tool));
             }
 
