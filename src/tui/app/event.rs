@@ -1132,11 +1132,21 @@ impl App {
                     ));
                 }
                 self.push_system_message(text);
-                self.phase = crate::state::agent_phase::AgentPhase::Idle;
+                // Guard against the /mcp race: `AppEvent::Submit` sets
+                // `phase = Thinking` before the slash command is recognized,
+                // and the user may submit a real prompt while the (up to 60s)
+                // daemon call is in flight. Only reset when no real turn is
+                // running — same idiom as `open_model_picker` /
+                // `open_undo_picker` (turn.rs).
+                if !self.has_running_turn() {
+                    self.phase = crate::state::agent_phase::AgentPhase::Idle;
+                }
             }
             AppEvent::McpServersLoaded(Err(error)) => {
                 self.push_system_message(format!("❌ /mcp failed: {error}"));
-                self.phase = crate::state::agent_phase::AgentPhase::Idle;
+                if !self.has_running_turn() {
+                    self.phase = crate::state::agent_phase::AgentPhase::Idle;
+                }
             }
             AppEvent::McpReloaded(Ok(summary)) => {
                 if !summary.changed {
@@ -1153,11 +1163,15 @@ impl App {
                     }
                     self.push_system_message(text);
                 }
-                self.phase = crate::state::agent_phase::AgentPhase::Idle;
+                if !self.has_running_turn() {
+                    self.phase = crate::state::agent_phase::AgentPhase::Idle;
+                }
             }
             AppEvent::McpReloaded(Err(error)) => {
                 self.push_system_message(format!("❌ /mcp reload failed: {error}"));
-                self.phase = crate::state::agent_phase::AgentPhase::Idle;
+                if !self.has_running_turn() {
+                    self.phase = crate::state::agent_phase::AgentPhase::Idle;
+                }
             }
             AppEvent::AgentLocalView { view, generation } => {
                 // P1: Discard stale views from a previous generation. After
@@ -1533,5 +1547,130 @@ impl App {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::watcher::SettingsHandle;
+    use crate::config::Settings;
+    use crate::state::agent_phase::AgentPhase;
+    use crate::tui::app::PendingInput;
+    use crate::tui::client::{DaemonClient, McpServerInfoDto, ReloadMcpSummaryDto};
+    use std::sync::{Arc, RwLock};
+    use std::time::Duration;
+
+    fn build_app() -> App {
+        let client = DaemonClient::new("http://localhost:0".to_string());
+        let settings: SettingsHandle = Arc::new(RwLock::new(Settings::default()));
+        App::new(client, "test-mcp".to_string(), settings)
+    }
+
+    fn mcp_servers_loaded_event() -> AppEvent {
+        AppEvent::McpServersLoaded(Ok(vec![McpServerInfoDto {
+            name: "context7".to_string(),
+            status: "connected".to_string(),
+            tools_count: 1,
+            resources_count: 0,
+        }]))
+    }
+
+    fn mcp_reloaded_event() -> AppEvent {
+        AppEvent::McpReloaded(Ok(ReloadMcpSummaryDto {
+            changed: false,
+            actions: vec![],
+        }))
+    }
+
+    /// Drain background skills-discovery events spawned by `App::new` so they
+    /// cannot race the phase assertions below (SkillsReady re-assembles the
+    /// prompt but never touches phase; TurnStarted from a pending queue could).
+    async fn drain_events(app: &mut App) {
+        while let Ok(event) = app.event_rx.try_recv() {
+            app.handle_event(event).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_result_does_not_reset_phase_while_turn_is_running() {
+        let mut app = build_app();
+        drain_events(&mut app).await;
+
+        // Scenario: /mcp reload issued while idle (phase -> Idle, request
+        // spawned), then the user submits a real prompt before the (up to 60s)
+        // daemon call returns. The turn is live: a JoinHandle exists.
+        app.pending_inputs
+            .push_back(PendingInput::new("real prompt".to_string()));
+        app.current_turn_handle = Some(tokio::spawn(async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        }));
+        app.phase = AgentPhase::Thinking;
+
+        for event in [mcp_servers_loaded_event(), mcp_reloaded_event()] {
+            app.handle_event(event).await;
+        }
+        // Also exercise the Err arms (daemon down / 500) with the turn live.
+        app.handle_event(AppEvent::McpServersLoaded(Err("daemon 500".to_string())))
+            .await;
+        app.handle_event(AppEvent::McpReloaded(Err("daemon 500".to_string())))
+            .await;
+
+        assert_eq!(
+            app.phase,
+            AgentPhase::Thinking,
+            "mcp result must not force Idle while a real turn is running"
+        );
+        assert!(app.current_turn_handle.is_some(), "turn keeps running");
+
+        app.current_turn_handle.take().unwrap().abort();
+    }
+
+    #[tokio::test]
+    async fn mcp_result_resets_phase_when_idle() {
+        let mut app = build_app();
+        drain_events(&mut app).await;
+
+        // Scenario: /mcp issued while idle. `AppEvent::Submit` sets
+        // `phase = Thinking` before the slash command is recognized, so the
+        // result handler must reset it to Idle so the status bar does not
+        // stay stuck on "Thinking…".
+        app.phase = AgentPhase::Thinking;
+        assert!(app.current_turn_handle.is_none());
+        assert!(!app.server_side_turn_active);
+
+        for event in [mcp_servers_loaded_event(), mcp_reloaded_event()] {
+            app.handle_event(event).await;
+        }
+        app.handle_event(AppEvent::McpServersLoaded(Err("daemon down".to_string())))
+            .await;
+        app.handle_event(AppEvent::McpReloaded(Err("daemon down".to_string())))
+            .await;
+
+        assert_eq!(
+            app.phase,
+            AgentPhase::Idle,
+            "mcp result must reset a stray Thinking phase when no turn runs"
+        );
+    }
+
+    #[tokio::test]
+    async fn mcp_result_does_not_reset_phase_while_server_side_turn_is_running() {
+        let mut app = build_app();
+        drain_events(&mut app).await;
+
+        // Server-side runs own the loop on the daemon: no local JoinHandle,
+        // only the `server_side_turn_active` gate. Same hazard applies.
+        app.server_side_turn_active = true;
+        app.phase = AgentPhase::Thinking;
+
+        app.handle_event(mcp_servers_loaded_event()).await;
+
+        assert_eq!(
+            app.phase,
+            AgentPhase::Thinking,
+            "mcp result must not force Idle during a server-side turn"
+        );
+        assert!(app.server_side_turn_active);
     }
 }
