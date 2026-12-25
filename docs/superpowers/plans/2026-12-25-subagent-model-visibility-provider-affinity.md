@@ -674,15 +674,15 @@ git commit -m "feat(subagent): interception-2 跨厂商回归会话模型 + Prog
 - Modify: `src/daemon/models.rs:408,439,482`
 - Modify: `src/daemon/handlers/agents.rs:180-230,300-320`
 
-- [ ] **Step 1: 写失败测试**（`handlers/tests.rs`：目录条目与 `LocalAgentViewResponse.children[]` 携带 `model_routing`）
+- [x] **Step 1: 写失败测试**（`handlers/tests.rs`：目录条目与 `LocalAgentViewResponse.children[]` 携带 `model_routing`）
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
-- [ ] **Step 3: 实现**（三个 response 结构体加 `#[serde(default, skip_serializing_if = "Option::is_none")] pub model_routing: Option<ModelRoutingInfo>`；`assemble_local_view` 的 `DirectChildResponse { ..., model_routing: node.and_then(|p| p.model_routing.clone()) }` 与 `SelfAgentResponse { ..., model_routing: self_node.and_then(|p| p.model_routing.clone()) }`；`to_directory_entry` 同样）
+- [x] **Step 3: 实现**（三个 response 结构体加 `#[serde(default, skip_serializing_if = "Option::is_none")] pub model_routing: Option<ModelRoutingInfo>`；`assemble_local_view` 的 `DirectChildResponse { ..., model_routing: node.and_then(|p| p.model_routing.clone()) }` 与 `SelfAgentResponse { ..., model_routing: self_node.and_then(|p| p.model_routing.clone()) }`；`to_directory_entry` 同样）
 
-- [ ] **Step 4: 运行转绿**
+- [x] **Step 4: 运行转绿**
 
-- [ ] **Step 5: Commit**（`git commit -m "feat(daemon): 子代理目录与详情响应携带 model_routing"`）
+- [x] **Step 5: Commit**（`git commit -m "feat(daemon): 子代理目录与详情响应携带 model_routing"`）
 
 ---
 
