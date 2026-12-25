@@ -964,7 +964,11 @@ impl SubagentSynthesis {
             // violating the single-shot, non-recursive constraint.
             self.coordinator.mark_fallback_used(&child_id_str).await;
 
-            match self.attempt_model_fallback(&r).await {
+            let attempt = match r.model_routing.as_ref() {
+                Some(info) if info.cross_provider => self.attempt_return_to_session(&r).await,
+                _ => self.attempt_model_fallback(&r).await,
+            };
+            match attempt {
                 Ok(new_result) => out.push(new_result),
                 Err(reason) => {
                     tracing::warn!(
@@ -998,6 +1002,69 @@ impl SubagentSynthesis {
             "Re-dispatching child with fallback model"
         );
 
+        let fallback_settings = Arc::new(self.settings.fallback_model_settings(fallback_model));
+        self.redispatch_child(failed, fallback_settings, None, "model fallback")
+            .await
+    }
+
+    async fn attempt_return_to_session(&self, failed: &ChildResult) -> Result<ChildResult, String> {
+        let info = failed
+            .model_routing
+            .as_ref()
+            .ok_or_else(|| "no routing info".to_string())?;
+        let target = self
+            .settings
+            .models
+            .session_model
+            .clone()
+            .unwrap_or_else(|| self.settings.models.main.clone());
+        let target_provider = self
+            .settings
+            .models
+            .session_provider()
+            .unwrap_or("legacy")
+            .to_string();
+        tracing::info!(
+            fallback = "interception2",
+            kind = "cross_provider_return",
+            child_id = %failed.child_id,
+            failed_model = %info.model,
+            return_model = %target.name,
+            "Cross-provider child failed; re-dispatching on session model"
+        );
+        let mut settings = (*self.settings).clone();
+        settings.models.main = target.clone();
+        let updated = crate::progress::ModelRoutingInfo {
+            provider: target_provider,
+            model: target.name,
+            tier: None,
+            route_source: info.route_source,
+            fallback_reason: Some(crate::progress::FallbackReason::CrossProviderReturn),
+            cross_provider: false,
+            score: info.score,
+            returned_to_session: true,
+        };
+        let result = self
+            .redispatch_child(
+                failed,
+                Arc::new(settings),
+                Some(updated.clone()),
+                "session return",
+            )
+            .await?;
+        if let Some(patch) = &self.progress_patcher {
+            patch(failed.child_id.as_str(), &updated);
+        }
+        Ok(result)
+    }
+
+    async fn redispatch_child(
+        &self,
+        failed: &ChildResult,
+        redispatch_settings: Arc<crate::config::Settings>,
+        routing: Option<crate::progress::ModelRoutingInfo>,
+        description: &str,
+    ) -> Result<ChildResult, String> {
         // 2. Recover the original prompt from the transcript store.
         let transcript_store = self
             .transcript_store
@@ -1011,11 +1078,10 @@ impl SubagentSynthesis {
         let user_prompt = transcript.user_prompt.clone();
         let system_prompt = transcript.system_prompt.clone().unwrap_or_default();
 
-        // 3. Build fallback api_client (swap model name, reuse original endpoint).
-        let fallback_settings = self.settings.fallback_model_settings(fallback_model);
+        // 3. Build the re-dispatch client from the selected target endpoint.
         let usage_ctx = crate::usage::UsageContext::main(self.context.session_id.as_str())
             .for_subagent(Some(failed.child_id.as_str()), Some("subagent"));
-        let api_client = ApiClient::new(fallback_settings.clone())
+        let api_client = ApiClient::new((*redispatch_settings).clone())
             .with_usage_context(usage_ctx)
             .with_requester(
                 Some(failed.child_id.as_str().to_string()),
@@ -1065,12 +1131,12 @@ impl SubagentSynthesis {
             None,
             workdir.clone(),
             permission,
-            Arc::new(fallback_settings),
+            redispatch_settings.clone(),
             self.transcript_store.clone(),
-            None, // interception-2 ghost has no root turn id
-            None, // ghost 有自己的 agent_id，不继承父 agent 的 background 结果归属
-            None, // model_routing
-            None, // progress_patcher
+            None,            // interception-2 ghost has no root turn id
+            None,            // ghost 有自己的 agent_id，不继承父 agent 的 background 结果归属
+            routing.clone(), // model_routing
+            None,            // progress_patcher
         )
         .await;
 
@@ -1081,7 +1147,7 @@ impl SubagentSynthesis {
             } else {
                 None
             };
-            let description = format!("model fallback for {}", child_context.agent_id.as_str());
+            let description = format!("{description} for {}", child_context.agent_id.as_str());
             save_minimal_transcript(
                 store,
                 &new_transcript_id(),
@@ -1106,7 +1172,7 @@ impl SubagentSynthesis {
                 // The fallback reply is a final answer delivered to the parent
                 // through `<child-results>`, so it must follow the same tiered
                 // semantics as every other terminal summary.
-                let description = format!("model fallback for {}", child_context.agent_id.as_str());
+                let description = format!("{description} for {}", child_context.agent_id.as_str());
                 let mailbox =
                     crate::teams::subagent_mailbox::SubagentResultMailbox::default_location();
                 let tiered = mailbox.tiered_summary(
@@ -1122,7 +1188,7 @@ impl SubagentSynthesis {
                     error_code: None,
                     partial_result: None,
                     failure: None,
-                    model_routing: failed.model_routing.clone(),
+                    model_routing: routing,
                 })
             }
             Err(e) => Err(format!("fallback execution failed: {}", e.full_message())),
@@ -2163,6 +2229,409 @@ mod tests {
     use crate::teams::failure_diagnostics::FailureRootCause;
     use crate::teams::failure_diagnostics::RetryOutcome;
     use crate::tools::execution::background::BackgroundResult;
+
+    struct RedispatchFixture {
+        synthesis: SubagentSynthesis,
+        requests: tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+        server: tokio::task::JoinHandle<()>,
+        _temp: tempfile::TempDir,
+    }
+
+    async fn redispatch_fixture(
+        session_model: Option<&str>,
+        fallback_models: &[&str],
+        unavailable_models: &[&str],
+    ) -> RedispatchFixture {
+        let unavailable_models: Arc<HashSet<String>> = Arc::new(
+            unavailable_models
+                .iter()
+                .map(|model| (*model).to_string())
+                .collect(),
+        );
+        let (request_tx, requests) = tokio::sync::mpsc::unbounded_channel();
+        async fn mock_chat(
+            axum::extract::State((tx, unavailable)): axum::extract::State<(
+                tokio::sync::mpsc::UnboundedSender<serde_json::Value>,
+                Arc<HashSet<String>>,
+            )>,
+            axum::Json(request): axum::Json<serde_json::Value>,
+        ) -> axum::response::Response {
+            let model = request["model"].as_str().unwrap_or_default().to_string();
+            let _ = tx.send(request);
+            if unavailable.contains(&model) {
+                return axum::response::Response::builder()
+                    .status(axum::http::StatusCode::SERVICE_UNAVAILABLE)
+                    .body(axum::body::Body::from("model unavailable"))
+                    .unwrap();
+            }
+            axum::response::Response::builder()
+                .header(axum::http::header::CONTENT_TYPE, "text/event-stream")
+                .body(axum::body::Body::from(
+                    "data: {\"id\":\"mock\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"mock\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"done\"},\"finish_reason\":null}]}\n\n\
+                     data: {\"id\":\"mock\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"mock\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+                     data: [DONE]\n\n",
+                ))
+                .unwrap()
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                axum::Router::new()
+                    .route("/v1/chat/completions", axum::routing::post(mock_chat))
+                    .with_state((request_tx, unavailable_models)),
+            )
+            .await
+            .unwrap();
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let transcript_store = Arc::new(
+            crate::transcript::SubagentTranscriptStore::open(&temp.path().join("trace.db"))
+                .unwrap(),
+        );
+        transcript_store
+            .save(
+                &crate::transcript::SubagentTranscript {
+                    id: "failed-child".to_string(),
+                    session_id: "redispatch-session".to_string(),
+                    parent_id: None,
+                    label: "failed child".to_string(),
+                    status: crate::transcript::TranscriptStatus::Failed,
+                    system_prompt: Some("system".to_string()),
+                    user_prompt: "recover this prompt".to_string(),
+                    started_at: 1,
+                    finished_at: Some(2),
+                    total_tokens: 0,
+                    max_rounds: Some(1),
+                    actual_rounds: 1,
+                    token_budget_k: None,
+                    error_message: Some("model unavailable".to_string()),
+                    summary: None,
+                    failure_diagnostics: None,
+                    project_path: None,
+                    node_type: None,
+                    events: vec![],
+                },
+                None,
+            )
+            .unwrap();
+        let mut settings = crate::config::Settings::default();
+        let base_url = format!("http://{address}/v1");
+        settings.models.main.name = "kimi-heavy".to_string();
+        settings.models.main.base_url = Some(base_url.clone());
+        settings.models.main.api_key = Some("test-key".to_string());
+        settings.models.main.provider = Some("openai".to_string());
+        settings.models.active_model = Some(crate::config::models::ActiveModelRef {
+            provider: "zhipu".to_string(),
+            model: "zhipu-main".to_string(),
+        });
+        settings.models.session_model = session_model.map(|model| {
+            let mut endpoint = settings.models.main.clone();
+            endpoint.name = model.to_string();
+            endpoint
+        });
+        settings.agent.subagent.fallback_models = fallback_models
+            .iter()
+            .map(|model| (*model).to_string())
+            .collect();
+        settings.agent.subagent.timeout_secs = 5;
+        settings.storage.working_dir = temp.path().to_path_buf();
+        let root = AgentExecutionContext::root(SessionId::new("redispatch-session"));
+        let context = root.child(AgentId::new("parent-child"));
+        RedispatchFixture {
+            synthesis: SubagentSynthesis {
+                coordinator: Arc::new(AgentCoordinator::new(5, 2)),
+                context: context.clone(),
+                synthesized: Mutex::new(HashSet::new()),
+                is_non_root: true,
+                settings: Arc::new(settings),
+                transcript_store: Some(transcript_store),
+                tool_registry: Arc::new(ToolRegistry::new()),
+                progress_patcher: None,
+            },
+            requests,
+            server,
+            _temp: temp,
+        }
+    }
+
+    fn failed_cross_provider_child(cross_provider: bool) -> ChildResult {
+        ChildResult {
+            child_id: AgentId::new("failed-child"),
+            status: ChildTerminalStatus::Failed,
+            summary: "model unavailable".to_string(),
+            error_code: Some("subagent_model_unavailable".to_string()),
+            partial_result: None,
+            failure: None,
+            model_routing: Some(crate::progress::ModelRoutingInfo {
+                provider: "kimi".to_string(),
+                model: "kimi-heavy".to_string(),
+                tier: Some(crate::config::models::ModelTier::Heavy),
+                route_source: crate::progress::RouteSource::Explicit,
+                fallback_reason: None,
+                cross_provider,
+                score: Some(0.9),
+                returned_to_session: false,
+            }),
+        }
+    }
+
+    #[tokio::test]
+    async fn return_success_patches_original_child_progress() {
+        let mut fixture = redispatch_fixture(Some("zhipu-m2"), &[], &[]).await;
+        let patched = Arc::new(Mutex::new(Vec::new()));
+        let captured = patched.clone();
+        fixture.synthesis.progress_patcher = Some(Arc::new(move |child_id, info| {
+            captured
+                .lock()
+                .unwrap()
+                .push((child_id.to_string(), info.clone()));
+        }));
+        let results = fixture
+            .synthesis
+            .apply_runtime_fallback(vec![failed_cross_provider_child(true)])
+            .await;
+        assert_eq!(results[0].status, ChildTerminalStatus::Completed);
+        let patched = patched.lock().unwrap();
+        assert_eq!(patched.len(), 1);
+        assert_eq!(patched[0].0, "failed-child");
+        assert!(patched[0].1.returned_to_session);
+        assert!(!patched[0].1.cross_provider);
+        fixture.server.abort();
+    }
+
+    #[tokio::test]
+    async fn patcher_skips_missing_node() {
+        let store = Arc::new(tokio::sync::RwLock::new(HashMap::new()));
+        let patcher = crate::tools::meta::task::TaskTool::make_progress_patcher(
+            store.clone(),
+            "missing-session".to_string(),
+            "missing-node".to_string(),
+        );
+        patcher(
+            "missing-node",
+            &crate::progress::ModelRoutingInfo {
+                provider: "zhipu".to_string(),
+                model: "zhipu-m2".to_string(),
+                tier: None,
+                route_source: crate::progress::RouteSource::Explicit,
+                fallback_reason: Some(crate::progress::FallbackReason::CrossProviderReturn),
+                cross_provider: false,
+                score: None,
+                returned_to_session: true,
+            },
+        );
+        tokio::task::yield_now().await;
+        assert!(store.read().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn task_patcher_updates_routing_without_reviving_terminal_status() {
+        let mut fixture = redispatch_fixture(Some("zhipu-m2"), &[], &[]).await;
+        let progress_store: Arc<
+            tokio::sync::RwLock<HashMap<String, HashMap<String, SubagentProgress>>>,
+        > = Arc::new(tokio::sync::RwLock::new(HashMap::new()));
+        progress_store
+            .write()
+            .await
+            .entry("redispatch-session".to_string())
+            .or_default()
+            .insert(
+                "failed-child".to_string(),
+                SubagentProgress {
+                    node_id: "failed-child".to_string(),
+                    parent_id: None,
+                    label: "failed child".to_string(),
+                    status: SubagentStatus::Failed,
+                    round: None,
+                    max_rounds: None,
+                    current_tool: None,
+                    current_params: None,
+                    action_log: Vec::new(),
+                    text_snapshot: None,
+                    started_at: 1,
+                    elapsed_ms: 1,
+                    metadata: None,
+                    progress_delta: None,
+                    token_budget_k: None,
+                    cumulative_tokens: 0,
+                    error_details: None,
+                    events: Vec::new(),
+                    messages: Vec::new(),
+                    text_delta: None,
+                    reasoning_delta: None,
+                    llm_phase: None,
+                    model_routing: None,
+                },
+            );
+        fixture.synthesis.progress_patcher =
+            Some(crate::tools::meta::task::TaskTool::make_progress_patcher(
+                progress_store.clone(),
+                "redispatch-session".to_string(),
+                "failed-child".to_string(),
+            ));
+        let results = fixture
+            .synthesis
+            .apply_runtime_fallback(vec![failed_cross_provider_child(true)])
+            .await;
+        assert_eq!(results[0].status, ChildTerminalStatus::Completed);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        loop {
+            let store = progress_store.read().await;
+            let progress = &store["redispatch-session"]["failed-child"];
+            if progress.model_routing.is_some() {
+                assert!(progress.model_routing.as_ref().unwrap().returned_to_session);
+                assert_eq!(progress.status, SubagentStatus::Failed);
+                break;
+            }
+            drop(store);
+            assert!(Instant::now() < deadline);
+            tokio::task::yield_now().await;
+        }
+        fixture.server.abort();
+    }
+
+    #[tokio::test]
+    async fn cross_provider_failure_returns_to_session_model() {
+        let mut fixture = redispatch_fixture(Some("zhipu-m2"), &["fallback-model"], &[]).await;
+        let results = fixture
+            .synthesis
+            .apply_runtime_fallback(vec![failed_cross_provider_child(true)])
+            .await;
+        let request = tokio::time::timeout(Duration::from_secs(5), fixture.requests.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(request["model"], "zhipu-m2");
+        let routing = results[0].model_routing.as_ref().unwrap();
+        assert_eq!(results[0].status, ChildTerminalStatus::Completed);
+        assert_eq!(routing.model, "zhipu-m2");
+        assert_eq!(routing.provider, "zhipu");
+        assert!(routing.returned_to_session);
+        assert!(!routing.cross_provider);
+        assert_eq!(routing.tier, None);
+        assert_eq!(routing.route_source, crate::progress::RouteSource::Explicit);
+        assert_eq!(routing.score, Some(0.9));
+        assert_eq!(
+            routing.fallback_reason,
+            Some(crate::progress::FallbackReason::CrossProviderReturn)
+        );
+        assert!(fixture.requests.try_recv().is_err());
+        fixture.server.abort();
+    }
+
+    #[tokio::test]
+    async fn return_failure_keeps_original_failure() {
+        let mut fixture =
+            redispatch_fixture(Some("zhipu-m2"), &["fallback-model"], &["zhipu-m2"]).await;
+        let original = failed_cross_provider_child(true);
+        let results = fixture
+            .synthesis
+            .apply_runtime_fallback(vec![original.clone()])
+            .await;
+        assert_eq!(results[0].child_id, original.child_id);
+        assert_eq!(results[0].status, ChildTerminalStatus::Failed);
+        assert_eq!(results[0].error_code, original.error_code);
+        assert_eq!(results[0].model_routing, original.model_routing);
+        let mut models = vec![fixture.requests.recv().await.unwrap()["model"]
+            .as_str()
+            .unwrap()
+            .to_string()];
+        while let Ok(request) = fixture.requests.try_recv() {
+            models.push(request["model"].as_str().unwrap().to_string());
+        }
+        assert!(models.iter().all(|model| model == "zhipu-m2"));
+        assert!(!models.iter().any(|model| model == "fallback-model"));
+        let second = fixture
+            .synthesis
+            .apply_runtime_fallback(vec![original])
+            .await;
+        assert_eq!(second[0].status, ChildTerminalStatus::Failed);
+        assert!(fixture.requests.try_recv().is_err());
+        fixture.server.abort();
+    }
+
+    #[tokio::test]
+    async fn same_provider_failure_uses_fallback_chain() {
+        let mut fixture = redispatch_fixture(Some("zhipu-m2"), &["fallback-model"], &[]).await;
+        let results = fixture
+            .synthesis
+            .apply_runtime_fallback(vec![failed_cross_provider_child(false)])
+            .await;
+        assert_eq!(results[0].status, ChildTerminalStatus::Completed);
+        assert_eq!(
+            fixture.requests.recv().await.unwrap()["model"],
+            "fallback-model"
+        );
+        assert!(results[0].model_routing.is_none());
+        fixture.server.abort();
+    }
+
+    #[tokio::test]
+    async fn no_routing_info_uses_fallback_chain() {
+        let mut fixture = redispatch_fixture(Some("zhipu-m2"), &["fallback-model"], &[]).await;
+        let mut failed = failed_cross_provider_child(true);
+        failed.model_routing = None;
+        let results = fixture.synthesis.apply_runtime_fallback(vec![failed]).await;
+        assert_eq!(results[0].status, ChildTerminalStatus::Completed);
+        assert!(results[0].model_routing.is_none());
+        assert_eq!(
+            fixture.requests.recv().await.unwrap()["model"],
+            "fallback-model"
+        );
+        fixture.server.abort();
+    }
+
+    #[tokio::test]
+    async fn nested_return_targets_root_session_model() {
+        let mut fixture = redispatch_fixture(Some("root-zhipu-model"), &[], &[]).await;
+        let nested_context = fixture
+            .synthesis
+            .context
+            .child(AgentId::new("nested-parent"));
+        let nested = SubagentSynthesis {
+            coordinator: fixture.synthesis.coordinator.clone(),
+            context: nested_context,
+            synthesized: Mutex::new(HashSet::new()),
+            is_non_root: true,
+            settings: fixture.synthesis.settings.clone(),
+            transcript_store: fixture.synthesis.transcript_store.clone(),
+            tool_registry: fixture.synthesis.tool_registry.clone(),
+            progress_patcher: None,
+        };
+        let results = nested
+            .apply_runtime_fallback(vec![failed_cross_provider_child(true)])
+            .await;
+        assert_eq!(results[0].status, ChildTerminalStatus::Completed);
+        assert_eq!(
+            fixture.requests.recv().await.unwrap()["model"],
+            "root-zhipu-model"
+        );
+        fixture.server.abort();
+    }
+
+    #[tokio::test]
+    async fn return_falls_back_to_main_when_session_model_none() {
+        let mut fixture = redispatch_fixture(None, &["fallback-model"], &[]).await;
+        let results = fixture
+            .synthesis
+            .apply_runtime_fallback(vec![failed_cross_provider_child(true)])
+            .await;
+        assert_eq!(results[0].status, ChildTerminalStatus::Completed);
+        assert_eq!(
+            fixture.requests.recv().await.unwrap()["model"],
+            "kimi-heavy"
+        );
+        assert!(
+            results[0]
+                .model_routing
+                .as_ref()
+                .unwrap()
+                .returned_to_session
+        );
+        fixture.server.abort();
+    }
 
     #[test]
     fn failed_child_results_carry_failure_diagnostic_in_batch() {

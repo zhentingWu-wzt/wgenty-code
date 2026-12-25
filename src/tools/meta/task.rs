@@ -354,6 +354,28 @@ impl TaskTool {
         })
     }
 
+    pub(crate) fn make_progress_patcher(
+        store: Arc<RwLock<HashMap<String, HashMap<String, SubagentProgress>>>>,
+        session_id: String,
+        node_id: String,
+    ) -> crate::progress::ProgressPatcher {
+        Arc::new(move |_child_id, info| {
+            let store = store.clone();
+            let session_id = session_id.clone();
+            let node_id = node_id.clone();
+            let info = info.clone();
+            tokio::spawn(async move {
+                let mut store = store.write().await;
+                if let Some(progress) = store
+                    .get_mut(&session_id)
+                    .and_then(|session| session.get_mut(&node_id))
+                {
+                    progress.model_routing = Some(info);
+                }
+            });
+        })
+    }
+
     /// Interception point 1: synchronous fallback execution inside TaskTool.
     ///
     /// Called when `reserve_child_in_group` fails with a structural
@@ -811,11 +833,11 @@ impl Tool for TaskTool {
         // ── Guard: concurrency limit — queue until slot opens ───────────
         let _ = settings.agent.subagent.max_concurrent; // retained for acknowledgement metadata
                                                         // ── Unified asynchronous path ───────────────────────────────────
-        // `task` always spawns a coordinator-owned child and returns a
-        // structured acknowledgement immediately. The legacy sync/background
-        // split is retired: a parent observes child results through the
-        // coordinator (non-root parents get a synthesis round; the persistent
-        // root consumes ready groups via the daemon delivery API).
+                                                        // `task` always spawns a coordinator-owned child and returns a
+                                                        // structured acknowledgement immediately. The legacy sync/background
+                                                        // split is retired: a parent observes child results through the
+                                                        // coordinator (non-root parents get a synthesis round; the persistent
+                                                        // root consumes ready groups via the daemon delivery API).
         let is_root_call = context.agent.parent_id.is_none();
         let group_id = if is_root_call {
             let turn_id = context.origin_turn_id.ok_or_else(|| ToolError {
@@ -1062,6 +1084,12 @@ impl Tool for TaskTool {
             format!("subagent: {}", description),
         );
 
+        let progress_patcher = Self::make_progress_patcher(
+            self.progress_store.clone(),
+            session_id.clone(),
+            subagent_node_id.clone(),
+        );
+
         let reg = tool_registry.clone();
         let tools = allowed_tools.clone();
         let progress_store_for_transcript = self.progress_store.clone();
@@ -1178,7 +1206,7 @@ impl Tool for TaskTool {
                     origin_turn_id_bg,
                     agent_background_results_bg,
                     Some(routing_info_bg.clone()), // model_routing
-                    None,                          // progress_patcher
+                    Some(progress_patcher),        // progress_patcher
                 )
                 .await
             };
