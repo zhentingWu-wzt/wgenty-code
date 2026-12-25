@@ -559,6 +559,22 @@ export function App() {
                     onSteer={(index) => {
                       if (activeId) void steerQueuedInput(client, activeId, index);
                     }}
+                    onRemoveChildMessage={async (id) => {
+                      const t = useSubagentComposerStore.getState();
+                      if (!t.targetCap || !t.rootSessionId) throw new Error("no subagent target");
+                      return client.removeChildMessage(t.rootSessionId, t.targetCap, id);
+                    }}
+                    onResendChildMessage={async (oldId, newText) => {
+                      const t = useSubagentComposerStore.getState();
+                      if (!t.targetCap || !t.rootSessionId || !t.agentId) return;
+                      await client.removeChildMessage(t.rootSessionId, t.targetCap, oldId).catch(() => {});
+                      useSubagentComposerStore.getState().removeChildMessage(t.agentId, oldId);
+                      await sendChildMessageOrReport(
+                        { sessionId: t.rootSessionId, cap: t.targetCap, agentId: t.agentId },
+                        newText,
+                        client.sendChildMessage.bind(client),
+                      );
+                    }}
                     onCommand={handleCommand}
                   />
                 </>

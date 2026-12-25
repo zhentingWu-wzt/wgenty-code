@@ -1,10 +1,16 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Composer } from "./Composer";
 import { SessionStoreContext } from "../../state/sessionContext";
 import { createSessionStore, type SessionStore } from "../../state/sessionStore";
 import { useSessionManager } from "../../state/sessionManager";
+import { useUiStore } from "../../state/uiStore";
+import {
+  setChildMessagesForTest,
+  useSubagentComposerStore,
+} from "../../state/subagentComposerStore";
+import { DaemonError } from "../../api/client";
 import type { SlashCommand } from "../../components/slashCommands";
 
 function renderComposer(
@@ -217,6 +223,119 @@ describe("Composer pending queue", () => {
     // The store list is untouched here: the parent runner removes the entry
     // only after the daemon-side steer handoff succeeds.
     expect(store.getState().pendingInputs).toEqual(["urgent"]);
+  });
+});
+
+function renderComposerWithChildQueue(
+  onSend: (t: string) => void,
+  queue: { messageId: string; text: string; sentAt: number }[],
+  overrides: Partial<Parameters<typeof Composer>[0]> = {},
+) {
+  // Real tab-id shape is `subagent:<nodeId>` (uiStore.ts), and nodeId === agent id.
+  useUiStore.setState({ activeTabId: "subagent:n1" });
+  useSubagentComposerStore.getState().setTarget("cap-1", "sess-1", false, "n1");
+  useSubagentComposerStore.getState().clearAllQueues();
+  setChildMessagesForTest("n1", queue);
+  return render(
+    <SessionStoreContext.Provider value={createSessionStore()}>
+      <Composer onSend={onSend} onCommand={() => {}} onStop={() => {}} onSteer={() => {}} {...overrides} />
+    </SessionStoreContext.Provider>,
+  );
+}
+
+describe("Composer child queue", () => {
+  beforeEach(() => {
+    useUiStore.setState({ activeTabId: null });
+    useSubagentComposerStore.getState().clearAllQueues();
+    useSubagentComposerStore.getState().clear();
+  });
+  // The tab id and queue live in module-level stores that outlive a test:
+  // without this reset, the subagent tab + seeded queue would leak into the
+  // later `describe("Composer slash commands")` block and render an extra
+  // textarea there.
+  afterEach(() => {
+    useUiStore.setState({ activeTabId: null });
+    useSubagentComposerStore.getState().clearAllQueues();
+    useSubagentComposerStore.getState().clear();
+  });
+
+  it("子代理 tab 显示子代理队列，文案为『下一轮读取』且无 Send now", () => {
+    renderComposerWithChildQueue(() => {}, [{ messageId: "m-1", text: "check tests", sentAt: 1 }]);
+    expect(screen.getByText(/1 queued — 子代理下一轮读取/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Queued child message 1")).toHaveValue("check tests");
+    expect(screen.queryByLabelText(/Send queued message \d+ now/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/sends when the current turn finishes/)).not.toBeInTheDocument();
+  });
+
+  it("主 tab 行为不变：仍显示主会话 pendingInputs 与 Send now", () => {
+    useUiStore.setState({ activeTabId: "chat" });
+    const store = createSessionStore();
+    act(() => {
+      store.getState().enqueueInput("main pending");
+    });
+    renderComposer(() => {}, store);
+    expect(screen.getByText(/sends when the current turn finishes/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Send queued message 1 now")).toBeInTheDocument();
+  });
+
+  it("✕ 调 onRemoveChildMessage；not_found 也移出", async () => {
+    const onRemoveChildMessage = vi.fn(async () => "not_found" as const);
+    renderComposerWithChildQueue(() => {}, [{ messageId: "m-1", text: "x", sentAt: 1 }], { onRemoveChildMessage });
+    await userEvent.setup().click(screen.getByLabelText("Remove queued child message"));
+    expect(onRemoveChildMessage).toHaveBeenCalledWith("m-1");
+    await waitFor(() =>
+      expect(useSubagentComposerStore.getState().pendingChildMessages.n1 ?? []).toHaveLength(0),
+    );
+  });
+
+  it("✕ 在 removed 时同样移出；409 时保留并提示", async () => {
+    const onRemoveChildMessage = vi
+      .fn()
+      .mockResolvedValueOnce("removed")
+      .mockRejectedValueOnce(new DaemonError("terminal", 409));
+    renderComposerWithChildQueue(
+      () => {},
+      [
+        { messageId: "m-1", text: "a", sentAt: 1 },
+        { messageId: "m-2", text: "b", sentAt: 1 },
+      ],
+      { onRemoveChildMessage },
+    );
+    const user = userEvent.setup();
+    await user.click(screen.getAllByLabelText("Remove queued child message")[0]);
+    expect(useSubagentComposerStore.getState().pendingChildMessages.n1.map((m) => m.messageId)).toEqual(["m-2"]);
+    await user.click(screen.getAllByLabelText("Remove queued child message")[0]);
+    expect(useSubagentComposerStore.getState().pendingChildMessages.n1.map((m) => m.messageId)).toEqual(["m-2"]);
+  });
+
+  it("编辑后失焦触发删除+重发（文本未变不触发）", async () => {
+    const onResendChildMessage = vi.fn(async () => {});
+    const onRemoveChildMessage = vi.fn(async () => "removed" as const);
+    renderComposerWithChildQueue(() => {}, [{ messageId: "m-1", text: "old", sentAt: 1 }], {
+      onResendChildMessage,
+      onRemoveChildMessage,
+    });
+    const ta = screen.getByLabelText("Queued child message 1");
+    const user = userEvent.setup();
+    await user.click(ta);
+    await user.keyboard(" more");
+    await user.tab(); // blur
+    expect(onResendChildMessage).toHaveBeenCalledWith("m-1", "old more");
+
+    onResendChildMessage.mockClear();
+    const ta2 = screen.getByLabelText("Queued child message 1");
+    await user.click(ta2);
+    await user.tab();
+    expect(onResendChildMessage).not.toHaveBeenCalled();
+  });
+
+  it("子代理队列 textarea 内 Enter 为换行，不发送", async () => {
+    const onSend = vi.fn();
+    renderComposerWithChildQueue(onSend, [{ messageId: "m-1", text: "x", sentAt: 1 }]);
+    const ta = screen.getByLabelText("Queued child message 1");
+    await userEvent.setup().click(ta);
+    await userEvent.setup().keyboard("{Enter}");
+    expect(onSend).not.toHaveBeenCalled();
   });
 });
 

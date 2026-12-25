@@ -1,7 +1,14 @@
 import { useState, type KeyboardEvent } from "react";
 import { Clock, Send, Square, X } from "lucide-react";
+import { toast } from "sonner";
 import { useSessionStore } from "../../state/sessionContext";
 import { useSessionManager } from "../../state/sessionManager";
+import { useUiStore } from "../../state/uiStore";
+import {
+  resolveComposerTarget,
+  useSubagentComposerStore,
+  type PendingChildMessage,
+} from "../../state/subagentComposerStore";
 import { Button } from "../../components/ui/button";
 import { deriveTurnVisual } from "../../components/statusPhase";
 import {
@@ -21,6 +28,10 @@ interface ComposerProps {
    *  user message at the next round boundary instead of waiting for the turn
    *  to finish. Index refers to the store's pendingInputs order. */
   onSteer: (index: number) => void;
+  /** Delete a queued child message on the daemon. `not_found` = already consumed. */
+  onRemoveChildMessage?: (messageId: string) => Promise<"removed" | "not_found">;
+  /** Edit = delete the old message and re-send `newText` (spec D-C: 不做原地修改). */
+  onResendChildMessage?: (oldMessageId: string, newText: string) => Promise<void>;
 }
 
 /**
@@ -32,8 +43,22 @@ interface ComposerProps {
  * messages render as an editable list above the input so the user can tweak,
  * remove, or "send now" (steer into the running turn) before they go out.
  */
-export function Composer({ onSend, onStop, onCommand, onSteer }: ComposerProps) {
+export function Composer({
+  onSend,
+  onStop,
+  onCommand,
+  onSteer,
+  onRemoveChildMessage,
+  onResendChildMessage,
+}: ComposerProps) {
   const [text, setText] = useState("");
+  // Subagent tabs swap the pending block for that agent's own queue. Routing
+  // is decided per render from the active tab id + the published target.
+  const activeTabId = useUiStore((s) => s.activeTabId);
+  const composerTarget = useSubagentComposerStore();
+  const route = resolveComposerTarget(activeTabId, composerTarget);
+  const childQueue =
+    route.kind === "child" ? (composerTarget.pendingChildMessages[route.agentId] ?? []) : [];
   const isRunning = useSessionStore((s) => s.isRunning);
   const pendingInputs = useSessionStore((s) => s.pendingInputs);
   const editPendingInput = useSessionStore((s) => s.editPendingInput);
@@ -135,7 +160,7 @@ export function Composer({ onSend, onStop, onCommand, onSteer }: ComposerProps) 
           ))}
         </div>
       )}
-      {pendingInputs.length > 0 && (
+      {route.kind === "main" && pendingInputs.length > 0 && (
         <div className="mb-2 space-y-1.5">
           <div className="flex items-center gap-1.5 px-0.5 text-[11px] text-muted-foreground">
             <Clock size={12} />
@@ -174,6 +199,24 @@ export function Composer({ onSend, onStop, onCommand, onSteer }: ComposerProps) 
           ))}
         </div>
       )}
+      {route.kind === "child" && childQueue.length > 0 && (
+        <div className="mb-2 space-y-1.5" data-testid="child-queue">
+          <div className="flex items-center gap-1.5 px-0.5 text-[11px] text-muted-foreground">
+            <Clock size={12} />
+            <span>{childQueue.length} queued — 子代理下一轮读取</span>
+          </div>
+          {childQueue.map((m, i) => (
+            <ChildQueueItem
+              key={m.messageId}
+              agentId={route.agentId}
+              index={i}
+              message={m}
+              onRemove={onRemoveChildMessage}
+              onResend={onResendChildMessage}
+            />
+          ))}
+        </div>
+      )}
       {!modelReady && (
         <div role="note" className="mb-1.5 px-0.5 text-[11px] text-warning">
           No model selected — choose a model above (or use /model) before sending.
@@ -204,6 +247,85 @@ export function Composer({ onSend, onStop, onCommand, onSteer }: ComposerProps) 
           </Button>
         )}
       </div>
+    </div>
+  );
+}
+
+/**
+ * One queued child-agent message (subagent tab only). Edits commit on blur —
+ * never on Enter, which stays a plain newline — and are sent as delete+resend
+ * (spec D-C: the daemon does not edit in place). ✕ deletes on the daemon;
+ * both `removed` and `not_found` drop the local row, a failed delete keeps it.
+ */
+function ChildQueueItem({
+  agentId,
+  index,
+  message,
+  onRemove,
+  onResend,
+}: {
+  agentId: string;
+  index: number;
+  message: PendingChildMessage;
+  onRemove?: (messageId: string) => Promise<"removed" | "not_found">;
+  onResend?: (oldMessageId: string, newText: string) => Promise<void>;
+}) {
+  const [draft, setDraft] = useState(message.text);
+  // Text the daemon last accepted for this row (the original on mount). A blur
+  // that changes nothing since then is a no-op, so repeated focus/blur never
+  // re-sends. In production a successful resend replaces the row (new id), so
+  // this only matters when the row is not swapped out.
+  const [committed, setCommitted] = useState(message.text);
+  const removeLocal = useSubagentComposerStore((s) => s.removeChildMessage);
+
+  // Edit commit happens on blur only (spec decision D-C); Enter is a newline.
+  const onBlur = async () => {
+    const next = draft.trim();
+    if (next === committed || next === "") {
+      setDraft(committed);
+      return;
+    }
+    if (onResend) {
+      await onResend(message.messageId, next);
+      setCommitted(next);
+    }
+  };
+
+  const onRemoveClick = async () => {
+    if (!onRemove) {
+      removeLocal(agentId, message.messageId);
+      return;
+    }
+    try {
+      const outcome = await onRemove(message.messageId);
+      // Both outcomes drop the local item: `not_found` means the subagent
+      // already read it, which the user intended to prevent — inform, don't error.
+      removeLocal(agentId, message.messageId);
+      if (outcome === "not_found") toast.info("消息已被子代理读取，无法撤回。");
+    } catch (e) {
+      // Daemon rejected the delete (e.g. 409) — keep the row so the user can retry.
+      toast.error(`删除失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  return (
+    <div className="flex items-start gap-2 rounded-md border border-dashed border-border bg-muted/40 px-2 py-1.5">
+      <textarea
+        className="max-h-32 min-h-[18px] flex-1 resize-none bg-transparent text-[13px] leading-relaxed outline-none"
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={() => void onBlur()}
+        rows={1}
+        aria-label={`Queued child message ${index + 1}`}
+      />
+      <button
+        type="button"
+        className="mt-0.5 shrink-0 text-muted-foreground hover:text-destructive"
+        onClick={() => void onRemoveClick()}
+        aria-label="Remove queued child message"
+      >
+        <X size={14} />
+      </button>
     </div>
   );
 }
