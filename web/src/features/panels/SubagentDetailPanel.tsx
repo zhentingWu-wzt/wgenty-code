@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { toast } from "sonner";
 import {
   AlertCircle,
   ChevronDown,
@@ -120,6 +121,18 @@ export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Pr
         parentChildren = v.children;
       }
       setView(v);
+      // 消费回执：按 id 移出待投递队列项（整轮每帧携带同一集合，重复调用幂等）。
+      const consumed = v.self_view.consumed_message_ids ?? [];
+      if (consumed.length > 0) {
+        useSubagentComposerStore.getState().markChildMessagesConsumed(nodeId, consumed);
+      }
+      // 终态：剩余消息不会再被消费，清空并提示数量。
+      if (isTerminal(v.self_view.status)) {
+        const discarded = useSubagentComposerStore.getState().clearChildMessages(nodeId);
+        if (discarded > 0) {
+          toast.info(`子代理已结束，${discarded} 条消息未送达`);
+        }
+      }
       setTargetCap(chain.length > 1 ? cap : null);
       setError(null);
     } catch (e) {
@@ -179,9 +192,9 @@ export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Pr
   // panel's in-panel textarea is gone; the shared Composer owns send/stop).
   const terminalNow = isTerminal(status);
   useEffect(() => {
-    useSubagentComposerStore.getState().setTarget(targetCap, rootSessionId, terminalNow);
+    useSubagentComposerStore.getState().setTarget(targetCap, rootSessionId, terminalNow, nodeId);
     return () => useSubagentComposerStore.getState().clear();
-  }, [targetCap, rootSessionId, terminalNow]);
+  }, [targetCap, rootSessionId, terminalNow, nodeId]);
 
   // Volatile rate-limit badge: driven by rate_limited / rate_limit_cleared
   // trace events keyed by nodeId; countdown ticks once a second.
