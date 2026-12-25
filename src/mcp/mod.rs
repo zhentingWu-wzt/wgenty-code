@@ -1142,4 +1142,112 @@ mod reload_executor_tests {
             Some("alpha")
         );
     }
+
+    fn out(name: &str, action: ReloadAction, error: Option<&str>) -> ServerReloadOutcome {
+        ServerReloadOutcome {
+            name: name.to_string(),
+            action,
+            error: error.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn advance_snapshot_connect_failure_without_old_entry_drops_server() {
+        // Connect 失败且 old 无此名 → next 移除该条目，下一轮 diff 会重新 Connect
+        let next = McpManager::advance_snapshot(
+            vec![],
+            vec![cfg("alpha")],
+            &[out("alpha", ReloadAction::Connect, Some("boom"))],
+        );
+        assert!(next.is_empty(), "next={next:?}");
+    }
+
+    #[test]
+    fn advance_snapshot_reconnect_failure_restores_old_config() {
+        // Reconnect 失败 → next 恢复 old 值，下一轮重新 diff 出 Reconnect
+        let mut old = cfg("alpha");
+        old.command = "old".to_string();
+        let mut new = cfg("alpha");
+        new.command = "new".to_string();
+        let next = McpManager::advance_snapshot(
+            vec![old],
+            vec![new],
+            &[out("alpha", ReloadAction::Reconnect, Some("boom"))],
+        );
+        assert_eq!(next.len(), 1, "next={next:?}");
+        assert_eq!(next[0].command, "old");
+    }
+
+    #[test]
+    fn advance_snapshot_remove_failure_keeps_old_entry() {
+        // Remove 失败 → next 保留 old 条目，下一轮重新 Remove
+        // （此分支在 fake 集成路径不可达：stop_server 对不存在 server 容错恒成功，
+        //   故只能直接单测覆盖。）
+        let next = McpManager::advance_snapshot(
+            vec![cfg("alpha")],
+            vec![],
+            &[out("alpha", ReloadAction::Remove, Some("boom"))],
+        );
+        assert_eq!(next.len(), 1, "next={next:?}");
+        assert_eq!(next[0].name, "alpha");
+    }
+
+    #[test]
+    fn advance_snapshot_success_takes_new_values_and_keeps_mixed_results() {
+        // 成功项取 new 值；同轮混合成功/失败时未变化项原样保留
+        let mut old_alpha = cfg("alpha");
+        old_alpha.args = vec!["--old".to_string()];
+        let mut new_alpha = cfg("alpha");
+        new_alpha.args = vec!["--new".to_string()];
+        let keep = cfg("keep");
+        let next = McpManager::advance_snapshot(
+            vec![old_alpha, keep.clone()],
+            vec![new_alpha, keep.clone(), cfg("beta")],
+            &[
+                out("alpha", ReloadAction::Reconnect, None),
+                out("beta", ReloadAction::Connect, None),
+            ],
+        );
+        assert_eq!(next.len(), 3, "next={next:?}");
+        assert_eq!(next[0].name, "alpha");
+        assert_eq!(next[0].args, vec!["--new".to_string()]);
+        assert_eq!(next[1].name, "keep");
+        assert_eq!(next[2].name, "beta");
+    }
+
+    #[tokio::test]
+    async fn reload_failure_rolls_back_snapshot_and_retries_next_round() {
+        let manager = McpManager::new();
+        let agent = Arc::new(crate::tools::ToolRegistry::new());
+        manager.set_agent_registry(agent.clone()).await;
+
+        let mut settings = crate::config::Settings::default();
+        settings.integrations.mcp_servers = vec![cfg("good"), cfg("bad")];
+        let connect: &ConnectFn = &|config: &McpConfig| {
+            let name = config.name.clone();
+            Box::pin(async move {
+                if name == "bad" {
+                    anyhow::bail!("boom")
+                } else if name.eq_ignore_ascii_case("codegraph") {
+                    Ok(vec![])
+                } else {
+                    Ok(vec![tool("good_tool")])
+                }
+            })
+        };
+        // 第一轮：bad Connect 失败 → 快照回滚，bad 不被推进
+        let first = manager.reload_with_connector(&settings, connect).await;
+        assert!(first.changed);
+        assert!(outcome(&first, "bad").error.is_some());
+        assert!(outcome(&first, "good").error.is_none());
+
+        // 第二轮（配置不变）：失败项未进快照 → bad 重新 diff 出并再次 Connect；
+        // good/codegraph 已在快照中，不应重复出现。
+        let second = manager.reload_with_connector(&settings, connect).await;
+        assert!(second.changed);
+        assert_eq!(second.outcomes.len(), 1, "outcomes={:?}", second.outcomes);
+        let bad = outcome(&second, "bad");
+        assert_eq!(bad.action, ReloadAction::Connect);
+        assert!(bad.error.as_deref().unwrap().contains("boom"));
+    }
 }
