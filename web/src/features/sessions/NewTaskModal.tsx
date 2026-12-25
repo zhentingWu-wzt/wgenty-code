@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
 import type { DaemonClient } from "../../api/client";
 import type { ProjectInfo } from "../../api/types";
 import { Button } from "../../components/ui/button";
@@ -42,7 +41,6 @@ export function NewTaskModal({
     setError(null);
     try {
       await client.createWorktree({ path, branch: b, project: project.path });
-      toast.success(`Task ${b} created`);
       onCreated();
       onClose();
     } catch (e) {
