@@ -283,6 +283,23 @@ pub struct AddMcpServerRequest {
     pub auto_start: bool,
 }
 
+/// One per-server entry in the `POST /api/v1/mcp/reload` response. `action`
+/// is the serde snake_case string form of `crate::mcp::ReloadAction`
+/// (`"connect" | "reconnect" | "remove"`).
+#[derive(Debug, Serialize)]
+pub struct McpReloadAction {
+    pub name: String,
+    pub action: String,
+    pub error: Option<String>,
+}
+
+/// `POST /api/v1/mcp/reload` — structured summary of a manual hot reload.
+#[derive(Debug, Serialize)]
+pub struct ReloadMcpResponse {
+    pub changed: bool,
+    pub actions: Vec<McpReloadAction>,
+}
+
 // ── Tasks ─────────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Serialize)]

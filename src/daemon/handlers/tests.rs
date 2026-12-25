@@ -5022,3 +5022,47 @@ async fn mcp_startup_ready_gate_opens_after_background_connect() {
          holds (C1: dual gate instances -> production reload_mcp deadlocks)"
     );
 }
+
+#[tokio::test]
+async fn reload_mcp_endpoint_contract_and_auth() {
+    use tower::Service as _;
+
+    let (state, _temp) = test_app_state_default().await;
+    let state = std::sync::Arc::new(state);
+    // 启动后台连接可能尚未写完快照；先建立快照，再验证 no-op。
+    let _ = state.reload_mcp().await.expect("baseline reload");
+    let _ = state.reload_mcp().await.expect("converged reload");
+
+    let (_health, mut protected) =
+        crate::daemon::routes::create_routers(state.clone(), "test-token".to_string());
+    let unauthorized = protected
+        .call(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/v1/mcp/reload")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+
+    let response = protected
+        .call(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/v1/mcp/reload")
+                .header("authorization", "Bearer test-token")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["changed"], serde_json::json!(false));
+    assert_eq!(value["actions"], serde_json::json!([]));
+}

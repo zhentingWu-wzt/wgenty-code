@@ -194,6 +194,7 @@ pub fn create_routers(state: Arc<DaemonState>, api_token: String) -> (Router, Ro
             "/api/v1/mcp/servers/:name/restart",
             post(handlers::restart_mcp_server),
         )
+        .route("/api/v1/mcp/reload", post(handlers::reload_mcp_servers))
         // Skills (web command center, read-only)
         .route("/api/v1/skills", get(skills_api::list_skills))
         .route("/api/v1/skills/reload", post(skills_api::reload_skills))
