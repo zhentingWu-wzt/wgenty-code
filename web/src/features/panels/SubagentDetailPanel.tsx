@@ -96,7 +96,7 @@ function fallbackReasonText(reason: FallbackReason): string {
       case "classifier_failed":
         return "分类器失败";
       case "cross_provider_return":
-        return "跨厂商回归";
+        return "跨厂商不可用回归";
     }
   }
   return `${reason.tier_unavailable} 档位不可用`;
@@ -324,7 +324,9 @@ export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Pr
   const tokens = liveNode?.cumulativeTokens ?? self.cumulative_tokens;
   const terminal = isTerminal(curStatus);
   const failed = curStatus.toLowerCase() === "failed" || curStatus.toLowerCase() === "error";
-  // 路由依据数据源优先级：self_view → 父级 children 中的本节点 → live trace。
+  // 路由依据数据源优先级（brief 契约，三级均保留）：self_view → children 中
+  // 同 agent_id 节点 → live trace。children 一级为防御性读取：按契约保留，但
+  // 实际 local view 的 children 是目标的子代、一般不含自身，通常由 trace 回落。
   const routing =
     self.model_routing ??
     view.children.find((c) => c.agent_id === nodeId)?.model_routing ??

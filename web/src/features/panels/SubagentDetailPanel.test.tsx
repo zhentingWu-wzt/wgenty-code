@@ -132,6 +132,7 @@ function stubFetch(
 
 function resetStores() {
   useSubagentDirectoryStore.setState({ bySession: {} });
+  useSubagentTraceStore.setState({ nodes: new Map(), rootSessionId: null });
 }
 
 function renderPanel() {
@@ -805,6 +806,193 @@ describe("SubagentDetailPanel 头部路由依据", () => {
     expect(await screen.findByText("openai/gpt-5.2")).toBeInTheDocument();
     expect(screen.getByText("medium")).toBeInTheDocument();
     expect(screen.getByText(/来源：打分/)).toBeInTheDocument();
+    expect(screen.getByText("已回归")).toBeInTheDocument();
+    expect(screen.queryByText("跨厂商")).not.toBeInTheDocument();
+  });
+
+  it("trace 回落：self 与 children 均无路由信息时读取 live trace 节点", async () => {
+    const traceRouting = {
+      provider: "google",
+      model: "gemini-3-flash",
+      tier: "light",
+      route_source: "scored",
+      fallback_reason: null,
+      cross_provider: false,
+      score: 0.8,
+      returned_to_session: false,
+    };
+    // self_view 无 model_routing，children 为空：两级 API 数据均无路由信息。
+    vi.stubGlobal("fetch", routingFallbackStubFetch("Running"));
+    seedDirectory("Running");
+    // 路由信息只存在于 live trace 节点上。
+    seedTraceNode({ model_routing: traceRouting });
+
+    renderPanel();
+
+    // fixture 中该 provider/model 只存在于 trace store —— 文本出现即证明
+    // 命中了 trace 回落分支（临时屏蔽组件的 trace 回落可复现 RED）。
+    expect(await screen.findByText("google/gemini-3-flash")).toBeInTheDocument();
+    expect(screen.getByText(/来源：打分/)).toBeInTheDocument();
+  });
+});
+
+/**
+ * 路由数据源回落测试：brief 指定的三级优先序为
+ * self_view.model_routing → view.children 中同 agent_id 节点的 model_routing →
+ * live trace 节点。前两个测试（见上）直接命中 self 分支；这里的两个测试分别
+ * 直接命中 children 回落分支与 trace 回落分支：
+ * - children 分支：fixture 在 local view 的 children 中人为放入本节点
+ *   （防御契约场景，真实 API 的 children 是目标的子代、一般不含自身）并挂上
+ *   路由信息，断言展示的 provider/model 只能来自该 children 节点；
+ * - trace 分支：self 与 children 均无路由信息，路由信息只存在于
+ *   useSubagentTraceStore 的节点上，断言展示的 provider/model 只能来自 trace。
+ */
+function routingFallbackStubFetch(
+  childStatus: string,
+  opts: {
+    childrenRouting?: Record<string, unknown>;
+    includeSelfInChildren?: boolean;
+  } = {},
+) {
+  return vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/__daemon-info")) return new Response("nf", { status: 404 });
+    if (url.includes("/api/v1/ui/viewers")) {
+      return jsonResponse({ viewer_token: "vt-test" });
+    }
+    if (url.includes("/api/v1/agents/children/nav-1")) {
+      return jsonResponse({
+        self_view: {
+          agent_id: NODE_ID,
+          status: childStatus,
+          label: "task: analyze the auth flow",
+          text_snapshot: null,
+          cumulative_tokens: 500,
+          started_at: 1,
+          elapsed_ms: 1000,
+          round: 2,
+          max_rounds: 100,
+          messages: [],
+          // self_view 故意不提供 model_routing：强制走回落分支。
+        },
+        children: opts.includeSelfInChildren
+          ? [
+              {
+                agent_id: NODE_ID,
+                status: childStatus,
+                label: "task: analyze the auth flow",
+                summary: null,
+                navigation_capability: "nav-self",
+                text_snapshot: null,
+                cumulative_tokens: 500,
+                started_at: 1,
+                elapsed_ms: 1000,
+                round: 2,
+                max_rounds: 100,
+                messages: [],
+                model_routing: opts.childrenRouting,
+              },
+            ]
+          : [],
+      });
+    }
+    if (url.includes("/api/v1/agents/self")) {
+      return jsonResponse({
+        self_view: {
+          agent_id: "root-agent",
+          status: "Running",
+          label: "root",
+          text_snapshot: null,
+          cumulative_tokens: 0,
+          started_at: 1,
+          elapsed_ms: 1,
+          round: null,
+          max_rounds: null,
+          messages: [],
+        },
+        children: [
+          {
+            agent_id: NODE_ID,
+            status: childStatus,
+            label: "task: analyze the auth flow",
+            summary: null,
+            navigation_capability: "nav-1",
+            text_snapshot: null,
+            cumulative_tokens: 500,
+            started_at: 1,
+            elapsed_ms: 1000,
+            round: 2,
+            max_rounds: 100,
+            messages: [],
+          },
+        ],
+      });
+    }
+    return new Response("not found", { status: 404 });
+  });
+}
+
+describe("SubagentDetailPanel 路由数据源回落", () => {
+  beforeEach(resetStores);
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    useSubagentTraceStore.setState({ nodes: new Map(), rootSessionId: null });
+  });
+
+  it("children 回落：self_view 无路由信息时读取 children 中同 agent_id 节点", async () => {
+    const routing = {
+      provider: "mistral",
+      model: "pixtral-large",
+      tier: "medium",
+      route_source: "type_default",
+      fallback_reason: null,
+      cross_provider: false,
+      score: null,
+      returned_to_session: false,
+    };
+    vi.stubGlobal(
+      "fetch",
+      routingFallbackStubFetch("Running", {
+        childrenRouting: routing,
+        includeSelfInChildren: true,
+      }),
+    );
+    seedDirectory("Running");
+
+    renderPanel();
+
+    // fixture 中该 provider/model 只存在于 local view 的 children 节点上，
+    // trace store 为空 —— 文本出现即证明命中了 children 回落分支。
+    expect(await screen.findByText("mistral/pixtral-large")).toBeInTheDocument();
+    expect(screen.getByText(/来源：类型默认/)).toBeInTheDocument();
+  });
+
+  it("cross_provider_return 回退原因展示为「跨厂商不可用回归」，且保留已回归标签", async () => {
+    const routing = {
+      provider: "openai",
+      model: "gpt-5.2",
+      tier: "medium",
+      route_source: "fallback",
+      fallback_reason: "cross_provider_return",
+      cross_provider: false,
+      score: null,
+      returned_to_session: true,
+    };
+    vi.stubGlobal(
+      "fetch",
+      routingFallbackStubFetch("Running", {
+        childrenRouting: routing,
+        includeSelfInChildren: true,
+      }),
+    );
+    seedDirectory("Running");
+
+    renderPanel();
+
+    expect(
+      await screen.findByText(/来源：回退（跨厂商不可用回归）/),
+    ).toBeInTheDocument();
+    // cross_provider_return 语义上即回归到会话模型，ReturnedToSessionTag 保留。
     expect(screen.getByText("已回归")).toBeInTheDocument();
     expect(screen.queryByText("跨厂商")).not.toBeInTheDocument();
   });
