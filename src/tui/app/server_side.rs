@@ -490,6 +490,7 @@ fn trace_event_to_progress(ev: &TraceEvent) -> SubagentProgress {
         error_details,
         events: Vec::new(),
         messages: Vec::new(),
+        consumed_message_ids: Vec::new(),
         // Nonterminal live text delta from the trace stream (None on
         // terminal events — the terminal `result` is authoritative).
         text_delta: ev.text_delta.clone(),

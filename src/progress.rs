@@ -192,6 +192,11 @@ pub struct SubagentProgress {
     /// Full conversation messages from the subagent's loop,
     /// for rendering the focus view as a chat history.
     pub messages: Vec<ChatMessage>,
+    /// 本轮被该 subagent 消费的用户消息 id（非累计）。由 `MailboxInbox::drain`
+    /// 在轮边界写入、`SubagentObserver::emit` 每帧 clone 进来：整个 round 期间
+    /// 持续携带同一集合，下一次 drain 覆盖。客户端据此把待投递队列项移出。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub consumed_message_ids: Vec<String>,
 }
 
 /// Serializable lifecycle state reported by a subagent.
@@ -551,6 +556,7 @@ mod tests {
             error_details: None,
             events: vec![],
             messages: vec![],
+            consumed_message_ids: Vec::new(),
             text_delta: None,
             reasoning_delta: None,
             llm_phase: None,
@@ -595,6 +601,7 @@ mod tests {
             error_details: None,
             events: vec![],
             messages: vec![],
+            consumed_message_ids: Vec::new(),
             text_delta: None,
             reasoning_delta: None,
             llm_phase: None,
@@ -606,6 +613,51 @@ mod tests {
         assert_eq!(deserialized.cumulative_tokens, 0);
         assert!(deserialized.error_details.is_none());
         assert!(deserialized.events.is_empty());
+    }
+
+    #[test]
+    fn consumed_message_ids_serializes_and_omits_when_empty() {
+        let mut p = SubagentProgress {
+            consumed_message_ids: vec!["m-1".to_string(), "m-2".to_string()],
+            node_id: "n".to_string(),
+            parent_id: None,
+            label: String::new(),
+            status: SubagentStatus::Running,
+            round: None,
+            max_rounds: None,
+            current_tool: None,
+            current_params: None,
+            action_log: vec![],
+            text_snapshot: None,
+            text_delta: None,
+            reasoning_delta: None,
+            llm_phase: None,
+            started_at: 0,
+            elapsed_ms: 0,
+            metadata: None,
+            progress_delta: None,
+            token_budget_k: None,
+            cumulative_tokens: 0,
+            error_details: None,
+            events: vec![],
+            messages: vec![],
+        };
+        let json = serde_json::to_value(&p).unwrap();
+        assert_eq!(
+            json["consumed_message_ids"],
+            serde_json::json!(["m-1", "m-2"])
+        );
+
+        p.consumed_message_ids.clear();
+        let json = serde_json::to_value(&p).unwrap();
+        assert!(
+            json.get("consumed_message_ids").is_none(),
+            "empty -> omitted"
+        );
+
+        let legacy = serde_json::to_value(&p).unwrap();
+        let back: SubagentProgress = serde_json::from_value(legacy).unwrap();
+        assert!(back.consumed_message_ids.is_empty(), "missing -> default");
     }
 
     #[test]

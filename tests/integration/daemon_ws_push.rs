@@ -294,6 +294,7 @@ fn progress_event(
             error_details: None,
             events: vec![],
             messages: vec![],
+            consumed_message_ids: Vec::new(),
         },
         session_id,
     )

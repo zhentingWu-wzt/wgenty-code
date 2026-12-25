@@ -698,6 +698,7 @@ mod tests {
             error_details: None,
             events: vec![],
             messages: vec![],
+            consumed_message_ids: Vec::new(),
             text_delta: None,
             reasoning_delta: None,
             llm_phase: None,

@@ -107,6 +107,7 @@ impl SubagentTree {
                     error_details: None,
                     events: Vec::new(),
                     messages: self_view.messages,
+                    consumed_message_ids: Vec::new(),
                     text_delta: None,
                     reasoning_delta: None,
                     llm_phase: None,
@@ -126,6 +127,7 @@ impl SubagentTree {
                         text_snapshot: child.text_snapshot,
                         cumulative_tokens: child.cumulative_tokens,
                         messages: child.messages,
+                        consumed_message_ids: Vec::new(),
                         round: child.round,
                         max_rounds: child.max_rounds,
                         current_tool: None,
@@ -375,6 +377,7 @@ mod tests {
             llm_phase: None,
             events: Vec::new(),
             messages: Vec::new(),
+            consumed_message_ids: Vec::new(),
         }
     }
 

@@ -6022,6 +6022,7 @@ mod tests {
                         crate::api::types::ChatMessage::user("find refresh token uses"),
                         crate::api::types::ChatMessage::assistant("Found src/auth/mod.rs."),
                     ],
+                    consumed_message_ids: Vec::new(),
                     text_delta: None,
                     reasoning_delta: None,
                     llm_phase: None,

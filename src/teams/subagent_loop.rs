@@ -1286,6 +1286,7 @@ impl SubagentObserver {
             error_details,
             events: action_log_snapshot,
             messages: self.cached_messages(),
+            consumed_message_ids: Vec::new(),
             text_delta,
             reasoning_delta,
             llm_phase: self
