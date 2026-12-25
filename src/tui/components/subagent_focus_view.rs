@@ -7,17 +7,20 @@
 
 use crate::api::ChatMessage;
 use crate::progress::SubagentStatus;
+use crate::tui::app::types::PendingChildMessage;
 use crate::tui::app::{MessageRole, UIMessage};
 use crate::tui::components::chat::message_to_lines;
+use crate::tui::components::input::InputBox;
 use crate::tui::components::subagent_tree::SubagentTree;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use ratatui::Frame;
 use std::collections::{HashMap, HashSet};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use textwrap::wrap as textwrap_wrap;
+use unicode_width::UnicodeWidthStr;
 
 /// Completed subagents are removed from the selector after this delay (seconds).
 pub const COMPLETED_REMOVE_DELAY_SECS: u64 = 10;
@@ -209,6 +212,11 @@ pub struct FocusViewState {
     /// single authoritative final text and is never concatenated with the
     /// live stream.
     pub live_deltas: Vec<String>,
+    /// Transient terminal notice shown in the queue-row slot
+    /// (`⚠ 子代理已结束，N 条消息未送达`) for at most 5 seconds after the
+    /// subagent ended with messages still queued. Set via
+    /// `show_undelivered_notice`; expires on read in `active_notice`.
+    pub undelivered_notice: Option<(usize, Instant)>,
 }
 
 /// Cap on the total characters retained in the live-delta buffer. Once
@@ -258,7 +266,23 @@ impl FocusViewState {
             auto_scroll: true,
             selector_index,
             live_deltas,
+            undelivered_notice: None,
         })
+    }
+
+    /// Show `⚠ 子代理已结束，N 条消息未送达` in the queue-row slot for
+    /// ≤5s (spec). Called when `reconcile_child_messages` finds the focused
+    /// node terminal with messages still queued.
+    pub fn show_undelivered_notice(&mut self, count: usize, now: Instant) {
+        self.undelivered_notice = Some((count, now));
+    }
+
+    /// The undelivered count if the transient notice is still within its 5s
+    /// window at `now`; `None` once expired (or never set).
+    fn active_notice(&self, now: Instant) -> Option<usize> {
+        self.undelivered_notice
+            .filter(|(_, at)| now.duration_since(*at) < Duration::from_secs(5))
+            .map(|(count, _)| count)
     }
 
     /// Feed a `SubagentProgress` update into the live-delta buffer.
@@ -373,6 +397,17 @@ pub struct FocusView;
 
 impl FocusView {
     /// Render the focus view full-screen.
+    ///
+    /// Six-block layout: `[header(5), queue_row(0|2), input(0|n),
+    /// timeline(Min), selector(8), help(1)]`. The queue row shows either the
+    /// pending-message queue (`⏳ N queued — …`) or, for ≤5s after the node
+    /// ended with undelivered messages, the transient `⚠ …未送达` notice —
+    /// both in the same slot; the row collapses to height 0 when neither
+    /// applies. The input box is rendered only in input mode, where the
+    /// selector border also switches to the inactive color to show focus.
+    // The parameter list is the task's specified public interface; grouping
+    // it into a struct would only move the nine fields elsewhere.
+    #[allow(clippy::too_many_arguments)]
     pub fn render(
         f: &mut Frame,
         area: Rect,
@@ -381,14 +416,56 @@ impl FocusView {
         completed_at: &HashMap<String, Instant>,
         now: Instant,
         spinner_frame: u8,
+        queue: &[PendingChildMessage],
+        input: Option<&mut InputBox>,
     ) {
+        let in_input = input.is_some();
+        let notice = state.active_notice(now);
+        // Help bar text. `i` / `d` only make sense while the subagent can
+        // still read messages; a terminal node has nobody to talk to.
+        let total = state.messages.len();
+        let scroll_info = if total > 0 {
+            if state.scroll_offset == 0 {
+                "(latest)".to_string()
+            } else {
+                format!("({}\u{2191})", state.scroll_offset)
+            }
+        } else {
+            "(no events)".to_string()
+        };
+        let mut help_text = format!(
+            " \u{2191}\u{2193} navigate  Enter switch/exit  t fold  Esc back  wheel scroll timeline  {}",
+            scroll_info
+        );
+        if !state.status.is_terminal() {
+            help_text.push_str("  i 发送消息  d 删除队首");
+        }
+        // One row when the text fits; two (wrapped) on narrow terminals so
+        // the trailing `i`/`d` hints are never clipped away.
+        let help_h = if UnicodeWidthStr::width(help_text.as_str()) > area.width as usize {
+            2u16
+        } else {
+            1u16
+        };
+        let queue_row_h = if notice.is_some() || !queue.is_empty() {
+            2u16
+        } else {
+            0
+        };
+        // Measure the input box by shared borrow so `input` is still owned
+        // (`&mut`) when rendered below.
+        let input_h = input
+            .as_ref()
+            .map_or(0, |i| i.preferred_height(area.width).max(3));
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(5), // header (compact: label wrap + info + error)
-                Constraint::Min(5),    // timeline
-                Constraint::Length(8), // selector
-                Constraint::Length(1), // help
+                Constraint::Length(5),           // header (compact: label wrap + info + error)
+                Constraint::Length(queue_row_h), // ⏳ queue / transient undelivered notice
+                Constraint::Length(input_h),     // input mode (i)
+                Constraint::Min(5),              // timeline
+                Constraint::Length(8),           // selector
+                Constraint::Length(help_h),      // help
             ])
             .split(area);
 
@@ -475,6 +552,45 @@ impl FocusView {
 
         f.render_widget(Paragraph::new(header_lines), header_inner);
 
+        // ── Queue row / transient undelivered notice ────────────────
+        // Same slot, height 2 (wrapping allowed). The notice takes
+        // precedence over the queue count while it is active.
+        if queue_row_h > 0 {
+            let line = if let Some(count) = notice {
+                Line::styled(
+                    format!(" ⚠ 子代理已结束，{count} 条消息未送达"),
+                    Style::default().fg(Color::Rgb(243, 139, 168)),
+                )
+            } else {
+                // Oldest queued text, capped at 80 chars (+ ellipsis).
+                let oldest: String = queue
+                    .first()
+                    .map(|m| m.text.chars().take(80).collect())
+                    .unwrap_or_default();
+                let ellipsized = if queue.first().map_or(0, |m| m.text.chars().count()) > 80 {
+                    format!("{oldest}…")
+                } else {
+                    oldest
+                };
+                Line::from(vec![
+                    Span::styled(
+                        format!(" ⏳ {} queued — 子代理下一轮读取", queue.len()),
+                        Style::default().fg(Color::Rgb(249, 226, 175)),
+                    ),
+                    Span::styled(
+                        format!(" · {ellipsized}"),
+                        Style::default().fg(Color::Rgb(108, 112, 134)),
+                    ),
+                ])
+            };
+            f.render_widget(Paragraph::new(line).wrap(Wrap { trim: false }), chunks[1]);
+        }
+
+        // ── Input box (input mode only) ──────────────────────────────
+        if let Some(input) = input {
+            input.render(f, chunks[2], Some(Color::Rgb(249, 226, 175)));
+        }
+
         // ── Timeline ──────────────────────────────────────────────────
         let timeline_border = inactive_border;
         let timeline_block = Block::default()
@@ -482,46 +598,39 @@ impl FocusView {
             .borders(Borders::ALL)
             .border_style(timeline_border)
             .style(Style::default().bg(Color::Rgb(26, 26, 46)));
-        let timeline_inner = timeline_block.inner(chunks[1]);
-        f.render_widget(timeline_block, chunks[1]);
+        let timeline_inner = timeline_block.inner(chunks[3]);
+        f.render_widget(timeline_block, chunks[3]);
 
         let timeline_lines = build_conversation_lines(state, timeline_inner, spinner_frame);
         f.render_widget(Paragraph::new(timeline_lines), timeline_inner);
 
         // ── Selector ──────────────────────────────────────────────────
-        let selector_border = active_border;
+        // While typing in the input box the selector is not the keyboard
+        // focus — dim its border to say so.
+        let selector_border = if in_input {
+            inactive_border
+        } else {
+            active_border
+        };
         let selector_block = Block::default()
             .title(" Subagents ")
             .borders(Borders::ALL)
             .border_style(selector_border)
             .style(Style::default().bg(Color::Rgb(26, 26, 46)));
-        let selector_inner = selector_block.inner(chunks[2]);
-        f.render_widget(selector_block, chunks[2]);
+        let selector_inner = selector_block.inner(chunks[4]);
+        f.render_widget(selector_block, chunks[4]);
 
         let selector_lines = build_selector_lines(state, tree, completed_at, now, selector_inner);
         f.render_widget(Paragraph::new(selector_lines), selector_inner);
 
         // ── Help bar ──────────────────────────────────────────────────
-        let total = state.messages.len();
-        let scroll_info = if total > 0 {
-            if state.scroll_offset == 0 {
-                "(latest)".to_string()
-            } else {
-                format!("({}\u{2191})", state.scroll_offset)
-            }
-        } else {
-            "(no events)".to_string()
-        };
-        let help_text = format!(
-            " \u{2191}\u{2193} navigate  Enter switch/exit  t fold  Esc back  wheel scroll timeline  {}",
-            scroll_info
-        );
         f.render_widget(
             Paragraph::new(Line::from(vec![Span::styled(
                 help_text,
                 Style::default().fg(Color::Rgb(108, 112, 134)),
-            )])),
-            chunks[3],
+            )]))
+            .wrap(Wrap { trim: false }),
+            chunks[5],
         );
     }
 }
@@ -1591,5 +1700,172 @@ mod tests {
             !rendered.contains("live output"),
             "no live block on terminal status: {rendered}"
         );
+    }
+
+    // ── Render tests (queue row / transient notice / input box / help) ──
+
+    use crate::tui::app::types::PendingChildMessage;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+    use std::time::{Duration, Instant};
+
+    fn fixture_progress(node: &str, status: SubagentStatus) -> SubagentProgress {
+        SubagentProgress {
+            node_id: node.into(),
+            parent_id: None,
+            label: "task: explore".into(),
+            status,
+            round: Some(1),
+            max_rounds: Some(5),
+            current_tool: None,
+            current_params: None,
+            action_log: vec![],
+            text_snapshot: None,
+            text_delta: None,
+            reasoning_delta: None,
+            llm_phase: None,
+            started_at: 1,
+            elapsed_ms: 1,
+            metadata: None,
+            progress_delta: None,
+            token_budget_k: None,
+            cumulative_tokens: 0,
+            error_details: None,
+            events: vec![],
+            messages: vec![],
+            consumed_message_ids: vec![],
+        }
+    }
+
+    fn render_focus_to_string(
+        state: &FocusViewState,
+        tree: &SubagentTree,
+        queue: &[PendingChildMessage],
+        input: Option<&mut crate::tui::components::input::InputBox>,
+        now: Instant,
+    ) -> String {
+        render_focus_to_string_width(state, tree, queue, now, input, 120)
+    }
+
+    /// The full non-terminal help line is 109 display cells (CJK hints are
+    /// double-width), so the help assertions need a ≥110-col terminal to
+    /// see `d 删除队首` un-split; the default width above leaves margin.
+    fn render_focus_to_string_width(
+        state: &FocusViewState,
+        tree: &SubagentTree,
+        queue: &[PendingChildMessage],
+        now: Instant,
+        input: Option<&mut crate::tui::components::input::InputBox>,
+        width: u16,
+    ) -> String {
+        let backend = TestBackend::new(width, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                FocusView::render(
+                    frame,
+                    frame.area(),
+                    state,
+                    tree,
+                    &HashMap::new(),
+                    now,
+                    0,
+                    queue,
+                    input,
+                );
+            })
+            .unwrap();
+        terminal.backend().to_string()
+    }
+
+    #[test]
+    fn help_wraps_to_second_row_on_narrow_terminal_instead_of_clipping() {
+        // 100 cols < 109-cell help line → the help block gets 2 rows and the
+        // `d` hint survives (wrapped) rather than being clipped away.
+        let mut tree = SubagentTree::default();
+        tree.upsert(fixture_progress("n1", SubagentStatus::Running));
+        tree.root_id = Some("n1".into());
+        let state = FocusViewState::build("n1", &tree).unwrap();
+        let text = render_focus_to_string_width(&state, &tree, &[], Instant::now(), None, 100);
+        assert!(text.contains("i 发送消息"), "{text}");
+        assert!(
+            text.contains("删除队首"),
+            "d hint wraps, not clipped:\n{text}"
+        );
+    }
+
+    #[test]
+    fn queue_row_renders_count_and_oldest_text_and_hides_when_empty() {
+        let mut tree = SubagentTree::default();
+        tree.upsert(fixture_progress("n1", SubagentStatus::Running));
+        tree.root_id = Some("n1".into());
+        let state = FocusViewState::build("n1", &tree).unwrap();
+        let now = Instant::now();
+        let queue = vec![PendingChildMessage {
+            message_id: "m-1".into(),
+            text: "check the tests".into(),
+        }];
+
+        let text = render_focus_to_string(&state, &tree, &queue, None, now);
+        assert!(
+            text.contains("1 queued"),
+            "queue row shows the count:\n{text}"
+        );
+        assert!(text.contains("子代理下一轮读取"));
+        assert!(text.contains("check the tests"));
+
+        let without = render_focus_to_string(&state, &tree, &[], None, now);
+        assert!(
+            !without.contains("queued"),
+            "no row when the queue is empty:\n{without}"
+        );
+    }
+
+    #[test]
+    fn help_mentions_i_and_d_only_for_non_terminal() {
+        let mut tree = SubagentTree::default();
+        tree.upsert(fixture_progress("n1", SubagentStatus::Running));
+        tree.root_id = Some("n1".into());
+        let running = FocusViewState::build("n1", &tree).unwrap();
+        let now = Instant::now();
+        let help = render_focus_to_string(&running, &tree, &[], None, now);
+        assert!(help.contains("i 发送消息"), "{help}");
+        assert!(help.contains("d 删除队首"));
+
+        let mut done_tree = SubagentTree::default();
+        done_tree.upsert(fixture_progress("n2", SubagentStatus::Completed));
+        done_tree.root_id = Some("n2".into());
+        let done = FocusViewState::build("n2", &done_tree).unwrap();
+        let done_help = render_focus_to_string(&done, &done_tree, &[], None, now);
+        assert!(
+            !done_help.contains("i 发送消息"),
+            "terminal: no i hint:\n{done_help}"
+        );
+    }
+
+    #[test]
+    fn undelivered_notice_replaces_queue_row_and_expires() {
+        let mut tree = SubagentTree::default();
+        tree.upsert(fixture_progress("n2", SubagentStatus::Completed));
+        tree.root_id = Some("n2".into());
+        let mut state = FocusViewState::build("n2", &tree).unwrap();
+        let t0 = Instant::now();
+        state.show_undelivered_notice(2, t0);
+        let early = render_focus_to_string(&state, &tree, &[], None, t0 + Duration::from_secs(1));
+        assert!(early.contains("子代理已结束，2 条消息未送达"), "{early}");
+        let late = render_focus_to_string(&state, &tree, &[], None, t0 + Duration::from_secs(6));
+        assert!(!late.contains("未送达"), "notice gone after 5s:\n{late}");
+    }
+
+    #[test]
+    fn input_mode_renders_input_box() {
+        let mut tree = SubagentTree::default();
+        tree.upsert(fixture_progress("n1", SubagentStatus::Running));
+        tree.root_id = Some("n1".into());
+        let state = FocusViewState::build("n1", &tree).unwrap();
+        let mut input = crate::tui::components::input::InputBox::new();
+        input.textarea.insert_str("draft text");
+        let text = render_focus_to_string(&state, &tree, &[], Some(&mut input), Instant::now());
+        assert!(text.contains("draft text"), "{text}");
     }
 }

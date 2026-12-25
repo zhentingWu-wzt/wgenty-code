@@ -27,6 +27,10 @@ impl App {
     /// emitted so the user learns why their text vanished. If the focus view
     /// is on that node, any open draft is closed too (there is nobody left to
     /// talk to).
+    ///
+    /// When the focus view is on that node the transient queue-row notice
+    /// (`⚠ 子代理已结束，N 条消息未送达`, ≤5s) is armed as well, so the
+    /// user sees it in place rather than only in the chat's system notice.
     pub(super) fn reconcile_child_messages(
         &mut self,
         node_id: &str,
@@ -54,6 +58,11 @@ impl App {
             .map(|queue| queue.len())
             .unwrap_or(0);
         if undelivered > 0 {
+            if let Some(focus) = self.subagent_focus.as_mut() {
+                if focus.node_id == node_id {
+                    focus.show_undelivered_notice(undelivered, std::time::Instant::now());
+                }
+            }
             let _ = self.event_tx.send(AppEvent::ChildMessagesUndelivered {
                 node_id: node_id.to_string(),
                 count: undelivered,
@@ -614,6 +623,9 @@ impl App {
                 // Cancelled updates for running subagents, so without this the
                 // bar would keep showing them as Running.
                 self.subagent_tree.clear();
+                // Old nodes' pending queues are meaningless once the tree is
+                // gone; drop them with it.
+                self.pending_child_messages.clear();
                 self.completed_at.clear();
                 self.subagent_focus = None;
                 self.inspector.visible = self.inspector.was_visible_before_focus;
@@ -1391,6 +1403,9 @@ impl App {
                 }
                 self.agent_generation = generation;
                 self.subagent_tree.clear();
+                // A new generation rejects the old one's deliveries; their
+                // queues must not survive the reset.
+                self.pending_child_messages.clear();
                 self.completed_at.clear();
                 self.agent_navigation = crate::tui::app::types::AgentNavigationState::default();
                 // Obsolete generation's deliveries are now rejected by the
@@ -1651,6 +1666,14 @@ impl App {
                 else {
                     return;
                 };
+                // In-flight dedupe: a second `d` on the same head while the
+                // first DELETE is still pending is dropped silently. Without
+                // this a double-press fires two DELETEs for one message and
+                // the second 404s → "已被读取" mis-report.
+                if self.child_delete_in_flight == Some((node_id.clone(), head.message_id.clone())) {
+                    return;
+                }
+                self.child_delete_in_flight = Some((node_id.clone(), head.message_id.clone()));
                 let client = self.daemon_client.clone();
                 let session_id = self.session_id.clone();
                 let tx = self.event_tx.clone();
@@ -1674,7 +1697,14 @@ impl App {
                             });
                         }
                         Err(e) => {
-                            let _ = tx.send(AppEvent::SystemNotice(format!("删除失败：{e}")));
+                            // Routed through the App so the in-flight marker is
+                            // released on failure too (a direct SystemNotice
+                            // would leave `d` blocked on this head forever).
+                            let _ = tx.send(AppEvent::ChildMessageDeleteFailed {
+                                node_id,
+                                message_id: head.message_id,
+                                error: e.to_string(),
+                            });
                         }
                     }
                 });
@@ -1687,6 +1717,9 @@ impl App {
                 // The only place the local queue shrinks on a `d` press: it
                 // waits for the daemon's answer so a failed delete keeps the
                 // message queued.
+                if self.child_delete_in_flight == Some((node_id.clone(), message_id.clone())) {
+                    self.child_delete_in_flight = None;
+                }
                 if let Some(queue) = self.pending_child_messages.get_mut(&node_id) {
                     queue.retain(|m| m.message_id != message_id);
                 }
@@ -1696,9 +1729,23 @@ impl App {
                     ));
                 }
             }
+            AppEvent::ChildMessageDeleteFailed {
+                node_id,
+                message_id,
+                error,
+            } => {
+                // Release the in-flight marker first so the next `d` can retry;
+                // the queue itself is untouched (the daemon never confirmed).
+                if self.child_delete_in_flight == Some((node_id, message_id)) {
+                    self.child_delete_in_flight = None;
+                }
+                let _ = self
+                    .event_tx
+                    .send(AppEvent::SystemNotice(format!("删除失败：{error}")));
+            }
             AppEvent::ChildMessagesUndelivered { count, .. } => {
-                // Emitted by `reconcile_child_messages`; surfaced as a chat
-                // notice here (the focus-view banner is Task 14's).
+                // Emitted by `reconcile_child_messages`; the focus-view
+                // transient row is armed there too — this is the chat notice.
                 let _ = self.event_tx.send(AppEvent::SystemNotice(format!(
                     "子代理已结束，{count} 条消息未送达"
                 )));
@@ -2372,11 +2419,17 @@ mod tests {
         drain_pending_events(&mut app);
         app.handle_event(AppEvent::RemoveHeadChildMessageRequested)
             .await;
-        // `localhost:0` refuses → `Err` → "删除失败：…" and the queue is intact.
-        let notice = tokio::time::timeout(Duration::from_secs(5), async {
+        // `localhost:0` refuses → `Err` → `ChildMessageDeleteFailed` (the
+        // real event loop feeds it back to the App, which releases the
+        // in-flight marker and emits the "删除失败：…" notice).
+        let failed = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 match app.event_rx.try_recv() {
-                    Ok(AppEvent::SystemNotice(s)) => break s,
+                    Ok(AppEvent::ChildMessageDeleteFailed {
+                        node_id,
+                        message_id,
+                        error,
+                    }) => break (node_id, message_id, error),
                     Ok(_) => continue,
                     Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
                 }
@@ -2384,14 +2437,152 @@ mod tests {
         })
         .await
         .expect("spawned delete must report back");
-        assert!(
-            notice.starts_with("删除失败："),
-            "unexpected notice: {notice}"
+        let (node_id, message_id, error) = failed;
+        assert_eq!((node_id.as_str(), message_id.as_str()), ("n1", "m-1"));
+        assert_eq!(
+            app.child_delete_in_flight,
+            Some(("n1".to_string(), "m-1".to_string())),
+            "the marker is held until the App handles the round-trip event"
+        );
+        let expected_notice = format!("删除失败：{error}");
+        app.handle_event(AppEvent::ChildMessageDeleteFailed {
+            node_id,
+            message_id,
+            error,
+        })
+        .await;
+        let notices = drain_notices(&mut app);
+        assert_eq!(
+            notices
+                .iter()
+                .filter(|n| n.starts_with("删除失败："))
+                .collect::<Vec<_>>(),
+            vec![&expected_notice],
+            "the transport error is carried into the notice"
         );
         assert_eq!(
             queue_ids(&app, "n1"),
             vec!["m-1".to_string(), "m-2".to_string()],
             "the local queue only changes on ChildMessageRemoved"
+        );
+        assert!(
+            app.child_delete_in_flight.is_none(),
+            "the failure releases the in-flight marker"
+        );
+    }
+
+    // ── Task 14: tree-clear resets + `d` in-flight dedupe ──────────────────
+
+    #[tokio::test]
+    async fn generation_reset_clears_pending_child_messages() {
+        let mut app = build_app_for_events();
+        seed_queue(&mut app, "n1", &[("m-1", "a")]);
+        seed_queue(&mut app, "n2", &[("m-2", "b")]);
+        app.handle_event(AppEvent::AgentGenerationReset { generation: 1 })
+            .await;
+        assert!(
+            app.pending_child_messages.is_empty(),
+            "a generation reset clears every node's pending queue"
+        );
+    }
+
+    #[tokio::test]
+    async fn turn_aborted_clears_pending_child_messages() {
+        let mut app = build_app_for_events();
+        seed_queue(&mut app, "n1", &[("m-1", "a")]);
+        app.handle_event(AppEvent::TurnAborted {
+            reason: crate::state::agent_phase::TurnAbortReason::Interrupted,
+        })
+        .await;
+        assert!(
+            app.pending_child_messages.is_empty(),
+            "an aborted turn clears the tree AND the pending queues"
+        );
+    }
+
+    #[tokio::test]
+    async fn double_d_press_with_in_flight_delete_sends_one_request() {
+        let mut app = build_app_for_events();
+        seed_addressable_child_focus(&mut app).await;
+        seed_queue(&mut app, "n1", &[("m-1", "a"), ("m-2", "b")]);
+        drain_pending_events(&mut app);
+
+        // First `d`: the request is spawned and (node, message) is marked
+        // in-flight synchronously — before the spawned call can answer.
+        app.handle_event(AppEvent::RemoveHeadChildMessageRequested)
+            .await;
+        assert_eq!(
+            app.child_delete_in_flight,
+            Some(("n1".to_string(), "m-1".to_string())),
+            "first d marks the head delete as in-flight"
+        );
+
+        // Second `d` while still in-flight: silently dropped. The in-flight
+        // marker is unchanged and no new event is emitted. Asserted
+        // synchronously: `localhost:0` makes the spawned call fail
+        // asynchronously, so the marker is still set at this point.
+        app.handle_event(AppEvent::RemoveHeadChildMessageRequested)
+            .await;
+        assert_eq!(
+            app.child_delete_in_flight,
+            Some(("n1".to_string(), "m-1".to_string())),
+            "second d is a no-op while the first delete is in flight"
+        );
+        assert!(
+            drain_all(&mut app).is_empty(),
+            "no new event from the deduped d"
+        );
+
+        // The queue is untouched until the daemon confirms.
+        assert_eq!(
+            queue_ids(&app, "n1"),
+            vec!["m-1".to_string(), "m-2".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn child_message_removed_clears_in_flight_marker() {
+        let mut app = build_app_for_events();
+        seed_queue(&mut app, "n1", &[("m-1", "a")]);
+        app.child_delete_in_flight = Some(("n1".to_string(), "m-1".to_string()));
+        drain_pending_events(&mut app);
+        app.handle_event(AppEvent::ChildMessageRemoved {
+            node_id: "n1".to_string(),
+            message_id: "m-1".to_string(),
+            already_read: false,
+        })
+        .await;
+        assert!(
+            app.child_delete_in_flight.is_none(),
+            "a confirmed removal releases the in-flight marker"
+        );
+    }
+
+    #[tokio::test]
+    async fn child_message_delete_failed_clears_in_flight_and_notifies() {
+        let mut app = build_app_for_events();
+        seed_queue(&mut app, "n1", &[("m-1", "a")]);
+        app.child_delete_in_flight = Some(("n1".to_string(), "m-1".to_string()));
+        drain_pending_events(&mut app);
+        app.handle_event(AppEvent::ChildMessageDeleteFailed {
+            node_id: "n1".to_string(),
+            message_id: "m-1".to_string(),
+            error: "boom".to_string(),
+        })
+        .await;
+        assert!(
+            app.child_delete_in_flight.is_none(),
+            "a failed delete releases the in-flight marker"
+        );
+        assert_eq!(
+            drain_notices(&mut app),
+            vec!["删除失败：boom".to_string()],
+            "the failure is surfaced as a chat notice"
+        );
+        assert_eq!(
+            queue_ids(&app, "n1"),
+            vec!["m-1".to_string()],
+            "the queue is intact on failure"
         );
     }
 }

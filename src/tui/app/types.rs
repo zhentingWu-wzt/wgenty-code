@@ -555,6 +555,16 @@ pub enum AppEvent {
         message_id: String,
         already_read: bool,
     },
+    /// [Internal] `RemoveHeadChildMessageRequested` failed on the transport
+    /// level. Clears the in-flight delete marker for `(node_id, message_id)`
+    /// and surfaces `删除失败：…` as a system notice. Routed through the App
+    /// (not a direct notice from the spawned task) so the marker is released
+    /// on every outcome — otherwise a failed delete would block `d` forever.
+    ChildMessageDeleteFailed {
+        node_id: String,
+        message_id: String,
+        error: String,
+    },
 }
 
 /// One user message queued for a subagent, keyed by the server-issued id.

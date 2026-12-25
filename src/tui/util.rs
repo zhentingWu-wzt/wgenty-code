@@ -830,7 +830,8 @@ pub fn agent_phase_from_event(event: &AppEvent) -> Option<AgentPhase> {
         | AppEvent::ChildMessagesUndelivered { .. }
         | AppEvent::ChildMessageQueued { .. }
         | AppEvent::ChildMessageSendFailed { .. }
-        | AppEvent::ChildMessageRemoved { .. } => None,
+        | AppEvent::ChildMessageRemoved { .. }
+        | AppEvent::ChildMessageDeleteFailed { .. } => None,
     }
 }
 
