@@ -63,3 +63,13 @@
 ## 结论
 
 **PASS** — 无 CRITICAL，实现与 delta spec / Design Doc 一致，全部门槛新鲜验证通过。可进入分支处理与归档。
+
+## 分支处理（2026-12-25）
+
+用户选择：**本地合并到 dev**。
+
+- 合并前发现 dev 自分叉后合入 `remove-toast`（移除 sonner/toast），与 feature 的 Web `/mcp` toast 用法语义冲突（ort 自动合并无文本冲突但编译必坏）。处理：先在 feature 分支 merge dev + 适配 `/mcp` 反馈为 `pushSessionNotice`/`setError` inline 模式（`c7d0ef93` + `46bfcfbd`），同步修 `App.test.tsx`
+- 主仓库 dev 的无关脏改动（coordinator.rs / stuck_detector.rs / web/dist/.gitkeep）stash 保全，合并后 pop 恢复
+- fast-forward 合并至 dev（`46bfcfbd`），**合并后 dev 树新鲜验证**：cargo lib 2453 passed / vitest 478 / tsc clean
+- worktree `.worktrees/mcp-hot-reload` 已移除，分支 `feature/20261224/mcp-hot-reload` 已删除
+- `branch_status: handled`
