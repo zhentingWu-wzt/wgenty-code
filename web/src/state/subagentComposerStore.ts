@@ -3,33 +3,136 @@
  * capability via polling) and the App-level Composer (which owns send/stop).
  * The panel publishes its target on mount/poll; the App routes Composer
  * callbacks to the child inbox while a subagent tab is active.
+ *
+ * Also owns the per-subagent pending-message queue. The queue is client
+ * state keyed by the server-issued `message_id`: items enter on a successful
+ * send and leave when a progress view / trace frame reports the id in
+ * `consumed_message_ids`, when the user deletes them, or when the subagent
+ * reaches a terminal state.
  */
 import { create } from "zustand";
+
+export interface PendingChildMessage {
+  messageId: string;
+  text: string;
+  sentAt: number;
+}
 
 export interface SubagentComposerTarget {
   targetCap: string | null;
   rootSessionId: string | null;
+  /** Agent id of the subagent the active tab points at (queue key). */
+  agentId: string | null;
   terminal: boolean;
-  setTarget: (cap: string | null, rootSessionId: string | null, terminal: boolean) => void;
+  /** Queued messages per agent id; survives tab switches (spec: 队列按 subagent 隔离). */
+  pendingChildMessages: Record<string, PendingChildMessage[]>;
+  setTarget: (
+    cap: string | null,
+    rootSessionId: string | null,
+    terminal: boolean,
+    agentId?: string | null,
+  ) => void;
   clear: () => void;
+  /** Remove every queue (tests / session reset). */
+  clearAllQueues: () => void;
+  enqueueChildMessage: (agentId: string, messageId: string, text: string) => void;
+  /** Drop the matching items for `agentId`; returns how many were removed. */
+  markChildMessagesConsumed: (agentId: string, messageIds: string[]) => number;
+  removeChildMessage: (agentId: string, messageId: string) => boolean;
+  /** Drop the whole queue for `agentId`; returns how many were discarded. */
+  clearChildMessages: (agentId: string) => number;
+  /** Queue head for `agentId` or `null`（读助手，同时暴露为 store 方法以方便组件）。 */
+  oldestChildMessage: (agentId: string) => PendingChildMessage | null;
 }
 
-export const useSubagentComposerStore = create<SubagentComposerTarget>((set) => ({
+export const useSubagentComposerStore = create<SubagentComposerTarget>((set, get) => ({
   targetCap: null,
   rootSessionId: null,
+  agentId: null,
   terminal: false,
-  setTarget: (targetCap, rootSessionId, terminal) => set({ targetCap, rootSessionId, terminal }),
-  clear: () => set({ targetCap: null, rootSessionId: null, terminal: false }),
+  pendingChildMessages: {},
+  setTarget: (targetCap, rootSessionId, terminal, agentId = null) =>
+    set({ targetCap, rootSessionId, terminal, agentId }),
+  // Only the routing target is cleared on unmount — queued messages belong
+  // to the agent, not to the tab, and must survive switching away and back.
+  clear: () => set({ targetCap: null, rootSessionId: null, agentId: null, terminal: false }),
+  clearAllQueues: () => set({ pendingChildMessages: {} }),
+
+  enqueueChildMessage: (agentId, messageId, text) => {
+    const queue = get().pendingChildMessages[agentId] ?? [];
+    if (queue.some((m) => m.messageId === messageId)) return;
+    set({
+      pendingChildMessages: {
+        ...get().pendingChildMessages,
+        [agentId]: [...queue, { messageId, text, sentAt: Date.now() }],
+      },
+    });
+  },
+
+  markChildMessagesConsumed: (agentId, messageIds) => {
+    const queue = get().pendingChildMessages[agentId];
+    if (!queue || queue.length === 0 || messageIds.length === 0) return 0;
+    const consumed = new Set(messageIds);
+    const kept = queue.filter((m) => !consumed.has(m.messageId));
+    const removed = queue.length - kept.length;
+    if (removed === 0) return 0;
+    set({
+      pendingChildMessages: { ...get().pendingChildMessages, [agentId]: kept },
+    });
+    return removed;
+  },
+
+  removeChildMessage: (agentId, messageId) => {
+    const queue = get().pendingChildMessages[agentId];
+    if (!queue || !queue.some((m) => m.messageId === messageId)) return false;
+    set({
+      pendingChildMessages: {
+        ...get().pendingChildMessages,
+        [agentId]: queue.filter((m) => m.messageId !== messageId),
+      },
+    });
+    return true;
+  },
+
+  clearChildMessages: (agentId) => {
+    const queue = get().pendingChildMessages[agentId];
+    if (!queue || queue.length === 0) return 0;
+    const next = { ...get().pendingChildMessages };
+    delete next[agentId];
+    set({ pendingChildMessages: next });
+    return queue.length;
+  },
+
+  oldestChildMessage: (agentId) =>
+    get().pendingChildMessages[agentId]?.[0] ?? null,
 }));
+
+/** Oldest queued message for `agentId` (queue head) or `null`. Read helper for
+ *  components; not part of the store to keep the zustand surface small. */
+export function oldestChildMessage(
+  agentId: string,
+): PendingChildMessage | null {
+  return useSubagentComposerStore.getState().oldestChildMessage(agentId);
+}
+
+/** Test-only: replace one agent's queue wholesale. */
+export function setChildMessagesForTest(
+  agentId: string,
+  messages: PendingChildMessage[],
+): void {
+  useSubagentComposerStore.setState((s) => ({
+    pendingChildMessages: { ...s.pendingChildMessages, [agentId]: messages },
+  }));
+}
 
 /** Pure routing decision for the App-level Composer (unit-testable). */
 export type ComposerRoute =
-  | { kind: "child"; sessionId: string; cap: string }
+  | { kind: "child"; sessionId: string; cap: string; agentId: string }
   | { kind: "main" };
 
 export function resolveComposerTarget(
   activeTabId: string | null,
-  target: Pick<SubagentComposerTarget, "targetCap" | "rootSessionId" | "terminal">,
+  target: Pick<SubagentComposerTarget, "targetCap" | "rootSessionId" | "terminal" | "agentId">,
 ): ComposerRoute {
   if (
     activeTabId?.startsWith("subagent:") &&
@@ -37,7 +140,12 @@ export function resolveComposerTarget(
     target.rootSessionId &&
     !target.terminal
   ) {
-    return { kind: "child", sessionId: target.rootSessionId, cap: target.targetCap };
+    return {
+      kind: "child",
+      sessionId: target.rootSessionId,
+      cap: target.targetCap,
+      agentId: target.agentId ?? activeTabId.slice("subagent:".length).split(":").pop() ?? "",
+    };
   }
   return { kind: "main" };
 }

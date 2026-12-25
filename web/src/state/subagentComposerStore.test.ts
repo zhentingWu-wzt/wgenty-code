@@ -23,8 +23,9 @@ describe("resolveComposerTarget", () => {
         targetCap: "cap-1",
         rootSessionId: "sess-1",
         terminal: false,
+        agentId: null,
       }),
-    ).toEqual({ kind: "child", sessionId: "sess-1", cap: "cap-1" });
+    ).toEqual({ kind: "child", sessionId: "sess-1", cap: "cap-1", agentId: "n1" });
   });
 
   it("falls back to main for a chat tab, terminal child, or missing cap", () => {
@@ -33,6 +34,7 @@ describe("resolveComposerTarget", () => {
         targetCap: "cap-1",
         rootSessionId: "sess-1",
         terminal: false,
+        agentId: null,
       }),
     ).toEqual({ kind: "main" });
     expect(
@@ -40,6 +42,7 @@ describe("resolveComposerTarget", () => {
         targetCap: "cap-1",
         rootSessionId: "sess-1",
         terminal: true,
+        agentId: null,
       }),
     ).toEqual({ kind: "main" });
     expect(
@@ -47,6 +50,7 @@ describe("resolveComposerTarget", () => {
         targetCap: null,
         rootSessionId: null,
         terminal: false,
+        agentId: null,
       }),
     ).toEqual({ kind: "main" });
     expect(
@@ -54,7 +58,86 @@ describe("resolveComposerTarget", () => {
         targetCap: "cap-1",
         rootSessionId: null,
         terminal: false,
+        agentId: null,
       }),
     ).toEqual({ kind: "main" });
+  });
+});
+
+import { setChildMessagesForTest } from "./subagentComposerStore";
+
+describe("pendingChildMessages", () => {
+  beforeEach(() => {
+    useSubagentComposerStore.getState().clear();
+    useSubagentComposerStore.getState().clearAllQueues();
+  });
+
+  it("enqueue 按发送顺序追加且按 agentId 隔离", () => {
+    const s = useSubagentComposerStore.getState();
+    s.enqueueChildMessage("A", "m-1", "first");
+    s.enqueueChildMessage("A", "m-2", "second");
+    s.enqueueChildMessage("B", "m-3", "other");
+    const q = useSubagentComposerStore.getState().pendingChildMessages;
+    expect(q.A.map((m) => m.messageId)).toEqual(["m-1", "m-2"]);
+    expect(q.B.map((m) => m.messageId)).toEqual(["m-3"]);
+  });
+
+  it("enqueue 不重复同一 messageId", () => {
+    const s = useSubagentComposerStore.getState();
+    s.enqueueChildMessage("A", "m-1", "first");
+    s.enqueueChildMessage("A", "m-1", "dup");
+    expect(useSubagentComposerStore.getState().pendingChildMessages.A).toHaveLength(1);
+  });
+
+  it("markChildMessagesConsumed 移出匹配项并返回数量；未知 agentId 返回 0", () => {
+    const s = useSubagentComposerStore.getState();
+    s.enqueueChildMessage("A", "m-1", "a");
+    s.enqueueChildMessage("A", "m-2", "b");
+    s.enqueueChildMessage("A", "m-3", "c");
+    expect(s.markChildMessagesConsumed("A", ["m-1", "m-3"])).toBe(2);
+    expect(useSubagentComposerStore.getState().pendingChildMessages.A.map((m) => m.messageId)).toEqual(["m-2"]);
+    expect(useSubagentComposerStore.getState().markChildMessagesConsumed("ZZ", ["m-1"])).toBe(0);
+  });
+
+  it("removeChildMessage 本地移出并返回是否命中", () => {
+    const s = useSubagentComposerStore.getState();
+    s.enqueueChildMessage("A", "m-1", "a");
+    expect(s.removeChildMessage("A", "m-1")).toBe(true);
+    expect(s.removeChildMessage("A", "m-1")).toBe(false);
+    expect(useSubagentComposerStore.getState().pendingChildMessages.A).toEqual([]);
+  });
+
+  it("clearChildMessages 清空并返回被丢弃的数量", () => {
+    const s = useSubagentComposerStore.getState();
+    s.enqueueChildMessage("A", "m-1", "a");
+    s.enqueueChildMessage("A", "m-2", "b");
+    s.enqueueChildMessage("B", "m-3", "c");
+    expect(s.clearChildMessages("A")).toBe(2);
+    expect(useSubagentComposerStore.getState().pendingChildMessages.A).toBeUndefined();
+    expect(useSubagentComposerStore.getState().pendingChildMessages.B).toHaveLength(1);
+  });
+
+  it("setTarget 记录 agentId；clear 清空 agentId 但保留队列", () => {
+    useSubagentComposerStore.getState().setTarget("cap", "sess", false, "A");
+    expect(useSubagentComposerStore.getState().agentId).toBe("A");
+    useSubagentComposerStore.getState().enqueueChildMessage("A", "m-1", "a");
+    useSubagentComposerStore.getState().clear();
+    expect(useSubagentComposerStore.getState().agentId).toBeNull();
+    expect(useSubagentComposerStore.getState().pendingChildMessages.A).toHaveLength(1);
+  });
+
+  it("oldestChildMessage 返回队首，空队列返回 null", () => {
+    const s = useSubagentComposerStore.getState();
+    expect(s.oldestChildMessage("A")).toBeNull();
+    s.enqueueChildMessage("A", "m-1", "first");
+    s.enqueueChildMessage("A", "m-2", "second");
+    expect(s.oldestChildMessage("A")?.messageId).toBe("m-1");
+  });
+});
+
+describe("setChildMessagesForTest", () => {
+  it("直接设置某 agent 的队列（测试夹具）", () => {
+    setChildMessagesForTest("A", [{ messageId: "x", text: "t", sentAt: 1 }]);
+    expect(useSubagentComposerStore.getState().pendingChildMessages.A).toHaveLength(1);
   });
 });

@@ -290,6 +290,8 @@ export interface TraceEvent {
   /** Present only for rate-limit events (`kind` = rate_limited /
    *  rate_limit_cleared). */
   rate_limit?: RateLimitInfo | null;
+  /** 本轮已消费的用户消息 id（非累计）。Rust 侧 `skip_serializing_if` 为空时不出现，故可选。 */
+  consumed_message_ids?: string[];
 }
 
 /** Mirrors `RateLimitInfo` (src/teams/trace_sink.rs). Advisory badge payload. */
@@ -328,6 +330,8 @@ export interface SelfAgentResponse {
   max_rounds?: number | null;
   /** Model messages captured by the progress callback. */
   messages: ChatMessage[];
+  /** 本轮已消费的用户消息 id（非累计）。用于把待投递队列项移出。 */
+  consumed_message_ids?: string[];
 }
 
 /** Direct-child projection with an opaque navigation capability. Mirrors
@@ -345,6 +349,14 @@ export interface DirectChildResponse {
   round?: number | null;
   max_rounds?: number | null;
   messages: ChatMessage[];
+  /** 本轮已消费的用户消息 id（非累计）。用于把待投递队列项移出。 */
+  consumed_message_ids?: string[];
+}
+
+/** `POST /agents/children/:cap/message` 的响应。Mirrors `SendChildMessageResponse`. */
+export interface SendChildMessageResponse {
+  queued: boolean;
+  message_id: string;
 }
 
 /** Local view: self plus direct children only. Mirrors
@@ -366,6 +378,8 @@ export interface AgentDirectoryEntry {
   elapsed_ms: number;
   round: number | null;
   max_rounds: number | null;
+  /** 本轮已消费的用户消息 id（非累计）。用于把待投递队列项移出。 */
+  consumed_message_ids?: string[];
   depth: number;
   children: AgentDirectoryEntry[];
 }

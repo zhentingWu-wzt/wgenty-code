@@ -46,6 +46,7 @@ import type {
   SessionResponse,
   SkillInfoDto,
   ReloadSkillsResponse,
+  SendChildMessageResponse,
   SwitchModelRequest,
   SwitchModelResponse,
   TaskProgressResponse,
@@ -709,7 +710,7 @@ export class DaemonClient {
     sessionId: string,
     capability: string,
     content: string,
-  ): Promise<{ queued: boolean }> {
+  ): Promise<SendChildMessageResponse> {
     return jsonOrThrow(
       await this.scopedFetch(
         `${this.base}/agents/children/${encodeURIComponent(capability)}/message?session_id=${encodeURIComponent(sessionId)}`,
@@ -720,6 +721,26 @@ export class DaemonClient {
         },
       ),
     );
+  }
+
+  /** 删除一条尚未被消费的子代理消息。`not_found` = 已被消费（与 404 同义）。 */
+  async removeChildMessage(
+    sessionId: string,
+    capability: string,
+    messageId: string,
+  ): Promise<"removed" | "not_found"> {
+    const res = await this.scopedFetch(
+      `${this.base}/agents/children/${encodeURIComponent(capability)}/message/${encodeURIComponent(messageId)}?session_id=${encodeURIComponent(sessionId)}`,
+      { method: "DELETE" },
+    );
+    if (res.status === 404) return "not_found";
+    if (!res.ok) {
+      throw new DaemonError(
+        (await res.text().catch(() => "")) || `${res.status} ${res.statusText}`,
+        res.status,
+      );
+    }
+    return "removed";
   }
 
   /** `POST /sessions/:id/subagents/:nodeId/retry` — re-dispatch a failed
