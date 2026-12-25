@@ -870,9 +870,9 @@ export interface ModelRoutingInfo {
 
 ### Task 7.1: `cargo fmt` + `clippy`
 
-- [ ] **Step 1:** `cargo fmt -- --check`（零 warning）
-- [ ] **Step 2:** `cargo clippy --all-targets -- -D warnings`（零 warning）
-- [ ] **Step 3: Commit**（如有修复）
+- [x] **Step 1:** `cargo fmt -- --check`（零 warning）
+- [x] **Step 2:** `cargo clippy --all-targets -- -D warnings`（零 warning）
+- [x] **Step 3: Commit**（如有修复）
 
 ---
 
