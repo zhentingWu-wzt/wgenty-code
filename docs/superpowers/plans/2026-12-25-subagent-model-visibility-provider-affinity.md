@@ -862,9 +862,9 @@ export interface ModelRoutingInfo {
 
 ### Task 6.3: TUI 宽度阈值手动验证
 
-- [ ] **Step 1: 在 80 / 100 / 120 列终端下观察状态栏与 focus view**
-- [ ] **Step 2: 若 80 列挤压 label，把阈值从 100 调高或去掉模型名**
-- [ ] **Step 3: 在 `tasks.md` 的 6.3 勾选说明中记录最终阈值**
+- [x] **Step 1: 在 80 / 100 / 120 列终端下观察状态栏与 focus view**
+- [x] **Step 2: 若 80 列挤压 label，把阈值从 100 调高或去掉模型名**
+- [x] **Step 3: 在 `tasks.md` 的 6.3 勾选说明中记录最终阈值**
 
 ---
 

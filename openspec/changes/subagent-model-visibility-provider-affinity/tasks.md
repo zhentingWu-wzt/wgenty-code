@@ -39,7 +39,7 @@
 
 - [x] 6.1 `src/tui/components/subagent_status_bar.rs`（子代理行的实际渲染处；`subagent_tree.rs` 是纯数据结构，只需给测试 helper `make_progress` 补 `model_routing: None`）：在 label 后加档位短标 `[L]` / `[M]` / `[H]`，`inner.width >= 100` 时追加 `provider/model`（跨厂商用警示色）；`progress.model_routing` 已由 `server_side.rs` 透传；补渲染单测
 - [x] 6.2 `src/tui/components/subagent_focus_view.rs`：头部新增一行 `provider/model · tier · 来源 [跨厂商] [已回归]`；补单测
-- [ ] 6.3 手动验证 6.1 的宽度阈值（初始 100）在常见终端宽度下不挤压 label，必要时调整并记录在 tasks 勾选说明中
+- [x] 6.3 手动验证 6.1 的宽度阈值（初始 100）在常见终端宽度下不挤压 label，必要时调整并记录在 tasks 勾选说明中（真实 TestBackend buffer 验证 80/100/120 列：80 隐藏 provider/model，100/120 完整显示；最终阈值维持 `inner.width >= 100`，focus Route 与 Error 可同时显示）
 
 ## 7. 全量验证
 
