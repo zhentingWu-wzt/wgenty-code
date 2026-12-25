@@ -691,15 +691,15 @@ git commit -m "feat(subagent): interception-2 跨厂商回归会话模型 + Prog
 **Files:**
 - Modify: `src/tui/app/server_side.rs:455-500`
 
-- [ ] **Step 1: 写失败测试**（`trace_event_to_progress` 透传 `model_routing`）
+- [x] **Step 1: 写失败测试**（`trace_event_to_progress` 透传 `model_routing`）
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
-- [ ] **Step 3: 实现**（`model_routing: ev.model_routing.clone()`）
+- [x] **Step 3: 实现**（`model_routing: ev.model_routing.clone()`）
 
-- [ ] **Step 4: 运行转绿**
+- [x] **Step 4: 运行转绿**
 
-- [ ] **Step 5: Commit**（`git commit -m "feat(tui): server_side trace 事件透传 model_routing"`）
+- [x] **Step 5: Commit**（`git commit -m "feat(tui): server_side trace 事件透传 model_routing"`）
 
 ---
 
