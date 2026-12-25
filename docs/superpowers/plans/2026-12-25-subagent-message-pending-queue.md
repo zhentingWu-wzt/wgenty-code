@@ -1917,7 +1917,7 @@ git commit -m "feat(web): render per-subagent pending queue in Composer with del
 - Consumes: `self_view.consumed_message_ids`（Task 5/7）；store 的 `markChildMessagesConsumed / clearChildMessages`（Task 7）。
 - Produces: `setTarget(cap, rootSessionId, terminal, agentId=nodeId)`；终态时 `toast.info("子代理已结束，N 条消息未送达")`。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 `SubagentDetailPanel.test.tsx` 追加（`stubFetchRich` 需多接受一个可选 `selfViewExtra` 参数合并进 `self_view`——Step 3 一并改）：
 
@@ -1987,12 +1987,12 @@ describe("SubagentDetailPanel pending queue receipts", () => {
 
 import 处加 `import { toast } from "sonner";`。
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cd web && npx vitest run src/features/panels/SubagentDetailPanel.test.tsx -t "pending queue receipts"`
 Expected: 前两个 FAIL（队列未移出 / 未清空），第三个可能 PASS。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 `load` 内 `setView(v);` 之前处理回执（`v.self_view.consumed_message_ids`）与终态：
 
@@ -2034,12 +2034,12 @@ function stubFetchRich(
 
 既有 `composer handoff` 用例断言 `terminal` 等不变；新增断言 `agentId` 已在第一个用例覆盖。
 
-- [ ] **Step 4: 运行确认通过**
+- [x] **Step 4: 运行确认通过**
 
 Run: `cd web && npx vitest run src/features/panels/SubagentDetailPanel.test.tsx && npx tsc --noEmit && npm run lint`
 Expected: 全 PASS。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add web/src/features/panels/SubagentDetailPanel.tsx web/src/features/panels/SubagentDetailPanel.test.tsx
