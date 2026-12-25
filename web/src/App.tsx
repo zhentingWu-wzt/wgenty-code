@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Toaster, toast } from "sonner";
 import { DaemonClient } from "./api/client";
 import { wsChannel } from "./api/wsChannel";
 import { getPlatform } from "./platform";
 import {
   compactSessionTurn,
+  pushSessionNotice,
   runSessionTurn,
   steerQueuedInput,
   stopSessionTurn,
@@ -74,7 +74,6 @@ export function App() {
   const setConnection = useSessionManager((s) => s.setConnection);
   const setContextWindow = useSessionManager((s) => s.setContextWindow);
   const activeId = useSessionManager((s) => s.activeId);
-  const theme = useUiStore((s) => s.theme);
 
   // Active session's store. Each session keeps its own store; only the active
   // one is provided to the center pane.
@@ -86,6 +85,16 @@ export function App() {
   // stays bound for the Composer); a preview tab likewise swaps in the file
   // preview panel.
   const activeTabId = useUiStore((s) => s.activeTabId);
+  // Composer is hidden under preview/diff/workgraph tabs; for a subagent tab
+  // the App-level Composer sends into the child inbox. Its inline result
+  // stays next to the input instead of using a transient toast, and the
+  // attached key auto-hides it when the tab or active session changes.
+  const composerNoticeKey = `${activeTabId ?? ""}:${activeId ?? ""}`;
+  const [composerNotice, setComposerNotice] = useState<{
+    key: string;
+    kind: "info" | "error";
+    text: string;
+  } | null>(null);
   const subagentTabs = useUiStore((s) => s.subagentTabs);
   const subagentTabMeta =
     activeTabId && activeTabId.startsWith("subagent:") ? subagentTabs[activeTabId] : undefined;
@@ -233,18 +242,12 @@ export function App() {
   // Ensure the daemon is running before the first health check. In the browser
   // this is a no-op (user starts the daemon manually). In Tauri, the host
   // spawns/reuses the daemon. Failures are non-fatal — the health poll below
-  // will keep retrying and surface a "disconnected" status, but we also toast
-  // the specific spawn error so the user knows why (e.g. binary not found).
+  // surfaces the persistent disconnected state in the StatusBar.
   useEffect(() => {
     getPlatform()
       .ensureDaemon?.()
       .catch((e) => {
         console.warn("ensureDaemon failed (non-fatal):", e);
-        // Only toast on desktop — in the browser ensureDaemon is a no-op and
-        // can't fail. The message helps the user diagnose spawn failures.
-        if (getPlatform().name === "desktop") {
-          toast.error(`Failed to start daemon: ${String(e).slice(0, 120)}`);
-        }
       });
   }, []);
 
@@ -335,26 +338,20 @@ export function App() {
   // death/recovery (was: one-shot probe that lied forever after a restart).
   // The global context window is read once on first connect.
   const configLoadedRef = useRef(false);
-  // Dedupes the "Daemon disconnected" toast — the poll runs every 10s and
-  // would otherwise re-toast on every failed tick while the daemon is down.
-  const disconnectToastedRef = useRef(false);
   usePolling(
     async () => {
       try {
         await client.health();
         setConnection("connected");
-        disconnectToastedRef.current = false;
         if (!configLoadedRef.current) {
           configLoadedRef.current = true;
           const cfg = await client.getConfig();
           setContextWindow(cfg.context_window);
         }
       } catch {
+        // Persistent state lives in the StatusBar (online / offline); no
+        // transient global toast for a condition the bar already shows.
         setConnection("disconnected");
-        if (!disconnectToastedRef.current) {
-          disconnectToastedRef.current = true;
-          toast.error("Daemon disconnected");
-        }
         // Daemon is gone — any in-flight turn is dead. Mark running sessions
         // errored so they don't sit in "running" forever.
         const m = useSessionManager.getState();
@@ -397,9 +394,20 @@ export function App() {
           .reloadSkills()
           .then((res) => {
             setSkillCommands(res.skills);
-            toast.success(`Skills reloaded (${res.count})`);
+            const entry = activeId ? useSessionManager.getState().entries[activeId] : null;
+            if (entry) {
+              pushSessionNotice(entry.store, "技能已重载", `共 ${res.count} 个技能。`);
+            }
           })
-          .catch((e) => toast.error(`Skills reload failed: ${String(e).slice(0, 120)}`));
+          .catch((e) => {
+            const entry = activeId ? useSessionManager.getState().entries[activeId] : null;
+            if (entry) {
+              entry.store.getState().setError({
+                message: `Skills reload failed: ${String(e).slice(0, 120)}`,
+                kind: "upstream",
+              });
+            }
+          });
         break;
     }
   };
@@ -505,61 +513,88 @@ export function App() {
                 !previewTabMeta &&
                 !diffTabMeta &&
                 !workgraphTabId && (
-                <>
-                  <TurnStatus />
-                  <ModelModeChips client={client} />
-                  <Composer
-                    onSend={(text) => {
-                      const route = resolveComposerTarget(
-                        activeTabId,
-                        useSubagentComposerStore.getState(),
-                      );
-                      if (route.kind === "child") {
-                        void client
-                          .sendChildMessage(route.sessionId, route.cap, text)
-                          .then(() => toast.success("消息已发送，子代理将在下一轮开始时收到。"))
-                          .catch((e) =>
-                            toast.error(`发送失败：${e instanceof Error ? e.message : String(e)}`),
-                          );
-                        return;
-                      }
-                      const subState = useSubagentComposerStore.getState();
-                      if (
-                        activeTabId?.startsWith("subagent:") &&
-                        (subState.terminal || !subState.targetCap)
-                      ) {
-                        toast.info("该子代理已结束或不可寻址，无法继续对话。");
-                        return;
-                      }
-                      if (!activeId || !activeStore) return;
-                      const state = activeStore.getState();
-                      if (state.isRunning) {
-                        // A turn is active — queue the message and auto-send it
-                        // once the current turn finishes cleanly. Mirrors the
-                        // TUI pending_inputs / submit_input path.
-                        state.enqueueInput(text);
-                      } else {
-                        void runSessionTurn(client, activeId, text);
-                      }
-                    }}
-                    onStop={() => {
-                      const route = resolveComposerTarget(
-                        activeTabId,
-                        useSubagentComposerStore.getState(),
-                      );
-                      if (route.kind === "child") {
-                        void client.cancelChild(route.sessionId, route.cap);
-                        return;
-                      }
-                      if (activeId) void stopSessionTurn(client, activeId);
-                    }}
-                    onSteer={(index) => {
-                      if (activeId) void steerQueuedInput(client, activeId, index);
-                    }}
-                    onCommand={handleCommand}
-                  />
-                </>
-              )}
+                  <>
+                    <TurnStatus />
+                    <ModelModeChips client={client} />
+                    {composerNotice && composerNotice.key === composerNoticeKey && (
+                      <div
+                        role={composerNotice.kind === "error" ? "alert" : "status"}
+                        className={`mx-3 mb-1 rounded-sm border px-2 py-1 text-[11px] ${
+                          composerNotice.kind === "error"
+                            ? "border-danger/40 bg-danger/10 text-danger"
+                            : "border-border bg-muted/40 text-muted-foreground"
+                        }`}
+                      >
+                        {composerNotice.text}
+                      </div>
+                    )}
+                    <Composer
+                      onSend={(text) => {
+                        const route = resolveComposerTarget(
+                          activeTabId,
+                          useSubagentComposerStore.getState(),
+                        );
+                        if (route.kind === "child") {
+                          setComposerNotice(null);
+                          void client
+                            .sendChildMessage(route.sessionId, route.cap, text)
+                            .then(() => {
+                              setComposerNotice({
+                                key: composerNoticeKey,
+                                kind: "info",
+                                text: "消息已发送，子代理将在下一轮开始时收到。",
+                              });
+                            })
+                            .catch((e) => {
+                              setComposerNotice({
+                                key: composerNoticeKey,
+                                kind: "error",
+                                text: `发送失败：${e instanceof Error ? e.message : String(e)}`,
+                              });
+                            });
+                          return;
+                        }
+                        const subState = useSubagentComposerStore.getState();
+                        if (
+                          activeTabId?.startsWith("subagent:") &&
+                          (subState.terminal || !subState.targetCap)
+                        ) {
+                          setComposerNotice({
+                            key: composerNoticeKey,
+                            kind: "error",
+                            text: "该子代理已结束或不可寻址，无法继续对话。",
+                          });
+                          return;
+                        }
+                        if (!activeId || !activeStore) return;
+                        const state = activeStore.getState();
+                        if (state.isRunning) {
+                          // A turn is active — queue the message and auto-send it
+                          // once the current turn finishes cleanly. Mirrors the
+                          // TUI pending_inputs / submit_input path.
+                          state.enqueueInput(text);
+                        } else {
+                          void runSessionTurn(client, activeId, text);
+                        }
+                      }}
+                      onStop={() => {
+                        const route = resolveComposerTarget(
+                          activeTabId,
+                          useSubagentComposerStore.getState(),
+                        );
+                        if (route.kind === "child") {
+                          void client.cancelChild(route.sessionId, route.cap);
+                          return;
+                        }
+                        if (activeId) void stopSessionTurn(client, activeId);
+                      }}
+                      onSteer={(index) => {
+                        if (activeId) void steerQueuedInput(client, activeId, index);
+                      }}
+                      onCommand={handleCommand}
+                    />
+                  </>
+                )}
             </div>
           </SessionStoreContext.Provider>
           <RightRail client={client} />
@@ -570,7 +605,6 @@ export function App() {
             <ModelPanel client={client} />
           </CommandModal>
         )}
-        <Toaster theme={theme} position="bottom-right" />
       </div>
     </ConfirmProvider>
   );

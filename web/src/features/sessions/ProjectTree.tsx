@@ -11,7 +11,6 @@ import {
   MessageSquarePlus,
   Trash2,
 } from "lucide-react";
-import { toast } from "sonner";
 import type { DaemonClient } from "../../api/client";
 import type { ProjectInfo, SessionInfo, WorktreeInfo } from "../../api/types";
 import { sessionMessagesToDisplay } from "../../agent/sessionLoad";
@@ -212,6 +211,7 @@ export function ProjectTree({
   // currently open locally, grouped per project on render.
   const [daemonSessions, setDaemonSessions] = useState<SessionInfo[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [newSession, setNewSession] = useState<{ preset?: NewSessionPreset } | null>(null);
   const [newTask, setNewTask] = useState<{ project: ProjectInfo } | null>(null);
 
@@ -360,7 +360,7 @@ export function ProjectTree({
       loadSessionUsage(client, info.id),
     ]);
     if (!full) {
-      toast.error(`Failed to open session "${info.name ?? info.id}"`);
+      setError(`Failed to open session "${info.name ?? info.id}"`);
       return;
     }
     useSessionManager.getState().createLocalSession(info.name ?? "Session", {
@@ -379,20 +379,24 @@ export function ProjectTree({
   // ── Session actions ────────────────────────────────────────────────────────
   const archiveSession = async (e: SessionEntry) => {
     try {
+      setError(null);
+      setNotice(null);
       if (e.daemonId) await client.setSessionArchived(e.daemonId, true);
       useSessionManager.getState().removeSession(e.id);
     } catch (err) {
-      toast.error(`Archive failed: ${err instanceof Error ? err.message : String(err)}`);
+      setError(`Archive failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
   const deleteSession = async (e: SessionEntry) => {
     if (!window.confirm(`Delete session "${e.name}"? This removes its saved history.`)) return;
     try {
+      setError(null);
+      setNotice(null);
       if (e.daemonId) await client.deleteSession(e.daemonId);
       useSessionManager.getState().removeSession(e.id);
     } catch (err) {
-      toast.error(`Delete failed: ${err instanceof Error ? err.message : String(err)}`);
+      setError(`Delete failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
@@ -404,6 +408,8 @@ export function ProjectTree({
 
   const removeTask = async (project: ProjectInfo, w: WorktreeInfo) => {
     try {
+      setError(null);
+      setNotice(null);
       // Reverse-lookup bound sessions; unbind them first (they return to the
       // main checkout). Only this project's sessions can be bound here.
       const sessions = await client.listSessions().catch(() => [] as SessionInfo[]);
@@ -426,7 +432,8 @@ export function ProjectTree({
         if (entry) m.setWorktree(entry.id, null);
       }
       await client.deleteWorktree(w.path, project.path);
-      toast.success(`Worktree ${w.path} removed`);
+      setError(null);
+      setNotice(`Worktree ${w.path} removed`);
       refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -438,6 +445,8 @@ export function ProjectTree({
     if (!window.confirm(`Remove project ${p.path} from the list? Files on disk are not touched.`))
       return;
     try {
+      setError(null);
+      setNotice(null);
       await client.removeProject(p.path);
       // uiSync only prunes tabs, it never rebuilds entries from the daemon —
       // drop this project's local entries here or they would strand invisible.
@@ -445,10 +454,11 @@ export function ProjectTree({
       for (const e of Object.values(m.entries)) {
         if (e.projectPath === p.path) m.removeSession(e.id);
       }
-      toast.success(`Project ${p.name} removed`);
+      setError(null);
+      setNotice(`Project ${p.name} removed`);
       refresh();
     } catch (e) {
-      toast.error(`Remove failed: ${e instanceof Error ? e.message : String(e)}`);
+      setError(`Remove failed: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
 
@@ -471,6 +481,14 @@ export function ProjectTree({
       {error && (
         <div className="mb-1 rounded-sm border border-danger/40 bg-danger/10 px-2 py-1 text-xs text-danger">
           {error}
+        </div>
+      )}
+      {notice && (
+        <div
+          role="status"
+          className="mb-1 rounded-sm border border-border bg-muted/40 px-2 py-1 text-xs text-muted-foreground"
+        >
+          {notice}
         </div>
       )}
       {(projects ?? []).map((p) => {
