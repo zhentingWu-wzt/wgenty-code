@@ -1198,7 +1198,7 @@ git commit -m "feat(daemon): wire MCP hot reload into settings watcher with fing
   - `pub async fn reload_mcp_servers(State(state): State<Arc<DaemonState>>) -> Result<Json<ReloadMcpResponse>, (StatusCode, String)>`
   - 路由 `POST /api/v1/mcp/reload`
 
-- [ ] **Step 1: 写失败测试（端点契约）**
+- [x] **Step 1: 写失败测试（端点契约）**
 
 在 `src/daemon/handlers/tests.rs` 追加：
 
@@ -1250,12 +1250,12 @@ async fn reload_mcp_endpoint_contract_and_auth() {
 
 注意：测试通过真实 protected router 发请求，覆盖路由注册、既有 Bearer 鉴权与响应结构，而不是只直接调用 handler。无需新 HTTP 测试依赖，使用项目已有 `tower::Service` 与 `axum::body::to_bytes`。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p wgenty-code --lib daemon::handlers::tests::reload_mcp_endpoint 2>&1 | tail -20`
 Expected: 编译失败，`reload_mcp_servers`/`ReloadMcpResponse` 不存在。
 
-- [ ] **Step 3: 实现 DTO、handler 与路由**
+- [x] **Step 3: 实现 DTO、handler 与路由**
 
 `src/daemon/models.rs`：
 
@@ -1318,12 +1318,12 @@ pub async fn reload_mcp_servers(
 
 `src/daemon/handlers/mod.rs` 已有 `pub use mcp::*;`（60 行），新 handler 自动 re-export；`use crate::daemon::models::*;` 也已导入新 DTO，无需另加 use。
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cargo test -p wgenty-code --lib daemon::handlers 2>&1 | tail -20`
 Expected: 新契约测试 PASS，Task 5 幂等测试与既有 handlers 测试不回归。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/daemon/models.rs src/daemon/handlers/mcp.rs src/daemon/routes.rs src/daemon/handlers/mod.rs src/daemon/handlers/tests.rs

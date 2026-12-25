@@ -7,7 +7,7 @@
 ## 2. daemon 接入
 
 - [x] 2.1 `src/daemon/state.rs`：重载任务管理（`tokio::Mutex` 串行 + 配置指纹快照），watcher `on_change` 回调派发热重载
-- [ ] 2.2 `src/daemon/handlers/mcp.rs` + `routes.rs`：`POST /api/v1/mcp/reload` 端点，返回 `{ changed, actions }` 摘要；成功后广播 `ConfigChanged`
+- [x] 2.2 `src/daemon/handlers/mcp.rs` + `routes.rs`：`POST /api/v1/mcp/reload` 端点，返回 `{ changed, actions }` 摘要；成功后广播 `ConfigChanged`
 - [ ] 2.3 daemon 侧测试：handlers/tests 增加 reload 端点契约测试（幂等 no-op、摘要结构）
 
 ## 3. TUI /mcp 命令
