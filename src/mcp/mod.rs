@@ -802,11 +802,21 @@ mod external_registration_tests {
         let agent = Arc::new(crate::tools::ToolRegistry::new());
         manager.set_agent_registry(agent.clone()).await;
 
-        // settings 只含 auto_start=false 的 server + 注入的 codegraph（可能被
-        // skip_codegraph 跳过）→ 不发起真实子进程连接，仅验证空配置下不 panic
-        // 且 agent registry 可用。真实注册行为由 Task 4 fake 连接函数测试覆盖。
+        // hermetic（同 Task 5 模式）：working_dir 指向临时目录并把它注入
+        // codegraph dismissed_paths（纯内存 settings 字段，不落盘）→
+        // is_dismissed 确定性返回 Dismissed → resolve_effective_configs 注入的
+        // codegraph 条目被 skip，**无论主机是否安装 codegraph**。settings 只含
+        // auto_start=false 的 server → 不发起真实子进程连接，仅验证空配置下
+        // 不 panic 且 agent registry 可用。真实注册行为由 Task 4 fake 连接
+        // 函数测试覆盖。
+        let temp = tempfile::tempdir().expect("temp directory");
         let mut settings = crate::config::Settings::default();
-        settings.storage.working_dir = std::path::PathBuf::from("/tmp");
+        settings.storage.working_dir = temp.path().to_path_buf();
+        settings
+            .integrations
+            .codegraph
+            .dismissed_paths
+            .push(temp.path().to_path_buf());
         let count = manager.connect_configured_tools(&settings).await;
         assert_eq!(count, 0);
 
