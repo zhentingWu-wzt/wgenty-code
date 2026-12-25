@@ -521,6 +521,25 @@ pub enum AppEvent {
     },
     /// The forced rescan failed (daemon down, auth, etc.). Carries the error.
     SkillsReloadFailed(String),
+    /// Focus view input mode: send `text` to the displayed subagent.
+    SendChildMessageRequested {
+        capability: String,
+        text: String,
+    },
+    /// Focus view `d`: delete the head of the displayed subagent's queue.
+    RemoveHeadChildMessageRequested,
+    /// A terminal subagent left queued messages undelivered (focus-view notice).
+    ChildMessagesUndelivered {
+        node_id: String,
+        count: usize,
+    },
+}
+
+/// One user message queued for a subagent, keyed by the server-issued id.
+#[derive(Debug, Clone)]
+pub struct PendingChildMessage {
+    pub message_id: String,
+    pub text: String,
 }
 
 /// Payload for [`AppEvent::SkillsReady`].

@@ -135,6 +135,10 @@ pub struct App {
     session_needs_initial_upsert: Arc<std::sync::atomic::AtomicBool>,
     /// Pending user inputs queued while a Turn is running.
     pub pending_inputs: VecDeque<PendingInput>,
+    /// Pending (sent, not yet consumed) messages per subagent node id.
+    pub pending_child_messages: HashMap<String, Vec<PendingChildMessage>>,
+    /// Active child-message input inside the focus view (`i` to enter).
+    pub focus_input: Option<InputBox>,
     /// Handle for the currently executing Turn (None when idle).
     pub current_turn_handle: Option<tokio::task::JoinHandle<()>>,
     /// ID of the currently executing turn (for lifecycle tracking).
@@ -446,6 +450,8 @@ impl App {
             session_needs_initial_upsert: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             assembled_instructions: assembled,
             pending_inputs: VecDeque::new(),
+            pending_child_messages: HashMap::new(),
+            focus_input: None,
             current_turn_handle: None,
             current_turn_id: None,
             agent_generation: 0,
