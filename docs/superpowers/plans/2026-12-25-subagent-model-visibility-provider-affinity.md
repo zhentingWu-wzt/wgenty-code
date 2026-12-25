@@ -831,15 +831,15 @@ export interface ModelRoutingInfo {
 - Modify: `src/tui/components/subagent_status_bar.rs:80-170`
 - Modify: `src/tui/components/subagent_tree.rs:350`（测试 helper 已在 1.1 补 `model_routing: None`）
 
-- [ ] **Step 1: 写失败测试**（`make_node` 的 progress 带 `model_routing { tier: Some(Light), model: "glm-5.3-flash", .. }` → 渲染的 label 含 `[L]`；`inner.width >= 100` 时含模型名）
+- [x] **Step 1: 写失败测试**（`make_node` 的 progress 带 `model_routing { tier: Some(Light), model: "glm-5.3-flash", .. }` → 渲染的 label 含 `[L]`；`inner.width >= 100` 时含模型名）
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
-- [ ] **Step 3: 实现**（:86 的 `let label = &node.progress.label;` 之后构造 `let tier_tag = node.progress.model_routing.as_ref().and_then(|m| m.tier).map(|t| match t { ModelTier::Light => "[L]", ModelTier::Medium => "[M]", ModelTier::Heavy => "[H]" }).unwrap_or("")`；拼进 label；`inner.width >= 100` 时追加 `provider/model`，`cross_provider = true` 用 `Color::Rgb(250, 200, 120)`）
+- [x] **Step 3: 实现**（:86 的 `let label = &node.progress.label;` 之后构造 `let tier_tag = node.progress.model_routing.as_ref().and_then(|m| m.tier).map(|t| match t { ModelTier::Light => "[L]", ModelTier::Medium => "[M]", ModelTier::Heavy => "[H]" }).unwrap_or("")`；拼进 label；`inner.width >= 100` 时追加 `provider/model`，`cross_provider = true` 用 `Color::Rgb(250, 200, 120)`）
 
-- [ ] **Step 4: 运行转绿**
+- [x] **Step 4: 运行转绿**
 
-- [ ] **Step 5: Commit**（`git commit -m "feat(tui): 子代理状态栏档位短标与模型"`）
+- [x] **Step 5: Commit**（`git commit -m "feat(tui): 子代理状态栏档位短标与模型"`）
 
 ---
 
