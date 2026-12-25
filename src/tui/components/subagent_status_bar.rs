@@ -658,7 +658,6 @@ mod tests {
             .unwrap();
         let buffer = terminal.backend().buffer().clone();
 
-        let warning = Color::Rgb(250, 200, 120);
         let needle = "glm/glm-5.3-flash";
         let mut found = false;
         for y in 0..buffer.area.height {
@@ -667,10 +666,10 @@ mod tests {
                 .collect();
             if let Some(col) = row.find(needle) {
                 let x = col as u16;
-                assert_ne!(
+                assert_eq!(
                     buffer[(x, y)].fg,
-                    warning,
-                    "same-provider provider/model must NOT use warning color"
+                    Color::Rgb(108, 112, 134),
+                    "same-provider provider/model must use the normal muted color"
                 );
                 found = true;
             }

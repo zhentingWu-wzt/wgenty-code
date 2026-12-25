@@ -302,7 +302,7 @@ export interface RateLimitInfo {
   retry_after_secs: number;
 }
 
-// ── Model routing (Task 1.1: mirrors crate::routing::ModelRoutingInfo) ───────
+// ── Model routing (mirrors crate::progress::ModelRoutingInfo) ───────
 
 /** Mirrors `ModelTier` — serde rename_all = lowercase. */
 export type ModelTier = "light" | "medium" | "heavy";

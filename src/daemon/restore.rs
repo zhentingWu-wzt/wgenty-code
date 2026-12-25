@@ -468,6 +468,12 @@ mod tests {
             .get(session_id)
             .expect("restore must seed a progress map for the session");
         assert_eq!(session_map.len(), 2);
+        for id in ["done-1", "done-2"] {
+            assert!(
+                session_map.contains_key(id),
+                "restore must seed one progress record per transcript, missing {id}"
+            );
+        }
         for progress in session_map.values() {
             assert!(
                 progress.model_routing.is_none(),
