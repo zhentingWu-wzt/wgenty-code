@@ -335,6 +335,8 @@ pub(super) fn trace_event_from_header(
         kind: crate::teams::trace_sink::TraceEventKind::Progress,
         permission: None,
         question: None,
+        // Header replay is terminal-only; carries no live receipts.
+        consumed_message_ids: Vec::new(),
         rate_limit: None,
     }
 }
