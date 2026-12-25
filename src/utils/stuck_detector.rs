@@ -47,23 +47,26 @@ impl StuckDetector {
         }
         self.prev_signatures = signatures;
 
-        let names = repeated_tool_names(&self.prev_signatures);
         // `stale_rounds` counts how many times this exact signature vector has
         // been seen *again* (the first occurrence scores 0), so it is exactly
         // the number of repeats the message should report.
         match self.stale_rounds {
             0..=7 => StuckStatus::Ok, // first 7 repeats: legitimate multi-step work
-            8..=9 => StuckStatus::Warn(format!(
-                "\n\n\u{26A0}\u{FE0F} You have repeated the same tool calls {} times in a row ({}). \
-                 Consider a different approach or ask the user for guidance.",
-                self.stale_rounds,
-                names
-            )),
-            _ => StuckStatus::Abort(format!(
-                "Stuck in loop: repeated identical tool calls {}+ times ({})",
-                self.stale_rounds,
-                names
-            )),
+            8..=9 => {
+                let names = repeated_tool_names(&self.prev_signatures);
+                StuckStatus::Warn(format!(
+                    "\n\n\u{26A0}\u{FE0F} You have repeated the same tool calls {} times in a row ({}). \
+                     Consider a different approach or ask the user for guidance.",
+                    self.stale_rounds, names
+                ))
+            }
+            _ => {
+                let names = repeated_tool_names(&self.prev_signatures);
+                StuckStatus::Abort(format!(
+                    "Stuck in loop: repeated identical tool calls {}+ times ({})",
+                    self.stale_rounds, names
+                ))
+            }
         }
     }
 }
@@ -107,14 +110,20 @@ fn args_signature(args_json: &str) -> String {
 }
 
 /// Extract a short string representation of a JSON value for signature use.
+///
+/// Arrays and objects are serialized and then treated like any other string
+/// value (verbatim when short, hashed when long). Previously they collapsed
+/// to `[len=N]` / `{…}`, so two rounds with different-but-equal-length arrays
+/// looked identical — the same false-positive class as the string prefix bug.
 fn value_fragment(v: &serde_json::Value) -> String {
     match v {
         serde_json::Value::String(s) => string_fragment(s),
         serde_json::Value::Number(n) => n.to_string(),
         serde_json::Value::Bool(b) => b.to_string(),
         serde_json::Value::Null => "null".to_string(),
-        serde_json::Value::Array(arr) => format!("[len={}]", arr.len()),
-        serde_json::Value::Object(_) => "{…}".to_string(),
+        serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
+            string_fragment(&v.to_string())
+        }
     }
 }
 
@@ -124,13 +133,15 @@ fn value_fragment(v: &serde_json::Value) -> String {
 /// are hashed instead of prefix-truncated: truncation made two commands that
 /// differ only after the 80th byte look identical, which surfaced as false
 /// "stuck" aborts during exploration-heavy turns. `DefaultHasher` is
-/// process-stable, which is all a detector needs (see struct docs).
+/// process-stable, which is all a detector needs (see struct docs). The hash
+/// fragment carries the input length so it can never equal a verbatim short
+/// value and two long values must match in both length and hash.
 fn string_fragment(s: &str) -> String {
     if s.len() > 80 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         s.hash(&mut h);
-        format!("hash:{:016x}", h.finish())
+        format!("hash:{}:{:016x}", s.len(), h.finish())
     } else {
         s.to_string()
     }
@@ -252,5 +263,64 @@ mod tests {
             d.record_round(&[call("file_read", r#"{"path":"a"}"#)]),
             StuckStatus::Ok
         ));
+    }
+
+    #[test]
+    fn multibyte_strings_sharing_an_80_byte_prefix_stay_distinct() {
+        // 40 CJK chars = 120 bytes: exceeds the threshold and would have been
+        // truncated to the same 80-char prefix by the old code.
+        let prefix = "内".repeat(40);
+        let mut d = StuckDetector::new();
+        for suffix in ["甲", "乙", "丙"] {
+            let status = d.record_round(&[shell(&format!("{prefix}{suffix}"))]);
+            assert!(
+                matches!(status, StuckStatus::Ok),
+                "suffix {suffix} must be distinct"
+            );
+        }
+    }
+
+    #[test]
+    fn arrays_with_different_content_but_equal_length_are_distinct() {
+        // Old code collapsed both to "[len=2]".
+        let a = call("grep", r#"{"pattern":"x","include":["a.rs","b.rs"]}"#);
+        let b = call("grep", r#"{"pattern":"x","include":["c.rs","d.rs"]}"#);
+        let mut d = StuckDetector::new();
+        assert!(matches!(
+            d.record_round(std::slice::from_ref(&a)),
+            StuckStatus::Ok
+        ));
+        assert!(matches!(
+            d.record_round(std::slice::from_ref(&b)),
+            StuckStatus::Ok
+        ));
+        // Identical arrays still repeat.
+        assert!(matches!(
+            d.record_round(std::slice::from_ref(&b)),
+            StuckStatus::Ok
+        ));
+        assert_eq!(d.stale_rounds, 1);
+    }
+
+    #[test]
+    fn string_fragment_threshold_is_80_bytes() {
+        assert_eq!(
+            string_fragment(&"a".repeat(80)),
+            "a".repeat(80),
+            "80 bytes stay verbatim"
+        );
+        let hashed = string_fragment(&"a".repeat(81));
+        assert!(
+            hashed.starts_with("hash:81:"),
+            "81 bytes hash with length prefix: {hashed}"
+        );
+        // A verbatim value can never equal a hashed one, even if it spells like one.
+        let fake = format!("hash:81:{}", "0".repeat(16));
+        assert_eq!(
+            string_fragment(&fake),
+            fake,
+            "short lookalike stays verbatim"
+        );
+        assert_ne!(string_fragment(&fake), hashed);
     }
 }
