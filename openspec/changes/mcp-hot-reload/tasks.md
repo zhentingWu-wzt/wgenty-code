@@ -8,12 +8,12 @@
 
 - [x] 2.1 `src/daemon/state.rs`：重载任务管理（`tokio::Mutex` 串行 + 配置指纹快照），watcher `on_change` 回调派发热重载
 - [x] 2.2 `src/daemon/handlers/mcp.rs` + `routes.rs`：`POST /api/v1/mcp/reload` 端点，返回 `{ changed, actions }` 摘要；成功后广播 `ConfigChanged`
-- [ ] 2.3 daemon 侧测试：handlers/tests 增加 reload 端点契约测试（幂等 no-op、摘要结构）
+- [x] 2.3 daemon 侧测试：handlers/tests 增加 reload 端点契约测试（幂等 no-op、摘要结构）
 
 ## 3. TUI /mcp 命令
 
 - [x] 3.1 输入路由新增 `/mcp`：无参→本地状态列表（读 daemon `list_mcp_servers`）；`/mcp reload`→调 reload 端点回显摘要；补全数据源注册 `/mcp`
-- [ ] 3.2 TUI 测试或可验证的手动验证脚本路径
+- [x] 3.2 TUI 测试或可验证的手动验证脚本路径
 
 ## 4. Web /mcp 命令
 
@@ -23,6 +23,6 @@
 
 ## 5. 验证收尾
 
-- [ ] 5.1 `cargo fmt` + `cargo test -p wgenty-code mcp` 相关测试全绿
-- [ ] 5.2 web 端 `vitest` 相关测试全绿 + `tsc --noEmit`
-- [ ] 5.3 `openspec validate mcp-hot-reload --strict` 通过
+- [x] 5.1 `cargo fmt` + `cargo test -p wgenty-code mcp` 相关测试全绿
+- [x] 5.2 web 端 `vitest` 相关测试全绿 + `tsc --noEmit`
+- [x] 5.3 `openspec validate mcp-hot-reload --strict` 通过
