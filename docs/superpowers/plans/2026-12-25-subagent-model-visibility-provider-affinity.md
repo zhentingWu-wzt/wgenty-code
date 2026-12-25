@@ -819,9 +819,9 @@ export interface ModelRoutingInfo {
 
 ### Task 5.5: Web 全量验证
 
-- [ ] **Step 1: 运行** `cd web && npm test`
-- [ ] **Step 2: 运行** `cd web && npm run lint`
-- [ ] **Step 3: 全绿后 Commit**（如有 lint 修复）
+- [x] **Step 1: 运行** `cd web && npm test`
+- [x] **Step 2: 运行** `cd web && npm run lint`
+- [x] **Step 3: 全绿后 Commit**（如有 lint 修复）
 
 ---
 
