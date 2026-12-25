@@ -19,7 +19,8 @@ impl App {
     /// frames are harmless. Called from BOTH delivery paths — the
     /// `SubagentTraceProgress` handler (server-side mode) and the
     /// `AgentLocalView` handler (client-side mode, where trace upserts are
-    /// gated off and receipts only arrive via the polled `self_view`).
+    /// gated off; the root-only poller delivers receipts on `self_view` and
+    /// on every `children[]` entry, so the caller reconciles each in turn).
     ///
     /// A terminal node with messages still queued means they will never be
     /// consumed: the queue is dropped and `ChildMessagesUndelivered` is
