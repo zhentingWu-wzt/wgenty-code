@@ -353,10 +353,13 @@ export interface DirectChildResponse {
   consumed_message_ids?: string[];
 }
 
-/** `POST /agents/children/:cap/message` 的响应。Mirrors `SendChildMessageResponse`. */
+/** `POST /agents/children/:cap/message` 的响应。Mirrors `SendChildMessageResponse`.
+ *  `message_id` is `Option<String>` on the Rust side (serialized as `null`
+ *  when absent); the 200 path always populates it today, but callers must
+ *  guard — treat a missing id as a failed send. */
 export interface SendChildMessageResponse {
   queued: boolean;
-  message_id: string;
+  message_id: string | null;
 }
 
 /** Local view: self plus direct children only. Mirrors

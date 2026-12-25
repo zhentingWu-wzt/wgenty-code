@@ -107,8 +107,9 @@ export const useSubagentComposerStore = create<SubagentComposerTarget>((set, get
     get().pendingChildMessages[agentId]?.[0] ?? null,
 }));
 
-/** Oldest queued message for `agentId` (queue head) or `null`. Read helper for
- *  components; not part of the store to keep the zustand surface small. */
+/** Oldest queued message for `agentId` (queue head) or `null`. Non-reactive
+ *  module-level convenience wrapper over the store method — use for one-off
+ *  reads; subscribe via the hook when a component must re-render on change. */
 export function oldestChildMessage(
   agentId: string,
 ): PendingChildMessage | null {
@@ -140,11 +141,15 @@ export function resolveComposerTarget(
     target.rootSessionId &&
     !target.terminal
   ) {
+    // Tab ids are `subagent:<nodeId>` and nodeId === agent_id, so the whole
+    // suffix is the agent id — do not split on ':' (ids may legitimately
+    // contain it). The store's `agentId` (published by the detail panel) wins
+    // when present; the tab id is the fallback.
     return {
       kind: "child",
       sessionId: target.rootSessionId,
       cap: target.targetCap,
-      agentId: target.agentId ?? activeTabId.slice("subagent:".length).split(":").pop() ?? "",
+      agentId: target.agentId ?? activeTabId.slice("subagent:".length),
     };
   }
   return { kind: "main" };

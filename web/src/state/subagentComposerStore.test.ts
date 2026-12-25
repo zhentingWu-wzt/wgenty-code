@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { resolveComposerTarget, useSubagentComposerStore } from "./subagentComposerStore";
+import {
+  resolveComposerTarget,
+  setChildMessagesForTest,
+  useSubagentComposerStore,
+} from "./subagentComposerStore";
 
 describe("subagentComposerStore", () => {
   beforeEach(() => useSubagentComposerStore.getState().clear());
@@ -17,15 +21,38 @@ describe("subagentComposerStore", () => {
 });
 
 describe("resolveComposerTarget", () => {
-  it("routes a live subagent tab to the child inbox", () => {
+  // Real tab ids are `subagent:<nodeId>` (uiStore.ts:194) and nodeId === agent_id.
+  it("routes a live subagent tab to the child inbox, deriving agentId from the tab id", () => {
     expect(
-      resolveComposerTarget("subagent:sess-1:n1", {
+      resolveComposerTarget("subagent:n1", {
         targetCap: "cap-1",
         rootSessionId: "sess-1",
         terminal: false,
         agentId: null,
       }),
     ).toEqual({ kind: "child", sessionId: "sess-1", cap: "cap-1", agentId: "n1" });
+  });
+
+  it("prefers the store agentId over the tab-id suffix", () => {
+    expect(
+      resolveComposerTarget("subagent:n1", {
+        targetCap: "cap-1",
+        rootSessionId: "sess-1",
+        terminal: false,
+        agentId: "agent-A",
+      }),
+    ).toEqual({ kind: "child", sessionId: "sess-1", cap: "cap-1", agentId: "agent-A" });
+  });
+
+  it("keeps an agent id containing ':' intact (no suffix truncation)", () => {
+    expect(
+      resolveComposerTarget("subagent:team:lead", {
+        targetCap: "cap-1",
+        rootSessionId: "sess-1",
+        terminal: false,
+        agentId: null,
+      }),
+    ).toEqual({ kind: "child", sessionId: "sess-1", cap: "cap-1", agentId: "team:lead" });
   });
 
   it("falls back to main for a chat tab, terminal child, or missing cap", () => {
@@ -38,7 +65,7 @@ describe("resolveComposerTarget", () => {
       }),
     ).toEqual({ kind: "main" });
     expect(
-      resolveComposerTarget("subagent:sess-1:n1", {
+      resolveComposerTarget("subagent:n1", {
         targetCap: "cap-1",
         rootSessionId: "sess-1",
         terminal: true,
@@ -46,7 +73,7 @@ describe("resolveComposerTarget", () => {
       }),
     ).toEqual({ kind: "main" });
     expect(
-      resolveComposerTarget("subagent:sess-1:n1", {
+      resolveComposerTarget("subagent:n1", {
         targetCap: null,
         rootSessionId: null,
         terminal: false,
@@ -54,7 +81,7 @@ describe("resolveComposerTarget", () => {
       }),
     ).toEqual({ kind: "main" });
     expect(
-      resolveComposerTarget("subagent:sess-1:n1", {
+      resolveComposerTarget("subagent:n1", {
         targetCap: "cap-1",
         rootSessionId: null,
         terminal: false,
@@ -63,8 +90,6 @@ describe("resolveComposerTarget", () => {
     ).toEqual({ kind: "main" });
   });
 });
-
-import { setChildMessagesForTest } from "./subagentComposerStore";
 
 describe("pendingChildMessages", () => {
   beforeEach(() => {
