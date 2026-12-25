@@ -1190,18 +1190,30 @@ impl App {
                     .as_ref()
                     .map(|frame| frame.view.self_view.agent_id == view_ref.self_view.agent_id)
                     .unwrap_or(true);
-                if matches_current_scope {
-                    // Client-side mode gates trace upserts off (see the
-                    // `SubagentTraceProgress` arm), so consumed receipts only
-                    // arrive through the polled `self_view`. Reconcile before
-                    // `replace_local` moves the view; only `self_view` is
-                    // ours — children carry their own ids on their frames.
-                    let self_view = &view_ref.self_view;
+                // Consumed receipts / terminal cleanup for the queue. The
+                // client-side poller only fetches the ROOT view, so the
+                // children that actually own queues ride in `children[]`
+                // (`agents.rs::assemble_local_view`), each carrying its own
+                // `consumed_message_ids` and `status`. Reconcile the frame's
+                // self_view AND every child, and do it regardless of the tree
+                // scope guard below — the queue is not the tree, and a stale
+                // root frame (user navigated into a child) still carries
+                // fresh receipts for the nodes it lists. Must run before
+                // `replace_local(*view)` moves the view.
+                let self_view = &view_ref.self_view;
+                self.reconcile_child_messages(
+                    &self_view.agent_id,
+                    &self_view.consumed_message_ids,
+                    self_view.status.is_terminal(),
+                );
+                for child in &view_ref.children {
                     self.reconcile_child_messages(
-                        &self_view.agent_id,
-                        &self_view.consumed_message_ids,
-                        self_view.status.is_terminal(),
+                        &child.agent_id,
+                        &child.consumed_message_ids,
+                        child.status.is_terminal(),
                     );
+                }
+                if matches_current_scope {
                     self.subagent_tree.replace_local(*view);
                     // P2: Populate `completed_at` for nodes that have reached a
                     // terminal status.  This activates the
@@ -1596,7 +1608,10 @@ impl App {
                 // 409 = the subagent reached a terminal state while the request
                 // was in flight. Restoring the draft would reopen input mode on
                 // a node that can never answer, so close it instead.
-                if error.contains("409") {
+                // Match the client's own error format (`client.rs`:
+                // `send_child_message ({status})`) rather than a bare "409",
+                // which a connection error's URL (e.g. `…:4090/…`) could contain.
+                if error.contains("send_child_message (409") {
                     if focus_matches {
                         self.focus_input = None;
                     }
@@ -1761,6 +1776,47 @@ mod tests {
         }
     }
 
+    /// The shape the client-side poller actually emits (`adapters.rs`:
+    /// `get_root_agent_view`): `self_view` is the MAIN agent, direct children
+    /// ride in `children[]` carrying their own `consumed_message_ids`/`status`.
+    fn root_view_with_children(
+        children: &[(&str, &[&str], AgentLifecycleStatus)],
+    ) -> LocalAgentViewResponse {
+        LocalAgentViewResponse {
+            self_view: SelfAgentResponse {
+                agent_id: "root".into(),
+                status: AgentLifecycleStatus::Running,
+                label: String::new(),
+                text_snapshot: None,
+                cumulative_tokens: 0,
+                started_at: 1,
+                elapsed_ms: 1,
+                round: None,
+                max_rounds: None,
+                messages: vec![],
+                consumed_message_ids: vec![],
+            },
+            children: children
+                .iter()
+                .map(|(id, consumed, status)| DirectChildResponse {
+                    agent_id: id.to_string(),
+                    status: *status,
+                    label: "child".into(),
+                    summary: None,
+                    navigation_capability: format!("cap-{id}"),
+                    text_snapshot: None,
+                    cumulative_tokens: 0,
+                    started_at: 1,
+                    elapsed_ms: 1,
+                    round: None,
+                    max_rounds: None,
+                    messages: vec![],
+                    consumed_message_ids: consumed.iter().map(|s| s.to_string()).collect(),
+                })
+                .collect(),
+        }
+    }
+
     fn seed_queue(app: &mut App, node: &str, ids: &[(&str, &str)]) {
         app.pending_child_messages.insert(
             node.to_string(),
@@ -1920,10 +1976,11 @@ mod tests {
         ))))
         .await;
         assert!(!app.pending_child_messages.contains_key("n1"));
-        // Notice-specific (see `child_message_removed_drops_silently_when_not_read`).
         assert!(
-            drain_notices(&mut app).is_empty(),
-            "no undelivered notice when nothing was queued"
+            drain_all(&mut app)
+                .iter()
+                .all(|ev| !matches!(ev, AppEvent::ChildMessagesUndelivered { .. })),
+            "no ChildMessagesUndelivered event when nothing was queued (a broken `> 0` guard would emit count 0)"
         );
     }
 
@@ -1949,19 +2006,31 @@ mod tests {
 
     #[tokio::test]
     async fn local_view_reconcile_strips_consumed_in_client_side_mode() {
+        // Production client-side mode: the poller fetches the ROOT view; the
+        // child's receipts ride on `children[]`, not on `self_view`.
         let mut app = build_app_for_events();
         app.server_side_loop = false;
         seed_queue(&mut app, "n1", &[("m-1", "a"), ("m-2", "b")]);
+        seed_queue(&mut app, "n2", &[("m-9", "z")]);
         let generation = app.agent_generation;
         app.handle_event(AppEvent::AgentLocalView {
-            view: Box::new(local_view("n1", &["m-1"], AgentLifecycleStatus::Running)),
+            view: Box::new(root_view_with_children(&[(
+                "n1",
+                &["m-1"],
+                AgentLifecycleStatus::Running,
+            )])),
             generation,
         })
         .await;
         assert_eq!(
             queue_ids(&app, "n1"),
             vec!["m-2".to_string()],
-            "client-side mode strips receipts from the polled view"
+            "client-side mode strips receipts from the polled root view's children"
+        );
+        assert_eq!(
+            queue_ids(&app, "n2"),
+            vec!["m-9".to_string()],
+            "a child absent from the frame is left alone"
         );
     }
 
@@ -1973,7 +2042,11 @@ mod tests {
         drain_pending_events(&mut app);
         let generation = app.agent_generation;
         app.handle_event(AppEvent::AgentLocalView {
-            view: Box::new(local_view("n1", &[], AgentLifecycleStatus::Completed)),
+            view: Box::new(root_view_with_children(&[(
+                "n1",
+                &["m-1"],
+                AgentLifecycleStatus::Completed,
+            )])),
             generation,
         })
         .await;
@@ -1981,9 +2054,52 @@ mod tests {
         assert!(
             drain_all(&mut app).iter().any(|ev| matches!(
                 ev,
-                AppEvent::ChildMessagesUndelivered { node_id, count: 2 } if node_id == "n1"
+                AppEvent::ChildMessagesUndelivered { node_id, count: 1 } if node_id == "n1"
             )),
-            "terminal polled view reports the undelivered count"
+            "terminal child reports only the undelivered remainder (m-2), not the consumed m-1"
+        );
+    }
+
+    #[tokio::test]
+    async fn local_view_reconciles_children_even_when_navigated_into_a_child() {
+        // After descending into a child, incoming root views fail the
+        // `matches_current_scope` tree guard. Queue reconciliation is about the
+        // queue, not the tree, and must still run for the children on the frame.
+        let mut app = build_app_for_events();
+        app.server_side_loop = false;
+        seed_queue(&mut app, "n1", &[("m-1", "a"), ("m-2", "b")]);
+        // First frame seeds navigation with the root view.
+        let generation = app.agent_generation;
+        app.handle_event(AppEvent::AgentLocalView {
+            view: Box::new(root_view_with_children(&[(
+                "n1",
+                &[],
+                AgentLifecycleStatus::Running,
+            )])),
+            generation,
+        })
+        .await;
+        assert!(app.agent_navigation.current.is_some());
+        // Simulate descending into n1: current scope is now the child's view.
+        app.agent_navigation.current = Some(crate::tui::app::types::AgentViewFrame {
+            view: local_view("n1", &[], AgentLifecycleStatus::Running),
+            selected: 0,
+            breadcrumb_label: "n1".into(),
+        });
+        // A later root view (stale for the tree) still carries n1's receipt.
+        app.handle_event(AppEvent::AgentLocalView {
+            view: Box::new(root_view_with_children(&[(
+                "n1",
+                &["m-1"],
+                AgentLifecycleStatus::Running,
+            )])),
+            generation,
+        })
+        .await;
+        assert_eq!(
+            queue_ids(&app, "n1"),
+            vec!["m-2".to_string()],
+            "receipts on children are reconciled regardless of tree scope"
         );
     }
 
@@ -1993,7 +2109,11 @@ mod tests {
         app.server_side_loop = false;
         seed_queue(&mut app, "n1", &[("m-1", "a")]);
         app.handle_event(AppEvent::AgentLocalView {
-            view: Box::new(local_view("n1", &["m-1"], AgentLifecycleStatus::Completed)),
+            view: Box::new(root_view_with_children(&[(
+                "n1",
+                &["m-1"],
+                AgentLifecycleStatus::Completed,
+            )])),
             generation: app.agent_generation + 1,
         })
         .await;
@@ -2009,17 +2129,22 @@ mod tests {
     #[tokio::test]
     async fn child_message_queued_appends_to_queue() {
         let mut app = build_app_for_events();
+        seed_queue(&mut app, "n1", &[("m-1", "a")]);
         app.handle_event(AppEvent::ChildMessageQueued {
             node_id: "n1".to_string(),
             message_id: "m-9".to_string(),
             text: "x".to_string(),
         })
         .await;
-        assert_eq!(queue_ids(&app, "n1"), vec!["m-9".to_string()]);
+        assert_eq!(
+            queue_ids(&app, "n1"),
+            vec!["m-1".to_string(), "m-9".to_string()],
+            "acks append in arrival order behind existing entries"
+        );
         assert_eq!(
             app.pending_child_messages
                 .get("n1")
-                .map(|q| q[0].text.as_str()),
+                .map(|q| q[1].text.as_str()),
             Some("x")
         );
     }
