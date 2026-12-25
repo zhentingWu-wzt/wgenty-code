@@ -8,7 +8,7 @@
 
 - [x] 2.1 `src/daemon/handlers/agents.rs` + `src/daemon/models.rs` + `src/daemon/routes.rs`：`send_child_message` 生成 `uuid` 写入 `id`，`SendChildMessageResponse` 新增 `message_id: Option<String>`（与 Design Doc D1 一致）；新增 `DELETE /api/v1/agents/children/:capability/message/:message_id?session_id=`（capability 解析复用 `resolve_navigation_context`；调 `Mailbox::remove`；404 当 id 不存在/已消费；409 当子代理终态）；补 handler 测试「响应含 message_id」「删除后 inbox 文件不含该行」「删除已消费的 id 返回 404」
 - [ ] 2.2 `src/teams/trace_sink.rs`：`TraceEvent` 新增 `#[serde(default, skip_serializing_if = "Vec::is_empty")] consumed_message_ids`，`from_progress` 透传；补单测「事件 JSON 含字段且空时不序列化」
-- [ ] 2.3 `src/daemon/models.rs` + `src/daemon/handlers/agents.rs`：`SelfAgentResponse` / `DirectChildResponse` / `AgentDirectoryEntry` 新增 `consumed_message_ids`，`assemble_local_view` 与 `to_directory_entry` 交叉填充；补 handler 测试；**移交（Task 2 审查）**：TUI `subagent_tree.rs::replace_local`（:110/:130）从 `LocalAgentViewResponse` 构造 `SubagentProgress`，须透传 `self_view.consumed_message_ids` / `child.consumed_message_ids`，否则 local view 轮询会把 trace upsert 带来的回执归零
+- [x] 2.3 `src/daemon/models.rs` + `src/daemon/handlers/agents.rs`：`SelfAgentResponse` / `DirectChildResponse` / `AgentDirectoryEntry` 新增 `consumed_message_ids`，`assemble_local_view` 与 `to_directory_entry` 交叉填充；补 handler 测试；**移交（Task 2 审查）**：TUI `subagent_tree.rs::replace_local`（:110/:130）从 `LocalAgentViewResponse` 构造 `SubagentProgress`，须透传 `self_view.consumed_message_ids` / `child.consumed_message_ids`，否则 local view 轮询会把 trace upsert 带来的回执归零
 
 ## 3. Web：待投递队列
 
@@ -24,7 +24,7 @@
 - [ ] 4.1 `src/tui/client.rs`：新增 `send_child_message(session_id, capability, content) -> anyhow::Result<String>`（复用 `send_scoped_request`，解析 `message_id`）与 `remove_child_message(session_id, capability, message_id)`；404 映射为特定错误文案「消息已被读取」
 - [ ] 4.2 `src/tui/app/types.rs` + `src/tui/app/mod.rs`：新增 `PendingChildMessage { message_id, text }`、`App.pending_child_messages: HashMap<String, Vec<PendingChildMessage>>`、`App.focus_input: Option<InputBox>`；`components/input.rs` 抽出 `pub fn is_submit_key(key: KeyEvent) -> bool`（Enter 无 Shift；Ctrl+J 由 textarea 处理）并让主输入框复用
 - [ ] 4.3 `src/tui/app/event_key.rs`：focus view 分支开头加输入模式路由（Esc 退出 / `is_submit_key` 发送 / 其余交 `textarea.input`，`Ctrl+P` `Ctrl+L` passthrough）；非输入模式下 `i` 且当前节点非终态 → 进入输入模式；补单测「输入模式下 ↑↓ 不移动 selector」「输入模式下 Esc 不关闭 focus view」「终态节点按 i 无反应」「i 进入后 textarea 收到字符」
-- [ ] 4.4 `src/tui/app/event.rs`：发送事件处理（`SendChildMessageRequested` → 调 client → 成功入队 / 失败 notice 且保留草稿）；trace 事件 upsert 后读 `progress.consumed_message_ids` 移出队列；节点终态且队列非空 → 清空 + notice；补单测
+- [ ] 4.4 `src/tui/app/event.rs`：发送事件处理（`SendChildMessageRequested` → 调 client → 成功入队 / 失败 notice 且保留草稿）；trace 事件 upsert 后读 `progress.consumed_message_ids` 移出队列；节点终态且队列非空 → 清空 + notice；补单测；**移交（Task 5 审查）**：剥离逻辑须抽成共用函数，`AgentLocalView` 处理器在 `replace_local` 之后也要调用——客户端侧模式（`server_side_loop == false`）不处理 trace upsert，回执唯一来源是轮询帧
 - [ ] 4.5 `src/tui/app/server_side.rs`：`trace_event_to_progress` 透传 `consumed_message_ids`；补单测
 - [ ] 4.6 `src/tui/components/subagent_focus_view.rs`：`render` 布局改为 `[header, queue_row(0|2), input(0|n), timeline(Min), selector, help]`；队列行 `⏳ N queued — 子代理下一轮读取 · <最旧一条文本截断>`；输入模式渲染 `InputBox`，selector 边框在输入模式下不高亮；help 文案在非终态节点追加 `i 发送消息`；补渲染单测「有队列显示行 / 无队列不占行 / 输入模式显示输入框」
 - [ ] 4.7 删除队首（已确认 D-B，必做）：非输入模式下按 `d` 且队列非空 → 调 `remove_child_message` 删队首；404 → notice「已被读取」并移出，409 → notice error；补单测「d 删队首」「队列空时 d 无操作」

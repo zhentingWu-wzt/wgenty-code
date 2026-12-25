@@ -1031,7 +1031,7 @@ git commit -m "feat(subagent): return message_id from send and add DELETE endpoi
 - Consumes: `SubagentProgress.consumed_message_ids`（Task 2）。
 - Produces: 三个 DTO 各加 `#[serde(default, skip_serializing_if = "Vec::is_empty")] pub consumed_message_ids: Vec<String>`。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```rust
 #[tokio::test]
@@ -1077,12 +1077,12 @@ async fn local_view_carries_consumed_message_ids_from_progress() {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test -p wgenty_code local_view_carries_consumed`
 Expected: 编译错误 `no field `consumed_message_ids``（三个 DTO）。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 三个 DTO 的 `messages` 字段（`AgentDirectoryEntry` 则在 `depth` 之后）加：
 
@@ -1096,12 +1096,12 @@ Expected: 编译错误 `no field `consumed_message_ids``（三个 DTO）。
 
 `to_directory_entry` 加 `consumed_message_ids: node.map(|p| p.consumed_message_ids.clone()).unwrap_or_default(),`。`cargo build` 报出的其它 `DirectChildResponse {` / `SelfAgentResponse {` / `AgentDirectoryEntry {` 字面量（主要在 `handlers/tests.rs`）补 `consumed_message_ids: Vec::new(),`。
 
-- [ ] **Step 4: 运行确认通过**
+- [x] **Step 4: 运行确认通过**
 
 Run: `cargo test -p wgenty_code daemon::handlers::tests`
 Expected: 全 PASS。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/daemon/models.rs src/daemon/handlers/agents.rs src/daemon/handlers/tests.rs
