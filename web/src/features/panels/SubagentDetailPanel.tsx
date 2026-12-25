@@ -61,17 +61,20 @@ interface Props {
 const REFRESH_MS = 3000;
 
 function RateLimitCountdown({ rateLimited }: { rateLimited: RateLimitEntry }) {
-  const [remainSecs, setRemainSecs] = useState(rateLimited.retryAfterSecs);
+  const measure = useCallback(
+    () =>
+      Math.max(
+        Math.ceil((rateLimited.since + rateLimited.retryAfterSecs * 1000 - Date.now()) / 1000),
+        0,
+      ),
+    [rateLimited],
+  );
+  const [remainSecs, setRemainSecs] = useState(measure);
   useEffect(() => {
-    const tick = () => {
-      const left = Math.ceil(
-        (rateLimited.since + rateLimited.retryAfterSecs * 1000 - Date.now()) / 1000,
-      );
-      setRemainSecs(Math.max(left, 0));
-    };
+    const tick = () => setRemainSecs(measure());
     const id = setInterval(tick, 1000);
     return () => clearInterval(id);
-  }, [rateLimited]);
+  }, [measure]);
   return (
     <span className="inline-flex items-center gap-1 rounded-full bg-warning/10 px-2 py-0.5 text-[11px] font-medium text-warning">
       <Timer size={11} /> 限流等待中 · 剩余 {remainSecs}s

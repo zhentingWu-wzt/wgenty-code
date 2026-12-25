@@ -149,7 +149,10 @@ function renderPanel() {
 
 describe("SubagentDetailPanel retry button", () => {
   beforeEach(resetStores);
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
 
   it("失败态子代理显示重试按钮，点击后调用 retry 端点并提示已重派", async () => {
     const postCalls: { url: string }[] = [];
@@ -435,7 +438,11 @@ function seedDirectory(status: string) {
 
 describe("SubagentDetailPanel message rendering", () => {
   beforeEach(resetStores);
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
 
   it("渲染 user/assistant 消息与工具卡片，并过滤 system 消息", async () => {
     const messages: ChatMessage[] = [
@@ -579,6 +586,56 @@ describe("rate-limit badge", () => {
       useRateLimitStore.getState().applyEvent(makeRateLimitEv("rate_limited", "other-agent", 5));
     });
     expect(screen.queryByText(/限流等待中/)).not.toBeInTheDocument();
+  });
+
+  it("shows the actual remainder when opening an already rate-limited detail", async () => {
+    const now = Date.now();
+    const nowSpy = vi.spyOn(Date, "now");
+    vi.stubGlobal("fetch", stubFetchRich({ status: "Running", messages: [] }));
+    seedDirectory("Running");
+    act(() => {
+      useRateLimitStore.getState().applyEvent(makeRateLimitEv("rate_limited", NODE_ID, 10));
+    });
+    nowSpy.mockReturnValue(now + 2001);
+
+    renderPanel();
+    await screen.findByText("task: analyze the auth flow");
+    expect(screen.getByText("限流等待中 · 剩余 8s")).toBeInTheDocument();
+    expect(screen.queryByText("限流等待中 · 剩余 10s")).not.toBeInTheDocument();
+  });
+
+  it("ticks once per second without stacking intervals, and cleans up on clear and unmount", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    vi.stubGlobal("fetch", stubFetchRich({ status: "Running", messages: [] }));
+    seedDirectory("Running");
+    const { unmount } = renderPanel();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByText("task: analyze the auth flow")).toBeInTheDocument();
+    const timersBeforeCountdown = vi.getTimerCount();
+
+    act(() => {
+      useRateLimitStore.getState().applyEvent(makeRateLimitEv("rate_limited", NODE_ID, 5));
+    });
+    expect(screen.getByText(/限流等待中 · 剩余 5s/)).toBeInTheDocument();
+    expect(vi.getTimerCount()).toBe(timersBeforeCountdown + 1);
+
+    act(() => vi.advanceTimersByTime(1000));
+    expect(screen.getByText(/限流等待中 · 剩余 4s/)).toBeInTheDocument();
+    act(() => {
+      useRateLimitStore.getState().applyEvent(makeRateLimitEv("rate_limited", NODE_ID, 5));
+    });
+    expect(vi.getTimerCount()).toBe(timersBeforeCountdown + 1);
+
+    act(() => {
+      useRateLimitStore.getState().applyEvent(makeRateLimitEv("rate_limit_cleared", NODE_ID));
+    });
+    expect(vi.getTimerCount()).toBe(timersBeforeCountdown);
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.useRealTimers();
   });
 });
 

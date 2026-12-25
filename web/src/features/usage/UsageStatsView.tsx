@@ -69,16 +69,25 @@ export function UsageStatsView({
   const [since, setSince] = useState("");
   const [until, setUntil] = useState("");
   const [summary, setSummary] = useState<UsageSummary | null>(null);
-  const [settledKey, setSettledKey] = useState<string | null>(null);
-  const [requestError, setRequestError] = useState<string | null>(null);
 
   const groupBy = useMemo(
     () => DIMENSIONS.find((d) => d.id === dimension)?.groupBy ?? "none",
     [dimension],
   );
-  const requestKey = JSON.stringify([groupBy, since, until]);
-  const loading = settledKey !== requestKey;
-  const error = loading ? null : requestError;
+  const request = useMemo(
+    () => ({ client, groupBy, since, until }),
+    [client, groupBy, since, until],
+  );
+  const [result, setResult] = useState<{
+    request: typeof request;
+    error: string | null;
+  } | null>(null);
+  const loading = result?.request !== request;
+  const error = loading ? null : result.error;
+
+  if (result !== null && result.request !== request) {
+    setResult(null);
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -91,18 +100,16 @@ export function UsageStatsView({
       .then((res) => {
         if (cancelled) return;
         setSummary(res);
-        setRequestError(null);
-        setSettledKey(requestKey);
+        setResult({ request, error: null });
       })
       .catch((e: unknown) => {
         if (cancelled) return;
-        setRequestError(e instanceof Error ? e.message : String(e));
-        setSettledKey(requestKey);
+        setResult({ request, error: e instanceof Error ? e.message : String(e) });
       });
     return () => {
       cancelled = true;
     };
-  }, [client, groupBy, since, until, requestKey]);
+  }, [client, groupBy, since, until, request]);
 
   return (
     <div className="flex h-full flex-col overflow-y-auto p-4">

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { DaemonClient } from "../../api/client";
 import type { ToolMetricsSummary, ToolCallTotals } from "../../api/types";
 
@@ -55,11 +55,20 @@ export function ToolMetricsView({
   const [tool, setTool] = useState("");
   const [failuresOnly, setFailuresOnly] = useState(false);
   const [summary, setSummary] = useState<ToolMetricsSummary | null>(null);
-  const [settledKey, setSettledKey] = useState<string | null>(null);
-  const [requestError, setRequestError] = useState<string | null>(null);
-  const requestKey = JSON.stringify([since, until, tool, failuresOnly]);
-  const loading = settledKey !== requestKey;
-  const error = loading ? null : requestError;
+  const request = useMemo(
+    () => ({ client, since, until, tool, failuresOnly }),
+    [client, since, until, tool, failuresOnly],
+  );
+  const [result, setResult] = useState<{
+    request: typeof request;
+    error: string | null;
+  } | null>(null);
+  const loading = result?.request !== request;
+  const error = loading ? null : result.error;
+
+  if (result !== null && result.request !== request) {
+    setResult(null);
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -73,18 +82,16 @@ export function ToolMetricsView({
       .then((res) => {
         if (cancelled) return;
         setSummary(res);
-        setRequestError(null);
-        setSettledKey(requestKey);
+        setResult({ request, error: null });
       })
       .catch((e: unknown) => {
         if (cancelled) return;
-        setRequestError(e instanceof Error ? e.message : String(e));
-        setSettledKey(requestKey);
+        setResult({ request, error: e instanceof Error ? e.message : String(e) });
       });
     return () => {
       cancelled = true;
     };
-  }, [client, since, until, tool, failuresOnly, requestKey]);
+  }, [client, since, until, tool, failuresOnly, request]);
 
   return (
     <div className="flex h-full flex-col overflow-y-auto p-4">

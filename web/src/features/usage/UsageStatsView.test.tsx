@@ -28,7 +28,80 @@ function mockClient(summary: UsageSummary) {
   };
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: Error) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function summaryWithCalls(calls: number): UsageSummary {
+  return { totals: agg({ calls }), groups: [] };
+}
+
 describe("UsageStatsView", () => {
+  it("keeps a new total request pending after total to provider to total instead of reusing its old error", async () => {
+    const providerRequest = deferred<UsageSummary>();
+    const totalRequest = deferred<UsageSummary>();
+    const getUsageSummary = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockImplementationOnce(() => providerRequest.promise)
+      .mockImplementationOnce(() => totalRequest.promise);
+    const client = { getUsageSummary } as unknown as Pick<DaemonClient, "getUsageSummary">;
+    render(<UsageStatsView client={client} />);
+    expect(await screen.findByText(/Failed to load usage: offline/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Provider" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Total" }));
+
+    expect(getUsageSummary).toHaveBeenCalledTimes(3);
+    expect(screen.queryByText(/Failed to load usage: offline/)).not.toBeInTheDocument();
+    expect(screen.getByText("Loading usage…")).toBeInTheDocument();
+    await act(async () => totalRequest.resolve(summaryWithCalls(2)));
+    expect(await screen.findByText("Totals")).toBeInTheDocument();
+  });
+
+  it("keeps a same-key request for a new client pending instead of showing the previous error", async () => {
+    const next = deferred<UsageSummary>();
+    const getUsageSummary = vi.fn().mockRejectedValue(new Error("offline"));
+    const firstClient = { getUsageSummary } as unknown as Pick<DaemonClient, "getUsageSummary">;
+    const nextClient = {
+      getUsageSummary: vi.fn(() => next.promise),
+    } as unknown as Pick<DaemonClient, "getUsageSummary">;
+    const { rerender } = render(<UsageStatsView client={firstClient} />);
+    expect(await screen.findByText(/Failed to load usage: offline/)).toBeInTheDocument();
+
+    rerender(<UsageStatsView client={nextClient} />);
+
+    expect(screen.queryByText(/Failed to load usage: offline/)).not.toBeInTheDocument();
+    expect(screen.getByText("Loading usage…")).toBeInTheDocument();
+    await act(async () => next.resolve(summaryWithCalls(2)));
+    expect(await screen.findByText("Totals")).toBeInTheDocument();
+  });
+
+  it("ignores an older same-key response that completes after the new client", async () => {
+    const older = deferred<UsageSummary>();
+    const latest = deferred<UsageSummary>();
+    const oldClient = {
+      getUsageSummary: vi.fn(() => older.promise),
+    } as unknown as Pick<DaemonClient, "getUsageSummary">;
+    const newClient = {
+      getUsageSummary: vi.fn(() => latest.promise),
+    } as unknown as Pick<DaemonClient, "getUsageSummary">;
+    const { rerender } = render(<UsageStatsView client={oldClient} />);
+    rerender(<UsageStatsView client={newClient} />);
+
+    await act(async () => latest.resolve(summaryWithCalls(99)));
+    expect(await screen.findByText("99")).toBeInTheDocument();
+    await act(async () => older.resolve(summaryWithCalls(77)));
+    expect(screen.getByText("99")).toBeInTheDocument();
+    expect(screen.queryByText("77")).not.toBeInTheDocument();
+  });
+
   it("shows loading immediately when filters change after a failed request", async () => {
     let rejectNext!: (reason: Error) => void;
     const getUsageSummary = vi

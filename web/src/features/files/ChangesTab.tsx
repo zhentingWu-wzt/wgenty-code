@@ -44,9 +44,11 @@ export function ChangesTab({
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
 
   useEffect(() => {
+    let cancelled = false;
     client
       .listChangeArtifacts()
       .then((resp) => {
+        if (cancelled) return;
         setError(null);
         setGroups(resp.groups);
         setCollapsed((prev) => {
@@ -61,7 +63,13 @@ export function ChangesTab({
           return next;
         });
       })
-      .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+      .catch((e: unknown) => {
+        if (cancelled) return;
+        setError(e instanceof Error ? e.message : String(e));
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [client]);
 
   const openArtifact = (entry: ChangeArtifactEntry) => {
