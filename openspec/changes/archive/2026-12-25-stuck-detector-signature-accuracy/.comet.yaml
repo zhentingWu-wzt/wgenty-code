@@ -1,5 +1,5 @@
 workflow: tweak
-phase: verify
+phase: archive
 context_compression: off
 build_mode: direct
 build_pause: null
@@ -11,9 +11,9 @@ auto_transition: true
 base_ref: 9fa77f4e409f79c990d0baf974482fca86383ae3
 design_doc: null
 plan: null
-verify_result: pending
+verify_result: pass
 verification_report: docs/superpowers/reports/2026-12-25-stuck-detector-signature-accuracy-verify.md
-branch_status: pending
+branch_status: handled
 created_at: 2026-12-25
-verified_at: null
-archived: false
+verified_at: 2026-12-25
+archived: true
