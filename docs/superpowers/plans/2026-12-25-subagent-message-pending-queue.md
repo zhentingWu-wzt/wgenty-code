@@ -1118,7 +1118,7 @@ git commit -m "feat(subagent): expose consumed_message_ids on local view and dir
 - Consumes: `SubagentProgress.consumed_message_ids`（Task 2）。
 - Produces: `TraceEvent.consumed_message_ids: Vec<String>`（`#[serde(default, skip_serializing_if = "Vec::is_empty")]`）；`from_progress` 原样 clone。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `trace_sink.rs` 的 `mod tests` 内追加（夹具构造以本文件既有测试为准——若已有构造 `SubagentProgress` 的 helper 就复用，没有就按 Task 2 测试里的字面量写一个）：
 
@@ -1149,12 +1149,12 @@ git commit -m "feat(subagent): expose consumed_message_ids on local view and dir
     }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test -p wgenty_code trace_event_carries_consumed`
 Expected: 编译错误 `no field `consumed_message_ids``。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 struct 加字段（放在 `question` 之后、`rate_limit` 之前）：
 
@@ -1167,12 +1167,12 @@ struct 加字段（放在 `question` 之后、`rate_limit` 之前）：
 
 `from_progress` 的 `Self {` 里 `question: None,` 之后加 `consumed_message_ids: p.consumed_message_ids.clone(),`；`permission` / question / rate_limit 三处 `Self {` 加 `consumed_message_ids: Vec::new(),`。
 
-- [ ] **Step 4: 运行确认通过**
+- [x] **Step 4: 运行确认通过**
 
 Run: `cargo test -p wgenty_code teams::trace_sink`
 Expected: 全 PASS。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/teams/trace_sink.rs src/tui/app/server_side.rs
