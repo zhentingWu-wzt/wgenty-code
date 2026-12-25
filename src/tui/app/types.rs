@@ -533,6 +533,28 @@ pub enum AppEvent {
         node_id: String,
         count: usize,
     },
+    /// [Internal] `SendChildMessageRequested` succeeded; append to the node's
+    /// pending queue under the server-issued `message_id`.
+    ChildMessageQueued {
+        node_id: String,
+        message_id: String,
+        text: String,
+    },
+    /// [Internal] `SendChildMessageRequested` failed. The draft is restored to
+    /// the focus input unless the daemon reported 409 (terminal subagent).
+    ChildMessageSendFailed {
+        node_id: String,
+        draft: String,
+        error: String,
+    },
+    /// [Internal] `RemoveHeadChildMessageRequested` completed. The local queue
+    /// is only mutated here, after the daemon answered. `already_read` means
+    /// the daemon answered 404 (consumed or unknown id).
+    ChildMessageRemoved {
+        node_id: String,
+        message_id: String,
+        already_read: bool,
+    },
 }
 
 /// One user message queued for a subagent, keyed by the server-issued id.

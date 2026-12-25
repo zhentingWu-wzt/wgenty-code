@@ -12,6 +12,54 @@ use crate::tui::util::{
 use std::collections::HashMap;
 
 impl App {
+    /// Drop queued messages the subagent reports as consumed this round, and
+    /// clear whatever is left once it reaches a terminal state.
+    ///
+    /// Idempotent: the same id set rides every frame of a round, so repeated
+    /// frames are harmless. Called from BOTH delivery paths — the
+    /// `SubagentTraceProgress` handler (server-side mode) and the
+    /// `AgentLocalView` handler (client-side mode, where trace upserts are
+    /// gated off and receipts only arrive via the polled `self_view`).
+    ///
+    /// A terminal node with messages still queued means they will never be
+    /// consumed: the queue is dropped and `ChildMessagesUndelivered` is
+    /// emitted so the user learns why their text vanished. If the focus view
+    /// is on that node, any open draft is closed too (there is nobody left to
+    /// talk to).
+    pub(super) fn reconcile_child_messages(
+        &mut self,
+        node_id: &str,
+        consumed: &[String],
+        terminal: bool,
+    ) {
+        if !consumed.is_empty() {
+            if let Some(queue) = self.pending_child_messages.get_mut(node_id) {
+                queue.retain(|m| !consumed.contains(&m.message_id));
+            }
+        }
+        if !terminal {
+            return;
+        }
+        if self
+            .subagent_focus
+            .as_ref()
+            .is_some_and(|f| f.node_id == node_id)
+        {
+            self.focus_input = None;
+        }
+        let undelivered = self
+            .pending_child_messages
+            .remove(node_id)
+            .map(|queue| queue.len())
+            .unwrap_or(0);
+        if undelivered > 0 {
+            let _ = self.event_tx.send(AppEvent::ChildMessagesUndelivered {
+                node_id: node_id.to_string(),
+                count: undelivered,
+            });
+        }
+    }
+
     pub(super) async fn handle_event(&mut self, event: AppEvent) {
         // Derive phase from event (pure function); fall back to current.
         //
@@ -673,6 +721,13 @@ impl App {
                 // populates the tree via `AgentLocalView` polling; upsert
                 // there would fight `replace_local`'s periodic clear.
                 let progress = *progress;
+                // Consumed receipts ride every trace frame; strip them from the
+                // pending queue before `upsert` moves `progress` away.
+                self.reconcile_child_messages(
+                    &progress.node_id,
+                    &progress.consumed_message_ids,
+                    progress.status.is_terminal(),
+                );
                 // Live delta goes into the focus view's per-node buffer before
                 // the tree upsert; terminal status clears the buffer there.
                 if let Some(ref mut focus) = self.subagent_focus {
@@ -1136,6 +1191,17 @@ impl App {
                     .map(|frame| frame.view.self_view.agent_id == view_ref.self_view.agent_id)
                     .unwrap_or(true);
                 if matches_current_scope {
+                    // Client-side mode gates trace upserts off (see the
+                    // `SubagentTraceProgress` arm), so consumed receipts only
+                    // arrive through the polled `self_view`. Reconcile before
+                    // `replace_local` moves the view; only `self_view` is
+                    // ours — children carry their own ids on their frames.
+                    let self_view = &view_ref.self_view;
+                    self.reconcile_child_messages(
+                        &self_view.agent_id,
+                        &self_view.consumed_message_ids,
+                        self_view.status.is_terminal(),
+                    );
                     self.subagent_tree.replace_local(*view);
                     // P2: Populate `completed_at` for nodes that have reached a
                     // terminal status.  This activates the
@@ -1473,7 +1539,733 @@ impl App {
                     "skills loaded in background; system prompt re-assembled"
                 );
             }
+            AppEvent::SendChildMessageRequested { capability, text } => {
+                // The event carries no node id; key the eventual queue entry on
+                // the focused node *at send time*, so a focus switch while the
+                // request is in flight does not mis-file the acknowledgement.
+                let Some(node_id) = self.subagent_focus.as_ref().map(|f| f.node_id.clone()) else {
+                    return;
+                };
+                // The draft stays out of `focus_input` until the daemon acks;
+                // on failure `ChildMessageSendFailed` restores it (spec: 失败保留草稿).
+                let client = self.daemon_client.clone();
+                let session_id = self.session_id.clone();
+                let tx = self.event_tx.clone();
+                let draft = text.clone();
+                tokio::spawn(async move {
+                    match client
+                        .send_child_message(&session_id, &capability, &text)
+                        .await
+                    {
+                        Ok(message_id) => {
+                            let _ = tx.send(AppEvent::ChildMessageQueued {
+                                node_id,
+                                message_id,
+                                text,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(AppEvent::ChildMessageSendFailed {
+                                node_id,
+                                draft,
+                                error: e.to_string(),
+                            });
+                        }
+                    }
+                });
+            }
+            AppEvent::ChildMessageQueued {
+                node_id,
+                message_id,
+                text,
+            } => {
+                self.pending_child_messages
+                    .entry(node_id)
+                    .or_default()
+                    .push(PendingChildMessage { message_id, text });
+            }
+            AppEvent::ChildMessageSendFailed {
+                node_id,
+                draft,
+                error,
+            } => {
+                let focus_matches = self
+                    .subagent_focus
+                    .as_ref()
+                    .is_some_and(|f| f.node_id == node_id);
+                // 409 = the subagent reached a terminal state while the request
+                // was in flight. Restoring the draft would reopen input mode on
+                // a node that can never answer, so close it instead.
+                if error.contains("409") {
+                    if focus_matches {
+                        self.focus_input = None;
+                    }
+                    let _ = self.event_tx.send(AppEvent::SystemNotice(
+                        "该子代理已结束，无法继续对话。".to_string(),
+                    ));
+                } else {
+                    if focus_matches {
+                        let mut input = crate::tui::components::input::InputBox::new();
+                        input.textarea.insert_str(&draft);
+                        self.focus_input = Some(input);
+                    }
+                    let _ = self
+                        .event_tx
+                        .send(AppEvent::SystemNotice(format!("发送失败：{error}")));
+                }
+            }
+            AppEvent::RemoveHeadChildMessageRequested => {
+                // Same pre-extraction discipline as the key handler: resolve
+                // everything immutable before spawning so nothing is borrowed
+                // across the await.
+                let Some(focus) = self.subagent_focus.as_ref() else {
+                    return;
+                };
+                let node_id = focus.node_id.clone();
+                let Some(capability) = self.subagent_tree.capability_for_child(&node_id) else {
+                    let _ = self
+                        .event_tx
+                        .send(AppEvent::SystemNotice("无法寻址该子代理。".to_string()));
+                    return;
+                };
+                let Some(head) = self
+                    .pending_child_messages
+                    .get(&node_id)
+                    .and_then(|q| q.first().cloned())
+                else {
+                    return;
+                };
+                let client = self.daemon_client.clone();
+                let session_id = self.session_id.clone();
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    match client
+                        .remove_child_message(&session_id, &capability, &head.message_id)
+                        .await
+                    {
+                        Ok(crate::tui::client::RemoveChildMessageOutcome::Removed) => {
+                            let _ = tx.send(AppEvent::ChildMessageRemoved {
+                                node_id,
+                                message_id: head.message_id,
+                                already_read: false,
+                            });
+                        }
+                        Ok(crate::tui::client::RemoveChildMessageOutcome::NotFound) => {
+                            let _ = tx.send(AppEvent::ChildMessageRemoved {
+                                node_id,
+                                message_id: head.message_id,
+                                already_read: true,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(AppEvent::SystemNotice(format!("删除失败：{e}")));
+                        }
+                    }
+                });
+            }
+            AppEvent::ChildMessageRemoved {
+                node_id,
+                message_id,
+                already_read,
+            } => {
+                // The only place the local queue shrinks on a `d` press: it
+                // waits for the daemon's answer so a failed delete keeps the
+                // message queued.
+                if let Some(queue) = self.pending_child_messages.get_mut(&node_id) {
+                    queue.retain(|m| m.message_id != message_id);
+                }
+                if already_read {
+                    let _ = self.event_tx.send(AppEvent::SystemNotice(
+                        "消息已被子代理读取，无法撤回。".to_string(),
+                    ));
+                }
+            }
+            AppEvent::ChildMessagesUndelivered { count, .. } => {
+                // Emitted by `reconcile_child_messages`; surfaced as a chat
+                // notice here (the focus-view banner is Task 14's).
+                let _ = self.event_tx.send(AppEvent::SystemNotice(format!(
+                    "子代理已结束，{count} 条消息未送达"
+                )));
+            }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::AgentLifecycleStatus;
+    use crate::config::watcher::SettingsHandle;
+    use crate::config::Settings;
+    use crate::daemon::models::{DirectChildResponse, LocalAgentViewResponse, SelfAgentResponse};
+    use crate::progress::{SubagentProgress, SubagentStatus};
+    use crate::tui::client::DaemonClient;
+    use std::sync::{Arc, RwLock};
+    use std::time::Duration;
+
+    fn build_app_for_events() -> App {
+        let client = DaemonClient::new("http://localhost:0".to_string());
+        let settings: SettingsHandle = Arc::new(RwLock::new(Settings::default()));
+        App::new(client, "test-queue".to_string(), settings)
+    }
+
+    fn progress(node: &str, consumed: &[&str], status: SubagentStatus) -> SubagentProgress {
+        SubagentProgress {
+            node_id: node.into(),
+            parent_id: None,
+            label: String::new(),
+            status,
+            round: None,
+            max_rounds: None,
+            current_tool: None,
+            current_params: None,
+            action_log: vec![],
+            text_snapshot: None,
+            text_delta: None,
+            reasoning_delta: None,
+            llm_phase: None,
+            started_at: 1,
+            elapsed_ms: 1,
+            metadata: None,
+            progress_delta: None,
+            token_budget_k: None,
+            cumulative_tokens: 0,
+            error_details: None,
+            events: vec![],
+            messages: vec![],
+            consumed_message_ids: consumed.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    fn local_view(
+        node: &str,
+        consumed: &[&str],
+        status: AgentLifecycleStatus,
+    ) -> LocalAgentViewResponse {
+        LocalAgentViewResponse {
+            self_view: SelfAgentResponse {
+                agent_id: node.into(),
+                status,
+                label: String::new(),
+                text_snapshot: None,
+                cumulative_tokens: 0,
+                started_at: 1,
+                elapsed_ms: 1,
+                round: None,
+                max_rounds: None,
+                messages: vec![],
+                consumed_message_ids: consumed.iter().map(|s| s.to_string()).collect(),
+            },
+            children: vec![],
+        }
+    }
+
+    fn seed_queue(app: &mut App, node: &str, ids: &[(&str, &str)]) {
+        app.pending_child_messages.insert(
+            node.to_string(),
+            ids.iter()
+                .map(|(id, t)| PendingChildMessage {
+                    message_id: id.to_string(),
+                    text: t.to_string(),
+                })
+                .collect(),
+        );
+    }
+
+    fn queue_ids(app: &App, node: &str) -> Vec<String> {
+        app.pending_child_messages
+            .get(node)
+            .map(|q| q.iter().map(|m| m.message_id.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    /// Seed a Running node, open the focus view on it and (optionally) enter
+    /// input mode so the draft-restore / clear paths have state to act on.
+    fn seed_focus(app: &mut App, node_id: &str, with_draft: Option<&str>) {
+        app.subagent_tree
+            .upsert(progress(node_id, &[], SubagentStatus::Running));
+        let state = FocusViewState::build(node_id, &app.subagent_tree).expect("node seeded");
+        app.subagent_focus = Some(state);
+        if let Some(draft) = with_draft {
+            let mut input = crate::tui::components::input::InputBox::new();
+            input.textarea.insert_str(draft);
+            app.focus_input = Some(input);
+        }
+    }
+
+    /// `App::new` pre-loads at least one event (e.g. `SkillsReady`) onto the
+    /// channel; drop anything already queued so `event_rx.try_recv()` only
+    /// observes what the handler under test emitted (copied from
+    /// `event_key.rs` tests).
+    fn drain_pending_events(app: &mut App) {
+        while app.event_rx.try_recv().is_ok() {}
+    }
+
+    /// Drain `event_rx` and return the `SystemNotice` texts in order.
+    fn drain_notices(app: &mut App) -> Vec<String> {
+        let mut out = vec![];
+        while let Ok(ev) = app.event_rx.try_recv() {
+            if let AppEvent::SystemNotice(s) = ev {
+                out.push(s);
+            }
+        }
+        out
+    }
+
+    /// Drain `event_rx` once and return every event (for asserting the
+    /// `ChildMessagesUndelivered` round-trip).
+    fn drain_all(app: &mut App) -> Vec<AppEvent> {
+        let mut out = vec![];
+        while let Ok(ev) = app.event_rx.try_recv() {
+            out.push(ev);
+        }
+        out
+    }
+
+    /// Load a local view with one addressable direct child `n1` (capability
+    /// `cap-n1`) and open the focus view on it — the only state in which
+    /// `capability_for_child("n1")` resolves.
+    async fn seed_addressable_child_focus(app: &mut App) {
+        let generation = app.agent_generation;
+        app.handle_event(AppEvent::AgentLocalView {
+            view: Box::new(LocalAgentViewResponse {
+                self_view: SelfAgentResponse {
+                    agent_id: "root".into(),
+                    status: AgentLifecycleStatus::Running,
+                    label: String::new(),
+                    text_snapshot: None,
+                    cumulative_tokens: 0,
+                    started_at: 1,
+                    elapsed_ms: 1,
+                    round: None,
+                    max_rounds: None,
+                    messages: vec![],
+                    consumed_message_ids: vec![],
+                },
+                children: vec![DirectChildResponse {
+                    agent_id: "n1".into(),
+                    status: AgentLifecycleStatus::Running,
+                    label: "child".into(),
+                    summary: None,
+                    navigation_capability: "cap-n1".into(),
+                    text_snapshot: None,
+                    cumulative_tokens: 0,
+                    started_at: 1,
+                    elapsed_ms: 1,
+                    round: None,
+                    max_rounds: None,
+                    messages: vec![],
+                    consumed_message_ids: vec![],
+                }],
+            }),
+            generation,
+        })
+        .await;
+        let state = FocusViewState::build("n1", &app.subagent_tree).expect("child seeded");
+        app.subagent_focus = Some(state);
+    }
+
+    // ── Consumed receipts: server-side mode (`SubagentTraceProgress`) ──────
+
+    #[tokio::test]
+    async fn trace_progress_drops_consumed_messages_from_queue() {
+        let mut app = build_app_for_events();
+        app.server_side_loop = true;
+        seed_queue(&mut app, "n1", &[("m-1", "a"), ("m-2", "b")]);
+        app.handle_event(AppEvent::SubagentTraceProgress(Box::new(progress(
+            "n1",
+            &["m-1"],
+            SubagentStatus::Running,
+        ))))
+        .await;
+        assert_eq!(queue_ids(&app, "n1"), vec!["m-2".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn terminal_trace_clears_queue_and_emits_undelivered() {
+        let mut app = build_app_for_events();
+        app.server_side_loop = true;
+        seed_queue(&mut app, "n1", &[("m-1", "a"), ("m-2", "b")]);
+        drain_pending_events(&mut app);
+        app.handle_event(AppEvent::SubagentTraceProgress(Box::new(progress(
+            "n1",
+            &[],
+            SubagentStatus::Completed,
+        ))))
+        .await;
+        assert!(
+            !app.pending_child_messages.contains_key("n1"),
+            "terminal trace removes the queue key entirely"
+        );
+        let events = drain_all(&mut app);
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                AppEvent::ChildMessagesUndelivered { node_id, count: 2 } if node_id == "n1"
+            )),
+            "expected ChildMessagesUndelivered{{n1, 2}}, got {events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn terminal_trace_with_empty_queue_emits_nothing() {
+        let mut app = build_app_for_events();
+        app.server_side_loop = true;
+        drain_pending_events(&mut app);
+        app.handle_event(AppEvent::SubagentTraceProgress(Box::new(progress(
+            "n1",
+            &[],
+            SubagentStatus::Completed,
+        ))))
+        .await;
+        assert!(!app.pending_child_messages.contains_key("n1"));
+        // Notice-specific (see `child_message_removed_drops_silently_when_not_read`).
+        assert!(
+            drain_notices(&mut app).is_empty(),
+            "no undelivered notice when nothing was queued"
+        );
+    }
+
+    #[tokio::test]
+    async fn terminal_trace_clears_focus_input_when_focus_is_on_that_node() {
+        let mut app = build_app_for_events();
+        app.server_side_loop = true;
+        seed_focus(&mut app, "n1", Some("draft"));
+        assert!(app.focus_input.is_some());
+        app.handle_event(AppEvent::SubagentTraceProgress(Box::new(progress(
+            "n1",
+            &[],
+            SubagentStatus::Completed,
+        ))))
+        .await;
+        assert!(
+            app.focus_input.is_none(),
+            "a terminal node leaves no reason to stay in input mode"
+        );
+    }
+
+    // ── Consumed receipts: client-side mode (`AgentLocalView`) ─────────────
+
+    #[tokio::test]
+    async fn local_view_reconcile_strips_consumed_in_client_side_mode() {
+        let mut app = build_app_for_events();
+        app.server_side_loop = false;
+        seed_queue(&mut app, "n1", &[("m-1", "a"), ("m-2", "b")]);
+        let generation = app.agent_generation;
+        app.handle_event(AppEvent::AgentLocalView {
+            view: Box::new(local_view("n1", &["m-1"], AgentLifecycleStatus::Running)),
+            generation,
+        })
+        .await;
+        assert_eq!(
+            queue_ids(&app, "n1"),
+            vec!["m-2".to_string()],
+            "client-side mode strips receipts from the polled view"
+        );
+    }
+
+    #[tokio::test]
+    async fn local_view_terminal_clears_queue_in_client_side_mode() {
+        let mut app = build_app_for_events();
+        app.server_side_loop = false;
+        seed_queue(&mut app, "n1", &[("m-1", "a"), ("m-2", "b")]);
+        drain_pending_events(&mut app);
+        let generation = app.agent_generation;
+        app.handle_event(AppEvent::AgentLocalView {
+            view: Box::new(local_view("n1", &[], AgentLifecycleStatus::Completed)),
+            generation,
+        })
+        .await;
+        assert!(!app.pending_child_messages.contains_key("n1"));
+        assert!(
+            drain_all(&mut app).iter().any(|ev| matches!(
+                ev,
+                AppEvent::ChildMessagesUndelivered { node_id, count: 2 } if node_id == "n1"
+            )),
+            "terminal polled view reports the undelivered count"
+        );
+    }
+
+    #[tokio::test]
+    async fn local_view_stale_generation_does_not_reconcile() {
+        let mut app = build_app_for_events();
+        app.server_side_loop = false;
+        seed_queue(&mut app, "n1", &[("m-1", "a")]);
+        app.handle_event(AppEvent::AgentLocalView {
+            view: Box::new(local_view("n1", &["m-1"], AgentLifecycleStatus::Completed)),
+            generation: app.agent_generation + 1,
+        })
+        .await;
+        assert_eq!(
+            queue_ids(&app, "n1"),
+            vec!["m-1".to_string()],
+            "a stale-generation view must not touch the queue"
+        );
+    }
+
+    // ── Send / remove round-trips ──────────────────────────────────────────
+
+    #[tokio::test]
+    async fn child_message_queued_appends_to_queue() {
+        let mut app = build_app_for_events();
+        app.handle_event(AppEvent::ChildMessageQueued {
+            node_id: "n1".to_string(),
+            message_id: "m-9".to_string(),
+            text: "x".to_string(),
+        })
+        .await;
+        assert_eq!(queue_ids(&app, "n1"), vec!["m-9".to_string()]);
+        assert_eq!(
+            app.pending_child_messages
+                .get("n1")
+                .map(|q| q[0].text.as_str()),
+            Some("x")
+        );
+    }
+
+    #[tokio::test]
+    async fn child_message_removed_drops_silently_when_not_read() {
+        let mut app = build_app_for_events();
+        seed_queue(&mut app, "n1", &[("m-1", "a"), ("m-2", "b")]);
+        drain_pending_events(&mut app);
+        app.handle_event(AppEvent::ChildMessageRemoved {
+            node_id: "n1".to_string(),
+            message_id: "m-1".to_string(),
+            already_read: false,
+        })
+        .await;
+        assert_eq!(queue_ids(&app, "n1"), vec!["m-2".to_string()]);
+        // Notice-specific: `App::new`'s background `SkillsReady` may land on the
+        // channel at any moment, so "no events at all" is not a stable claim.
+        assert!(
+            drain_notices(&mut app).is_empty(),
+            "a plain removal needs no notice"
+        );
+    }
+
+    #[tokio::test]
+    async fn child_message_removed_drops_and_notices_when_already_read() {
+        let mut app = build_app_for_events();
+        seed_queue(&mut app, "n1", &[("m-1", "a")]);
+        drain_pending_events(&mut app);
+        app.handle_event(AppEvent::ChildMessageRemoved {
+            node_id: "n1".to_string(),
+            message_id: "m-1".to_string(),
+            already_read: true,
+        })
+        .await;
+        assert!(queue_ids(&app, "n1").is_empty());
+        assert_eq!(
+            drain_notices(&mut app),
+            vec!["消息已被子代理读取，无法撤回。".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn undelivered_event_becomes_system_notice() {
+        let mut app = build_app_for_events();
+        drain_pending_events(&mut app);
+        app.handle_event(AppEvent::ChildMessagesUndelivered {
+            node_id: "n1".to_string(),
+            count: 2,
+        })
+        .await;
+        assert_eq!(
+            drain_notices(&mut app),
+            vec!["子代理已结束，2 条消息未送达".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn send_failed_restores_draft_into_focus_input() {
+        let mut app = build_app_for_events();
+        seed_focus(&mut app, "n1", None);
+        drain_pending_events(&mut app);
+        app.handle_event(AppEvent::ChildMessageSendFailed {
+            node_id: "n1".to_string(),
+            draft: "draft".to_string(),
+            error: "boom".to_string(),
+        })
+        .await;
+        let input = app
+            .focus_input
+            .as_ref()
+            .expect("non-409 failure restores the draft");
+        assert_eq!(input.text(), "draft");
+        assert_eq!(drain_notices(&mut app), vec!["发送失败：boom".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn send_failed_keeps_focus_closed_when_focus_moved_to_other_node() {
+        let mut app = build_app_for_events();
+        seed_focus(&mut app, "n2", None);
+        drain_pending_events(&mut app);
+        app.handle_event(AppEvent::ChildMessageSendFailed {
+            node_id: "n1".to_string(),
+            draft: "draft".to_string(),
+            error: "boom".to_string(),
+        })
+        .await;
+        assert!(
+            app.focus_input.is_none(),
+            "a draft for a node the user navigated away from must not pop input mode"
+        );
+        assert_eq!(drain_notices(&mut app), vec!["发送失败：boom".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn send_failed_409_does_not_restore_draft_and_clears_input() {
+        let mut app = build_app_for_events();
+        seed_focus(&mut app, "n1", Some("stale draft"));
+        drain_pending_events(&mut app);
+        app.handle_event(AppEvent::ChildMessageSendFailed {
+            node_id: "n1".to_string(),
+            draft: "draft".to_string(),
+            error: "send_child_message (409 Conflict)".to_string(),
+        })
+        .await;
+        assert!(
+            app.focus_input.is_none(),
+            "a terminal node must not re-enter input mode"
+        );
+        assert_eq!(
+            drain_notices(&mut app),
+            vec!["该子代理已结束，无法继续对话。".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn send_request_without_focus_is_a_noop() {
+        let mut app = build_app_for_events();
+        drain_pending_events(&mut app);
+        app.handle_event(AppEvent::SendChildMessageRequested {
+            capability: "cap".to_string(),
+            text: "hello".to_string(),
+        })
+        .await;
+        // Give a (wrongly) spawned request a chance to report back. The
+        // assertion is on notices / round-trip events rather than "channel
+        // empty" because `App::new`'s background `SkillsReady` may land late.
+        let _ = tokio::time::timeout(Duration::from_millis(50), async {
+            while app.event_rx.try_recv().is_ok() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        let stray = drain_all(&mut app);
+        assert!(
+            !stray.iter().any(|ev| {
+                matches!(
+                    ev,
+                    AppEvent::SystemNotice(_)
+                        | AppEvent::ChildMessageSendFailed { .. }
+                        | AppEvent::ChildMessageQueued { .. }
+                )
+            }),
+            "no focus → nothing to key the queue on → no spawn; got {stray:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn send_request_failure_round_trips_to_send_failed_and_restores_draft() {
+        // `localhost:0` refuses the connection, so the spawned request lands on
+        // the Err path — the real "failure keeps the draft" round-trip.
+        let mut app = build_app_for_events();
+        seed_focus(&mut app, "n1", None);
+        drain_pending_events(&mut app);
+        app.handle_event(AppEvent::SendChildMessageRequested {
+            capability: "cap".to_string(),
+            text: "hello".to_string(),
+        })
+        .await;
+        let failed = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match app.event_rx.try_recv() {
+                    Ok(AppEvent::ChildMessageSendFailed {
+                        node_id,
+                        draft,
+                        error,
+                    }) => break (node_id, draft, error),
+                    Ok(_) => continue,
+                    Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+                }
+            }
+        })
+        .await
+        .expect("spawned request must report back");
+        assert_eq!(failed.0, "n1");
+        assert_eq!(failed.1, "hello");
+        assert!(!failed.2.is_empty());
+        app.handle_event(AppEvent::ChildMessageSendFailed {
+            node_id: failed.0,
+            draft: failed.1,
+            error: failed.2,
+        })
+        .await;
+        assert_eq!(
+            app.focus_input.as_ref().map(|i| i.text()),
+            Some("hello".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn remove_head_without_capability_notifies_and_keeps_queue() {
+        let mut app = build_app_for_events();
+        seed_focus(&mut app, "n1", None);
+        seed_queue(&mut app, "n1", &[("m-1", "a")]);
+        drain_pending_events(&mut app);
+        app.handle_event(AppEvent::RemoveHeadChildMessageRequested)
+            .await;
+        assert_eq!(queue_ids(&app, "n1"), vec!["m-1".to_string()]);
+        assert_eq!(
+            drain_notices(&mut app),
+            vec!["无法寻址该子代理。".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn remove_head_with_empty_queue_is_silent() {
+        let mut app = build_app_for_events();
+        seed_addressable_child_focus(&mut app).await;
+        drain_pending_events(&mut app);
+        app.handle_event(AppEvent::RemoveHeadChildMessageRequested)
+            .await;
+        // Notice-specific (see `child_message_removed_drops_silently_when_not_read`).
+        assert!(
+            drain_notices(&mut app).is_empty(),
+            "addressable child + empty queue → nothing to remove → no request, no notice"
+        );
+    }
+
+    #[tokio::test]
+    async fn remove_head_with_capability_spawns_request_and_keeps_queue_until_confirmed() {
+        let mut app = build_app_for_events();
+        seed_addressable_child_focus(&mut app).await;
+        seed_queue(&mut app, "n1", &[("m-1", "a"), ("m-2", "b")]);
+        drain_pending_events(&mut app);
+        app.handle_event(AppEvent::RemoveHeadChildMessageRequested)
+            .await;
+        // `localhost:0` refuses → `Err` → "删除失败：…" and the queue is intact.
+        let notice = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match app.event_rx.try_recv() {
+                    Ok(AppEvent::SystemNotice(s)) => break s,
+                    Ok(_) => continue,
+                    Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+                }
+            }
+        })
+        .await
+        .expect("spawned delete must report back");
+        assert!(
+            notice.starts_with("删除失败："),
+            "unexpected notice: {notice}"
+        );
+        assert_eq!(
+            queue_ids(&app, "n1"),
+            vec!["m-1".to_string(), "m-2".to_string()],
+            "the local queue only changes on ChildMessageRemoved"
+        );
     }
 }

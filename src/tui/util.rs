@@ -827,7 +827,10 @@ pub fn agent_phase_from_event(event: &AppEvent) -> Option<AgentPhase> {
         | AppEvent::SkillsReloadFailed(_)
         | AppEvent::SendChildMessageRequested { .. }
         | AppEvent::RemoveHeadChildMessageRequested
-        | AppEvent::ChildMessagesUndelivered { .. } => None,
+        | AppEvent::ChildMessagesUndelivered { .. }
+        | AppEvent::ChildMessageQueued { .. }
+        | AppEvent::ChildMessageSendFailed { .. }
+        | AppEvent::ChildMessageRemoved { .. } => None,
     }
 }
 
