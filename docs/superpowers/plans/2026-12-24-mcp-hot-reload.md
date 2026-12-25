@@ -1741,27 +1741,27 @@ git commit -m "feat(web): add /mcp slash command with reload support"
 - Consumes: 全部前置任务。
 - Produces: 绿色验证门槛 + tasks.md 勾选。
 
-- [ ] **Step 1: Rust 格式与测试**
+- [x] **Step 1: Rust 格式与测试**
 
 Run: `cargo fmt && cargo test -p wgenty-code mcp 2>&1 | tail -30`
 Expected: fmt 无 diff（或自动修复后无残留）；所有含 `mcp` 的测试 PASS（含 `reload_plan_tests`、`reload_executor_tests`、handlers 契约测试）。
 
-- [ ] **Step 2: 全 crate 回归**
+- [x] **Step 2: 全 crate 回归**
 
 Run: `cargo test -p wgenty-code --lib 2>&1 | tail -15`
 Expected: 全 lib 测试无新增失败（若 base-ref 上已有失败项，与 `git stash` 后基线对比确认不回归）。
 
-- [ ] **Step 3: Web 验证**
+- [x] **Step 3: Web 验证**
 
 Run: `cd web && npx vitest run 2>&1 | tail -10 && npx tsc --noEmit`
 Expected: 全绿，tsc 无输出。
 
-- [ ] **Step 4: openspec 校验**
+- [x] **Step 4: openspec 校验**
 
 Run: `openspec validate mcp-hot-reload --strict`
 Expected: 通过。
 
-- [ ] **Step 5: 勾选 tasks.md 并提交**
+- [x] **Step 5: 勾选 tasks.md 并提交**
 
 将 `openspec/changes/mcp-hot-reload/tasks.md` 中 1.1-5.3 各项 `- [ ]` 改为 `- [x]`（若有未完成的子项，保持未勾选并在提交信息中说明原因）。
 
