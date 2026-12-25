@@ -787,15 +787,15 @@ export interface ModelRoutingInfo {
 - Modify: `web/src/features/panels/SubagentTreePanel.tsx:98,141`
 - Modify: `web/src/features/panels/SubagentTreePanel.test.tsx`
 
-- [ ] **Step 1: 写 3 个失败测试**（有路由信息显示徽章与模型 / 无路由信息不显示 / 跨厂商显示警示标）
+- [x] **Step 1: 写 3 个失败测试**（有路由信息显示徽章与模型 / 无路由信息不显示 / 跨厂商显示警示标）
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
-- [ ] **Step 3: 实现**（行内 label 后渲染 `<TierBadge tier={routing?.tier ?? null} />` + `<span className="hidden xl:inline">{routing?.model}</span>` + `<CrossProviderTag />`（条件）；`routing = entry.model_routing ?? traceNodes[entry.agent_id]?.model_routing`）
+- [x] **Step 3: 实现**（行内 label 后渲染 `<TierBadge tier={routing?.tier ?? null} />` + `<span className="hidden xl:inline">{routing?.model}</span>` + `<CrossProviderTag />`（条件）；`routing = entry.model_routing ?? traceNodes[entry.agent_id]?.model_routing`）
 
-- [ ] **Step 4: 运行转绿**
+- [x] **Step 4: 运行转绿**
 
-- [ ] **Step 5: Commit**（`git commit -m "feat(web): SubagentTreePanel 行内档位徽章与模型"`）
+- [x] **Step 5: Commit**（`git commit -m "feat(web): SubagentTreePanel 行内档位徽章与模型"`）
 
 ---
 
