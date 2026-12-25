@@ -567,15 +567,23 @@ pub struct ResetAgentGenerationRequest {
 /// `POST /api/v1/agents/children/:capability/message` -- inject a user message
 /// into a running direct child. The message lands in the child's mailbox and
 /// is drained at its next round boundary.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct SendChildMessageRequest {
     pub content: String,
 }
 
 /// `POST /api/v1/agents/children/:capability/message` response.
-#[derive(Debug, Serialize)]
+///
+/// `Serialize` for the daemon's JSON response, `Deserialize` for test/clients
+/// that read the response back (round-trip parity with the request DTO).
+#[derive(Debug, Serialize, Deserialize)]
 pub struct SendChildMessageResponse {
     pub queued: bool,
+    /// 服务端分配的消息标识（uuid）；客户端以它作为待投递队列项的键，
+    /// 用于后续 `DELETE …/message/:message_id` 或「已被消费」对账。
+    /// `#[serde(default)]` 保持旧客户端（只读 `queued`）兼容。
+    #[serde(default)]
+    pub message_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]

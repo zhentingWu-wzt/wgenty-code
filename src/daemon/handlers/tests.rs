@@ -4933,3 +4933,231 @@ async fn unbind_sessions_for_worktree_clears_matching_bindings() {
         );
     }
 }
+
+// ── Task 4: send_child_message message_id + DELETE endpoint ─────────────────
+
+/// 启动一个带单个已预留子节点的 daemon，返回 `(client, base_url, viewer,
+/// capability, inbox 路径, state)`。供 send / remove / view 三组端点测试共用。
+/// 启动流程克隆自 `transcript_and_cancel_endpoints_work_via_navigation_capability`。
+async fn child_message_fixture() -> (
+    reqwest::Client,
+    String,
+    String,
+    String,
+    std::path::PathBuf,
+    Arc<DaemonState>,
+) {
+    use crate::agent::SpawnChildRequest;
+    use crate::config::Settings;
+    use crate::daemon::models::CreateViewerResponse;
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut settings = Settings::default();
+    settings.storage.working_dir = temp.path().to_path_buf();
+    let app = crate::state::AppState::with_paths(
+        settings,
+        crate::utils::AppPaths {
+            config_dir: temp.path().join(".wgenty-code"),
+        },
+    );
+    let state = Arc::new(DaemonState::new(app).await);
+    let root = state.root_context("session").await.unwrap();
+    assert_eq!(
+        state.coordinator.advance_generation(&root.session_id).await,
+        1
+    );
+    let child = state
+        .coordinator
+        .reserve_child(&root, SpawnChildRequest::new("child"))
+        .await
+        .unwrap()
+        .context;
+    let inbox = crate::teams::mailbox::agent_inbox_path(child.agent_id.as_str()).unwrap();
+
+    let app = crate::daemon::routes::agent_routes().with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let base_url = format!("http://{address}");
+    let client = reqwest::Client::new();
+    let viewer = client
+        .post(format!("{base_url}/api/v1/ui/viewers"))
+        .send()
+        .await
+        .unwrap()
+        .json::<CreateViewerResponse>()
+        .await
+        .unwrap()
+        .viewer_token;
+    let root_view = client
+        .get(format!("{base_url}/api/v1/agents/self?session_id=session"))
+        .header(VIEWER_TOKEN_HEADER, &viewer)
+        .send()
+        .await
+        .unwrap()
+        .json::<LocalAgentViewResponse>()
+        .await
+        .unwrap();
+    let capability = root_view.children[0].navigation_capability.clone();
+    // Keep the tempdir alive for the caller by leaking it: tests are short-lived.
+    std::mem::forget(temp);
+    (client, base_url, viewer, capability, inbox, state)
+}
+
+#[tokio::test]
+async fn send_child_message_returns_id_and_persists_it() {
+    use crate::daemon::models::{SendChildMessageRequest, SendChildMessageResponse};
+    let (client, base_url, viewer, capability, inbox, _state) = child_message_fixture().await;
+
+    let sent = client
+        .post(format!(
+            "{base_url}/api/v1/agents/children/{capability}/message?session_id=session"
+        ))
+        .header(VIEWER_TOKEN_HEADER, &viewer)
+        .json(&SendChildMessageRequest {
+            content: "hello child".to_string(),
+        })
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sent.status(), StatusCode::OK);
+    let body: SendChildMessageResponse = sent.json().await.unwrap();
+    assert!(body.queued);
+    let id = body
+        .message_id
+        .expect("send response must carry message_id");
+    assert!(!id.is_empty());
+
+    let line = tokio::fs::read_to_string(&inbox).await.unwrap();
+    assert!(
+        line.contains(&format!("\"id\":\"{id}\"")),
+        "id persisted in inbox: {line}"
+    );
+    assert!(line.contains("\"from\":\"user\""));
+}
+
+#[tokio::test]
+async fn remove_child_message_deletes_persists_then_404() {
+    use crate::daemon::models::{SendChildMessageRequest, SendChildMessageResponse};
+    let (client, base_url, viewer, capability, inbox, _state) = child_message_fixture().await;
+
+    let send = |content: &str| {
+        let client = client.clone();
+        let url =
+            format!("{base_url}/api/v1/agents/children/{capability}/message?session_id=session");
+        let viewer = viewer.clone();
+        let content = content.to_string();
+        async move {
+            client
+                .post(url)
+                .header(VIEWER_TOKEN_HEADER, &viewer)
+                .json(&SendChildMessageRequest { content })
+                .send()
+                .await
+                .unwrap()
+                .json::<SendChildMessageResponse>()
+                .await
+                .unwrap()
+                .message_id
+                .unwrap()
+        }
+    };
+    let keep = send("keep me").await;
+    let drop = send("delete me").await;
+
+    let remove = |id: &str, session: &str| {
+        let client = client.clone();
+        let url = format!(
+            "{base_url}/api/v1/agents/children/{capability}/message/{id}?session_id={session}"
+        );
+        let viewer = viewer.clone();
+        async move {
+            client
+                .delete(url)
+                .header(VIEWER_TOKEN_HEADER, &viewer)
+                .send()
+                .await
+                .unwrap()
+        }
+    };
+
+    assert_eq!(
+        remove(&drop, "session").await.status(),
+        StatusCode::NO_CONTENT
+    );
+    let left = tokio::fs::read_to_string(&inbox).await.unwrap();
+    assert!(left.contains(&keep), "other message untouched");
+    assert!(!left.contains(&drop), "removed id gone from inbox");
+
+    // 再删一次：已不在 inbox（与"已被消费"同一路径）→ 404。
+    assert_eq!(
+        remove(&drop, "session").await.status(),
+        StatusCode::NOT_FOUND
+    );
+    // 缺 session_id → 400。
+    assert_eq!(remove(&keep, "").await.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn remove_child_message_on_terminal_child_is_409() {
+    use crate::daemon::models::{SendChildMessageRequest, SendChildMessageResponse};
+    let (client, base_url, viewer, capability, _inbox, state) = child_message_fixture().await;
+    let id = client
+        .post(format!(
+            "{base_url}/api/v1/agents/children/{capability}/message?session_id=session"
+        ))
+        .header(VIEWER_TOKEN_HEADER, &viewer)
+        .json(&SendChildMessageRequest {
+            content: "later".to_string(),
+        })
+        .send()
+        .await
+        .unwrap()
+        .json::<SendChildMessageResponse>()
+        .await
+        .unwrap()
+        .message_id
+        .unwrap();
+    let child_id = {
+        let root_view = client
+            .get(format!("{base_url}/api/v1/agents/self?session_id=session"))
+            .header(VIEWER_TOKEN_HEADER, &viewer)
+            .send()
+            .await
+            .unwrap()
+            .json::<LocalAgentViewResponse>()
+            .await
+            .unwrap();
+        root_view.children[0].agent_id.clone()
+    };
+    state
+        .subagent_progress
+        .write()
+        .await
+        .entry("session".to_string())
+        .or_default()
+        .insert(
+            child_id.clone(),
+            directory_progress(
+                &child_id,
+                crate::agent::SubagentStatus::Completed,
+                1,
+                1,
+                0,
+                Some(1),
+                Some(1),
+            ),
+        );
+
+    let resp = client
+        .delete(format!(
+            "{base_url}/api/v1/agents/children/{capability}/message/{id}?session_id=session"
+        ))
+        .header(VIEWER_TOKEN_HEADER, &viewer)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+}

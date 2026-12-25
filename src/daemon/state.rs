@@ -771,6 +771,18 @@ pub struct DaemonState {
     viewer_tokens: Arc<RwLock<HashMap<String, crate::agent::capability::ViewerId>>>,
     /// Root execution context per session, created via `ensure_root`.
     root_contexts: Arc<RwLock<HashMap<String, crate::agent::AgentExecutionContext>>>,
+    /// Shared `Mailbox` instances, keyed by inbox path. The daemon-side
+    /// child-messaging handlers (`send_child_message` / `remove_child_message`)
+    /// MUST take their `Mailbox` from here: `Mailbox`'s lock is per-instance,
+    /// so two ad-hoc `Mailbox::new(path)` instances on the same inbox path
+    /// would race on the tmp-file rewrite and lose messages. See
+    /// [`Self::shared_mailbox`].
+    ///
+    /// Out of scope by design: the subagent loop's own `MailboxInbox` (which
+    /// constructs its own `Mailbox` per agent). That pre-existing cross-instance
+    /// race is NOT addressed here; this map only serializes daemon-side
+    /// send/remove against each other.
+    mailboxes: tokio::sync::Mutex<HashMap<PathBuf, Arc<crate::teams::mailbox::Mailbox>>>,
     /// Session → bound worktree path (project v1: project → worktree → session,
     /// N:1). Sessions without an entry run in the main working_dir.
     pub session_workdirs: SessionWorkdirs,
@@ -925,6 +937,23 @@ impl DaemonState {
                 }
                 std::sync::Arc::new(router)
             })
+            .clone()
+    }
+
+    /// Shared per-inbox-path `Mailbox` (get-or-insert). `Mailbox` only
+    /// serializes operations on the SAME instance, so the daemon's
+    /// send/remove handlers must funnel through this single instance per
+    /// inbox path — otherwise two concurrent DELETEs (or a DELETE racing a
+    /// POST) would each rewrite the inbox from their own `Mailbox` and
+    /// lose each other's writes.
+    ///
+    /// The returned `Arc<Mailbox>` is cached for the daemon's lifetime;
+    /// inbox files are per-agent and never re-pointed, so eviction is
+    /// unnecessary.
+    pub async fn shared_mailbox(&self, path: PathBuf) -> Arc<crate::teams::mailbox::Mailbox> {
+        let mut map = self.mailboxes.lock().await;
+        map.entry(path.clone())
+            .or_insert_with(|| Arc::new(crate::teams::mailbox::Mailbox::new(path.clone())))
             .clone()
     }
 
@@ -1577,6 +1606,7 @@ impl DaemonState {
             capability_service,
             viewer_tokens: Arc::new(RwLock::new(HashMap::new())),
             root_contexts: Arc::new(RwLock::new(HashMap::new())),
+            mailboxes: tokio::sync::Mutex::new(HashMap::new()),
             session_workdirs: Arc::new(std::sync::RwLock::new(HashMap::new())),
             projects,
             memory_router,
