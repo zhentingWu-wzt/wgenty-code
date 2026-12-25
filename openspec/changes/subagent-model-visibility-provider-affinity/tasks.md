@@ -25,7 +25,7 @@
 - [x] 4.1 `src/teams/trace_sink.rs`：`SubagentProgressEvent` 新增 `model_routing` 字段，`from_progress` 透传；补单测断言事件 JSON 含 `model_routing` 且 `None` 时不序列化
 - [x] 4.2 `src/daemon/models.rs` + `src/daemon/handlers/agents.rs`：`SelfAgentResponse` / `DirectChildResponse` / `AgentDirectoryEntry` 新增 `#[serde(default, skip_serializing_if = "Option::is_none")] model_routing`，`assemble_local_view`（self 与 children 的 `cumulative_tokens` 交叉填充处）与 `to_directory_entry` 同步填充；补 handler 测试断言目录条目与详情携带路由信息
 - [x] 4.3 `src/tui/app/server_side.rs`：事件→progress 转换处透传 `model_routing`；补单测
-- [ ] 4.4 `src/daemon/restore.rs`：确认恢复的 progress `model_routing: None`（spec 允许为空）；补单测断言恢复不报错且字段为空
+- [x] 4.4 `src/daemon/restore.rs`：确认恢复的 progress `model_routing: None`（spec 允许为空）；补单测断言恢复不报错且字段为空
 
 ## 5. Web 子代理面板
 

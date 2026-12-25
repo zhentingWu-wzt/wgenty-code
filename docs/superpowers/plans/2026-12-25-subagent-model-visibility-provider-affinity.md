@@ -708,15 +708,15 @@ git commit -m "feat(subagent): interception-2 跨厂商回归会话模型 + Prog
 **Files:**
 - Modify: `src/daemon/restore.rs:219`
 
-- [ ] **Step 1: 写失败测试**（恢复的 progress `model_routing == None`）
+- [x] **Step 1: 写失败测试**（恢复的 progress `model_routing == None`）
 
-- [ ] **Step 2: 运行确认失败**（字段已在 1.1 占位 `None`，此测试天然通过——**注意**：本任务是**验证性**任务，不需要先红；直接写测试并运行确认通过即可）
+- [x] **Step 2: 运行确认失败**（字段已在 1.1 占位 `None`，此测试天然通过——**注意**：本任务是**验证性**任务，不需要先红；直接写测试并运行确认通过即可）
 
-- [ ] **Step 3: 实现**（无需改动；若发现恢复路径把 trace 的 model_routing 反序列化回来，改为显式 `None`）
+- [x] **Step 3: 实现**（无需改动；若发现恢复路径把 trace 的 model_routing 反序列化回来，改为显式 `None`）
 
-- [ ] **Step 4: 运行转绿**
+- [x] **Step 4: 运行转绿**
 
-- [ ] **Step 5: Commit**（`git commit -m "test(restore): 恢复的 progress 无 model_routing"`）
+- [x] **Step 5: Commit**（`git commit -m "test(restore): 恢复的 progress 无 model_routing"`）
 
 ---
 
