@@ -29,7 +29,7 @@
 
 ## 5. Web 子代理面板
 
-- [ ] 5.1 `web/src/api/types.ts`：新增 `ModelTier` / `RouteSource` / `FallbackReason`（判别联合）/ `ModelRoutingInfo` 类型，`AgentDirectoryEntry` / `DirectChildResponse` / `SelfAgentResponse` 新增 `model_routing?: ModelRoutingInfo | null`；`web/src/state/subagentTraceStore.ts` 的 `SubagentNode` 新增 `model_routing?`，trace 事件应用处 `model_routing: ev.model_routing ?? existing?.model_routing`（事件为空时保留旧值）
+- [x] 5.1 `web/src/api/types.ts`：新增 `ModelTier` / `RouteSource` / `FallbackReason`（判别联合）/ `ModelRoutingInfo` 类型，`AgentDirectoryEntry` / `DirectChildResponse` / `SelfAgentResponse` 新增 `model_routing?: ModelRoutingInfo | null`；`web/src/state/subagentTraceStore.ts` 的 `SubagentNode` 新增 `model_routing?`，trace 事件应用处 `model_routing: ev.model_routing ?? existing?.model_routing`（事件为空时保留旧值）
 - [ ] 5.2 新建 `web/src/features/panels/ModelRoutingBadge.tsx`：`TierBadge`（light/medium/heavy）+ `CrossProviderTag` + `ReturnedToSessionTag`；配套 `.test.tsx` 断言 tier 为空时不渲染徽章
 - [ ] 5.3 `SubagentTreePanel.tsx`：行内 label 后渲染 `TierBadge` + 模型名（模型名用 `hidden xl:inline` 控制宽度，徽章始终显示），跨厂商时 `CrossProviderTag`；数据优先取 directory entry 的 `model_routing`，为空时回落同 `agent_id` 的 trace node；`SubagentTreePanel.test.tsx` 新增「有路由信息显示徽章与模型 / 无路由信息不显示 / 跨厂商显示警示标」三个用例
 - [ ] 5.4 `SubagentDetailPanel.tsx`：头部状态行加 `provider/model`、`TierBadge`、判定来源文案、`CrossProviderTag` / `ReturnedToSessionTag`；数据取 `LocalAgentViewResponse` 的 `self_view` / `children[].model_routing`，为空时回落 trace node；`SubagentDetailPanel.test.tsx` 新增「完整路由依据展示」与「回归重试标识」两个用例

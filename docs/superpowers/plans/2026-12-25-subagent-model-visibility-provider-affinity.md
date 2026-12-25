@@ -726,11 +726,11 @@ git commit -m "feat(subagent): interception-2 跨厂商回归会话模型 + Prog
 - Modify: `web/src/api/types.ts:319,335,359`
 - Modify: `web/src/state/subagentTraceStore.ts:13,80-100`
 
-- [ ] **Step 1: 写失败测试**（`subagentTraceStore.test.ts`：事件带 `model_routing` 时 `SubagentNode.model_routing` 更新；事件为空时保留旧值）
+- [x] **Step 1: 写失败测试**（`subagentTraceStore.test.ts`：事件带 `model_routing` 时 `SubagentNode.model_routing` 更新；事件为空时保留旧值）
 
-- [ ] **Step 2: 运行确认失败**（`cd web && npx vitest run subagentTraceStore`）
+- [x] **Step 2: 运行确认失败**（`cd web && npx vitest run subagentTraceStore`）
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 ```ts
 // types.ts
@@ -757,9 +757,9 @@ export interface ModelRoutingInfo {
 - `SelfAgentResponse` / `DirectChildResponse` / `AgentDirectoryEntry` 加 `model_routing?: ModelRoutingInfo | null`。
 - `SubagentNode` 加 `model_routing?: ModelRoutingInfo`；事件应用处 `model_routing: ev.model_routing ?? existing?.model_routing`。
 
-- [ ] **Step 4: 运行转绿**
+- [x] **Step 4: 运行转绿**
 
-- [ ] **Step 5: Commit**（`git commit -m "feat(web): ModelRoutingInfo 类型 + trace store 携带路由"`）
+- [x] **Step 5: Commit**（`git commit -m "feat(web): ModelRoutingInfo 类型 + trace store 携带路由"`）
 
 ---
 
