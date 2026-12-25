@@ -8,12 +8,6 @@ import {
 } from "./sessionRunner";
 import type { DaemonClient } from "../api/client";
 import type { SessionEvent } from "../api/types";
-import { toast } from "sonner";
-
-// Toast assertions (truncation hint): the real toaster is DOM noise in jsdom.
-vi.mock("sonner", () => ({
-  toast: { error: vi.fn(), warning: vi.fn(), success: vi.fn(), info: vi.fn() },
-}));
 
 // ── Fake ws push channel ─────────────────────────────────────────────────────
 // sessionRunner consumes the wsChannel singleton; tests swap it for a local
@@ -254,13 +248,12 @@ describe("runSessionTurn (server-side observer)", () => {
     expect(messages.filter((m) => m.runtimeNotice)).toHaveLength(0);
   });
 
-  it("warns on turn_done finish_reason length (silent truncation regression)", async () => {
+  it("surfaces turn_done finish_reason length as an inline truncation notice", async () => {
     // Reasoning models can burn the whole max_tokens budget on
     // reasoning_content: the provider answers finish_reason "length"
     // (Anthropic "max_tokens" is normalized to "length" daemon-side) and the
-    // turn ENDS with no visible content. The observer must say so instead
-    // of looking like the agent just stopped.
-    vi.mocked(toast.warning).mockClear();
+    // turn ENDS with no visible content. The observer must say so inline
+    // instead of looking like the agent just stopped.
     const client = fakeClient({
       events: [
         makeEvent(1, "reasoning_delta", { text: "very long thinking…" }),
@@ -270,8 +263,9 @@ describe("runSessionTurn (server-side observer)", () => {
     const id = useSessionManager.getState().createLocalSession("s1");
     await runSessionTurn(client as unknown as DaemonClient, id, "go");
 
-    expect(toast.warning).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(toast.warning).mock.calls[0][0]).toContain("truncated");
+    const messages = useSessionManager.getState().entries[id].store.getState().messages;
+    const notice = messages.find((m) => m.runtimeNotice?.title === "响应已截断");
+    expect(notice?.runtimeNotice?.body).toContain("max_tokens");
     // The turn itself still settles normally (idle, not error).
     expect(useSessionManager.getState().entries[id].status).toBe("idle");
   });
@@ -931,10 +925,14 @@ describe("compactSessionTurn", () => {
     await compactSessionTurn(client as unknown as DaemonClient, id);
 
     // Even a no-op compaction reloads from the daemon — display follows the
-    // stored history either way.
+    // stored history either way — and appends one inline no-op notice.
     expect(entry.store.getState().messages.map((m) => m.content)).toEqual([
       "summary of everything",
+      "",
     ]);
+    expect(entry.store.getState().messages.at(-1)?.runtimeNotice).toMatchObject({
+      title: "无需压缩",
+    });
     // A no-op response carries no estimate and must not clobber the bar.
     expect(entry.store.getState().contextTokens).toBe(54_000);
     expect(entry.store.getState().lastError).toBeNull();
@@ -957,6 +955,56 @@ describe("compactSessionTurn", () => {
     expect(store.isRunning).toBe(false);
     // Error path marks the manager status so the failure stays visible.
     expect(useSessionManager.getState().entries[id].status).toBe("error");
+  });
+
+  it("subscribes to session events so compacting phase/context update live", async () => {
+    // The daemon publishes phase_changed(compacting) → usage_update →
+    // phase_changed(thinking, compacted:true) → turn_done on the session ws
+    // stream while POST /compact is still pending. The runner must subscribe
+    // before the POST (event-driven progress, not a toast after the fact) and
+    // keep the final notice exactly once after the authoritative reload.
+    const client = {
+      compactSession: vi.fn(async () => {
+        serverSend("daemon-s1", makeEvent(1, "phase_changed", { phase: "compacting" }));
+        serverSend("daemon-s1", makeEvent(2, "usage_update", { prompt_tokens: 900 }));
+        serverSend(
+          "daemon-s1",
+          makeEvent(3, "phase_changed", {
+            phase: "thinking",
+            compacted: true,
+            summary_chars: 200,
+            compressed_len: 42,
+          }),
+        );
+        serverSend("daemon-s1", makeEvent(4, "turn_done", { finish_reason: "stop" }));
+        return {
+          run_id: "r1",
+          session_id: "daemon-s1",
+          compacted: true,
+          summary_chars: 200,
+          compressed_len: 42,
+          context_tokens: 900,
+        };
+      }) as never,
+      loadSession: vi.fn().mockResolvedValue({
+        id: "daemon-s1",
+        messages: [{ role: "user", content: "compact view" }],
+      }) as never,
+    };
+    const id = useSessionManager.getState().createLocalSession("s1");
+    const entry = useSessionManager.getState().entries[id];
+    entry.daemonId = "daemon-s1";
+    entry.store.getState().setContextTokens(54_000);
+
+    await compactSessionTurn(client as unknown as DaemonClient, id);
+
+    const store = entry.store.getState();
+    // usage_update from the stream already refreshed the bar mid-compaction.
+    expect(store.contextTokens).toBe(900);
+    // The streamed compacted:true notice must not be duplicated by the
+    // post-reload append (replaceMessages wipes it, then one notice lands).
+    const notices = store.messages.filter((m) => m.runtimeNotice?.title === "上下文已压缩");
+    expect(notices).toHaveLength(1);
   });
 
   it("is a no-op without a daemon-bound session", async () => {

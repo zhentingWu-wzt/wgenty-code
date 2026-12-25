@@ -11,6 +11,17 @@ async fn test_app_state(settings: crate::config::Settings) -> (DaemonState, temp
     let temp = tempfile::tempdir().expect("tempdir for test_app_state");
     let mut settings = settings;
     settings.storage.working_dir = temp.path().to_path_buf();
+    // Hermetic (I2 fix): dismiss codegraph for the tempdir so MCP connect /
+    // reload paths always take the skip branch regardless of whether the host
+    // has `codegraph` on PATH. Without this, `probe_install_state` →
+    // `which::which("codegraph")` made test outcomes host-dependent (CI
+    // without codegraph passed; dev machines with codegraph but a failing /
+    // slow `serve` in a tempdir failed deterministically).
+    settings
+        .integrations
+        .codegraph
+        .dismissed_paths
+        .push(temp.path().to_path_buf());
     let app = crate::state::AppState::with_paths(
         settings,
         crate::utils::AppPaths {
@@ -18,6 +29,10 @@ async fn test_app_state(settings: crate::config::Settings) -> (DaemonState, temp
         },
     );
     let state = DaemonState::new(app).await;
+    // 测试不走真实 daemon 启动流程（new() 不再 spawn 后台 MCP 连接任务，
+    // spawn_mcp_startup_connect 由生产启动点显式调用），这里显式打开
+    // startup-ready 门闸，否则 reload_mcp 会等真实连接。
+    state.mark_mcp_startup_ready();
     (state, temp)
 }
 
@@ -4067,6 +4082,7 @@ fn sample_bg_result(
         task_id: task_id.to_string(),
         session_id: session_id.map(str::to_string),
         agent_id: None,
+        name: None,
         result_type: "command".to_string(),
         command: "true".to_string(),
         stdout: String::new(),
@@ -4231,6 +4247,44 @@ async fn get_background_results_returns_snapshot_without_draining() {
     assert_eq!(first, second);
 }
 
+/// `POST /background/tasks/:id/cancel` returns `cancelled: true` for a
+/// running task (and the task then delivers no result), `false` for an
+/// unknown id — both as 200 so a stale panel row is a harmless no-op.
+#[cfg(unix)] // spawn + process-group kill chain uses Unix shell primitives.
+#[tokio::test]
+async fn cancel_background_task_stops_running_task_and_reports_unknown_ids() {
+    use axum::extract::{Path, State};
+    use axum::Json;
+
+    let state = Arc::new(global_event_test_state().await);
+    let task_id = state
+        .background_manager
+        .spawn_for_session(
+            "sleep 30",
+            30,
+            crate::sandbox::EffectiveMode::Yolo,
+            None,
+            crate::tools::execution::background::SpawnOptions {
+                session_id: Some("session-a".to_string()),
+                agent_id: None,
+                name: None,
+            },
+        )
+        .await
+        .expect("spawn long-running task");
+
+    let Json(body) = cancel_background_task(State(state.clone()), Path(task_id.clone())).await;
+    assert_eq!(body["cancelled"], serde_json::json!(true));
+    // Cancelled tasks never deliver a result; a second cancel is a no-op.
+    assert!(state.background_manager.drain_results().await.is_empty());
+    let Json(again) = cancel_background_task(State(state.clone()), Path(task_id.clone())).await;
+    assert_eq!(again["cancelled"], serde_json::json!(false));
+
+    // Unknown id → {"cancelled": false} with 200.
+    let Json(unknown) = cancel_background_task(State(state), Path("bg_unknown".to_string())).await;
+    assert_eq!(unknown["cancelled"], serde_json::json!(false));
+}
+
 /// End-to-end wiring: results completed in the tool-layer background
 /// manager flow into the daemon's retained queue (hook replaces the
 /// drain queue daemon-side) and are broadcast on the global event bus.
@@ -4245,8 +4299,11 @@ async fn background_manager_results_flow_into_retained_queue() {
             300,
             crate::sandbox::EffectiveMode::Yolo,
             None,
-            Some("session-a".to_string()),
-            None,
+            crate::tools::execution::background::SpawnOptions {
+                session_id: Some("session-a".to_string()),
+                agent_id: None,
+                name: None,
+            },
         )
         .await
         .expect("background command starts");
@@ -5129,4 +5186,184 @@ fn to_directory_entry_carries_model_routing_and_omits_none() {
     let decoded: crate::daemon::models::AgentDirectoryEntry =
         serde_json::from_value(legacy).unwrap();
     assert_eq!(decoded.model_routing, None);
+}
+
+/// MCP 热重载唯一执行入口 `DaemonState::reload_mcp` 的幂等性契约：
+/// 配置未变化时第三轮必须收敛为 no-op（changed:false、无 outcomes）。
+/// 同时隐式覆盖互斥锁存在性：连续三轮 reload 串行执行，无死锁。
+/// timeout 保护：startup-ready 门闸若有回归（错过唤醒）测试会快速失败
+/// 而不是永久挂起 CI。
+#[tokio::test]
+async fn reload_mcp_is_noop_when_config_unchanged() {
+    let third = tokio::time::timeout(std::time::Duration::from_secs(120), async {
+        let (state, _temp) = test_app_state_default().await;
+        let state = std::sync::Arc::new(state);
+        // 默认 settings 无用户 MCP server（helper 已注入 codegraph dismissed，
+        // 使三轮 reload 的 codegraph 探测固定走 skip 路径，不依赖主机是否
+        // 安装 codegraph —— I2）。第一轮建立 effective-config 快照；三轮
+        // 配置一致，收敛为 no-op。
+        let _first = state.reload_mcp().await.expect("first reload");
+        let _second = state.reload_mcp().await.expect("second reload");
+        state.reload_mcp().await.expect("third reload")
+    })
+    .await
+    .expect("test timed out: startup-ready gate deadlocked?");
+    assert!(
+        !third.changed,
+        "unchanged config must converge to no-op, got {third:?}"
+    );
+    assert!(third.outcomes.is_empty());
+}
+
+/// C1 回归（fix round 1）：**不手动开门**的接线测试。
+///
+/// 前一实现中 `new()` 后台连接任务 clone 的是局部 `startup_ready_gate`（实例
+/// A），而 `Self.mcp_startup_ready` 字段初始化为 `Arc::new(StartupGate::new())`
+/// （全新实例 B）——生产 `reload_mcp` 等待的 B 永不就绪，首次 reload 永久挂起
+/// 且永久持有 `mcp_reload_mutex`，后续 reload 排队死锁。现有测试全部经
+/// `mark_mcp_startup_ready()` 手动开门（对 B 置位），掩盖了断连。
+///
+/// 本测试驱动生产启动点使用的同一入口 `spawn_mcp_startup_connect()`（daemon::
+/// run / tui::spawn_embedded_daemon 都调用它），**不调用任何开门 helper**：
+/// 后台连接任务完成后，`state` 字段持有的门闸必须变为就绪——闭包里的门闸
+/// 与字段里的门闸必须同源，C1 类断连会被这里捕获。
+///
+/// hermetic（I2 同源诉求）：注入 codegraph dismissed 状态（working_dir 在
+/// dismissed_paths），`connect_configured_tools` 走 skip 路径立即完成，测试
+/// 不依赖主机是否安装 codegraph。timeout 保护：门闸若再次断连，测试快速
+/// 失败而非挂死 CI。
+#[tokio::test]
+async fn mcp_startup_ready_gate_opens_after_background_connect() {
+    let temp = tempfile::tempdir().expect("temp directory");
+    let mut settings = crate::config::Settings::default();
+    settings.storage.working_dir = temp.path().to_path_buf();
+    settings
+        .integrations
+        .codegraph
+        .dismissed_paths
+        .push(temp.path().to_path_buf());
+    let app = crate::state::AppState::with_paths(
+        settings,
+        crate::utils::AppPaths {
+            config_dir: temp.path().join(".wgenty-code"),
+        },
+    );
+    let state = std::sync::Arc::new(DaemonState::new(app).await);
+    // 生产接线：后台连接任务由启动入口显式 spawn（不手动 mark ready）。
+    state.spawn_mcp_startup_connect();
+    let opened = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        state.mcp_startup_ready.wait_ready().await;
+    })
+    .await;
+    assert!(
+        opened.is_ok(),
+        "startup-ready gate never opened: the background MCP connect task marks \
+         a different StartupGate instance than the one DaemonState.mcp_startup_ready \
+         holds (C1: dual gate instances -> production reload_mcp deadlocks)"
+    );
+}
+
+#[tokio::test]
+async fn reload_mcp_endpoint_contract_and_auth() {
+    use tower::Service as _;
+
+    let (state, _temp) = test_app_state_default().await;
+    let state = std::sync::Arc::new(state);
+    // 启动后台连接可能尚未写完快照；先建立快照，再验证 no-op。
+    let _ = state.reload_mcp().await.expect("baseline reload");
+    let _ = state.reload_mcp().await.expect("converged reload");
+
+    let (_health, mut protected) =
+        crate::daemon::routes::create_routers(state.clone(), "test-token".to_string());
+    let unauthorized = protected
+        .call(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/v1/mcp/reload")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+
+    let response = protected
+        .call(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/v1/mcp/reload")
+                .header("authorization", "Bearer test-token")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["changed"], serde_json::json!(false));
+    assert_eq!(value["actions"], serde_json::json!([]));
+}
+
+/// 回归（final review I3）：auto_start=false 的 server 在 reload 中是"有意
+/// 不连接"的空操作，但结果摘要必须如实标注 `skipped: true`（而非
+/// connect + 无 error 的成功假象）。走生产 reload 路径（不 spawn 子进程：
+/// skip 分支在连接之前返回），经 HTTP 端点断言 wire 契约。
+#[tokio::test]
+async fn reload_mcp_endpoint_marks_skipped_actions() {
+    use tower::Service as _;
+
+    let mut settings = crate::config::Settings::default();
+    settings.integrations.mcp_servers = vec![crate::config::mcp_config::McpConfig {
+        name: "alpha".to_string(),
+        command: "cmd".to_string(),
+        args: vec![],
+        env: Default::default(),
+        cwd: None,
+        status: crate::config::mcp_config::McpServerStatus::Unknown,
+        capabilities: vec![],
+        auto_start: false,
+        filesystem_path: None,
+    }];
+    let (state, _temp) = test_app_state(settings).await;
+    let state = std::sync::Arc::new(state);
+
+    // 首轮 reload 经 HTTP 端点：快照为空 → alpha 进 plan（Connect）→
+    // auto_start=false → skipped 空操作（不 spawn 子进程：skip 分支在连接
+    // 之前返回；codegraph 注入条目经 dismissed 也走 skip）。
+    let (_health, mut protected) =
+        crate::daemon::routes::create_routers(state.clone(), "test-token".to_string());
+    let response = protected
+        .call(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/v1/mcp/reload")
+                .header("authorization", "Bearer test-token")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["changed"], serde_json::json!(true), "{value}");
+    let alpha_action = value["actions"]
+        .as_array()
+        .and_then(|actions| {
+            actions
+                .iter()
+                .find(|action| action["name"] == serde_json::json!("alpha"))
+        })
+        .unwrap_or_else(|| panic!("missing alpha action: {value}"));
+    assert_eq!(
+        alpha_action["skipped"],
+        serde_json::json!(true),
+        "auto_start=false 条目必须标注 skipped: {alpha_action}"
+    );
+    assert_eq!(alpha_action["error"], serde_json::json!(null));
 }

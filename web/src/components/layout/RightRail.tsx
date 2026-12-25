@@ -83,7 +83,7 @@ export function RightRail({ client }: { client: DaemonClient }) {
             {rightPanel === "sessions" && <SessionsPanel client={client} />}
             {rightPanel === "files" && <FilesPanel client={client} />}
             {rightPanel === "scm" && <SourceControlPanel client={client} />}
-            {rightPanel === "background" && <BackgroundTasksPanel />}
+            {rightPanel === "background" && <BackgroundTasksPanel client={client} />}
             {rightPanel === "skills" && <SkillsPanel client={client} />}
             {rightPanel === "memory" && <MemoryPanel client={client} />}
             {rightPanel === "checkpoints" && <CheckpointsPanel client={client} />}

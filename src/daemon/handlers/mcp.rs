@@ -107,4 +107,34 @@ pub async fn restart_mcp_server(
     Ok(StatusCode::OK)
 }
 
+/// `POST /api/v1/mcp/reload` — manually trigger an MCP hot reload using the
+/// live settings handle. Serialised with watcher-triggered reloads through
+/// `DaemonState::reload_mcp`; ConfigChanged is broadcast there on change.
+pub async fn reload_mcp_servers(
+    State(state): State<Arc<DaemonState>>,
+) -> Result<Json<ReloadMcpResponse>, (StatusCode, String)> {
+    let summary = state
+        .reload_mcp()
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+    Ok(Json(ReloadMcpResponse {
+        changed: summary.changed,
+        actions: summary
+            .outcomes
+            .into_iter()
+            .map(|o| McpReloadAction {
+                name: o.name,
+                action: match o.action {
+                    crate::mcp::ReloadAction::Connect => "connect",
+                    crate::mcp::ReloadAction::Reconnect => "reconnect",
+                    crate::mcp::ReloadAction::Remove => "remove",
+                }
+                .to_string(),
+                skipped: o.skipped,
+                error: o.error,
+            })
+            .collect(),
+    }))
+}
+
 // ── Sessions ──────────────────────────────────────────────────────────────────

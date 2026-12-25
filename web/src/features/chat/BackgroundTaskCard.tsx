@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, Loader2, Terminal } from "lucide-react";
-import type { BackgroundTask } from "../../state/sessionStore";
+import { isBackgroundTaskLive, taskLabel, type BackgroundTask } from "../../state/sessionStore";
 import { cn } from "../../lib/utils";
 import { formatMs } from "./backgroundTaskFormat";
 
@@ -16,7 +16,10 @@ import { formatMs } from "./backgroundTaskFormat";
  * available, otherwise the observed wall-clock is used.
  */
 export function BackgroundTaskCard({ task }: { task: BackgroundTask }) {
-  const live = task.status !== "completed";
+  const live = isBackgroundTaskLive(task);
+  const cancelled = task.status === "cancelled";
+  // Purpose-first labeling shared with the tasks panel.
+  const label = taskLabel(task);
   // Clock only ticks while live; after completion the daemon's duration wins,
   // else the last OBSERVED elapsed (only meaningful when the card was ever
   // live — a replayed receipt has no measurement and shows nothing rather
@@ -32,8 +35,9 @@ export function BackgroundTaskCard({ task }: { task: BackgroundTask }) {
         : `exit ${task.exit_code}`
       : null;
 
-  const statusText =
-    task.status === "starting"
+  const statusText = cancelled
+    ? "cancelled"
+    : task.status === "starting"
       ? "starting"
       : task.status === "running"
         ? "running"
@@ -58,7 +62,9 @@ export function BackgroundTaskCard({ task }: { task: BackgroundTask }) {
           ? ok
             ? "border-l-success"
             : "border-l-danger"
-          : "border-l-primary",
+          : cancelled
+            ? "border-l-muted-foreground"
+            : "border-l-primary",
       )}
       data-testid="background-task-card"
       data-task-id={task.task_id || undefined}
@@ -69,9 +75,24 @@ export function BackgroundTaskCard({ task }: { task: BackgroundTask }) {
         {live ? (
           <Loader2 size={12} className="shrink-0 animate-spin text-primary" />
         ) : (
-          <Terminal size={12} className={cn("shrink-0", ok ? "text-success" : "text-danger")} />
+          <Terminal
+            size={12}
+            className={cn(
+              "shrink-0",
+              cancelled ? "text-muted-foreground" : ok ? "text-success" : "text-danger",
+            )}
+          />
         )}
-        <span className="shrink-0 font-medium text-foreground">{task.task_id || "background"}</span>
+        {/* Purpose first (model-given name or derived), id as a quiet tag —
+            always shown so the task stays referenceable from the chat. */}
+        <span className="min-w-0 truncate font-medium text-foreground" title={label}>
+          {label}
+        </span>
+        {task.task_id && (
+          <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+            {task.task_id}
+          </span>
+        )}
         <span className="shrink-0 text-[10px] tracking-wide uppercase text-muted-foreground">
           {statusText}
         </span>

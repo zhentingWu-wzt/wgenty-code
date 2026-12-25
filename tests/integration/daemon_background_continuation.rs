@@ -39,6 +39,7 @@ fn result_for(session_id: &str) -> BackgroundResult {
         task_id: "bg_1".to_string(),
         session_id: Some(session_id.to_string()),
         agent_id: None,
+        name: None,
         result_type: "command".to_string(),
         command: "printf done".to_string(),
         stdout: "done".to_string(),

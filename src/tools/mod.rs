@@ -477,6 +477,48 @@ impl ToolRegistry {
         exposed_name
     }
 
+    /// Register a proxy whose exposed name was already de-duplicated by the
+    /// caller (e.g. `build_tool_proxies`). Writes `tool_sources` so the tool is
+    /// covered by `remove_external_tools_for`. Semantically identical to
+    /// `register_external` minus the prefixing pass.
+    pub fn register_external_pre_exposed(&self, server_name: &str, tool: Box<dyn Tool>) -> String {
+        let exposed_name = tool.name().to_string();
+        self.tool_sources
+            .write()
+            .expect("lock poisoned: tool sources")
+            .insert(exposed_name.clone(), server_name.to_string());
+        self.tools
+            .write()
+            .expect("lock poisoned: tools")
+            .insert(exposed_name.clone(), Arc::from(tool));
+        exposed_name
+    }
+
+    /// Remove every external tool contributed by `server_name`, cleaning both
+    /// the `tools` map and the `tool_sources` mapping. Built-in tools (no
+    /// source entry) and other servers' tools are untouched. Returns the
+    /// number of removed tools. Used by MCP hot-reload and server shutdown.
+    pub fn remove_external_tools_for(&self, server_name: &str) -> usize {
+        let names: Vec<String> = self
+            .tool_sources
+            .read()
+            .expect("lock poisoned: tool sources")
+            .iter()
+            .filter(|(_, source)| *source == server_name)
+            .map(|(name, _)| name.clone())
+            .collect();
+        let mut tools = self.tools.write().expect("lock poisoned: tools");
+        let mut sources = self
+            .tool_sources
+            .write()
+            .expect("lock poisoned: tool sources");
+        for name in &names {
+            tools.remove(name);
+            sources.remove(name);
+        }
+        names.len()
+    }
+
     /// Wire the external skill registry into the `skill` tool so it can resolve external skills.
     ///
     /// Replaces the existing `SkillTool` (created via `SkillTool::new()` without a registry)
@@ -498,6 +540,18 @@ impl ToolRegistry {
             .read()
             .expect("lock poisoned: tools")
             .get(name)
+            .cloned()
+    }
+
+    /// Source server name for a registered external tool (read-clone), used by
+    /// MCP hot-reload tests to assert `tool_sources` mapping without exposing
+    /// the private field. Returns None for built-in tools.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn external_tool_source(&self, tool_name: &str) -> Option<String> {
+        self.tool_sources
+            .read()
+            .expect("lock poisoned: tool sources")
+            .get(tool_name)
             .cloned()
     }
 
@@ -1483,5 +1537,49 @@ mod external_tool_tests {
                 "tool arguments must never be persisted: {row}"
             );
         }
+    }
+
+    struct DummyTool(&'static str);
+
+    #[async_trait::async_trait]
+    impl Tool for DummyTool {
+        fn name(&self) -> &str {
+            self.0
+        }
+        fn description(&self) -> &str {
+            "dummy"
+        }
+        fn input_schema(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object"})
+        }
+        async fn execute(&self, _input: serde_json::Value) -> Result<ToolOutput, ToolError> {
+            Ok(ToolOutput::text("ok"))
+        }
+    }
+
+    #[test]
+    fn remove_external_tools_for_scopes_to_server() {
+        let registry = ToolRegistry::new();
+        registry.register_external("alpha", Box::new(DummyTool("shared")));
+        registry.register_external("beta", Box::new(DummyTool("shared")));
+        registry.register_external("beta", Box::new(DummyTool("beta_only")));
+
+        // beta 的 "shared" 因冲突被命名为 "beta__shared"；alpha 保留原名。
+        assert!(registry.get("shared").is_some());
+        assert!(registry.get("beta__shared").is_some());
+
+        let removed = registry.remove_external_tools_for("beta");
+        assert_eq!(removed, 2);
+        assert!(registry.get("beta__shared").is_none());
+        assert!(registry.get("beta_only").is_none());
+        // alpha 的工具（含同名 "shared"）不受影响
+        assert!(registry.get("shared").is_some());
+        assert_eq!(
+            registry.tool_sources.read().unwrap().get("shared").unwrap(),
+            "alpha"
+        );
+
+        // 幂等：再次移除返回 0
+        assert_eq!(registry.remove_external_tools_for("beta"), 0);
     }
 }

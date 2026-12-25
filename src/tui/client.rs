@@ -78,6 +78,37 @@ pub struct ModelSwitchResult {
     pub provider: Option<String>,
 }
 
+/// Entry of `GET /api/v1/mcp/servers`, backing the bare `/mcp` listing.
+/// Local DTO — the daemon-side `McpServerInfo` is `Serialize`-only.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct McpServerInfoDto {
+    pub name: String,
+    pub status: String,
+    pub tools_count: usize,
+    pub resources_count: usize,
+}
+
+/// One action from `POST /api/v1/mcp/reload`: a per-server connect/reconnect/
+/// remove outcome. `error` is set when that action failed; `skipped` marks a
+/// deliberately not-applied action (auto_start=false etc.) — a no-op, not an
+/// error. `serde(default)` keeps the DTO decodable against older daemons
+/// that predate the field.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct ReloadMcpActionDto {
+    pub name: String,
+    pub action: String,
+    #[serde(default)]
+    pub skipped: bool,
+    pub error: Option<String>,
+}
+
+/// Summary of `POST /api/v1/mcp/reload`, backing `/mcp reload`.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct ReloadMcpSummaryDto {
+    pub changed: bool,
+    pub actions: Vec<ReloadMcpActionDto>,
+}
+
 #[derive(Clone)]
 pub struct DaemonClient {
     /// Client for SSE streaming requests (no timeout — streams can run for minutes).
@@ -517,6 +548,50 @@ impl DaemonClient {
         }
         let parsed: ReloadSkillsResponse = resp.json().await.context("decode skills reload")?;
         Ok(parsed.count)
+    }
+
+    /// `POST /api/v1/mcp/reload` — trigger MCP hot reload; backs `/mcp reload`.
+    pub async fn reload_mcp(&self) -> anyhow::Result<ReloadMcpSummaryDto> {
+        let url = format!("{}/api/v1/mcp/reload", self.base_url);
+        let resp = self
+            .http_tools()
+            .post(&url)
+            .timeout(std::time::Duration::from_secs(60))
+            .send()
+            .await
+            .context("reload mcp")?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = truncate_error_body(&resp.text().await.unwrap_or_default());
+            anyhow::bail!("reload_mcp ({}){}", status, body);
+        }
+        resp.json().await.context("decode mcp reload")
+    }
+
+    /// `GET /api/v1/mcp/servers` — list MCP servers; backs bare `/mcp`.
+    pub async fn list_mcp_servers(&self) -> anyhow::Result<Vec<McpServerInfoDto>> {
+        let url = format!("{}/api/v1/mcp/servers", self.base_url);
+        let resp = self
+            .http_tools()
+            .get(&url)
+            // Same timeout discipline as reload_skills (30s): a read-only
+            // listing must never inherit the tool client's 300s ceiling and
+            // leave the TUI waiting on a hung daemon.
+            .timeout(std::time::Duration::from_secs(30))
+            .send()
+            .await
+            .context("list mcp")?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = truncate_error_body(&resp.text().await.unwrap_or_default());
+            anyhow::bail!("list_mcp_servers ({}){}", status, body);
+        }
+        #[derive(serde::Deserialize)]
+        struct ListResponse {
+            servers: Vec<McpServerInfoDto>,
+        }
+        let parsed: ListResponse = resp.json().await.context("decode mcp servers")?;
+        Ok(parsed.servers)
     }
 
     pub fn base_url(&self) -> &str {
@@ -1561,6 +1636,22 @@ fn model_switch_body(target: &str) -> anyhow::Result<serde_json::Value> {
     })
 }
 
+/// Suffix a daemon error body for a non-2xx response so the user sees WHY the
+/// daemon failed (e.g. which server misconfigured) instead of a bare status
+/// code. Truncates long bodies (HTML error pages, stack dumps) to one line.
+fn truncate_error_body(body: &str) -> String {
+    const MAX_LEN: usize = 200;
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        String::new()
+    } else if trimmed.chars().count() > MAX_LEN {
+        let truncated: String = trimmed.chars().take(MAX_LEN).collect();
+        format!(": {truncated}…")
+    } else {
+        format!(": {trimmed}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1630,6 +1721,24 @@ mod tests {
     fn model_switch_body_preserves_legacy_profile_key() {
         let body = model_switch_body("legacy-glm").expect("legacy profile key is accepted");
         assert_eq!(body, serde_json::json!({ "profile": "legacy-glm" }));
+    }
+
+    #[test]
+    fn truncate_error_body_formats_and_truncates() {
+        // Empty/whitespace-only bodies add nothing (clean "(500)" message).
+        assert_eq!(truncate_error_body(""), "");
+        assert_eq!(truncate_error_body("   \n"), "");
+        // Short bodies pass through trimmed with a leading separator.
+        assert_eq!(truncate_error_body(" boom "), ": boom");
+        // Long bodies are truncated at 200 chars with an ellipsis.
+        let long = "x".repeat(250);
+        let formatted = truncate_error_body(&long);
+        assert!(formatted.starts_with(": "));
+        assert!(formatted.ends_with('…'));
+        assert_eq!(formatted.chars().count(), 2 + 200 + 1);
+        // Multi-byte characters are counted by chars, not bytes.
+        let wide = "汉".repeat(250);
+        assert_eq!(truncate_error_body(&wide).chars().count(), 2 + 200 + 1);
     }
 
     /// Wire-format regression: the daemon's `tasks::TodoItem` serializes
@@ -1891,6 +2000,91 @@ mod tests {
             "unexpected error: {error}"
         );
         assert_eq!(requests.load(Ordering::SeqCst), 1);
+        server.abort();
+    }
+
+    /// `/mcp reload` on a non-2xx daemon response must surface the response
+    /// body (the daemon's failure reason) alongside the status code, not just
+    /// the bare status.
+    #[tokio::test]
+    async fn reload_mcp_error_includes_daemon_error_body() {
+        let app = Router::new().route(
+            "/api/v1/mcp/reload",
+            post(|| async {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "server fetch-server: invalid url",
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mcp error server");
+        let address = listener.local_addr().expect("mcp error server address");
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .await
+                .expect("serve mcp error server");
+        });
+
+        let client = DaemonClient::new(format!("http://{address}"));
+
+        let error = client
+            .reload_mcp()
+            .await
+            .expect_err("surface 500 with body");
+
+        assert!(
+            error.to_string().contains("500 Internal Server Error"),
+            "status code present: {error}"
+        );
+        assert!(
+            error.to_string().contains("fetch-server: invalid url"),
+            "daemon error body present: {error}"
+        );
+        server.abort();
+    }
+
+    /// Bare `/mcp` listing on a non-2xx daemon response must surface the
+    /// response body alongside the status code.
+    #[tokio::test]
+    async fn list_mcp_servers_error_includes_daemon_error_body() {
+        let app = Router::new().route(
+            "/api/v1/mcp/servers",
+            get(|| async {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "mcp registry unavailable",
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mcp list error server");
+        let address = listener
+            .local_addr()
+            .expect("mcp list error server address");
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .await
+                .expect("serve mcp list error server");
+        });
+
+        let client = DaemonClient::new(format!("http://{address}"));
+
+        let error = client
+            .list_mcp_servers()
+            .await
+            .expect_err("surface 500 with body");
+
+        assert!(
+            error.to_string().contains("500 Internal Server Error"),
+            "status code present: {error}"
+        );
+        assert!(
+            error.to_string().contains("mcp registry unavailable"),
+            "daemon error body present: {error}"
+        );
         server.abort();
     }
 }

@@ -22,6 +22,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "/undo", description: "Open checkpoints panel" },
   { name: "/compact", description: "Compact conversation history" },
   { name: "/reload-skills", description: "Rescan skill directories without restarting" },
+  { name: "/mcp", description: "List MCP servers; /mcp reload hot-reloads config" },
 ];
 
 /** Dynamic skill commands (module-level cache; set once at app bootstrap). */
@@ -50,8 +51,14 @@ export function filterSlashCommands(input: string): SlashCommand[] {
   );
 }
 
-/** Exact command match — Enter on this input opens the modal/panel, not a message. */
+/** Exact command match — Enter on this input opens the modal/panel, not a message.
+ *  `/mcp reload` is the one parameterized form we recognize (hot-reload MCP
+ *  config); any other spaced input stays an ordinary chat message. */
 export function matchSlashCommand(input: string): SlashCommand | null {
-  const t = input.trim();
-  return SLASH_COMMANDS.find((c) => c.name === t) ?? null;
+  const trimmed = input.trim();
+  if (trimmed === "/mcp reload") {
+    const mcp = SLASH_COMMANDS.find((command) => command.name === "/mcp");
+    return mcp ? { ...mcp, name: "/mcp reload" } : null;
+  }
+  return SLASH_COMMANDS.find((command) => command.name === trimmed) ?? null;
 }

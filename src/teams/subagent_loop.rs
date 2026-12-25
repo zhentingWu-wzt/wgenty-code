@@ -3540,6 +3540,7 @@ mod tests {
             task_id: task_id.to_string(),
             session_id: Some("session-a".to_string()),
             agent_id: agent_id.map(str::to_string),
+            name: None,
             result_type: "command".to_string(),
             command: "sleep 1".to_string(),
             stdout: format!("output of {task_id}"),

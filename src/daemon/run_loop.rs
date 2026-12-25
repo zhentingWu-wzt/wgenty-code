@@ -4122,6 +4122,7 @@ mod tests {
             task_id: task_id.to_string(),
             session_id: Some(session_id.to_string()),
             agent_id: None,
+            name: None,
             result_type: "command".to_string(),
             command: format!("run {task_id}"),
             stdout: format!("output {task_id}"),

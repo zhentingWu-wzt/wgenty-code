@@ -1242,6 +1242,7 @@ mod tests {
             task_id: "session-a-result".to_string(),
             session_id: Some("test-esc".to_string()),
             agent_id: None,
+            name: None,
             result_type: "command".to_string(),
             command: "true".to_string(),
             stdout: "done".to_string(),

@@ -124,6 +124,23 @@ export interface McpServerInfo {
   resources_count: number;
 }
 
+/** One per-server outcome from POST /mcp/reload. `action` is one of
+ *  "connect" | "reconnect" | "remove"; `error` is null unless that server
+ *  failed to apply; `skipped` is true for a deliberately not-applied action
+ *  (auto_start=false entry, codegraph skip, filesystem builtin) — a no-op,
+ *  not an error. Optional so older daemons (no field) still decode. */
+export interface McpReloadAction {
+  name: string;
+  action: string;
+  skipped?: boolean;
+  error: string | null;
+}
+
+export interface McpReloadResponse {
+  changed: boolean;
+  actions: McpReloadAction[];
+}
+
 export interface AddMcpServerRequest {
   name: string;
   command: string;

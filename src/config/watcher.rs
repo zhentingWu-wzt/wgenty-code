@@ -17,12 +17,12 @@ pub fn create_handle() -> SettingsHandle {
     Arc::new(std::sync::RwLock::new(settings))
 }
 
-/// Watch the default `~/.wgenty-code/settings.json` (honoring `WGENTY_HOME`).
-/// Thin wrapper over [`start_watching_path`].
+/// Watch the default settings.json, honoring `WGENTY_HOME` — the exact same
+/// resolution `Settings::load`/`save` use ([`Settings::config_path`]), so the
+/// watched path always matches the path the rest of the system reads and
+/// writes. Thin wrapper over [`start_watching_path`].
 pub fn start_watching(handle: SettingsHandle, on_change: impl Fn(Settings) + Send + 'static) {
-    let home = dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
-    let config_path = home.join(".wgenty-code").join("settings.json");
-    start_watching_path(handle, config_path, on_change);
+    start_watching_path(handle, Settings::config_path(), on_change);
 }
 
 /// Spawn a blocking watcher thread on `config_path`. When the file changes
@@ -89,6 +89,68 @@ pub fn start_watching_path(
 mod tests {
     use super::*;
     use std::io::Write;
+
+    /// Panic-safe `WGENTY_HOME` override for `start_watching` tests. The env
+    /// var is process-global; tests mutating it must run
+    /// `#[serial_test::serial]` (same discipline as config/tests.rs).
+    struct WgentyHomeGuard {
+        prev: Option<std::ffi::OsString>,
+    }
+
+    impl WgentyHomeGuard {
+        fn set(path: &std::path::Path) -> Self {
+            let prev = std::env::var_os("WGENTY_HOME");
+            std::env::set_var("WGENTY_HOME", path);
+            Self { prev }
+        }
+    }
+
+    impl Drop for WgentyHomeGuard {
+        fn drop(&mut self) {
+            match self.prev.take() {
+                Some(v) => std::env::set_var("WGENTY_HOME", v),
+                None => std::env::remove_var("WGENTY_HOME"),
+            }
+        }
+    }
+
+    /// Regression (final review I2): `start_watching` claims to honor
+    /// `WGENTY_HOME` but resolved `~/.wgenty-code/settings.json` via
+    /// `dirs::home_dir()` — for WGENTY_HOME users the daemon then watched a
+    /// path nothing ever writes, so hot reload never fired. Prove the watched
+    /// path end-to-end: seed a settings file under `$WGENTY_HOME`, watch via
+    /// `start_watching`, mutate it, and require the callback.
+    ///
+    /// Seeds a *valid* settings.json (not just any file) so a concurrent
+    /// `Settings::reload()` in a sibling watcher test that happens to read
+    /// this env var mid-flight still parses successfully.
+    #[test]
+    #[serial_test::serial]
+    fn start_watching_honors_wgenty_home() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg_dir = dir.path().join(".wgenty-code");
+        std::fs::create_dir_all(&cfg_dir).expect("create cfg dir");
+        let config = cfg_dir.join("settings.json");
+        std::fs::write(&config, r#"{"verbose":false}"#).expect("seed config");
+
+        let _guard = WgentyHomeGuard::set(dir.path());
+
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<Settings>();
+        start_watching(create_handle(), move |s| {
+            let _ = done_tx.send(s);
+        });
+
+        // Let the watcher thread record the baseline mtime first.
+        std::thread::sleep(Duration::from_millis(600));
+        std::fs::write(&config, r#"{"verbose":true}"#).expect("update config");
+
+        let got = done_rx.recv_timeout(Duration::from_secs(5));
+        assert!(
+            got.is_ok(),
+            "start_watching must watch $WGENTY_HOME/.wgenty-code/settings.json, \
+             not the default home dir"
+        );
+    }
 
     #[test]
     fn watcher_handles_missing_file_without_panicking() {

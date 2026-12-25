@@ -2,6 +2,7 @@
 change: mcp-hot-reload
 design-doc: docs/superpowers/specs/2026-12-24-mcp-hot-reload-design.md
 base-ref: 13760f306cb882b8fde7a5f553d5e2f94d73e38a
+archived-with: 2026-12-25-mcp-hot-reload
 ---
 
 # MCP 热重载 Implementation Plan
@@ -48,6 +49,7 @@ base-ref: 13760f306cb882b8fde7a5f553d5e2f94d73e38a
 | `web/src/App.tsx` | `handleCommand` 分发 `/mcp` | Modify |
 | `web/src/components/slashCommands.test.ts` | `/mcp` 补全测试扩展 | Modify |
 
+archived-with: 2026-12-25-mcp-hot-reload
 ---
 
 ### Task 1: `plan_reload` 纯函数 + `resolve_effective_configs` 抽取
@@ -67,7 +69,7 @@ base-ref: 13760f306cb882b8fde7a5f553d5e2f94d73e38a
   - `pub(crate) fn mcp_config_fingerprint(settings: &crate::config::Settings) -> String` — `resolve_effective_configs` 的规范化序列化（`env` 排序、server 按 `name` 排序后 `serde_json::to_string`），供 Task 5 watcher 比较
   - `pub(crate) fn plan_reload(old: &[McpConfig], new: &[McpConfig]) -> ReloadPlan`
 
-- [ ] **Step 1: 写失败测试（表格驱动）**
+- [x] **Step 1: 写失败测试（表格驱动）**
 
 在 `src/mcp/mod.rs` 文件末尾（`external_registration_tests` 之后）追加：
 
@@ -175,12 +177,12 @@ mod reload_plan_tests {
 }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p wgenty-code --lib mcp::reload_plan_tests 2>&1 | tail -20`
 Expected: 编译失败，`cannot find function plan_reload` / `cannot find type ReloadAction`。
 
-- [ ] **Step 3: 实现类型与纯函数**
+- [x] **Step 3: 实现类型与纯函数**
 
 在 `McpServerInfo` 定义之后插入：
 
@@ -284,7 +286,7 @@ pub(crate) fn mcp_config_fingerprint(settings: &crate::config::Settings) -> Stri
 }
 ```
 
-- [ ] **Step 4: 替换两处重复的注入代码块**
+- [x] **Step 4: 替换两处重复的注入代码块**
 
 `list_servers_for_settings`（135-168 行）：把 `let mut configs = ...` 到 cwd 归一循环结束的整段（140-152 行）替换为：
 
@@ -300,18 +302,19 @@ let configs = resolve_effective_configs(settings);
 
 （`auto_start_configs` 的收集方式不变，仍为 `configs.iter().filter(...)`。）
 
-- [ ] **Step 5: 运行测试确认通过**
+- [x] **Step 5: 运行测试确认通过**
 
 Run: `cargo test -p wgenty-code --lib mcp 2>&1 | tail -20`
 Expected: `reload_plan_tests` 3 个测试 PASS，`external_registration_tests` 不回归。
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add src/mcp/mod.rs
 git commit -m "feat(mcp): add plan_reload diff and shared resolve_effective_configs"
 ```
 
+archived-with: 2026-12-25-mcp-hot-reload
 ---
 
 ### Task 2: `ToolRegistry::remove_external_tools_for`
@@ -324,7 +327,7 @@ git commit -m "feat(mcp): add plan_reload diff and shared resolve_effective_conf
 - Consumes: 现有 `ToolRegistry { tools: RwLock<HashMap<String, Arc<dyn Tool>>>, tool_sources: RwLock<HashMap<String, String>> }`（std RwLock）、`register`、`register_external`。
 - Produces: `pub fn remove_external_tools_for(&self, server_name: &str) -> usize` — 同时清 `tools` 与 `tool_sources`，返回移除数量。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `src/tools/mod.rs` 已有的 `external_tool_tests` 模块（883 行）中追加：
 
@@ -376,12 +379,12 @@ fn remove_external_tools_for_scopes_to_server() {
 
 注意：`registry.get` 与 `tool_sources` 字段在同模块测试内可直接访问；测试工具输出使用现有构造器 `ToolOutput::text("ok")`（`src/tools/mod.rs:97`）。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p wgenty-code --lib tools:: 2>&1 | tail -20`
 Expected: 编译失败，`no method named remove_external_tools_for found`。
 
-- [ ] **Step 3: 实现方法**
+- [x] **Step 3: 实现方法**
 
 在 `register_external` 之后插入：
 
@@ -409,18 +412,19 @@ pub fn remove_external_tools_for(&self, server_name: &str) -> usize {
 }
 ```
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cargo test -p wgenty-code --lib tools:: 2>&1 | tail -20`
 Expected: 新测试 PASS，既有 tools 测试不回归。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/tools/mod.rs
 git commit -m "feat(tools): add ToolRegistry::remove_external_tools_for"
 ```
 
+archived-with: 2026-12-25-mcp-hot-reload
 ---
 
 ### Task 3: `McpManager` 持有 agent registry + 启动路径统一 `register_external`
@@ -438,7 +442,7 @@ git commit -m "feat(tools): add ToolRegistry::remove_external_tools_for"
   - `pub async fn set_agent_registry(&self, registry: Arc<ToolRegistry>)`
   - 改造后签名：`pub async fn connect_configured_tools(&self, settings: &crate::config::Settings) -> usize`（返回注册工具数；不再返回 `Vec<Box<dyn Tool>>`，不再接收 `reserved_names`）
 
-- [ ] **Step 1: 写失败测试（agent registry None 退化 + 有 registry 时写 sources）**
+- [x] **Step 1: 写失败测试（agent registry None 退化 + 有 registry 时写 sources）**
 
 在 `external_registration_tests` 模块中追加：
 
@@ -465,12 +469,12 @@ async fn connect_configured_tools_registers_into_agent_registry_when_set() {
 
 （真实连接需要子进程，单测只覆盖"无 auto_start server 时安全空跑 + 签名正确"；注册路径的完整验证在 Task 4 用 fake 连接函数做。）
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p wgenty-code --lib mcp 2>&1 | tail -20`
 Expected: 编译失败，`set_agent_registry` 不存在、参数数量不匹配。
 
-- [ ] **Step 3: 实现 McpManager 字段与启动路径改造**
+- [x] **Step 3: 实现 McpManager 字段与启动路径改造**
 
 `McpManager` 结构体加字段，`new()` 初始化为 `RwLock::new(None)`：
 
@@ -604,18 +608,19 @@ pub fn register_external_prexposed(&self, server_name: &str, tool: Box<dyn Tool>
 
 同时删除 1437-1444 行的 `reserved_tool_names` 提取块（不再使用）。
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cargo test -p wgenty-code --lib mcp 2>&1 | tail -20 && cargo check -p wgenty-code 2>&1 | tail -5`
 Expected: mcp 测试 PASS；全 crate 编译无 error（`state.rs` 调用点已同步更新）。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/mcp/mod.rs src/tools/mod.rs src/daemon/state.rs
 git commit -m "feat(mcp): register startup MCP tools via register_external path"
 ```
 
+archived-with: 2026-12-25-mcp-hot-reload
 ---
 
 ### Task 4: `McpManager::reload` 执行器（fake 连接函数注入）
@@ -633,7 +638,7 @@ git commit -m "feat(mcp): register startup MCP tools via register_external path"
 
 实现要点：为保持可测性，`reload_with_connector` 不调用 `connect_server`，而是用注入的 `connect` 拿工具列表，再复用"build proxies + register"的注册段；`servers` 状态更新仅在生产 `reload` 路径由 `connect_server` 负责，fake 路径下测试直接断言 outcomes 与 registry 内容。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```rust
 #[cfg(test)]
@@ -787,12 +792,12 @@ mod reload_executor_tests {
 
 注意：`reload_with_connector` 的 old 集合取“上一轮 effective configs 快照”（见 Step 3 的 `last_effective_configs` 字段），不是 `servers` 运行时态；因此 fake 路径不需要真实 session。所有 outcomes 均按 server 名查找，避免自动注入的 codegraph 条目影响断言。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p wgenty-code --lib mcp::reload_executor_tests 2>&1 | tail -20`
 Expected: 编译失败，`reload_with_connector`/`ConnectFn` 不存在。
 
-- [ ] **Step 3: 实现执行器**
+- [x] **Step 3: 实现执行器**
 
 `McpManager` 增加上次生效配置快照字段（重载 diff 的 old 侧；启动后台任务完成后由 `connect_configured_tools` 写入）：
 
@@ -1010,18 +1015,19 @@ impl McpToolCaller for FakeCaller {
 
 （`configs` 为函数开头 `resolve_effective_configs(settings)` 的产物；收集 `auto_start_configs` 只借用 `configs`，因此返回值前可直接把 `configs` 移入快照。）
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cargo test -p wgenty-code --lib mcp 2>&1 | tail -30`
 Expected: `reload_executor_tests` 4 个测试 PASS，Task 1/3 测试不回归。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/mcp/mod.rs
 git commit -m "feat(mcp): add reload executor with injectable connect function"
 ```
 
+archived-with: 2026-12-25-mcp-hot-reload
 ---
 
 ### Task 5: daemon state 挂接（reload 互斥 + watcher 指纹派发 + 共享执行入口）
@@ -1039,7 +1045,7 @@ git commit -m "feat(mcp): add reload executor with injectable connect function"
   - `pub async fn reload_mcp(self: &Arc<Self>) -> anyhow::Result<crate::mcp::ReloadSummary>` — 唯一执行入口：拿锁 → 读 `settings_handle` 当前值二次 diff（`McpManager::reload` 内部 plan 为空即返回 `changed:false`）→ 若 `changed` 广播 `ConfigChanged` → 返回 summary
   - `pub fn start_settings_watcher(self: &Arc<Self>)` — 在 Arc 构造完成后启动 settings watcher；初始指纹取 `mcp_config_fingerprint` 当前值，避免首次文件变化误触发；回调只做指纹比较和 `tokio::spawn`
 
-- [ ] **Step 1: 写失败测试（幂等 no-op）**
+- [x] **Step 1: 写失败测试（幂等 no-op）**
 
 在 `src/daemon/handlers/tests.rs` 追加：
 
@@ -1058,12 +1064,12 @@ async fn reload_mcp_is_noop_when_config_unchanged() {
 }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p wgenty-code --lib daemon::handlers::tests::reload_mcp_is_noop 2>&1 | tail -20`
 Expected: 编译失败，`reload_mcp` 不存在。
 
-- [ ] **Step 3: 实现 DaemonState 字段、执行入口与 watcher 派发**
+- [x] **Step 3: 实现 DaemonState 字段、执行入口与 watcher 派发**
 
 `DaemonState` 结构体加字段并在 `Self { ... }` 初始化中补 `mcp_reload_mutex: Arc::new(tokio::sync::Mutex::new(())),`：
 
@@ -1168,18 +1174,19 @@ daemon_state.start_settings_watcher();
 
 测试构造的 `DaemonState` 不调用 `start_settings_watcher()`，因此 hermetic handler 测试不会启动真实 settings 文件 watcher。
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cargo test -p wgenty-code --lib daemon:: 2>&1 | tail -20 && cargo check -p wgenty-code 2>&1 | tail -5`
 Expected: 新测试 PASS；既有 daemon 测试不回归；编译无 error。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/daemon/state.rs src/daemon/mod.rs src/tui/util.rs src/daemon/handlers/tests.rs
 git commit -m "feat(daemon): wire MCP hot reload into settings watcher with fingerprint dispatch"
 ```
 
+archived-with: 2026-12-25-mcp-hot-reload
 ---
 
 ### Task 6: `POST /api/v1/mcp/reload` 端点 + 契约测试
@@ -1198,7 +1205,7 @@ git commit -m "feat(daemon): wire MCP hot reload into settings watcher with fing
   - `pub async fn reload_mcp_servers(State(state): State<Arc<DaemonState>>) -> Result<Json<ReloadMcpResponse>, (StatusCode, String)>`
   - 路由 `POST /api/v1/mcp/reload`
 
-- [ ] **Step 1: 写失败测试（端点契约）**
+- [x] **Step 1: 写失败测试（端点契约）**
 
 在 `src/daemon/handlers/tests.rs` 追加：
 
@@ -1250,12 +1257,12 @@ async fn reload_mcp_endpoint_contract_and_auth() {
 
 注意：测试通过真实 protected router 发请求，覆盖路由注册、既有 Bearer 鉴权与响应结构，而不是只直接调用 handler。无需新 HTTP 测试依赖，使用项目已有 `tower::Service` 与 `axum::body::to_bytes`。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p wgenty-code --lib daemon::handlers::tests::reload_mcp_endpoint 2>&1 | tail -20`
 Expected: 编译失败，`reload_mcp_servers`/`ReloadMcpResponse` 不存在。
 
-- [ ] **Step 3: 实现 DTO、handler 与路由**
+- [x] **Step 3: 实现 DTO、handler 与路由**
 
 `src/daemon/models.rs`：
 
@@ -1318,18 +1325,19 @@ pub async fn reload_mcp_servers(
 
 `src/daemon/handlers/mod.rs` 已有 `pub use mcp::*;`（60 行），新 handler 自动 re-export；`use crate::daemon::models::*;` 也已导入新 DTO，无需另加 use。
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cargo test -p wgenty-code --lib daemon::handlers 2>&1 | tail -20`
 Expected: 新契约测试 PASS，Task 5 幂等测试与既有 handlers 测试不回归。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/daemon/models.rs src/daemon/handlers/mcp.rs src/daemon/routes.rs src/daemon/handlers/mod.rs src/daemon/handlers/tests.rs
 git commit -m "feat(daemon): add POST /api/v1/mcp/reload endpoint"
 ```
 
+archived-with: 2026-12-25-mcp-hot-reload
 ---
 
 ### Task 7: TUI `/mcp` 命令（client + 输入路由 + 补全）
@@ -1352,7 +1360,7 @@ git commit -m "feat(daemon): add POST /api/v1/mcp/reload endpoint"
   - TUI 命令 `/mcp`（无参 → 状态列表）、`/mcp reload`（触发热重载并回显摘要）
   - `CommandEntry { name: "mcp", description: "List MCP servers or hot-reload config", args_hint: Some("[reload]"), category: "Built-in" }`
 
-- [ ] **Step 1: 更新补全测试（失败先行）**
+- [x] **Step 1: 更新补全测试（失败先行）**
 
 `src/tui/completion.rs` 的 `test_default_commands_include_builtin_slash_commands_with_category`（401-417 行）在 expected 数组中加入 `"mcp"`：
 
@@ -1370,12 +1378,12 @@ for expected in [
 
 （保持原测试的 contains 断言风格，只把 `skills`/`help` 一并补入已有覆盖，并新增 `mcp`。）
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p wgenty-code --lib tui::completion 2>&1 | tail -20`
 Expected: 断言失败，列表缺少 `mcp`。
 
-- [ ] **Step 3: 注册补全 + client 方法 + 输入路由**
+- [x] **Step 3: 注册补全 + client 方法 + 输入路由**
 
 `completion.rs` 的 `default_builtin_commands` 在 `skills` 条目后插入：
 
@@ -1556,25 +1564,26 @@ AppEvent::McpReloaded(Err(error)) => {
 | AppEvent::McpReloaded(_) => None,
 ```
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cargo test -p wgenty-code --lib tui:: 2>&1 | tail -20 && cargo check -p wgenty-code 2>&1 | tail -5`
 Expected: completion 测试 PASS；编译无 error。
 
-- [ ] **Step 5: 手动验证脚本（不可自动化部分）**
+- [x] **Step 5: 手动验证脚本（不可自动化部分）**
 
 记录到 commit message 或 PR 描述：
 1. 启动 daemon + TUI，输入 `/` 确认补全列表出现 `mcp`。
 2. 输入 `/mcp` 回车，确认显示各 server 名称/状态/工具数。
 3. 编辑 `~/.wgenty-code/settings.json` 改一个 server 的 args，输入 `/mcp reload`，确认回显 reconnect 摘要，随后 `/mcp` 列表工具数更新。
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add src/tui/client.rs src/tui/app/input.rs src/tui/app/types.rs src/tui/app/event.rs src/tui/util.rs src/tui/completion.rs
 git commit -m "feat(tui): add /mcp slash command with reload support"
 ```
 
+archived-with: 2026-12-25-mcp-hot-reload
 ---
 
 ### Task 8: Web `/mcp` 命令（types + client + 注册 + 分发 + 测试）
@@ -1594,7 +1603,7 @@ git commit -m "feat(tui): add /mcp slash command with reload support"
   - `DaemonClient.reloadMcp(): Promise<McpReloadResponse>`
   - `SLASH_COMMANDS` 新条目 `{ name: "/mcp", description: "List MCP servers; /mcp reload hot-reloads config" }`
 
-- [ ] **Step 1: 更新失败测试**
+- [x] **Step 1: 更新失败测试**
 
 `web/src/components/slashCommands.test.ts` 修改/追加：
 
@@ -1622,12 +1631,12 @@ it("matches /mcp and its reload subcommand", () => {
 
 （`/m` 过滤的期望顺序与 `SLASH_COMMANDS` 数组注册顺序一致：`/model` 与 `/memory` 在前，`/mcp` 追加在数组末尾。）
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cd web && npx vitest run src/components/slashCommands.test.ts 2>&1 | tail -20`
 Expected: 数量断言失败（6 ≠ 7）、`/mc` 过滤为空。
 
-- [ ] **Step 3: 实现注册、类型、client 与分发**
+- [x] **Step 3: 实现注册、类型、client 与分发**
 
 `slashCommands.ts`：
 
@@ -1718,18 +1727,19 @@ export function matchSlashCommand(input: string): SlashCommand | null {
 
 `filterSlashCommands` 对含空格输入仍返回空（补全只在裸斜杠前缀时生效）；`/mcp unknown`、`/model other` 仍不匹配，行为与 Step 1 测试一致。
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cd web && npx vitest run 2>&1 | tail -20 && npx tsc --noEmit 2>&1 | tail -5`
 Expected: vitest 全绿；tsc 无 error。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add web/src/api/types.ts web/src/api/client.ts web/src/components/slashCommands.ts web/src/components/slashCommands.test.ts web/src/App.tsx
 git commit -m "feat(web): add /mcp slash command with reload support"
 ```
 
+archived-with: 2026-12-25-mcp-hot-reload
 ---
 
 ### Task 9: 全量验证收尾
@@ -1741,27 +1751,27 @@ git commit -m "feat(web): add /mcp slash command with reload support"
 - Consumes: 全部前置任务。
 - Produces: 绿色验证门槛 + tasks.md 勾选。
 
-- [ ] **Step 1: Rust 格式与测试**
+- [x] **Step 1: Rust 格式与测试**
 
 Run: `cargo fmt && cargo test -p wgenty-code mcp 2>&1 | tail -30`
 Expected: fmt 无 diff（或自动修复后无残留）；所有含 `mcp` 的测试 PASS（含 `reload_plan_tests`、`reload_executor_tests`、handlers 契约测试）。
 
-- [ ] **Step 2: 全 crate 回归**
+- [x] **Step 2: 全 crate 回归**
 
 Run: `cargo test -p wgenty-code --lib 2>&1 | tail -15`
 Expected: 全 lib 测试无新增失败（若 base-ref 上已有失败项，与 `git stash` 后基线对比确认不回归）。
 
-- [ ] **Step 3: Web 验证**
+- [x] **Step 3: Web 验证**
 
 Run: `cd web && npx vitest run 2>&1 | tail -10 && npx tsc --noEmit`
 Expected: 全绿，tsc 无输出。
 
-- [ ] **Step 4: openspec 校验**
+- [x] **Step 4: openspec 校验**
 
 Run: `openspec validate mcp-hot-reload --strict`
 Expected: 通过。
 
-- [ ] **Step 5: 勾选 tasks.md 并提交**
+- [x] **Step 5: 勾选 tasks.md 并提交**
 
 将 `openspec/changes/mcp-hot-reload/tasks.md` 中 1.1-5.3 各项 `- [ ]` 改为 `- [x]`（若有未完成的子项，保持未勾选并在提交信息中说明原因）。
 
@@ -1770,6 +1780,7 @@ git add openspec/changes/mcp-hot-reload/tasks.md
 git commit -m "chore(openspec): mark mcp-hot-reload tasks complete"
 ```
 
+archived-with: 2026-12-25-mcp-hot-reload
 ---
 
 ## Self-Review 记录

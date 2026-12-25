@@ -73,6 +73,9 @@ export interface BackgroundTaskReceipt {
  * sessions may predate a field. */
 export interface BackgroundTaskResultEntry {
   task_id: string;
+  /** Caller-supplied human-readable label (display only). Absent when the
+   *  model gave none — the UI derives a fallback from `command`. */
+  name?: string | null;
   command: string;
   exit_code?: number | null;
   success?: boolean;
@@ -88,13 +91,18 @@ export interface BackgroundTaskResultEntry {
 /** Lifecycle state of one tracked background command. `running` entries are
  *  created from the `background` tool's `tool_start`; the daemon's completion
  *  receipt (a `background_task_results` user message) flips them to
- *  `completed`. On reload the receipt alone yields a completed entry. */
+ *  `completed`. On reload the receipt alone yields a completed entry.
+ *  `cancelled` is set locally by the tasks panel's stop button — the daemon
+ *  delivers no result for a cancelled task. */
 export interface BackgroundTask {
   /** Daemon task id (`bg_N`). Empty (`""`) for a start placeholder whose
    *  tool_result has not yet arrived; bound by `bindBackgroundTask`. */
   task_id: string;
+  /** Caller-supplied label (from the `background` tool's `name` arg).
+   *  Render via `taskLabel()` — never read this directly for display. */
+  name?: string | null;
   command: string;
-  status: "starting" | "running" | "completed";
+  status: "starting" | "running" | "completed" | "cancelled";
   /** Wall-clock start (ms epoch); running entries tick the elapsed from here. */
   startedAt: number;
   /** Daemon-reported run time (ms) — set on completion when available. */
@@ -299,7 +307,10 @@ export interface SessionState {
   /** Bind the most recent `starting` placeholder to the daemon's task_id
    *  (parsed from the `background` tool's tool_result). Falls back to
    *  appending a fresh running entry when no placeholder exists. */
-  bindBackgroundTask: (taskId: string, info: { command: string; msgId?: string }) => void;
+  bindBackgroundTask: (
+    taskId: string,
+    info: { command: string; name?: string | null; msgId?: string },
+  ) => void;
   /** Remove a `starting` placeholder whose tool_result carried no task_id
    *  (the spawn was rejected / errored) — otherwise it lingers as a phantom
    *  "running" row in the tasks panel. No-op once the id is bound. */
@@ -308,6 +319,11 @@ export interface SessionState {
    *  Unknown task_ids are appended as completed (receipt without a seen
    *  start — e.g. a task started by another client or before reload). */
   completeBackgroundTask: (result: BackgroundTaskResultEntry, receiptMsgId?: string) => void;
+  /** Mark a running background task as cancelled by the user (the tasks
+   *  panel's stop button). The daemon delivers no result for a cancelled
+   *  task, so this local flip is the only completion signal. No-op for
+   *  unknown / already-completed ids. */
+  cancelBackgroundTaskLocally: (taskId: string) => void;
   /** Rebind a task's chat-timeline message id (the card re-renders through
    *  this store, so the panel can scroll to the latest card). */
   linkBackgroundTaskMessage: (taskId: string, msgId: string) => void;
@@ -498,10 +514,18 @@ export function createSessionStore() {
         // the task before its id is even known.
         if (name === "background") {
           const command = typeof args.command === "string" ? args.command : "";
+          const taskName = typeof args.name === "string" ? args.name : null;
           set((s) => ({
             backgroundTasks: [
               ...s.backgroundTasks,
-              { task_id: "", command, status: "starting", startedAt: Date.now(), msgId: id },
+              {
+                task_id: "",
+                name: taskName,
+                command,
+                status: "starting",
+                startedAt: Date.now(),
+                msgId: id,
+              },
             ],
           }));
         }
@@ -590,10 +614,15 @@ export function createSessionStore() {
           if (s.backgroundTasks.some((t) => t.task_id === taskId)) return {};
           const idx = s.backgroundTasks.findIndex((t) => t.status === "starting");
           const next = [...s.backgroundTasks];
+          // A blank name is "no name" so `taskLabel` derives from the command.
+          const name = info.name?.trim() ? info.name : null;
           if (idx >= 0) {
             next[idx] = {
               ...next[idx],
               task_id: taskId,
+              // tool_start already captured the name from the same args; only
+              // fill it in if missing (older daemons may not echo it).
+              name: next[idx].name ?? name,
               command: info.command || next[idx].command,
               status: "running",
               msgId: info.msgId ?? next[idx].msgId,
@@ -601,6 +630,7 @@ export function createSessionStore() {
           } else {
             next.push({
               task_id: taskId,
+              name,
               command: info.command,
               status: "running",
               startedAt: Date.now(),
@@ -620,6 +650,20 @@ export function createSessionStore() {
       completeBackgroundTask: (result, receiptMsgId) =>
         set((s) => ({
           backgroundTasks: applyCompletion(s.backgroundTasks, result, receiptMsgId),
+        })),
+
+      cancelBackgroundTaskLocally: (taskId) =>
+        set((s) => ({
+          backgroundTasks: s.backgroundTasks.map((t) =>
+            isBackgroundTaskLive(t) && t.task_id === taskId
+              ? {
+                  ...t,
+                  status: "cancelled",
+                  // Freeze the elapsed counter at the observed wall-clock.
+                  durationMs: Math.max(0, Date.now() - t.startedAt),
+                }
+              : t,
+          ),
         })),
 
       linkBackgroundTaskMessage: (taskId, msgId) =>
@@ -760,6 +804,143 @@ export function tasksFromReceipts(messages: DisplayMessage[]): BackgroundTask[] 
   return out;
 }
 
+/** A task still counts as "live" (ticking elapsed, spinner, listed under
+ *  Running) while starting or running. `completed` and user-`cancelled`
+ *  are both terminal — the single predicate every consumer uses so a new
+ *  terminal state cannot be mis-filed as running. */
+export function isBackgroundTaskLive(t: BackgroundTask): boolean {
+  return t.status === "starting" || t.status === "running";
+}
+
+/** Longest derived label before we give up and truncate with an ellipsis. */
+const LABEL_MAX_CHARS = 28;
+
+/**
+ * Human-readable label for a background task, for one-glance recognition
+ * in the tasks panel and chat card.
+ *
+ * Priority: the model-supplied `name` → a label derived from the command →
+ * the task id. Derivation keeps the first "meaningful" verb and its object
+ * (`cargo test`, `npm run build`, `python -m pytest`, `sleep 30`) while
+ * skipping shell noise: env assignments, `cd x &&`, wrapper commands
+ * (`sh -c`, `timeout 60`, `nohup`), and anything after a pipe/redirect/`;`
+ * — so `FOO=1 cd app && npm test 2>&1 | tee log` reads as `npm test`.
+ */
+export function taskLabel(task: Pick<BackgroundTask, "name" | "command" | "task_id">): string {
+  const named = task.name?.trim();
+  if (named) return truncateLabel(named);
+  const derived = deriveCommandLabel(task.command);
+  if (derived) return derived;
+  return task.task_id || "background";
+}
+
+/** Wrappers that add nothing to a label: skip them and what they wrap. */
+const WRAPPER_COMMANDS = new Set(["sh", "bash", "zsh", "nohup", "env", "exec", "sudo", "time"]);
+/** Flags consumed by wrapper commands that take a value (`timeout 60 cmd`,
+ *  `bash -c "cmd"`, `env FOO=1 cmd`). */
+const WRAPPER_VALUE_FLAGS = new Set(["-c", "--command"]);
+/** Flags that are pure noise in a label (`npm test -- --watch`, `ls -la`). */
+const NOISE_FLAGS_PREFIXES = ["--", "-"];
+
+function truncateLabel(s: string): string {
+  // `Array.from` so we count code points, not UTF-16 units (CJK labels).
+  const chars = Array.from(s);
+  return chars.length > LABEL_MAX_CHARS ? `${chars.slice(0, LABEL_MAX_CHARS).join("")}…` : s;
+}
+
+function deriveCommandLabel(command: string): string {
+  const trimmed = command.trim();
+  if (!trimmed) return "";
+  // Strip fd redirections first so `2>&1` does not leak its `2` into the
+  // label as a bogus object token (`npm test 2>&1 | tee` → `npm test`).
+  const noFdRedirect = trimmed.replace(/\d*>&\d*/g, " ");
+  // Split into segments on `&&`, `||`, `;`, pipes and redirects. We label by
+  // the first segment that does real work — `cd app && npm test` is about
+  // `npm test`, the `cd` is just setup.
+  const segments = noFdRedirect.split(/\s*(?:&&|\|\||;|\||>|<)\s*/);
+  for (const raw of segments) {
+    const head = raw.trim();
+    if (!head) continue;
+    const label = labelSingleCommand(head);
+    if (label) return label;
+  }
+  return "";
+}
+
+/** Label one `&&`-free command, or "" when it is pure setup (`cd x`,
+ *  `export FOO=1`, a wrapper wrapping nothing). */
+function labelSingleCommand(head: string): string {
+  // Tokenize on whitespace; quotes are not fully parsed (labels are display
+  // only, a stray quote char is harmless) but we do drop quote characters.
+  const tokens = head.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? [];
+  let i = 0;
+
+  // Skip leading env assignments: `FOO=1 BAR=x cmd …`.
+  while (i < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i])) i++;
+  if (i >= tokens.length) return "";
+  // `export FOO=1` / `cd app` are setup, not the task.
+  const first = basename(tokens[i]);
+  if (first === "export") return "";
+  if (first === "cd") return "";
+
+  // Skip wrapper commands and their value-taking flags.
+  while (i < tokens.length) {
+    const base = basename(tokens[i]);
+    if (!WRAPPER_COMMANDS.has(base)) break;
+    i++;
+    // `timeout 60 cmd`: drop the numeric duration; `bash -c "cmd"`: the next
+    // token is the flag handled below.
+    while (i < tokens.length && !tokens[i].startsWith("-") && !/[a-zA-Z]/.test(tokens[i])) i++;
+    if (i < tokens.length && WRAPPER_VALUE_FLAGS.has(tokens[i])) {
+      i++;
+      // The value after -c is the real command — recurse into it.
+      const inner = tokens[i]?.replace(/^["']|["']$/g, "") ?? "";
+      return deriveCommandLabel(inner);
+    }
+    continue;
+  }
+  if (i >= tokens.length) return "";
+
+  const verb = basename(tokens[i]);
+  i++;
+  const parts = [verb];
+
+  // Keep subcommands / package scripts / module names, drop flags and files:
+  //   cargo test --release      → cargo test
+  //   npm run build -- --watch  → npm run build
+  //   python -m pytest tests/   → python -m pytest
+  //   docker compose up -d      → docker compose up
+  while (i < tokens.length) {
+    const tok = tokens[i];
+    if (tok === "-m") {
+      // `python -m pytest`: keep the module, then stop. Checked before the
+      // generic flag skip because `-m` is the one flag that names the task.
+      parts.push("-m");
+      const mod = tokens[i + 1];
+      if (mod && !mod.startsWith("-")) parts.push(mod);
+      break;
+    }
+    if (NOISE_FLAGS_PREFIXES.some((p) => tok.startsWith(p))) break;
+    // A path / assignment is the object, not the verb — stop.
+    if (tok.includes("/") || tok.includes("=")) break;
+    // Subcommand / script / file words (cargo test, npm run build, python
+    // server.py). Bare `&` and other shell punctuation fall through here.
+    if (!/^[A-Za-z0-9_.]/.test(tok)) break;
+    parts.push(tok);
+    // `npm run build` / `docker compose up` → verb + up to 2 words is enough.
+    if (parts.length >= 3) break;
+    i++;
+  }
+
+  const label = parts.join(" ");
+  return label ? truncateLabel(label) : "";
+}
+
+function basename(token: string): string {
+  const slash = token.lastIndexOf("/");
+  return slash >= 0 ? token.slice(slash + 1) : token;
+}
+
 /**
  * Fold one completion result into the task list. A task already tracked
  * (by id) is updated in place — keeping its observed start time and card
@@ -775,8 +956,12 @@ function applyCompletion(
   const duration = typeof r.duration_ms === "number" ? r.duration_ms : null;
   const idx = tasks.findIndex((t) => t.task_id === r.task_id);
   const existing = idx >= 0 ? tasks[idx] : undefined;
+  // The receipt's name is authoritative (it is what the daemon persisted);
+  // fall back to what we saw at tool_start for older receipts without it.
+  const name = r.name?.trim() ? r.name : (existing?.name ?? null);
   const completed: BackgroundTask = {
     task_id: r.task_id,
+    name,
     command: r.command,
     status: "completed",
     // Keep the observed start when known; otherwise backdate by the
