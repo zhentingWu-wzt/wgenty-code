@@ -54,6 +54,9 @@ pub async fn run(
     spawned_by: Option<String>,
 ) -> anyhow::Result<()> {
     let daemon_state = Arc::new(DaemonState::new(app_state).await);
+    // Settings watcher：MCP 配置指纹变化 → reload_mcp（热重载）。
+    // 必须在 Arc 构造后调用（回调经 Weak 升级拿 state）。
+    daemon_state.start_settings_watcher();
 
     // Recover persisted sessions as lightweight index entries so the
     // `list_sessions` API returns historical sessions quickly. Full message

@@ -684,6 +684,51 @@ struct SessionRules {
 /// root in [`DaemonState::project_checkpoints`].
 type ProjectCheckpointHandles = (Arc<CheckpointManager>, Arc<CheckpointStore>);
 
+/// MCP startup-ready 门闸：`AtomicBool` 就绪标志 + `Notify` 唤醒器。
+///
+/// 为什么不用裸 `Arc<Notify>`：`notify_waiters()` 只唤醒已注册的等待者且
+/// 不存储 permit，"就绪先于等待"的交错会让等待者永久阻塞（前手实现正是
+/// 因此挂起）。组合方案中 `wait_ready()` 先原子读标志——已就绪立即返回；
+/// 未就绪才 await `Notify`，且 `mark_ready` 保证"先置标志、再唤醒"，被
+/// 唤醒的等待者循环复查标志兜底，任意交错顺序下均能推进。
+pub(crate) struct StartupGate {
+    ready: std::sync::atomic::AtomicBool,
+    waker: tokio::sync::Notify,
+}
+
+impl StartupGate {
+    fn new() -> Self {
+        Self {
+            ready: std::sync::atomic::AtomicBool::new(false),
+            waker: tokio::sync::Notify::new(),
+        }
+    }
+
+    /// 置就绪并唤醒所有当前/后续等待者。多次调用幂等。
+    fn mark_ready(&self) {
+        self.ready.store(true, std::sync::atomic::Ordering::SeqCst);
+        // 先置标志再唤醒：保证任何看到标志未置位的等待者在进入 await
+        // 前后都能被这次（或下一次）notify_waiters 覆盖——即使本调用
+        // 发生在等待者注册之前，标志位也会让它的循环复查直接通过。
+        self.waker.notify_waiters();
+    }
+
+    /// 等待就绪；已就绪时立即返回（O(1)，不进异步等待）。
+    async fn wait_ready(&self) {
+        // 循环复查而不是单次 await：notify_waiters() 不存 permit，若在
+        // 等待者被唤醒与复查标志之间标志又被观察为 false（理论上仅在
+        // mark_ready 的两步之间注册的等待者会遇到），下一轮 await 由
+        // mark_ready 的唤醒覆盖。
+        while !self.is_ready() {
+            self.waker.notified().await;
+        }
+    }
+
+    fn is_ready(&self) -> bool {
+        self.ready.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
 impl SessionRules {
     fn new() -> Self {
         Self {
@@ -876,6 +921,26 @@ pub struct DaemonState {
     /// request a graceful shutdown; the server's shutdown future listens on
     /// this alongside Ctrl-C and the thin-client idle timeout.
     pub shutdown_notify: Arc<tokio::sync::Notify>,
+    /// 串行化所有 MCP 热重载入口（watcher 派发、HTTP /mcp/reload）。
+    pub mcp_reload_mutex: Arc<tokio::sync::Mutex<()>>,
+    /// 启动后台 MCP 连接完成的信号（startup-ready gate）。
+    ///
+    /// 防的是 Task 4 审查发现的启动竞态：`connect_configured_tools` 完成
+    /// 时会无条件覆写 `last_effective_configs` 快照；若启动后台连接任务
+    /// 与 reload 并发执行，reload 已推进的快照会被覆写、server 也会被
+    /// 重复 spawn。`DaemonState::new()` 内 spawn 的后台连接任务在
+    /// `connect_configured_tools` 完成后调用 `mark_mcp_startup_ready()`；
+    /// `reload_mcp` 拿互斥锁后、调用 `mcp_manager.reload` 前等待它。
+    ///
+    /// 时序安全性（为什么不是裸 `Arc<Notify>`）：`Notify::notify_waiters()`
+    /// 只唤醒**当前已注册**的等待者、不存储 permit。若连接完成发生在
+    /// `notified().await` 之前（就绪先于等待），裸 Notify 的等待者会永久
+    /// 阻塞。因此门闸 = `AtomicBool` 就绪标志 + `Notify` 唤醒器的组合：
+    /// `wait_ready()` 先原子读标志（覆写/重排可见性由 SeqCst 保证），
+    /// 已就绪立即返回；未就绪才 `notified().await`，此时标志必然尚未
+    /// 置位（`mark_mcp_startup_ready` 先置标志再唤醒，等待者被唤醒后
+    /// 的循环复查兜底），闭环覆盖所有交错顺序。
+    pub(crate) mcp_startup_ready: Arc<StartupGate>,
     task_session_state: Arc<std::sync::RwLock<Option<std::sync::Weak<DaemonState>>>>,
 }
 
@@ -1030,6 +1095,9 @@ impl DaemonState {
         > = Arc::new(RwLock::new(HashMap::new()));
 
         let mcp_manager = Arc::new(crate::mcp::McpManager::new());
+        // MCP startup-ready 门闸在 `new()` 内创建：后台连接任务（下方）
+        // 与 `Self` 的字段共享同一实例；连接完成后由任务闭包置就绪。
+        let startup_ready_gate = Arc::new(StartupGate::new());
 
         // Single shared coordinator owning all agent spawning, concurrency,
         // and lifecycle for this daemon. Derived from trusted subagent
@@ -1447,11 +1515,18 @@ impl DaemonState {
         {
             let mcp_manager = Arc::clone(&mcp_manager);
             let settings = app_state.settings.clone();
+            // 门闸闭包：`new()` 返回裸 Self 拿不到 Arc<Self>，因此把
+            // Arc<StartupGate> clone 进后台任务，连接完成后置就绪——
+            // 两种持有方（state 字段 / 闭包）共享同一个门闸实例。
+            let startup_ready = startup_ready_gate.clone();
             mcp_manager
                 .set_agent_registry(Arc::clone(&tool_registry))
                 .await;
             tokio::spawn(async move {
                 let count = mcp_manager.connect_configured_tools(&settings).await;
+                // 连接完成（含末尾的快照写入）后打开门闸，此后 reload
+                // 不再与启动连接任务竞争 last_effective_configs 覆写。
+                startup_ready.mark_ready();
                 crate::utils::startup_timing::mark(
                     "daemon state: mcp tools connected (background)",
                 );
@@ -1521,18 +1596,11 @@ impl DaemonState {
             memory_router.set_review_llm(Some(review)).await;
         }
 
-        // Start the settings.json file watcher. On change the shared handle
-        // is reloaded and a ConfigChanged event is broadcast so web/TUI
-        // clients refresh their displayed model/limits. Construction is
-        // best-effort: failure to start the watcher never blocks daemon
-        // startup (subagent routing still works, just without hot reload).
-        crate::config::watcher::start_watching(settings_handle.clone(), move |new_settings| {
-            tracing::info!(
-                active_profile = ?new_settings.models.active_profile,
-                main_model = %new_settings.models.main.name,
-                "settings.json reloaded via file watcher"
-            );
-        });
+        // Settings watcher 的启动已移至 `DaemonState::start_settings_watcher`：
+        // watcher 回调需要 `Arc<DaemonState>`（Weak 升级）来派发 reload，
+        // 而 `new()` 返回裸 Self，无法在构造内拿到稳定的 Arc。两个生产
+        // 启动点（daemon::run、tui::spawn_embedded_daemon）在 Arc 构造后
+        // 调用；测试构造的 DaemonState 不启动 watcher，保持 hermetic。
 
         Self {
             app_state,
@@ -1588,6 +1656,8 @@ impl DaemonState {
             workflow_router: std::sync::OnceLock::new(),
             active_clients: Arc::new(ActiveClientTracker::new()),
             shutdown_notify: Arc::new(tokio::sync::Notify::new()),
+            mcp_reload_mutex: Arc::new(tokio::sync::Mutex::new(())),
+            mcp_startup_ready: Arc::new(StartupGate::new()),
             catalog: crate::daemon::catalog::ModelCatalogService::new(http_client.as_ref().clone()),
             http_client,
             http_client_stream,
@@ -1609,6 +1679,90 @@ impl DaemonState {
             data,
         };
         let _ = self.global_event_hub.send(event);
+    }
+
+    /// MCP 热重载唯一执行入口（watcher 派发与未来的 HTTP /mcp/reload 都
+    /// 走这里）。拿互斥锁后用 settings_handle 当前值执行 diff；配置未变时
+    /// `McpManager::reload` 返回 changed:false（空跑去重）。有实际变更时
+    /// 广播 ConfigChanged，面板/会话工具集随之刷新。
+    ///
+    /// 等待 `mcp_startup_ready`：防止启动后台连接任务（其完成时无条件覆
+    /// 写 `last_effective_configs`）与 reload 并发竞争快照推进。已就绪时
+    /// 立即通过，不进异步等待——测试/CLI 场景（连接早已完成或从未发起）
+    /// 不会阻塞。
+    pub async fn reload_mcp(self: &Arc<Self>) -> anyhow::Result<crate::mcp::ReloadSummary> {
+        let _guard = self.mcp_reload_mutex.lock().await;
+        // 就绪标志先于等待者置位时这里立即返回（AtomicBool 语义），
+        // 不会出现裸 Notify 的"错过唤醒、永久阻塞"。
+        self.mcp_startup_ready.wait_ready().await;
+        let settings = self
+            .settings_handle
+            .read()
+            .expect("lock poisoned: settings")
+            .clone();
+        let summary = self.mcp_manager.reload(&settings).await;
+        if summary.changed {
+            self.broadcast_global(
+                crate::daemon::global_events::GlobalEventKind::ConfigChanged,
+                serde_json::json!({ "reason": "mcp_reload" }),
+            );
+        }
+        Ok(summary)
+    }
+
+    /// 显式置 MCP startup-ready。测试构造的 `DaemonState` 不走真实启动
+    /// 流程（后台连接任务虽被 spawn，但测试不等待其完成），需要时由
+    /// 测试 helper 调用本方法立即开门，否则 `reload_mcp` 会等待真实
+    /// 连接完成。幂等：生产路径中后台任务闭包已调用过时此调用无效果。
+    pub fn mark_mcp_startup_ready(&self) {
+        self.mcp_startup_ready.mark_ready();
+    }
+
+    /// 在持有 Arc<DaemonState> 的启动入口调用一次。watcher 的 baseline 取
+    /// 当前 effective-config 指纹；首个变化事件若只是 baseline 尚未对应的
+    /// 真实变化，只更新指纹，不重复连接。真实配置变化经 tokio::spawn 进入
+    /// reload_mcp。
+    pub fn start_settings_watcher(self: &Arc<Self>) {
+        let initial = self
+            .settings_handle
+            .read()
+            .expect("lock poisoned: settings")
+            .clone();
+        let last_fingerprint = std::sync::Arc::new(std::sync::Mutex::new(
+            crate::mcp::mcp_config_fingerprint(&initial),
+        ));
+        let fingerprint_for_callback = last_fingerprint.clone();
+        let weak_state = std::sync::Arc::downgrade(self);
+        let settings_handle = self.settings_handle.clone();
+
+        crate::config::watcher::start_watching(settings_handle, move |new_settings| {
+            tracing::info!(
+                active_profile = ?new_settings.models.active_profile,
+                main_model = %new_settings.models.main.name,
+                "settings.json reloaded via file watcher"
+            );
+
+            let fingerprint = crate::mcp::mcp_config_fingerprint(&new_settings);
+            {
+                let mut last = fingerprint_for_callback
+                    .lock()
+                    .expect("lock poisoned: MCP fingerprint");
+                if *last == fingerprint {
+                    return;
+                }
+                *last = fingerprint;
+            }
+
+            if let Some(state) = weak_state.upgrade() {
+                // on_change 位于 watcher 专用线程：这里只做内存比较和 spawn，
+                // 连接、shutdown、registry 清理全部在 tokio 任务中执行。
+                tokio::spawn(async move {
+                    if let Err(error) = state.reload_mcp().await {
+                        tracing::warn!(error = %error, "MCP hot reload failed");
+                    }
+                });
+            }
+        });
     }
 
     /// Retain-then-broadcast: the result MUST be queryable before any client

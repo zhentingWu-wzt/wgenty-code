@@ -18,6 +18,9 @@ async fn test_app_state(settings: crate::config::Settings) -> (DaemonState, temp
         },
     );
     let state = DaemonState::new(app).await;
+    // 测试不走真实 daemon 启动流程（不等待后台 MCP 连接任务完成），
+    // 这里显式打开 startup-ready 门闸，否则 reload_mcp 会等真实连接。
+    state.mark_mcp_startup_ready();
     (state, temp)
 }
 
@@ -4931,4 +4934,29 @@ async fn unbind_sessions_for_worktree_clears_matching_bindings() {
             "in-memory binding must be cleared"
         );
     }
+}
+
+/// MCP 热重载唯一执行入口 `DaemonState::reload_mcp` 的幂等性契约：
+/// 配置未变化时第三轮必须收敛为 no-op（changed:false、无 outcomes）。
+/// 同时隐式覆盖互斥锁存在性：连续三轮 reload 串行执行，无死锁。
+/// timeout 保护：startup-ready 门闸若有回归（错过唤醒）测试会快速失败
+/// 而不是永久挂起 CI。
+#[tokio::test]
+async fn reload_mcp_is_noop_when_config_unchanged() {
+    let third = tokio::time::timeout(std::time::Duration::from_secs(120), async {
+        let (state, _temp) = test_app_state_default().await;
+        let state = std::sync::Arc::new(state);
+        // 默认 settings 无用户 MCP server。第一轮建立 effective-config 快照；
+        // 即使 codegraph 连接失败，失败项会保留下次重试，第二轮最多重试一次。
+        let _first = state.reload_mcp().await.expect("first reload");
+        let _second = state.reload_mcp().await.expect("second reload");
+        state.reload_mcp().await.expect("third reload")
+    })
+    .await
+    .expect("test timed out: startup-ready gate deadlocked?");
+    assert!(
+        !third.changed,
+        "unchanged config must converge to no-op, got {third:?}"
+    );
+    assert!(third.outcomes.is_empty());
 }
