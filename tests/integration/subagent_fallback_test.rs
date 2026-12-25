@@ -135,6 +135,7 @@ fn integration_child_result_model_unavailable_eligible() {
         error_code: Some("subagent_model_unavailable".to_string()),
         partial_result: None,
         failure: None,
+        model_routing: None,
     };
     assert_eq!(
         fallback_eligible_from_child_result(&r),
@@ -157,6 +158,7 @@ fn integration_child_result_other_codes_not_eligible() {
             error_code: Some(code.to_string()),
             partial_result: None,
             failure: None,
+            model_routing: None,
         };
         assert_eq!(
             fallback_eligible_from_child_result(&r),
@@ -175,6 +177,7 @@ fn integration_completed_child_not_eligible() {
         error_code: None,
         partial_result: None,
         failure: None,
+        model_routing: None,
     };
     assert_eq!(fallback_eligible_from_child_result(&r), None);
 }

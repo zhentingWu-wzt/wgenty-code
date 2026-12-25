@@ -361,7 +361,6 @@ mod tests {
             status,
             round: None,
             max_rounds: None,
-            model_routing: None,
             current_tool: None,
             current_params: None,
             action_log: Vec::new(),
@@ -376,6 +375,7 @@ mod tests {
             text_delta: None,
             reasoning_delta: None,
             llm_phase: None,
+            model_routing: None,
             events: Vec::new(),
             messages: Vec::new(),
         }
