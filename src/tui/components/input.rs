@@ -456,6 +456,12 @@ mod submit_key_tests {
         // fall through to submit. Keep parity so Task 12's swap is behavior-
         // preserving.
         assert!(is_submit_key(key(KeyCode::Enter, KeyModifiers::CONTROL)));
+        // SHIFT still wins when combined with another modifier: Ctrl+Shift+Enter
+        // is a newline, exactly as in the main input's `contains(SHIFT)` check.
+        assert!(!is_submit_key(key(
+            KeyCode::Enter,
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT
+        )));
     }
 
     #[test]

@@ -463,8 +463,9 @@ impl DaemonClient {
     }
 
     /// Delete a queued child message. 404 maps to [`RemoveChildMessageOutcome::NotFound`]
-    /// ("already read"); any other non-2xx (incl. 409 terminal) is an error whose
-    /// message contains the status.
+    /// (already consumed, or an unknown id/capability — callers must not assume it
+    /// was read); any other non-2xx (incl. 409 terminal) is an error whose message
+    /// contains the status.
     pub async fn remove_child_message(
         &self,
         session_id: &str,
