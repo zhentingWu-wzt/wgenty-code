@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added (Routing)
+
+- **Sub-agent tier routing prefers the session provider** (`feat(routing)`): when a
+  tier is resolved for `task` (incl. the borderline classifier) and `delegate`
+  (planner + sub-tasks), providers matching the current session provider
+  (`models.active_model.provider`, or the session's `/model` override) are picked
+  first. If that provider has no model for the tier, routing falls back to another
+  provider's model and marks the route as **cross-provider**; if no provider has
+  the tier, it falls back to the session model. A cross-provider sub-agent that
+  fails with `ModelUnavailable` is re-dispatched once on the root session model
+  (flagged **returned to session**) instead of walking `fallback_models`.
+- **Routing visibility in sub-agent panels**: progress records now carry
+  `model_routing` (provider / model / tier / route source / fallback reason /
+  cross-provider / score / returned-to-session), exposed through the sub-agent
+  tree directory, sub-agent detail responses and the trace event stream. The Web
+  sub-agent tree shows a tier badge + model name per row (cross-provider tag when
+  applicable); the Web detail header and the TUI focus view show provider/model,
+  tier, route source and fallback reason. Restored (post-restart) sub-agents have
+  no routing info, as before.
+
 ### Fixed
 
 - **TUI `/model` / `/undo` 弹窗取消后状态栏卡 "Thinking…"**：`AppEvent::Submit`

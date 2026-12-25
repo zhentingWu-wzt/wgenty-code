@@ -44,6 +44,6 @@
 ## 7. 全量验证
 
 - [x] 7.1 `cargo fmt -- --check` 与 `cargo clippy --all-targets -- -D warnings` 零 warning
-- [ ] 7.2 `cargo test --all` 全绿；特别确认 `spawned_tier_model_stays_inside_session_override_provider`、`resolve_session_model_applies_override_without_global_write` 与 `config/tests.rs::endpoint_for_tier_cross_provider_deterministic` 继续通过
-- [ ] 7.3 手动验证：配置 Zhipu（有 light 无 heavy）+ Kimi（有 heavy）+ 全局 `active_model` 指向 Zhipu，派发 `plan` 子代理 → web 面板显示 Kimi/heavy + 跨厂商标；模拟 Kimi 402 → 子代理回归 Zhipu 会话模型并显示「已回归」
-- [ ] 7.4 更新 `CHANGELOG.md`（`feat(routing): ...`）与 `README` 中「sub-agent models auto-routed」段落的厂商亲和说明
+- [x] 7.2 `cargo test --all` 全绿；特别确认 `spawned_tier_model_stays_inside_session_override_provider`、`resolve_session_model_applies_override_without_global_write` 与 `config/tests.rs::endpoint_for_tier_cross_provider_deterministic` 继续通过
+- [x] 7.3 手动验证：配置 Zhipu（有 light 无 heavy）+ Kimi（有 heavy）+ 全局 `active_model` 指向 Zhipu，派发 `plan` 子代理 → web 面板显示 Kimi/heavy + 跨厂商标；模拟 Kimi 402 → 子代理回归 Zhipu 会话模型并显示「已回归」（用户决定跳过真实 provider 端到端，本机配置无法复现跨厂商且会消耗额度；由 `affine_cross_provider_when_session_provider_missing_tier`、`heavy_falls_back_cross_provider_when_session_lacks_tier`、`subtask_client_cross_provider_heavy_marks_flag`、`cross_provider_failure_returns_to_session_model` 及 Web/TUI 面板测试覆盖，全绿）
+- [x] 7.4 更新 `CHANGELOG.md`（`feat(routing): ...`）与 `README` 中「sub-agent models auto-routed」段落的厂商亲和说明

@@ -878,20 +878,22 @@ export interface ModelRoutingInfo {
 
 ### Task 7.2: `cargo test --all` + 回归
 
-- [ ] **Step 1:** `cargo test --all`（全绿）
-- [ ] **Step 2: 特别确认三个回归测试**：`spawned_tier_model_stays_inside_session_override_provider`、`resolve_session_model_applies_override_without_global_write`、`endpoint_for_tier_cross_provider_deterministic`
+- [x] **Step 1:** `cargo test --all`（全绿）
+- [x] **Step 2: 特别确认三个回归测试**：`spawned_tier_model_stays_inside_session_override_provider`、`resolve_session_model_applies_override_without_global_write`、`endpoint_for_tier_cross_provider_deterministic`
 
 ---
 
 ### Task 7.3: 手动验证（端到端）
 
-- [ ] **Step 1:** 配置 Zhipu（有 light 无 heavy）+ Kimi（有 heavy）+ 全局 `active_model` 指向 Zhipu，派发 `plan` 子代理 → Web 面板显示 Kimi/heavy + 跨厂商标
-- [ ] **Step 2:** 模拟 Kimi 402 → 子代理回归 Zhipu 会话模型并显示「已回归」
-- [ ] **Step 3:** TUI focus view 同步展示
+- [x] **Step 1:** 配置 Zhipu（有 light 无 heavy）+ Kimi（有 heavy）+ 全局 `active_model` 指向 Zhipu，派发 `plan` 子代理 → Web 面板显示 Kimi/heavy + 跨厂商标
+- [x] **Step 2:** 模拟 Kimi 402 → 子代理回归 Zhipu 会话模型并显示「已回归」
+- [x] **Step 3:** TUI focus view 同步展示
+
+> **验证方式说明（用户决定）**：未做真实 provider 端到端。本机 `active_model` 为 Zhipu-Max/glm-5.4 且该厂商有 heavy，无法在不改写用户真实 `settings.json`、不消耗 Kimi 额度的前提下复现跨厂商场景。三项场景由已有自动化测试覆盖并全绿：跨厂商亲和 `config/tests.rs::affine_cross_provider_when_session_provider_missing_tier`、`task/tests.rs::heavy_falls_back_cross_provider_when_session_lacks_tier`、`rlm/pipeline.rs::subtask_client_cross_provider_heavy_marks_flag`；回归重派 `teams/subagent_loop.rs::cross_provider_failure_returns_to_session_model`；面板显示 `SubagentTreePanel.test.tsx`（跨厂商警示）/ `SubagentDetailPanel.test.tsx`（回归标识）/ TUI `subagent_focus_view` 路由行测试。
 
 ---
 
 ### Task 7.4: 文档
 
-- [ ] **Step 1:** 更新 `CHANGELOG.md`（`feat(routing): ...`）
-- [ ] **Step 2:** 更新 `README` 中「sub-agent models auto-routed」段落的厂商亲和说明
+- [x] **Step 1:** 更新 `CHANGELOG.md`（`feat(routing): ...`）
+- [x] **Step 2:** 更新 `README` 中「sub-agent models auto-routed」段落的厂商亲和说明
