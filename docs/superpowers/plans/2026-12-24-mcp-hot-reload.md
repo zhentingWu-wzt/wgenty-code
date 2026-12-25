@@ -1594,7 +1594,7 @@ git commit -m "feat(tui): add /mcp slash command with reload support"
   - `DaemonClient.reloadMcp(): Promise<McpReloadResponse>`
   - `SLASH_COMMANDS` 新条目 `{ name: "/mcp", description: "List MCP servers; /mcp reload hot-reloads config" }`
 
-- [ ] **Step 1: 更新失败测试**
+- [x] **Step 1: 更新失败测试**
 
 `web/src/components/slashCommands.test.ts` 修改/追加：
 
@@ -1622,12 +1622,12 @@ it("matches /mcp and its reload subcommand", () => {
 
 （`/m` 过滤的期望顺序与 `SLASH_COMMANDS` 数组注册顺序一致：`/model` 与 `/memory` 在前，`/mcp` 追加在数组末尾。）
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cd web && npx vitest run src/components/slashCommands.test.ts 2>&1 | tail -20`
 Expected: 数量断言失败（6 ≠ 7）、`/mc` 过滤为空。
 
-- [ ] **Step 3: 实现注册、类型、client 与分发**
+- [x] **Step 3: 实现注册、类型、client 与分发**
 
 `slashCommands.ts`：
 
@@ -1718,12 +1718,12 @@ export function matchSlashCommand(input: string): SlashCommand | null {
 
 `filterSlashCommands` 对含空格输入仍返回空（补全只在裸斜杠前缀时生效）；`/mcp unknown`、`/model other` 仍不匹配，行为与 Step 1 测试一致。
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cd web && npx vitest run 2>&1 | tail -20 && npx tsc --noEmit 2>&1 | tail -5`
 Expected: vitest 全绿；tsc 无 error。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add web/src/api/types.ts web/src/api/client.ts web/src/components/slashCommands.ts web/src/components/slashCommands.test.ts web/src/App.tsx

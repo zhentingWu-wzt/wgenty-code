@@ -17,9 +17,9 @@
 
 ## 4. Web /mcp 命令
 
-- [ ] 4.1 `web/src/api/client.ts` + `types.ts`：`reloadMcp()` 与响应类型
-- [ ] 4.2 `web/src/components/slashCommands.ts`：注册 `/mcp`（含描述）；`App.tsx` handleCommand 分发：状态列表本地渲染、reload 调用回显
-- [ ] 4.3 `web/src/components/slashCommands.test.ts` 与相关组件测试更新
+- [x] 4.1 `web/src/api/client.ts` + `types.ts`：`reloadMcp()` 与响应类型
+- [x] 4.2 `web/src/components/slashCommands.ts`：注册 `/mcp`（含描述）；`App.tsx` handleCommand 分发：状态列表本地渲染、reload 调用回显
+- [x] 4.3 `web/src/components/slashCommands.test.ts` 与相关组件测试更新
 
 ## 5. 验证收尾
 
