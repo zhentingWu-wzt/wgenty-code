@@ -1,6 +1,9 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
+import { DaemonError } from "../api/client";
 import {
   resolveComposerTarget,
+  sendChildMessageOrReport,
   setChildMessagesForTest,
   useSubagentComposerStore,
 } from "./subagentComposerStore";
@@ -164,5 +167,49 @@ describe("setChildMessagesForTest", () => {
   it("直接设置某 agent 的队列（测试夹具）", () => {
     setChildMessagesForTest("A", [{ messageId: "x", text: "t", sentAt: 1 }]);
     expect(useSubagentComposerStore.getState().pendingChildMessages.A).toHaveLength(1);
+  });
+});
+
+describe("sendChildMessageOrReport", () => {
+  beforeEach(() => {
+    useSubagentComposerStore.getState().clearAllQueues();
+    vi.restoreAllMocks();
+  });
+
+  it("成功时以响应 message_id 入队且不弹 toast", async () => {
+    const toastSpy = vi.spyOn(toast, "success");
+    const send = vi.fn(async () => ({ queued: true, message_id: "srv-1" }));
+    await sendChildMessageOrReport({ sessionId: "s", cap: "c", agentId: "A" }, "hello", send);
+    expect(useSubagentComposerStore.getState().pendingChildMessages.A).toEqual([
+      { messageId: "srv-1", text: "hello", sentAt: expect.any(Number) },
+    ]);
+    expect(toastSpy).not.toHaveBeenCalled();
+  });
+
+  it("409 时提示『已结束』且不入队", async () => {
+    const errorSpy = vi.spyOn(toast, "error");
+    const send = vi.fn(async () => {
+      throw new DaemonError("subagent A is Completed — no longer accepting messages", 409);
+    });
+    await sendChildMessageOrReport({ sessionId: "s", cap: "c", agentId: "A" }, "hello", send);
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining("已结束"));
+    expect(useSubagentComposerStore.getState().pendingChildMessages.A).toBeUndefined();
+  });
+
+  it("响应缺 message_id 视为失败并提示，不入队", async () => {
+    const errorSpy = vi.spyOn(toast, "error");
+    const send = vi.fn(async () => ({ queued: true, message_id: "" }));
+    await sendChildMessageOrReport({ sessionId: "s", cap: "c", agentId: "A" }, "hello", send);
+    expect(errorSpy).toHaveBeenCalled();
+    expect(useSubagentComposerStore.getState().pendingChildMessages.A).toBeUndefined();
+  });
+
+  it("非 409 错误透传错误文案", async () => {
+    const errorSpy = vi.spyOn(toast, "error");
+    const send = vi.fn(async () => {
+      throw new DaemonError("boom", 500);
+    });
+    await sendChildMessageOrReport({ sessionId: "s", cap: "c", agentId: "A" }, "hello", send);
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining("boom"));
   });
 });

@@ -11,6 +11,9 @@
  * reaches a terminal state.
  */
 import { create } from "zustand";
+import { toast } from "sonner";
+
+import { DaemonError } from "../api/client";
 
 export interface PendingChildMessage {
   messageId: string;
@@ -153,4 +156,45 @@ export function resolveComposerTarget(
     };
   }
   return { kind: "main" };
+}
+
+export interface ChildSendTarget {
+  sessionId: string;
+  cap: string;
+  agentId: string;
+}
+
+type SendFn = (
+  sessionId: string,
+  cap: string,
+  content: string,
+) => Promise<{ queued: boolean; message_id: string | null }>;
+
+/**
+ * Send a message to a subagent inbox and enqueue it on success.
+ * Feedback is the queue itself (spec: 发送 SHALL NOT 以 toast 作为唯一反馈);
+ * toasts are reserved for failures and the terminal-409 case.
+ */
+export async function sendChildMessageOrReport(
+  target: ChildSendTarget,
+  text: string,
+  send: SendFn,
+): Promise<void> {
+  try {
+    const res = await send(target.sessionId, target.cap, text);
+    if (!res.message_id) {
+      // `message_id` is `Option<String>` on the wire (types.ts); a null/empty
+      // id can never be reconciled against `consumed_message_ids`, so it is a
+      // failed send.
+      toast.error("发送失败：daemon 未返回消息标识");
+      return;
+    }
+    useSubagentComposerStore.getState().enqueueChildMessage(target.agentId, res.message_id, text);
+  } catch (e) {
+    if (e instanceof DaemonError && e.status === 409) {
+      toast.error("该子代理已结束，无法继续对话。");
+      return;
+    }
+    toast.error(`发送失败：${e instanceof Error ? e.message : String(e)}`);
+  }
 }

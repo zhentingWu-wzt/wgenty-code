@@ -39,7 +39,11 @@ import { setSkillCommands } from "./components/slashCommands";
 import { sessionMessagesToDisplay } from "./agent/sessionLoad";
 import { loadSessionUsage } from "./agent/sessionUsage";
 import { usePermissionTrace } from "./hooks/usePermissionTrace";
-import { resolveComposerTarget, useSubagentComposerStore } from "./state/subagentComposerStore";
+import {
+  resolveComposerTarget,
+  sendChildMessageOrReport,
+  useSubagentComposerStore,
+} from "./state/subagentComposerStore";
 import { usePermissionModeSync } from "./hooks/usePermissionModeSync";
 import { useSubagentDirectory } from "./hooks/useSubagentDirectory";
 import { usePolling } from "./hooks/usePolling";
@@ -515,12 +519,11 @@ export function App() {
                         useSubagentComposerStore.getState(),
                       );
                       if (route.kind === "child") {
-                        void client
-                          .sendChildMessage(route.sessionId, route.cap, text)
-                          .then(() => toast.success("消息已发送，子代理将在下一轮开始时收到。"))
-                          .catch((e) =>
-                            toast.error(`发送失败：${e instanceof Error ? e.message : String(e)}`),
-                          );
+                        void sendChildMessageOrReport(
+                          route,
+                          text,
+                          client.sendChildMessage.bind(client),
+                        );
                         return;
                       }
                       const subState = useSubagentComposerStore.getState();
