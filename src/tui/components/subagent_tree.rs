@@ -361,6 +361,7 @@ mod tests {
             status,
             round: None,
             max_rounds: None,
+            model_routing: None,
             current_tool: None,
             current_params: None,
             action_log: Vec::new(),
@@ -375,7 +376,6 @@ mod tests {
             text_delta: None,
             reasoning_delta: None,
             llm_phase: None,
-            model_routing: None,
             events: Vec::new(),
             messages: Vec::new(),
         }
@@ -612,6 +612,7 @@ mod tests {
                 elapsed_ms: 0,
                 round: None,
                 max_rounds: None,
+                model_routing: None,
             },
             children: vec![crate::daemon::models::DirectChildResponse {
                 agent_id: "child".to_string(),
@@ -626,6 +627,7 @@ mod tests {
                 elapsed_ms: 0,
                 round: None,
                 max_rounds: None,
+                model_routing: None,
             }],
         });
 
@@ -650,6 +652,7 @@ mod tests {
                 elapsed_ms: 0,
                 round: None,
                 max_rounds: None,
+                model_routing: None,
             },
             children: Vec::new(),
         });
@@ -683,6 +686,7 @@ mod tests {
                 elapsed_ms: 0,
                 round: None,
                 max_rounds: None,
+                model_routing: None,
             },
             children: vec![crate::daemon::models::DirectChildResponse {
                 agent_id: "child".to_string(),
@@ -697,6 +701,7 @@ mod tests {
                 elapsed_ms: 0,
                 round: None,
                 max_rounds: None,
+                model_routing: None,
             }],
         });
 
@@ -728,6 +733,7 @@ mod tests {
                 elapsed_ms: 0,
                 round: None,
                 max_rounds: None,
+                model_routing: None,
             },
             children: vec![crate::daemon::models::DirectChildResponse {
                 agent_id: "child".to_string(),
@@ -742,6 +748,7 @@ mod tests {
                 elapsed_ms: 0,
                 round: None,
                 max_rounds: None,
+                model_routing: None,
             }],
         });
 

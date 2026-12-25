@@ -431,6 +431,10 @@ pub struct SelfAgentResponse {
     /// Model messages captured by the progress callback during the subagent loop.
     #[serde(default)]
     pub messages: Vec<crate::api::ChatMessage>,
+    /// Model routing actually used by this agent, when routing was reported.
+    /// Omitted from the wire format when unknown (pre-routing sessions).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_routing: Option<crate::progress::ModelRoutingInfo>,
 }
 
 /// Direct-child projection, including an opaque navigation capability the
@@ -465,6 +469,10 @@ pub struct DirectChildResponse {
     /// loop. Carried for the TUI focus view; not intended for model consumption.
     #[serde(default)]
     pub messages: Vec<crate::api::ChatMessage>,
+    /// Model routing actually used by this subagent, when routing was
+    /// reported. Omitted from the wire format when unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_routing: Option<crate::progress::ModelRoutingInfo>,
 }
 
 /// Local view: self plus direct children only. No parent ID, descendant
@@ -505,6 +513,10 @@ pub struct AgentDirectoryEntry {
     /// Trusted hierarchy depth of this agent (root at zero).
     #[serde(default)]
     pub depth: usize,
+    /// Model routing actually used by this agent, when routing was reported.
+    /// Omitted from the wire format when unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_routing: Option<crate::progress::ModelRoutingInfo>,
     /// Child entries, sorted by agent_id ascending.
     pub children: Vec<AgentDirectoryEntry>,
 }

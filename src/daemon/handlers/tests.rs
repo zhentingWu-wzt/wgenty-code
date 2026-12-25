@@ -4934,3 +4934,197 @@ async fn unbind_sessions_for_worktree_clears_matching_bindings() {
         );
     }
 }
+
+// ── Task 4.2: daemon API 透出 model_routing ─────────────────────────────────
+
+fn routing_info() -> crate::progress::ModelRoutingInfo {
+    crate::progress::ModelRoutingInfo {
+        provider: "kimi".to_string(),
+        model: "kimi-k3".to_string(),
+        tier: Some(crate::config::models::ModelTier::Heavy),
+        route_source: crate::progress::RouteSource::TypeDefault,
+        fallback_reason: None,
+        cross_provider: true,
+        score: Some(0.82),
+        returned_to_session: false,
+    }
+}
+
+#[tokio::test]
+async fn assemble_local_view_carries_model_routing_for_self_and_children() {
+    use crate::agent::capability::{CapabilityService, ViewerId};
+    use crate::agent::{AgentCoordinator, SessionId, SpawnChildRequest};
+
+    let coordinator = AgentCoordinator::new(8, 4);
+    let root = coordinator
+        .ensure_root(SessionId::new("session"))
+        .await
+        .unwrap();
+    assert_eq!(coordinator.advance_generation(&root.session_id).await, 1);
+    let child = coordinator
+        .reserve_child(&root, SpawnChildRequest::new("child"))
+        .await
+        .unwrap()
+        .context;
+    let service = CapabilityService::new([7; 32]);
+    let viewer = ViewerId::new("viewer");
+
+    let mut progress = HashMap::new();
+    let mut self_progress = directory_progress(
+        root.agent_id.as_str(),
+        crate::agent::SubagentStatus::Running,
+        1,
+        2,
+        3,
+        None,
+        None,
+    );
+    self_progress.model_routing = Some(routing_info());
+    progress.insert(root.agent_id.as_str().to_string(), self_progress);
+    let mut child_progress = directory_progress(
+        child.agent_id.as_str(),
+        crate::agent::SubagentStatus::Running,
+        1,
+        2,
+        3,
+        None,
+        None,
+    );
+    child_progress.model_routing = Some(routing_info());
+    progress.insert(child.agent_id.as_str().to_string(), child_progress);
+
+    let view = assemble_local_view(&coordinator, &service, &progress, &root, &viewer)
+        .await
+        .unwrap();
+    assert_eq!(
+        view.self_view.model_routing.as_ref(),
+        Some(&routing_info())
+    );
+    assert_eq!(view.children.len(), 1);
+    assert_eq!(
+        view.children[0].model_routing.as_ref(),
+        Some(&routing_info())
+    );
+
+    // Wire format: self + children carry the routing payload.
+    let value = serde_json::to_value(&view).unwrap();
+    assert_eq!(value["self_view"]["model_routing"]["provider"], "kimi");
+    assert_eq!(value["children"][0]["model_routing"]["model"], "kimi-k3");
+}
+
+#[tokio::test]
+async fn assemble_local_view_omits_model_routing_when_absent() {
+    use crate::agent::capability::{CapabilityService, ViewerId};
+    use crate::agent::{AgentCoordinator, SessionId, SpawnChildRequest};
+
+    let coordinator = AgentCoordinator::new(8, 4);
+    let root = coordinator
+        .ensure_root(SessionId::new("session"))
+        .await
+        .unwrap();
+    assert_eq!(coordinator.advance_generation(&root.session_id).await, 1);
+    let child = coordinator
+        .reserve_child(&root, SpawnChildRequest::new("child"))
+        .await
+        .unwrap()
+        .context;
+    let service = CapabilityService::new([7; 32]);
+    let viewer = ViewerId::new("viewer");
+    // No progress entries at all: the old JSON contract must hold.
+    let progress = HashMap::new();
+
+    let view = assemble_local_view(&coordinator, &service, &progress, &root, &viewer)
+        .await
+        .unwrap();
+    assert_eq!(view.self_view.model_routing, None);
+    assert_eq!(view.children.len(), 1);
+    assert_eq!(view.children[0].model_routing, None);
+
+    let value = serde_json::to_value(&view).unwrap();
+    // Absent routing must be omitted entirely — no `model_routing: null`.
+    assert!(value["self_view"].get("model_routing").is_none());
+    assert!(value["children"][0].get("model_routing").is_none());
+
+    // And the old wire format (without the field) still deserializes.
+    let legacy = serde_json::json!({
+        "agent_id": child.agent_id.as_str(),
+        "status": "Running",
+        "label": "child",
+        "summary": null,
+        "navigation_capability": "cap",
+    });
+    let decoded: crate::daemon::models::DirectChildResponse =
+        serde_json::from_value(legacy).unwrap();
+    assert_eq!(decoded.model_routing, None);
+}
+
+#[test]
+fn to_directory_entry_carries_model_routing_and_omits_none() {
+    use crate::agent::store::DirectoryEntry;
+    use crate::agent::{AgentId, AgentLifecycleStatus};
+
+    fn entry(agent_id: &str, children: Vec<DirectoryEntry>) -> DirectoryEntry {
+        DirectoryEntry {
+            agent_id: AgentId::new(agent_id),
+            status: AgentLifecycleStatus::Running,
+            label: agent_id.to_string(),
+            summary: None,
+            depth: 0,
+            children,
+        }
+    }
+
+    let mut progress = HashMap::new();
+    let mut routed = directory_progress(
+        "child",
+        crate::agent::SubagentStatus::Running,
+        1,
+        2,
+        3,
+        None,
+        None,
+    );
+    routed.model_routing = Some(routing_info());
+    progress.insert("child".to_string(), routed);
+    // "plain" stays in the progress map without routing.
+    progress.insert(
+        "plain".to_string(),
+        directory_progress("plain", crate::agent::SubagentStatus::Running, 1, 2, 3, None, None),
+    );
+
+    let root = entry(
+        "root",
+        vec![entry("child", vec![]), entry("plain", vec![])],
+    );
+    let directory = to_directory_entry(root, &progress);
+    assert_eq!(directory.model_routing, None);
+    assert_eq!(directory.children.len(), 2);
+    let routed_entry = directory
+        .children
+        .iter()
+        .find(|child| child.agent_id == "child")
+        .unwrap();
+    assert_eq!(routed_entry.model_routing.as_ref(), Some(&routing_info()));
+    let plain_entry = directory
+        .children
+        .iter()
+        .find(|child| child.agent_id == "plain")
+        .unwrap();
+    assert_eq!(plain_entry.model_routing, None);
+
+    let value = serde_json::to_value(&directory).unwrap();
+    assert_eq!(value["children"][0]["model_routing"]["provider"], "kimi");
+    // Root (no progress) and unrouted child omit the key entirely.
+    assert!(value.get("model_routing").is_none());
+    assert!(value["children"][1].get("model_routing").is_none());
+
+    // Old wire format (without the field) still deserializes.
+    let legacy = serde_json::json!({
+        "agent_id": "root",
+        "status": "Running",
+        "children": [],
+    });
+    let decoded: crate::daemon::models::AgentDirectoryEntry =
+        serde_json::from_value(legacy).unwrap();
+    assert_eq!(decoded.model_routing, None);
+}

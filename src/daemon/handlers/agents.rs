@@ -205,6 +205,7 @@ pub(super) async fn assemble_local_view(
             round,
             max_rounds,
             messages,
+            model_routing: node.and_then(|p| p.model_routing.clone()),
         });
     }
     Ok(LocalAgentViewResponse {
@@ -223,6 +224,7 @@ pub(super) async fn assemble_local_view(
             messages: self_node
                 .map(|progress| progress.messages.clone())
                 .unwrap_or_default(),
+            model_routing: self_node.and_then(|progress| progress.model_routing.clone()),
         },
         children,
     })
@@ -318,6 +320,7 @@ pub(super) fn to_directory_entry(
         round: node.and_then(|p| p.round),
         max_rounds: node.and_then(|p| p.max_rounds),
         depth: entry.depth,
+        model_routing: node.and_then(|p| p.model_routing.clone()),
         children,
     }
 }
