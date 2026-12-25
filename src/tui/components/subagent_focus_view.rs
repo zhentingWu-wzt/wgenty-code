@@ -1392,6 +1392,83 @@ mod tests {
         );
     }
 
+    // ── Task 6.3 宽度矩阵：80 / 100 / 120 列真实 TestBackend 渲染 ──
+    // 代替真人肉眼观察：以真实 buffer 渲染结果验证 focus view 各宽度下
+    // Route 行与 Error 行的可见性（Route 行不得挤掉 Error 行）。
+
+    fn focus_matrix_fixture() -> (SubagentTree, FocusViewState) {
+        let mut tree = SubagentTree::default();
+        let mut node = make_node("wm", vec![make_event("x")]);
+        node.progress.model_routing = Some(make_routing(
+            "anthropic",
+            "claude-sonnet-4",
+            Some(ModelTier::Heavy),
+            RouteSource::TypeDefault,
+            None,
+            false,
+            false,
+        ));
+        node.progress.error_details = Some(ErrorInfo {
+            error_type: ErrorType::Unknown,
+            message: "matrix error detail".to_string(),
+            last_tool: None,
+            last_params: None,
+            round: 1,
+            retryable: false,
+            ..Default::default()
+        });
+        tree.nodes.insert("wm".to_string(), node);
+        tree.root_id = Some("wm".to_string());
+        let state = FocusViewState::build("wm", &tree).unwrap();
+        (tree, state)
+    }
+
+    fn render_focus_width(tree: &SubagentTree, state: &FocusViewState, width: u16) -> String {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+        let backend = TestBackend::new(width, 40);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let completed_at: HashMap<String, Instant> = HashMap::new();
+        terminal
+            .draw(|frame| {
+                FocusView::render(
+                    frame,
+                    frame.area(),
+                    state,
+                    tree,
+                    &completed_at,
+                    Instant::now(),
+                    0,
+                );
+            })
+            .unwrap();
+        terminal.backend().to_string()
+    }
+
+    #[test]
+    fn test_focus_view_width_matrix_route_never_crowds_out_error() {
+        let (tree, state) = focus_matrix_fixture();
+        for width in [80u16, 100, 120] {
+            let rendered = render_focus_width(&tree, &state, width);
+            assert!(
+                rendered.contains("Route:"),
+                "{width} 列必须渲染 Route 行: {rendered}"
+            );
+            assert!(
+                rendered.contains("anthropic/claude-sonnet-4"),
+                "{width} 列必须渲染 provider/model: {rendered}"
+            );
+            assert!(
+                rendered.contains("Error:"),
+                "{width} 列 Route 行不得挤掉 Error 行: {rendered}"
+            );
+            assert!(
+                rendered.contains("matrix error detail"),
+                "{width} 列必须渲染错误消息: {rendered}"
+            );
+        }
+    }
+
     #[test]
     fn test_rebuild_preserves_ui_state() {
         let mut tree = SubagentTree::default();

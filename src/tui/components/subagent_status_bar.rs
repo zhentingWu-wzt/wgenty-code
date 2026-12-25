@@ -704,4 +704,111 @@ mod tests {
             "no ellipsis summary when text_delta is absent: {rendered}"
         );
     }
+
+    // ── Task 6.3 宽度矩阵：80 / 100 / 120 列真实 TestBackend 渲染 ──
+    // 代替真人肉眼观察：以真实 buffer 渲染结果验证各宽度下的显示行为。
+
+    fn matrix_tree(id: &str, model_routing: Option<ModelRoutingInfo>) -> SubagentTree {
+        let mut tree = SubagentTree::default();
+        let mut node = make_node(id, SubagentStatus::Running);
+        node.progress.label = format!("矩阵任务 {id}");
+        node.progress.current_tool = Some("run_shell_command".to_string());
+        node.progress.current_params = Some("cargo test --lib".to_string());
+        node.progress.elapsed_ms = 12_345;
+        node.progress.model_routing = model_routing;
+        tree.nodes.insert(id.to_string(), node);
+        tree.root_id = Some(id.to_string());
+        tree
+    }
+
+    #[test]
+    fn test_width_80_hides_provider_model_keeps_label_and_tier_tag() {
+        let tree = matrix_tree(
+            "w80",
+            Some(routing(
+                "glm",
+                "glm-5.3-flash",
+                Some(ModelTier::Light),
+                false,
+            )),
+        );
+        let rendered = render_to_string(&tree, 80);
+        assert!(rendered.contains("[L]"), "80 列短标必须渲染: {rendered}");
+        assert!(
+            rendered.contains("矩阵任务"),
+            "80 列 label 必须渲染: {rendered}"
+        );
+        assert!(
+            !rendered.contains("glm-5.3-flash"),
+            "80 列必须隐藏 provider/model: {rendered}"
+        );
+    }
+
+    #[test]
+    fn test_width_100_shows_provider_model_with_label_and_tier_tag() {
+        let tree = matrix_tree(
+            "w100",
+            Some(routing(
+                "glm",
+                "glm-5.3-flash",
+                Some(ModelTier::Light),
+                false,
+            )),
+        );
+        let rendered = render_to_string(&tree, 100);
+        assert!(rendered.contains("[L]"), "100 列短标必须渲染: {rendered}");
+        assert!(
+            rendered.contains("矩阵任务"),
+            "100 列 label 必须渲染: {rendered}"
+        );
+        assert!(
+            rendered.contains("glm/glm-5.3-flash"),
+            "100 列必须显示完整 provider/model: {rendered}"
+        );
+    }
+
+    #[test]
+    fn test_width_120_shows_provider_model_with_label_and_tier_tag() {
+        let tree = matrix_tree(
+            "w120",
+            Some(routing(
+                "glm",
+                "glm-5.3-flash",
+                Some(ModelTier::Light),
+                false,
+            )),
+        );
+        let rendered = render_to_string(&tree, 120);
+        assert!(rendered.contains("[L]"), "120 列短标必须渲染: {rendered}");
+        assert!(
+            rendered.contains("矩阵任务"),
+            "120 列 label 必须渲染: {rendered}"
+        );
+        assert!(
+            rendered.contains("glm/glm-5.3-flash"),
+            "120 列必须显示完整 provider/model: {rendered}"
+        );
+    }
+
+    #[test]
+    fn test_long_provider_model_never_crowds_out_tier_tag() {
+        // 超长 provider/model（宽终端下 label_width 封顶 40，不足以容纳完整 pm）：
+        // pm 不截断，即使自身被截掉，档位短标也必须始终可见。
+        let tree = matrix_tree(
+            "longpm",
+            Some(routing(
+                "verylongprovidername",
+                "super-long-model-identifier-v2",
+                Some(ModelTier::Heavy),
+                false,
+            )),
+        );
+        for width in [100u16, 120] {
+            let rendered = render_to_string(&tree, width);
+            assert!(
+                rendered.contains("[H]"),
+                "{width} 列下超长 provider/model 不得挤掉档位短标: {rendered}"
+            );
+        }
+    }
 }
