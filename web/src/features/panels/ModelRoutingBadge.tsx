@@ -7,10 +7,7 @@ export function TierBadge({ tier }: { tier: ModelTier | null }) {
   return (
     <span
       className={cn(
-        "rounded-sm px-1 py-0.5 text-[10px] uppercase",
-        tier === "heavy" && "bg-danger/20 text-danger",
-        tier === "medium" && "bg-warning/20 text-warning",
-        tier === "light" && "bg-success/20 text-success",
+        "rounded-sm bg-muted px-1 py-0.5 text-[10px] uppercase text-muted-foreground",
       )}
     >
       {tier}
@@ -24,6 +21,7 @@ export function CrossProviderTag() {
     <span
       className="rounded-sm bg-warning/20 px-1 py-0.5 text-[10px] text-warning"
       title="本次路由跨厂商：所选模型来自与会话当前不同的厂商，可能存在兼容性差异"
+      aria-label="本次路由跨厂商：所选模型来自与会话当前不同的厂商，可能存在兼容性差异"
     >
       跨厂商
     </span>
@@ -36,6 +34,7 @@ export function ReturnedToSessionTag() {
     <span
       className="rounded-sm bg-success/20 px-1 py-0.5 text-[10px] text-success"
       title="已回归：本次路由回归到会话已锁定的模型，未发生厂商切换"
+      aria-label="已回归：本次路由回归到会话已锁定的模型，未发生厂商切换"
     >
       已回归
     </span>
