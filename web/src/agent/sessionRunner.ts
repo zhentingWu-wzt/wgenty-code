@@ -15,10 +15,9 @@
 import type { DaemonClient } from "../api/client";
 import { DaemonError } from "../api/client";
 import { wsChannel } from "../api/wsChannel";
-import { toast } from "sonner";
 import { sessionMessagesToDisplay } from "./sessionLoad";
 import { sessionTitleFromMessage, useSessionManager } from "../state/sessionManager";
-import type { SessionStore } from "../state/sessionStore";
+import type { SessionStore, RuntimeNotice } from "../state/sessionStore";
 import type { SessionEvent, SessionEventKind, SessionRunStatus } from "../api/types";
 import type { SessionCacheTotals } from "../state/sessionStore";
 import type { ToolExecution } from "./types";
@@ -382,7 +381,6 @@ export async function runSessionTurn(
         retry: () => runSessionTurn(client, sessionId, text),
       });
       m.setStatus(sessionId, "error");
-      toast.error(`${entry.name}: connection lost`);
     }
   } finally {
     store.getState().registerAbort(null);
@@ -443,15 +441,60 @@ export async function compactSessionTurn(client: DaemonClient, sessionId: string
   const store = entry.store;
   const daemonId = entry.daemonId;
   if (!daemonId) {
-    toast.error(`${entry.name}: start a conversation first`);
+    store.getState().setError({
+      message: "Start a conversation before compacting context.",
+      kind: "upstream",
+    });
     return;
   }
   if (store.getState().isRunning) {
-    // Visible feedback instead of a silent return: the daemon would answer
-    // 409 anyway, so explain why the command did nothing.
-    toast.info(`${entry.name}: a turn is running — stop it before compacting`);
+    // Persistent inline feedback: the daemon would answer 409 anyway, so
+    // explain why the command did nothing instead of silently returning.
+    store.getState().setError({
+      message: "A turn is running — stop it before compacting.",
+      kind: "upstream",
+    });
     return;
   }
+
+  // Subscribe BEFORE POST /compact (same race-avoidance order as
+  // runSessionTurn). The daemon publishes phase_changed(compacting) →
+  // usage_update → phase_changed(thinking, compacted:true) → turn_done on the
+  // session stream: the live phase and context bar follow those events while
+  // the synchronous POST is still pending. The streamed compacted:true
+  // notice is suppressed during the reload below (replaceMessages would wipe
+  // it); one authoritative notice is appended from the POST response instead.
+  const ctx: RenderCtx = {
+    assistantId: null,
+    round: 1,
+    boundary: false,
+    pendingTools: [],
+  };
+  let runId: string | null = null;
+  let adoptedRunId: string | null = null;
+  let reloading = false;
+  const sub = wsChannel.subscribeSession(daemonId, (ev) => {
+    if (ev.kind === "sync_lost") return;
+    if (runId === null) {
+      // Adopt the run id from the first event so phase/usage updates stay
+      // live while the synchronous POST is still in flight. (The session was
+      // idle before we subscribed, so every event here belongs to this run.)
+      if (adoptedRunId === null && ev.run_id) adoptedRunId = ev.run_id;
+      if (adoptedRunId && ev.run_id !== adoptedRunId) return;
+    } else if (ev.run_id !== runId) {
+      return;
+    }
+    // The authoritative reload below wipes the timeline and appends ONE
+    // notice from the POST response; apply the phase transition here but
+    // suppress the streamed notice card so it is never duplicated.
+    if (ev.kind === "phase_changed" && ev.data.phase === "thinking" && ev.data.compacted === true) {
+      store.getState().setError(null);
+      store.getState().setAgentPhase({ phase: "thinking" });
+      return;
+    }
+    if (reloading) return; // authoritative reload below owns the final state
+    handleEvent(ev, store, sessionId, ctx);
+  });
 
   store.getState().setError(null);
   store.getState().setRunning(true);
@@ -461,36 +504,35 @@ export async function compactSessionTurn(client: DaemonClient, sessionId: string
 
   try {
     const resp = await client.compactSession(daemonId);
-    if (resp.compacted) {
-      toast.success(`${entry.name}: context compacted (~${resp.summary_chars} char summary)`);
-    } else if (resp.reason === "summary_failed") {
-      // The daemon answers 200 for a failed summarizer; surface it as the
-      // failure it is instead of the old blanket "nothing to compact".
-      toast.error(`${entry.name}: compact failed — the summarizer produced no summary`);
-    } else {
-      toast.info(`${entry.name}: nothing to compact`);
-    }
-    // Re-load the session history from the daemon (authoritative) and
-    // replace the local display list. The raw history is preserved; the
-    // compacted request view lives in session metadata, so the timeline
-    // stays complete while the context bar shrinks.
+    runId = resp.run_id || adoptedRunId || null;
+    reloading = true;
+
+    // Reload the session history from the daemon (authoritative). The raw
+    // transcript stays intact; the compacted request view lives in metadata.
     const full = await client.loadSession(daemonId);
     store.getState().replaceMessages(sessionMessagesToDisplay(full.messages ?? []));
-    if (resp.compacted && typeof resp.context_tokens === "number") {
-      store.getState().setContextTokens(resp.context_tokens);
-    }
-    // Inline result card. This path has no ws listener (the daemon's
-    // phase_changed compacted:true events go unread here), so append the
-    // notice directly after the authoritative reload.
+
     if (resp.compacted) {
+      if (typeof resp.context_tokens === "number") {
+        store.getState().setContextTokens(resp.context_tokens);
+      }
       pushCompactionNotice(store, resp.summary_chars, resp.compressed_len);
+    } else if (resp.reason === "summary_failed") {
+      store.getState().setError({
+        message: "Compact failed — the summarizer produced no summary.",
+        kind: "upstream",
+      });
+      useSessionManager.getState().setStatus(sessionId, "error");
+    } else {
+      // Benign no-op: surface it inline so the timeline owns the feedback.
+      pushSessionNotice(store, "无需压缩", "当前会话没有可压缩的历史。");
     }
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     store.getState().setError({ message: `compact failed: ${msg}`, kind: "transport" });
     useSessionManager.getState().setStatus(sessionId, "error");
-    toast.error(`${entry.name}: compact failed — ${msg.slice(0, 120)}`);
   } finally {
+    sub.unsubscribe();
     store.getState().setRunning(false);
     store.getState().setAgentPhase(null);
     store.getState().setTurnStartedAt(null);
@@ -501,6 +543,24 @@ export async function compactSessionTurn(client: DaemonClient, sessionId: string
       useSessionManager.getState().setStatus(sessionId, "idle");
     }
   }
+}
+
+/** Display-only runtime notice appended to the live timeline. Nothing is
+ *  written to the daemon history — this is client feedback, so the session's
+ *  own timeline (not a vanishing toast) carries it. */
+let noticeSeq = 0;
+export function pushSessionNotice(
+  store: SessionStore,
+  title: string,
+  body: string,
+  kind: RuntimeNotice["kind"] = "continuation",
+): void {
+  store.getState().pushLoadedMessage({
+    id: `runtime-notice-${Date.now()}-${++noticeSeq}`,
+    role: "user",
+    content: "",
+    runtimeNotice: { kind, title, body },
+  });
 }
 
 /** Inline "context compacted" notice appended to the live timeline after a
@@ -514,16 +574,7 @@ function pushCompactionNotice(
 ): void {
   const parts = [`Summary ~${summaryChars} chars`];
   if (typeof compressedLen === "number") parts.push(`${compressedLen} messages summarized`);
-  store.getState().pushLoadedMessage({
-    id: `compact-notice-${Date.now()}`,
-    role: "user",
-    content: "",
-    runtimeNotice: {
-      kind: "continuation",
-      title: "上下文已压缩",
-      body: parts.join(" · "),
-    },
-  });
+  pushSessionNotice(store, "上下文已压缩", parts.join(" · "));
 }
 
 /**
@@ -797,11 +848,12 @@ function handleEvent(
       } else if (finishReason === "length" || finishReason === "max_tokens") {
         // The provider hit the token budget and the daemon's auto-continue
         // retries (bounded) could not complete the answer either. Surface it
-        // instead of ending the turn silently.
-        toast.warning("Response truncated — max tokens reached", {
-          description:
-            "The token budget ran out even after automatic retries (often from long reasoning). Resend, or raise max_tokens.",
-        });
+        // inline in the session timeline instead of a vanishing toast.
+        pushSessionNotice(
+          store,
+          "响应已截断",
+          "达到 max_tokens 上限，自动续写重试后仍未完成。请重发请求，或调高 max_tokens。",
+        );
       }
       break; // finalization handled by the finally block
     }

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, FileMinus, FileText, Folder, Loader2 } from "lucide-react";
-import { toast } from "sonner";
 import type { DaemonClient } from "../../api/client";
 import type { FsEntries, GitChangeKind } from "../../api/types";
 import { cn } from "../../lib/utils";
@@ -201,6 +200,7 @@ export function FileTree({
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [loadingDirs, setLoadingDirs] = useState<Set<string>>(new Set());
   const [failedDirs, setFailedDirs] = useState<Set<string>>(new Set());
+  const [failedErrors, setFailedErrors] = useState<Record<string, string>>({});
   /** Changed files by root-relative path (""-rooted, forward slashes). */
   const [statusByRel, setStatusByRel] = useState<Record<string, GitChangeKind>>({});
   /** Canonical root as reported by the daemon (`FsEntries.current` may differ
@@ -224,8 +224,15 @@ export function FileTree({
         if (dir === workspaceRoot && res.current !== rootCanonical) {
           setRootCanonical(res.current);
         }
+        setFailedErrors((m) => {
+          if (!(dir in m)) return m;
+          const next = { ...m };
+          delete next[dir];
+          return next;
+        });
       } catch (e) {
-        toast.error(`加载目录失败 ${dir}: ${e instanceof Error ? e.message : String(e)}`);
+        const msg = e instanceof Error ? e.message : String(e);
+        setFailedErrors((m) => ({ ...m, [dir]: msg }));
         setFailedDirs((s) => new Set(s).add(dir));
       } finally {
         setLoadingDirs((s) => {
@@ -302,13 +309,16 @@ export function FileTree({
       );
     }
     if (failedDirs.has(dir)) {
+      const msg = failedErrors[dir];
       return (
         <button
           type="button"
           className="rounded-sm px-1 py-0.5 text-left text-[13px] text-muted-foreground hover:bg-accent hover:text-foreground"
+          title={msg ? `${msg}` : undefined}
           onClick={() => void load(dir)}
         >
           加载失败，点击重试
+          {msg ? `（${msg}）` : ""}
         </button>
       );
     }

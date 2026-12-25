@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { ChevronRight, Folder, FolderOpen, CornerUpLeft } from "lucide-react";
-import { toast } from "sonner";
 import type { DaemonClient } from "../../api/client";
 import type { DirEntry } from "../../api/types";
 import { cn } from "../../lib/utils";
@@ -66,6 +65,7 @@ export function DirectoryPickerModal({
   const [pathInput, setPathInput] = useState<string>("");
   const [filter, setFilter] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
 
   const load = useCallback(
     async (dir: string) => {
@@ -109,6 +109,7 @@ export function DirectoryPickerModal({
       setFilter("");
       setError(null);
       setSelected(null);
+      setConfirmError(null);
     }
     onOpenChange(next);
   };
@@ -232,28 +233,36 @@ export function DirectoryPickerModal({
             )}
           </div>
 
-          <div className="flex items-center justify-between gap-2">
-            <span className="truncate text-xs text-muted-foreground" title={selected ?? current}>
-              {selected ?? current ?? ""}
-            </span>
-            <div className="flex gap-2">
-              <Dialog.Close asChild>
-                <Button variant="outline" size="sm">
-                  Cancel
+          <div className="flex flex-col gap-1">
+            {confirmError && (
+              <span role="alert" className="text-[11px] text-danger">
+                {confirmError}
+              </span>
+            )}
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate text-xs text-muted-foreground" title={selected ?? current}>
+                {selected ?? current ?? ""}
+              </span>
+              <div className="flex gap-2">
+                <Dialog.Close asChild>
+                  <Button variant="outline" size="sm">
+                    Cancel
+                  </Button>
+                </Dialog.Close>
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    if (!selected && !pathInput.trim()) {
+                      setConfirmError("Select a directory first");
+                      return;
+                    }
+                    setConfirmError(null);
+                    confirm();
+                  }}
+                >
+                  Select folder
                 </Button>
-              </Dialog.Close>
-              <Button
-                size="sm"
-                onClick={() => {
-                  if (!selected && !pathInput.trim()) {
-                    toast.error("Select a directory first");
-                    return;
-                  }
-                  confirm();
-                }}
-              >
-                Select folder
-              </Button>
+              </div>
             </div>
           </div>
         </Dialog.Content>

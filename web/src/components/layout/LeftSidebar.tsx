@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { FolderPlus, PanelLeftOpen } from "lucide-react";
 import { DirectoryPickerModal } from "../ui/DirectoryPickerModal";
-import { toast } from "sonner";
 import type { DaemonClient } from "../../api/client";
 import { ProjectTree } from "../../features/sessions/ProjectTree";
 import { useUiStore } from "../../state/uiStore";
@@ -24,16 +23,17 @@ export function LeftSidebar({ client }: { client: DaemonClient }) {
   // Directory picker modal: replaces the old window.prompt — browsers cannot
   // expose true local paths, so the daemon lists sub-directories instead.
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [addError, setAddError] = useState<string | null>(null);
 
   const addProject = async (path: string) => {
     if (!path.trim()) return;
+    setAddError(null);
     try {
-      const info = await client.addProject(path.trim());
-      toast.success(`Project ${info.name} added`);
+      await client.addProject(path.trim());
       setTreeRefreshKey((k) => k + 1);
     } catch (e) {
       // The daemon returns plain-text 400s (missing dir / duplicate) — show as-is.
-      toast.error(`Add project failed: ${e instanceof Error ? e.message : String(e)}`);
+      setAddError(`Add project failed: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
 
@@ -98,6 +98,14 @@ export function LeftSidebar({ client }: { client: DaemonClient }) {
           </button>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto p-2">
+          {addError && (
+            <div
+              role="alert"
+              className="mb-1 rounded-sm border border-danger/40 bg-danger/10 px-2 py-1 text-xs text-danger"
+            >
+              {addError}
+            </div>
+          )}
           <ProjectTree client={client} refreshKey={treeRefreshKey} />
         </div>
         {/* 右边缘拖拽手柄：仅桌面端（移动端抽屉宽度固定）。 */}
