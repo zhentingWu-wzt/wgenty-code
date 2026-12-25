@@ -1101,6 +1101,64 @@ impl App {
                 ));
                 self.phase = crate::state::agent_phase::AgentPhase::Idle;
             }
+            AppEvent::McpListRequested => {
+                let client = self.daemon_client.clone();
+                let event_tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = client
+                        .list_mcp_servers()
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = event_tx.send(AppEvent::McpServersLoaded(result));
+                });
+            }
+            AppEvent::McpReloadRequested => {
+                let client = self.daemon_client.clone();
+                let event_tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = client
+                        .reload_mcp()
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = event_tx.send(AppEvent::McpReloaded(result));
+                });
+            }
+            AppEvent::McpServersLoaded(Ok(servers)) => {
+                let mut text = String::from("MCP servers:\n");
+                for server in servers {
+                    text.push_str(&format!(
+                        "  {} — {} ({} tools, {} resources)\n",
+                        server.name, server.status, server.tools_count, server.resources_count
+                    ));
+                }
+                self.push_system_message(text);
+                self.phase = crate::state::agent_phase::AgentPhase::Idle;
+            }
+            AppEvent::McpServersLoaded(Err(error)) => {
+                self.push_system_message(format!("❌ /mcp failed: {error}"));
+                self.phase = crate::state::agent_phase::AgentPhase::Idle;
+            }
+            AppEvent::McpReloaded(Ok(summary)) => {
+                if !summary.changed {
+                    self.push_system_message("✅ MCP 配置无变化（no-op）".to_string());
+                } else {
+                    let mut text = String::from("🔄 MCP reload:\n");
+                    for action in summary.actions {
+                        text.push_str(&match action.error {
+                            Some(error) => {
+                                format!("  {} {} — ❌ {}\n", action.action, action.name, error)
+                            }
+                            None => format!("  {} {} — ✅\n", action.action, action.name),
+                        });
+                    }
+                    self.push_system_message(text);
+                }
+                self.phase = crate::state::agent_phase::AgentPhase::Idle;
+            }
+            AppEvent::McpReloaded(Err(error)) => {
+                self.push_system_message(format!("❌ /mcp reload failed: {error}"));
+                self.phase = crate::state::agent_phase::AgentPhase::Idle;
+            }
             AppEvent::AgentLocalView { view, generation } => {
                 // P1: Discard stale views from a previous generation. After
                 // `/clear` or a generation reset, old polling loops (if still

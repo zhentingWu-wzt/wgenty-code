@@ -97,6 +97,12 @@ impl CompletionEngine {
                 category: "Built-in".to_string(),
             },
             CommandEntry {
+                name: "mcp".to_string(),
+                description: "List MCP servers or hot-reload config".to_string(),
+                args_hint: Some("[reload]".to_string()),
+                category: "Built-in".to_string(),
+            },
+            CommandEntry {
                 name: "help".to_string(),
                 description: "Show available commands".to_string(),
                 args_hint: None,
@@ -408,7 +414,7 @@ mod tests {
 
         for expected in [
             "clear", "plan", "continue", "undo", "init", "compact", "session", "memory", "model",
-            "help",
+            "skills", "mcp", "help",
         ] {
             assert!(
                 command_names.contains(&expected),

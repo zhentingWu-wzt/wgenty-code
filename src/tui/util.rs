@@ -831,7 +831,11 @@ pub fn agent_phase_from_event(event: &AppEvent) -> Option<AgentPhase> {
         | AppEvent::ModelSwitchFailed(_)
         | AppEvent::SkillsReloadRequested
         | AppEvent::SkillsReloaded { .. }
-        | AppEvent::SkillsReloadFailed(_) => None,
+        | AppEvent::SkillsReloadFailed(_)
+        | AppEvent::McpListRequested
+        | AppEvent::McpReloadRequested
+        | AppEvent::McpServersLoaded(_)
+        | AppEvent::McpReloaded(_) => None,
     }
 }
 

@@ -78,6 +78,32 @@ pub struct ModelSwitchResult {
     pub provider: Option<String>,
 }
 
+/// Entry of `GET /api/v1/mcp/servers`, backing the bare `/mcp` listing.
+/// Local DTO — the daemon-side `McpServerInfo` is `Serialize`-only.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct McpServerInfoDto {
+    pub name: String,
+    pub status: String,
+    pub tools_count: usize,
+    pub resources_count: usize,
+}
+
+/// One action from `POST /api/v1/mcp/reload`: a per-server connect/reconnect/
+/// remove outcome. `error` is set when that action failed.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct ReloadMcpActionDto {
+    pub name: String,
+    pub action: String,
+    pub error: Option<String>,
+}
+
+/// Summary of `POST /api/v1/mcp/reload`, backing `/mcp reload`.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct ReloadMcpSummaryDto {
+    pub changed: bool,
+    pub actions: Vec<ReloadMcpActionDto>,
+}
+
 #[derive(Clone)]
 pub struct DaemonClient {
     /// Client for SSE streaming requests (no timeout — streams can run for minutes).
@@ -517,6 +543,42 @@ impl DaemonClient {
         }
         let parsed: ReloadSkillsResponse = resp.json().await.context("decode skills reload")?;
         Ok(parsed.count)
+    }
+
+    /// `POST /api/v1/mcp/reload` — trigger MCP hot reload; backs `/mcp reload`.
+    pub async fn reload_mcp(&self) -> anyhow::Result<ReloadMcpSummaryDto> {
+        let url = format!("{}/api/v1/mcp/reload", self.base_url);
+        let resp = self
+            .http_tools()
+            .post(&url)
+            .timeout(std::time::Duration::from_secs(60))
+            .send()
+            .await
+            .context("reload mcp")?;
+        if !resp.status().is_success() {
+            anyhow::bail!("reload_mcp ({})", resp.status());
+        }
+        resp.json().await.context("decode mcp reload")
+    }
+
+    /// `GET /api/v1/mcp/servers` — list MCP servers; backs bare `/mcp`.
+    pub async fn list_mcp_servers(&self) -> anyhow::Result<Vec<McpServerInfoDto>> {
+        let url = format!("{}/api/v1/mcp/servers", self.base_url);
+        let resp = self
+            .http_tools()
+            .get(&url)
+            .send()
+            .await
+            .context("list mcp")?;
+        if !resp.status().is_success() {
+            anyhow::bail!("list_mcp_servers ({})", resp.status());
+        }
+        #[derive(serde::Deserialize)]
+        struct ListResponse {
+            servers: Vec<McpServerInfoDto>,
+        }
+        let parsed: ListResponse = resp.json().await.context("decode mcp servers")?;
+        Ok(parsed.servers)
     }
 
     pub fn base_url(&self) -> &str {
