@@ -373,45 +373,45 @@ impl FocusViewState {
 /// Full-screen focus view renderer.
 pub struct FocusView;
 
-/// 格式化 header 路由行：`provider/model · tier · 来源 [跨厂商] [已回归]`。
-///
-/// - `tier` 缺失（回退到会话模型）时显示 `-` 占位。
-/// - `来源` 是 `route_source` 的中文标签。
-/// - `fallback_reason` 追加 ` · 回退:<原因>`，与现有 header/status 风格一致。
-/// - 跨厂商与跨厂商回归重派分别以 `[跨厂商]` / `[已回归]` 标记追加。
-pub(crate) fn routing_line(r: &crate::progress::ModelRoutingInfo) -> String {
+/// tier 的中文/占位展示，供路由行与回退原因共用，避免两处 match。
+fn tier_label(tier: Option<crate::config::models::ModelTier>) -> &'static str {
     use crate::config::models::ModelTier;
-    use crate::progress::{FallbackReason, RouteSource};
-
-    let tier_str = match r.tier {
+    match tier {
         Some(ModelTier::Light) => "light",
         Some(ModelTier::Medium) => "medium",
         Some(ModelTier::Heavy) => "heavy",
         None => "-",
-    };
+    }
+}
+
+/// 格式化 header 路由行：`provider/model · tier · 来源 [跨厂商] [已回归]`。
+///
+/// - `tier` 缺失（回退到会话模型）时显示 `-` 占位。
+/// - `来源`/`回退原因` 中文标签与 Web `SubagentDetailPanel.tsx` 译法一致：
+///   显式/类型默认/打分/分类器/回退；路由未启用/档位无可用模型/打分处于边界/
+///   分类器失败/<tier> 档位不可用/跨厂商不可用回归。
+/// - `fallback_reason` 追加 ` · 回退:<原因>`，与现有 header/status 风格一致。
+/// - 跨厂商与跨厂商回归重派分别以 `[跨厂商]` / `[已回归]` 标记追加。
+pub(crate) fn routing_line(r: &crate::progress::ModelRoutingInfo) -> String {
+    use crate::progress::{FallbackReason, RouteSource};
+
+    let tier_str = tier_label(r.tier);
     let source_str = match r.route_source {
-        RouteSource::Explicit => "显式指定",
+        RouteSource::Explicit => "显式",
         RouteSource::TypeDefault => "类型默认",
-        RouteSource::Scored => "打分判定",
-        RouteSource::Classified => "分类判定",
+        RouteSource::Scored => "打分",
+        RouteSource::Classified => "分类器",
         RouteSource::Fallback => "回退",
     };
     let mut line = format!("{}/{} · {} · {}", r.provider, r.model, tier_str, source_str);
     if let Some(reason) = r.fallback_reason {
         let reason_str = match reason {
             FallbackReason::RoutingDisabled => "路由未启用".to_string(),
-            FallbackReason::NoTierModels => "无档位模型".to_string(),
-            FallbackReason::TierUnavailable(t) => format!(
-                "会话厂商无{}档模型",
-                match t {
-                    ModelTier::Light => "light",
-                    ModelTier::Medium => "medium",
-                    ModelTier::Heavy => "heavy",
-                }
-            ),
-            FallbackReason::Borderline => "分数临界".to_string(),
+            FallbackReason::NoTierModels => "档位无可用模型".to_string(),
+            FallbackReason::TierUnavailable(t) => format!("{} 档位不可用", tier_label(Some(t))),
+            FallbackReason::Borderline => "打分处于边界".to_string(),
             FallbackReason::ClassifierFailed => "分类器失败".to_string(),
-            FallbackReason::CrossProviderReturn => "跨厂商回归".to_string(),
+            FallbackReason::CrossProviderReturn => "跨厂商不可用回归".to_string(),
         };
         line.push_str(&format!(" · 回退:{}", reason_str));
     }
@@ -435,13 +435,28 @@ impl FocusView {
         now: Instant,
         spinner_frame: u8,
     ) {
+        // 动态 header 行预算（6.2 回归修复）：label wrap 行数 + 状态行 + 可选路由行
+        // + 可选 Error 行。无路由时保持旧最小高度 5（内高 3：label1+info+error）；
+        // 有路由/长 label 时按需加高，避免 Error 行被裁。先按可用宽度估算 label
+        // wrap 行数，再据此确定 header 高度。
+        let header_label_w = area.width.saturating_sub(9).max(10) as usize;
+        let label_rows = textwrap_wrap(&state.label, header_label_w)
+            .len()
+            .min(2)
+            .max(1) as u16;
+        let header_inner_lines = label_rows
+            + 1 // status/elapsed 行
+            + u16::from(state.model_routing.is_some())
+            + u16::from(state.error_message.is_some());
+        let header_height = (header_inner_lines + 2).max(5); // +2 边框；最小旧值 5
+
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(6), // header (compact: label wrap + info + routing/error)
-                Constraint::Min(5),    // timeline
-                Constraint::Length(8), // selector
-                Constraint::Length(1), // help
+                Constraint::Length(header_height), // header (动态行预算)
+                Constraint::Min(5),                // timeline
+                Constraint::Length(8),             // selector
+                Constraint::Length(1),             // help
             ])
             .split(area);
 
@@ -516,10 +531,12 @@ impl FocusView {
         // 路由依据行（Task 6.2）：provider/model · tier · 来源 [跨厂商] [已回归]，
         // 在 status/elapsed 行之后、Error 行之前展示。
         if let Some(ref mr) = state.model_routing {
+            // 与 Error 行同样按 label_w truncate，避免长路由串越界。
+            let route_display = truncate(&routing_line(mr), label_w);
             header_lines.push(Line::from(vec![
                 Span::styled(" Route: ", Style::default().fg(Color::Rgb(108, 112, 134))),
                 Span::styled(
-                    routing_line(mr),
+                    route_display,
                     Style::default().fg(if mr.cross_provider {
                         Color::Rgb(250, 200, 120)
                     } else {
@@ -1059,7 +1076,7 @@ mod tests {
     // ── Task 6.2: header 路由行（provider/model · tier · 来源 [跨厂商] [已回归]）──
 
     use crate::config::models::ModelTier;
-    use crate::progress::{FallbackReason, ModelRoutingInfo, RouteSource};
+    use crate::progress::{ErrorInfo, ErrorType, FallbackReason, ModelRoutingInfo, RouteSource};
 
     fn make_routing(
         provider: &str,
@@ -1121,9 +1138,14 @@ mod tests {
             "provider/model must render: {line}"
         );
         assert!(line.contains("medium"), "tier must render: {line}");
+        // 与 Web SubagentDetailPanel 译法一致：显式
         assert!(
-            line.contains("显式指定"),
+            line.contains("显式"),
             "route source label must render: {line}"
+        );
+        assert!(
+            !line.contains("显式指定"),
+            "source label must match Web wording: {line}"
         );
     }
 
@@ -1167,6 +1189,47 @@ mod tests {
     }
 
     #[test]
+    fn test_routing_line_fallback_reason_web_wording() {
+        // 与 Web SubagentDetailPanel.fallbackReasonText 译法逐条对齐。
+        let cases = [
+            (FallbackReason::RoutingDisabled, "路由未启用"),
+            (FallbackReason::NoTierModels, "档位无可用模型"),
+            (FallbackReason::Borderline, "打分处于边界"),
+            (FallbackReason::ClassifierFailed, "分类器失败"),
+            (FallbackReason::CrossProviderReturn, "跨厂商不可用回归"),
+        ];
+        for (reason, expected) in cases {
+            let line = routing_line(&make_routing(
+                "p",
+                "m",
+                None,
+                RouteSource::Fallback,
+                Some(reason),
+                false,
+                false,
+            ));
+            assert!(
+                line.contains(expected),
+                "fallback reason wording must match Web: expected `{expected}` in `{line}`"
+            );
+        }
+        // 带参数的 TierUnavailable 展开为「<tier> 档位不可用」。
+        let line = routing_line(&make_routing(
+            "p",
+            "m",
+            None,
+            RouteSource::Fallback,
+            Some(FallbackReason::TierUnavailable(ModelTier::Light)),
+            false,
+            false,
+        ));
+        assert!(
+            line.contains("light 档位不可用"),
+            "tier_unavailable wording must match Web: {line}"
+        );
+    }
+
+    #[test]
     fn test_routing_line_tier_none_shows_dash() {
         let line = routing_line(&make_routing(
             "legacy",
@@ -1181,14 +1244,77 @@ mod tests {
             line.contains("legacy/gpt-4o"),
             "provider/model must render: {line}"
         );
-        // tier 缺失时展示占位符而非留空。
+        // tier 缺失时展示占位符 `-`（精确片段，避免命中 provider/model 中的连字符）。
         assert!(
-            line.contains('-'),
+            line.contains("· - ·"),
             "missing tier placeholder must render: {line}"
         );
         assert!(
             line.contains("回退"),
             "fallback source label must render: {line}"
+        );
+    }
+
+    #[test]
+    fn test_focus_view_header_error_visible_without_routing() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        // 无 model_routing + 长 label（wrap 2 行）+ error_message：
+        // header 必须保持旧 Length(5) 让 Error 行可见，不得因空路由裁掉。
+        let mut tree = SubagentTree::default();
+        let mut node = make_node("noroute", vec![make_event("x")]);
+        node.progress.label = "a".repeat(200); // 强制 wrap ≥2 行
+        node.progress.model_routing = None;
+        node.progress.status = SubagentStatus::Failed;
+        node.progress.error_details = Some(ErrorInfo {
+            error_type: ErrorType::Timeout,
+            message: "timed out after 30s".to_string(),
+            last_tool: None,
+            last_params: None,
+            round: 3,
+            retryable: true,
+            ..Default::default()
+        });
+        tree.nodes.insert("noroute".to_string(), node);
+        tree.root_id = Some("noroute".to_string());
+
+        let state = FocusViewState::build("noroute", &tree).unwrap();
+        assert!(
+            state.model_routing.is_none(),
+            "fixture must have no routing"
+        );
+        assert!(state.error_message.is_some(), "fixture must have error");
+
+        let backend = TestBackend::new(120, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let completed_at: HashMap<String, Instant> = HashMap::new();
+        terminal
+            .draw(|frame| {
+                FocusView::render(
+                    frame,
+                    frame.area(),
+                    &state,
+                    &tree,
+                    &completed_at,
+                    Instant::now(),
+                    0,
+                );
+            })
+            .unwrap();
+        let rendered = terminal.backend().to_string();
+
+        assert!(
+            rendered.contains("Error:"),
+            "header must render Error label when no routing: {rendered}"
+        );
+        assert!(
+            rendered.contains("timed out after 30s"),
+            "header must render error message when no routing: {rendered}"
+        );
+        assert!(
+            !rendered.contains("Route:"),
+            "no routing must not render Route line: {rendered}"
         );
     }
 
@@ -1199,6 +1325,7 @@ mod tests {
 
         let mut tree = SubagentTree::default();
         let mut node = make_node("hdr", vec![make_event("x")]);
+        node.progress.label = "b".repeat(200); // 强制 wrap ≥2 行，配合路由行+错误行触发布局上限
         node.progress.model_routing = Some(make_routing(
             "anthropic",
             "claude-sonnet-4",
@@ -1208,6 +1335,15 @@ mod tests {
             true,
             false,
         ));
+        node.progress.error_details = Some(ErrorInfo {
+            error_type: ErrorType::Unknown,
+            message: "route fail detail".to_string(),
+            last_tool: None,
+            last_params: None,
+            round: 1,
+            retryable: false,
+            ..Default::default()
+        });
         tree.nodes.insert("hdr".to_string(), node);
         tree.root_id = Some("hdr".to_string());
 
@@ -1234,7 +1370,10 @@ mod tests {
             rendered.contains("anthropic/claude-sonnet-4"),
             "header must render provider/model: {rendered}"
         );
-        assert!(rendered.contains("heavy"), "header must render tier: {rendered}");
+        assert!(
+            rendered.contains("heavy"),
+            "header must render tier: {rendered}"
+        );
         assert!(
             rendered.contains("类型默认"),
             "header must render route source: {rendered}"
@@ -1242,6 +1381,14 @@ mod tests {
         assert!(
             rendered.contains("[跨厂商]"),
             "header must render cross-provider marker: {rendered}"
+        );
+        assert!(
+            rendered.contains("Error:"),
+            "header with routing must still render Error label: {rendered}"
+        );
+        assert!(
+            rendered.contains("route fail detail"),
+            "header with routing must still render error message: {rendered}"
         );
     }
 
