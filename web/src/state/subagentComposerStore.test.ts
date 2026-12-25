@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
 import { DaemonError } from "../api/client";
 import {
@@ -173,17 +173,23 @@ describe("setChildMessagesForTest", () => {
 describe("sendChildMessageOrReport", () => {
   beforeEach(() => {
     useSubagentComposerStore.getState().clearAllQueues();
-    vi.restoreAllMocks();
   });
+  // Restore after every test so the last spy does not outlive this describe.
+  afterEach(() => vi.restoreAllMocks());
 
   it("成功时以响应 message_id 入队且不弹 toast", async () => {
-    const toastSpy = vi.spyOn(toast, "success");
+    const spies = [
+      vi.spyOn(toast, "success"),
+      vi.spyOn(toast, "error"),
+      vi.spyOn(toast, "info"),
+      vi.spyOn(toast, "warning"),
+    ];
     const send = vi.fn(async () => ({ queued: true, message_id: "srv-1" }));
     await sendChildMessageOrReport({ sessionId: "s", cap: "c", agentId: "A" }, "hello", send);
     expect(useSubagentComposerStore.getState().pendingChildMessages.A).toEqual([
       { messageId: "srv-1", text: "hello", sentAt: expect.any(Number) },
     ]);
-    expect(toastSpy).not.toHaveBeenCalled();
+    for (const spy of spies) expect(spy).not.toHaveBeenCalled();
   });
 
   it("409 时提示『已结束』且不入队", async () => {
