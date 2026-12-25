@@ -55,13 +55,14 @@ export function ToolMetricsView({
   const [tool, setTool] = useState("");
   const [failuresOnly, setFailuresOnly] = useState(false);
   const [summary, setSummary] = useState<ToolMetricsSummary | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [settledKey, setSettledKey] = useState<string | null>(null);
+  const [requestError, setRequestError] = useState<string | null>(null);
+  const requestKey = JSON.stringify([since, until, tool, failuresOnly]);
+  const loading = settledKey !== requestKey;
+  const error = loading ? null : requestError;
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
-    setError(null);
     client
       .getToolMetricsSummary({
         ...(since ? { since } : {}),
@@ -72,17 +73,18 @@ export function ToolMetricsView({
       .then((res) => {
         if (cancelled) return;
         setSummary(res);
-        setLoading(false);
+        setRequestError(null);
+        setSettledKey(requestKey);
       })
       .catch((e: unknown) => {
         if (cancelled) return;
-        setError(e instanceof Error ? e.message : String(e));
-        setLoading(false);
+        setRequestError(e instanceof Error ? e.message : String(e));
+        setSettledKey(requestKey);
       });
     return () => {
       cancelled = true;
     };
-  }, [client, since, until, tool, failuresOnly]);
+  }, [client, since, until, tool, failuresOnly, requestKey]);
 
   return (
     <div className="flex h-full flex-col overflow-y-auto p-4">

@@ -7,7 +7,7 @@ import type {
   TurnContextMessage,
 } from "../../state/sessionStore";
 import type { UsageAggregate } from "../../api/types";
-import { formatUsageCost } from "../usage/UsageStatsView";
+import { formatUsageCost } from "../usage/usageFormat";
 
 /**
  * Inspector perspective panel — shows turn-context data from the most recent

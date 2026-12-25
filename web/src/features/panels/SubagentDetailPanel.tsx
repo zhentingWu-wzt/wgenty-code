@@ -19,7 +19,7 @@ import type {
   RouteSource,
 } from "../../api/types";
 import { buildAncestorChain, useSubagentTraceStore } from "../../state/subagentTraceStore";
-import { useRateLimitStore } from "../../state/rateLimitStore";
+import { useRateLimitStore, type RateLimitEntry } from "../../state/rateLimitStore";
 import {
   directoryAncestorChain,
   useSubagentDirectoryStore,
@@ -59,6 +59,25 @@ interface Props {
 }
 
 const REFRESH_MS = 3000;
+
+function RateLimitCountdown({ rateLimited }: { rateLimited: RateLimitEntry }) {
+  const [remainSecs, setRemainSecs] = useState(rateLimited.retryAfterSecs);
+  useEffect(() => {
+    const tick = () => {
+      const left = Math.ceil(
+        (rateLimited.since + rateLimited.retryAfterSecs * 1000 - Date.now()) / 1000,
+      );
+      setRemainSecs(Math.max(left, 0));
+    };
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, [rateLimited]);
+  return (
+    <span className="inline-flex items-center gap-1 rounded-full bg-warning/10 px-2 py-0.5 text-[11px] font-medium text-warning">
+      <Timer size={11} /> 限流等待中 · 剩余 {remainSecs}s
+    </span>
+  );
+}
 
 function statusColor(status: string): string {
   const s = status.toLowerCase();
@@ -220,22 +239,6 @@ export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Pr
   // Volatile rate-limit badge: driven by rate_limited / rate_limit_cleared
   // trace events keyed by nodeId; countdown ticks once a second.
   const rateLimited = useRateLimitStore((s) => s.limited.get(nodeId));
-  const [remainSecs, setRemainSecs] = useState<number | null>(null);
-  useEffect(() => {
-    if (!rateLimited) {
-      setRemainSecs(null);
-      return;
-    }
-    const tick = () => {
-      const left = Math.ceil(
-        (rateLimited.since + rateLimited.retryAfterSecs * 1000 - Date.now()) / 1000,
-      );
-      setRemainSecs(Math.max(left, 0));
-    };
-    tick();
-    const id = setInterval(tick, 1000);
-    return () => clearInterval(id);
-  }, [rateLimited]);
 
   // Lost `rate_limit_cleared` events (SSE Lagged) would pin the badge
   // forever; sweep stale entries periodically.
@@ -390,10 +393,11 @@ export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Pr
           </span>
         )}
         {liveNode?.currentTool && <span className="text-primary">🔧 {liveNode.currentTool}</span>}
-        {rateLimited && remainSecs !== null && (
-          <span className="inline-flex items-center gap-1 rounded-full bg-warning/10 px-2 py-0.5 text-[11px] font-medium text-warning">
-            <Timer size={11} /> 限流等待中 · 剩余 {remainSecs}s
-          </span>
+        {rateLimited && (
+          <RateLimitCountdown
+            key={`${rateLimited.since}:${rateLimited.retryAfterSecs}`}
+            rateLimited={rateLimited}
+          />
         )}
       </div>
 

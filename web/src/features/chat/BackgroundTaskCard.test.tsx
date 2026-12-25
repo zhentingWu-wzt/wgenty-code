@@ -1,7 +1,8 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { BackgroundTaskCard, formatMs } from "./BackgroundTaskCard";
+import { BackgroundTaskCard } from "./BackgroundTaskCard";
+import { formatMs } from "./backgroundTaskFormat";
 import type { BackgroundTask } from "../../state/sessionStore";
 
 const base = (over: Partial<BackgroundTask> = {}): BackgroundTask => ({

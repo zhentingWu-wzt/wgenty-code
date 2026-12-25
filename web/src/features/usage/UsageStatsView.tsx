@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { DaemonClient } from "../../api/client";
 import type { UsageAggregate, UsageGroupBy, UsageSummary } from "../../api/types";
+import { formatUsageCost } from "./usageFormat";
 
 export type UsageDimension = "total" | "provider" | "model" | "session";
 
@@ -10,12 +11,6 @@ const DIMENSIONS: { id: UsageDimension; label: string; groupBy: UsageGroupBy }[]
   { id: "model", label: "Model", groupBy: "model" },
   { id: "session", label: "Session", groupBy: "session" },
 ];
-
-/** Cost display shared by the stats page and session view. Unknown pricing is
- *  an explicit em dash — distinct from a known `$0`. */
-export function formatUsageCost(cost: number | null): string {
-  return cost === null ? "—" : `$${cost.toFixed(6)}`;
-}
 
 function formatInt(n: number): string {
   return n.toLocaleString();
@@ -74,18 +69,19 @@ export function UsageStatsView({
   const [since, setSince] = useState("");
   const [until, setUntil] = useState("");
   const [summary, setSummary] = useState<UsageSummary | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [settledKey, setSettledKey] = useState<string | null>(null);
+  const [requestError, setRequestError] = useState<string | null>(null);
 
   const groupBy = useMemo(
     () => DIMENSIONS.find((d) => d.id === dimension)?.groupBy ?? "none",
     [dimension],
   );
+  const requestKey = JSON.stringify([groupBy, since, until]);
+  const loading = settledKey !== requestKey;
+  const error = loading ? null : requestError;
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
-    setError(null);
     client
       .getUsageSummary({
         group_by: groupBy,
@@ -95,17 +91,18 @@ export function UsageStatsView({
       .then((res) => {
         if (cancelled) return;
         setSummary(res);
-        setLoading(false);
+        setRequestError(null);
+        setSettledKey(requestKey);
       })
       .catch((e: unknown) => {
         if (cancelled) return;
-        setError(e instanceof Error ? e.message : String(e));
-        setLoading(false);
+        setRequestError(e instanceof Error ? e.message : String(e));
+        setSettledKey(requestKey);
       });
     return () => {
       cancelled = true;
     };
-  }, [client, groupBy, since, until]);
+  }, [client, groupBy, since, until, requestKey]);
 
   return (
     <div className="flex h-full flex-col overflow-y-auto p-4">

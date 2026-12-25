@@ -25,7 +25,7 @@ import { Ban, Code2, Eye, FileText, FileWarning, Loader2, RefreshCw } from "luci
 import { formatBytes, type DaemonClient } from "../../api/client";
 import type { FileContent } from "../../api/types";
 import type { PreviewTabMeta } from "../../state/uiStore";
-import { getHighlighter, THEME, isRegisteredLang } from "../chat/CodeBlock";
+import { getHighlighter, THEME, isRegisteredLang } from "../chat/highlighter";
 import { Markdown } from "../chat/ChatView";
 import { Button } from "../../components/ui/button";
 import {

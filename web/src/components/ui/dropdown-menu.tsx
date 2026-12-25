@@ -1,9 +1,7 @@
 import { DropdownMenu as RadixDropdownMenu } from "radix-ui";
 import type { ComponentProps, ReactNode } from "react";
 import { cn } from "../../lib/utils";
-
-export const Root = RadixDropdownMenu.Root;
-export const Trigger = RadixDropdownMenu.Trigger;
+export { Root, Trigger } from "./dropdown-menu-primitives";
 
 export function Content({ className, ...props }: ComponentProps<typeof RadixDropdownMenu.Content>) {
   return (

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, Loader2, Terminal } from "lucide-react";
 import type { BackgroundTask } from "../../state/sessionStore";
 import { cn } from "../../lib/utils";
+import { formatMs } from "./backgroundTaskFormat";
 
 /**
  * Terminal-style card for one background command, rendered in the chat
@@ -166,17 +167,6 @@ function useElapsedMs(startedAt: number | null): { measured: boolean; ms: number
     };
   }, [startedAt]);
   return elapsed;
-}
-
-/** `1.2s` / `65s` / `2m 5s` — mirrors statusPhase.formatDuration but keeps
- *  sub-second precision for short commands. */
-export function formatMs(ms: number): string {
-  if (ms < 1000) return `${ms}ms`;
-  const secs = ms / 1000;
-  if (secs < 60) return `${secs < 10 ? secs.toFixed(1) : Math.round(secs)}s`;
-  const mins = Math.floor(secs / 60);
-  const rest = Math.round(secs % 60);
-  return `${mins}m ${rest}s`;
 }
 
 function truncate(s: string, max: number): string {

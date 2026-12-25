@@ -4,7 +4,7 @@ import { useSessionManager } from "../state/sessionManager";
 import { useUiStore } from "../state/uiStore";
 import type { BackgroundTask } from "../state/sessionStore";
 import { deriveTurnVisual, formatDuration, phaseLabel, SPINNER, SPINNER_MS } from "./statusPhase";
-import { formatMs } from "../features/chat/BackgroundTaskCard";
+import { formatMs } from "../features/chat/backgroundTaskFormat";
 
 /**
  * Turn-status strip — the phase segment ONLY (spinner + label + elapsed,

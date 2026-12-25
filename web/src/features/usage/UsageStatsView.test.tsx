@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { UsageStatsView } from "./UsageStatsView";
 import type { DaemonClient } from "../../api/client";
@@ -29,6 +29,28 @@ function mockClient(summary: UsageSummary) {
 }
 
 describe("UsageStatsView", () => {
+  it("shows loading immediately when filters change after a failed request", async () => {
+    let rejectNext!: (reason: Error) => void;
+    const getUsageSummary = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockImplementationOnce(
+        () =>
+          new Promise<UsageSummary>((_, reject) => {
+            rejectNext = reject;
+          }),
+      );
+    const client = { getUsageSummary } as unknown as Pick<DaemonClient, "getUsageSummary">;
+    const user = userEvent.setup();
+    render(<UsageStatsView client={client} />);
+
+    expect(await screen.findByText(/Failed to load usage: offline/)).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "Provider" }));
+    expect(screen.getByText("Loading usage…")).toBeInTheDocument();
+    await act(async () => rejectNext(new Error("offline")));
+    expect(await screen.findByText(/Failed to load usage: offline/)).toBeInTheDocument();
+  });
+
   it("renders totals and switches provider/model/session dimensions", async () => {
     const { client, getUsageSummary } = mockClient({
       totals: agg(),

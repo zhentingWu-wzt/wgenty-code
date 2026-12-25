@@ -70,4 +70,17 @@ describe("ChangesTab", () => {
       expect(screen.getByText(/没有 Comet change 产物/)).toBeTruthy(),
     );
   });
+
+  it("keeps a load failure visible while a retry is pending", async () => {
+    const listChangeArtifacts = vi.fn().mockRejectedValue(new Error("offline"));
+    const client = { listChangeArtifacts } as unknown as DaemonClient;
+    const { rerender } = render(<ChangesTab client={client} workspaceRoot="/ws" />);
+    expect(await screen.findByText("offline")).toBeInTheDocument();
+
+    const pendingClient = {
+      listChangeArtifacts: vi.fn(() => new Promise(() => {})),
+    } as unknown as DaemonClient;
+    rerender(<ChangesTab client={pendingClient} workspaceRoot="/ws" />);
+    expect(screen.getByText("offline")).toBeInTheDocument();
+  });
 });

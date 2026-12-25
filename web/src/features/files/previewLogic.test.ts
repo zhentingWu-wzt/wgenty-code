@@ -10,7 +10,7 @@ import {
   langForPath,
   textBytes,
 } from "./previewLogic";
-import { isRegisteredLang } from "../chat/CodeBlock";
+import { isRegisteredLang } from "../chat/highlighter";
 
 describe("extensionOf", () => {
   it("extracts a lowercase extension", () => {

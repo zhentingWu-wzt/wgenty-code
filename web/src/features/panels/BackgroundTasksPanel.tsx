@@ -3,7 +3,7 @@ import { Terminal } from "lucide-react";
 import { useSessionManager } from "../../state/sessionManager";
 import type { BackgroundTask } from "../../state/sessionStore";
 import { cn } from "../../lib/utils";
-import { formatMs } from "../chat/BackgroundTaskCard";
+import { formatMs } from "../chat/backgroundTaskFormat";
 
 /**
  * Right-rail panel listing the active session's background commands:

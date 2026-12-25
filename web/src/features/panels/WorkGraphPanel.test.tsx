@@ -2,11 +2,11 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  assignLayers,
   PlanGraph,
   WorkGraphDetail,
   WorkGraphOverview,
 } from "./WorkGraphPanel";
+import { assignLayers } from "./workGraphLayout";
 import type { DaemonClient } from "../../api/client";
 import type { WorkGraphResponse } from "../../api/types";
 import { useSessionManager } from "../../state/sessionManager";

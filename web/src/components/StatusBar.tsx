@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import { selectPendingApprovalCount, useSessionManager } from "../state/sessionManager";
 import type { DaemonClient } from "../api/client";
 import { useWorkspaceRoot } from "../features/files/useWorkspaceRoot";
-import { formatUsageCost } from "../features/usage/UsageStatsView";
+import { formatUsageCost } from "../features/usage/usageFormat";
 
 /** 底部状态栏：daemon 连接 · 待审批数 · workspace · context/cache。
  *  轮次 phase 在 TurnStatus，模型与权限模式在 Composer 上方的 chips。 */

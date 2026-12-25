@@ -228,7 +228,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [client]);
 
   // Ensure the daemon is running before the first health check. In the browser
   // this is a no-op (user starts the daemon manually). In Tauri, the host

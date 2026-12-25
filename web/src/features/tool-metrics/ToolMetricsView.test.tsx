@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ToolMetricsView } from "./ToolMetricsView";
 import type { DaemonClient } from "../../api/client";
@@ -86,6 +86,28 @@ function mockClient(data: ToolMetricsSummary) {
 }
 
 describe("ToolMetricsView", () => {
+  it("shows loading immediately when filters change after a failed request", async () => {
+    let rejectNext!: (reason: Error) => void;
+    const getToolMetricsSummary = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockImplementationOnce(
+        () =>
+          new Promise<ToolMetricsSummary>((_, reject) => {
+            rejectNext = reject;
+          }),
+      );
+    const client = { getToolMetricsSummary } as unknown as Pick<DaemonClient, "getToolMetricsSummary">;
+    const user = userEvent.setup();
+    render(<ToolMetricsView client={client} />);
+
+    expect(await screen.findByText(/Failed to load tool metrics: offline/)).toBeInTheDocument();
+    await user.type(screen.getByLabelText("Tool"), "g");
+    expect(screen.getByText("Loading tool metrics…")).toBeInTheDocument();
+    await act(async () => rejectNext(new Error("offline")));
+    expect(await screen.findByText(/Failed to load tool metrics: offline/)).toBeInTheDocument();
+  });
+
   it("renders totals, per-tool latency and failure reasons", async () => {
     const { client, getToolMetricsSummary } = mockClient(summary());
     render(<ToolMetricsView client={client} />);
