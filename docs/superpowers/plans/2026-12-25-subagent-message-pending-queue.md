@@ -2266,7 +2266,7 @@ git commit -m "feat(tui): add child-message client calls, is_submit_key and pend
 - Consumes: `is_submit_key`、`App.focus_input`、`App.pending_child_messages`、三个新 `AppEvent`（Task 11）。
 - Produces: 行为——输入模式下 `Esc` 退输入、`is_submit_key` 发 `SendChildMessageRequested`、`Ctrl+P`/`Ctrl+L` passthrough、其余进 textarea；非输入模式 `i`（非终态）进入、`d`（队列非空）发 `RemoveHeadChildMessageRequested`。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 `event_key.rs` 的 `tests` 模块追加：
 
@@ -2407,12 +2407,12 @@ git commit -m "feat(tui): add child-message client calls, is_submit_key and pend
     }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test -p wgenty_code tui::app::event_key::tests::input_mode`
 Expected: 编译错误 `no field `focus_input`` / 断言失败（`i` 当前被 `_ => return` 吞掉）。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 focus view 分支开头（`let mut exit_focus = false; if let Some(ref mut focus) = self.subagent_focus {` 之后、`match key.code {` 之前）插入输入模式层：
 
@@ -2500,12 +2500,12 @@ focus view 分支开头（`let mut exit_focus = false; if let Some(ref mut focus
 
 > 原逻辑 Ctrl+J 分支在 Enter 之后、且注释说明 raw mode 下 Ctrl+J 不会进 Enter 分支；保持顺序：Shift+Enter → submit → Ctrl+J。测试里 `app.event_tx = tx` 若因私有性不可行，改为在 `build_app()` 之后用 `App::new` 返回的 receiver（若 `App` 暴露 `event_rx`）或在测试里只断言队列状态变化（`d` 分支改为**同时**本地弹出队首并由 `event.rs` 负责远端调用——见 Task 13 的实现选择 A/B，二选一后保持测试一致）。
 
-- [ ] **Step 4: 运行确认通过**
+- [x] **Step 4: 运行确认通过**
 
 Run: `cargo test -p wgenty_code tui::app::event_key`
 Expected: 新测试 + 既有全部 PASS。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/tui/app/event_key.rs
