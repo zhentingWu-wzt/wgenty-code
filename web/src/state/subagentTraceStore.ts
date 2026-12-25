@@ -8,7 +8,7 @@
  * stale nodes (from a previous turn) are cleared when a new root node arrives.
  */
 import { create } from "zustand";
-import type { TraceEvent } from "../api/types";
+import type { ModelRoutingInfo, TraceEvent } from "../api/types";
 
 export interface SubagentNode {
   nodeId: string;
@@ -31,6 +31,9 @@ export interface SubagentNode {
   elapsedMs: number;
   cumulativeTokens: number;
   lastUpdated: number;
+  /** Model routing decision carried by the latest progress event that
+   *  included it; events without the field keep the node's previous value. */
+  model_routing?: ModelRoutingInfo;
 }
 
 export interface SubagentTraceState {
@@ -102,6 +105,9 @@ export const useSubagentTraceStore = create<SubagentTraceState>((set, get) => ({
         elapsedMs: ev.elapsed_ms,
         cumulativeTokens: ev.cumulative_tokens,
         lastUpdated: Date.now(),
+        // Events that omit model_routing (or send null) keep the node's
+        // previous routing info; only a present value replaces it.
+        model_routing: ev.model_routing ?? existing?.model_routing,
       };
 
       // When a new root arrives, clear previous turn's tree (the old root

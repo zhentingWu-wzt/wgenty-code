@@ -290,6 +290,9 @@ export interface TraceEvent {
   /** Present only for rate-limit events (`kind` = rate_limited /
    *  rate_limit_cleared). */
   rate_limit?: RateLimitInfo | null;
+  /** Model routing decision for the subagent that emitted this progress
+   *  event (Task 5.1). */
+  model_routing?: ModelRoutingInfo | null;
 }
 
 /** Mirrors `RateLimitInfo` (src/teams/trace_sink.rs). Advisory badge payload. */
@@ -297,6 +300,32 @@ export interface RateLimitInfo {
   agent_id?: string | null;
   session_id: string;
   retry_after_secs: number;
+}
+
+// ── Model routing (Task 1.1: mirrors crate::routing::ModelRoutingInfo) ───────
+
+/** Mirrors `ModelTier` — serde rename_all = lowercase. */
+export type ModelTier = "light" | "medium" | "heavy";
+/** Mirrors `RouteSource` — serde rename_all = snake_case. */
+export type RouteSource = "explicit" | "type_default" | "scored" | "classified" | "fallback";
+/** Mirrors `FallbackReason` — serde rename_all = snake_case;
+ *  `TierUnavailable(ModelTier)` 是带参数的 enum variant，serde 默认外部标签
+ *  形态为 `{"tier_unavailable":"heavy"}`。 */
+export type FallbackReason =
+  | "routing_disabled" | "no_tier_models" | "borderline" | "classifier_failed"
+  | "cross_provider_return"
+  | { tier_unavailable: ModelTier };
+
+/** Mirrors `ModelRoutingInfo`. */
+export interface ModelRoutingInfo {
+  provider: string;
+  model: string;
+  tier: ModelTier | null;
+  route_source: RouteSource;
+  fallback_reason: FallbackReason | null;
+  cross_provider: boolean;
+  score: number | null;
+  returned_to_session: boolean;
 }
 
 // ── Scoped agent views (subagent local view + transcript) ───────────────────
@@ -328,6 +357,8 @@ export interface SelfAgentResponse {
   max_rounds?: number | null;
   /** Model messages captured by the progress callback. */
   messages: ChatMessage[];
+  /** Model routing decision recorded for this agent. */
+  model_routing?: ModelRoutingInfo | null;
 }
 
 /** Direct-child projection with an opaque navigation capability. Mirrors
@@ -345,6 +376,8 @@ export interface DirectChildResponse {
   round?: number | null;
   max_rounds?: number | null;
   messages: ChatMessage[];
+  /** Model routing decision recorded for this child agent. */
+  model_routing?: ModelRoutingInfo | null;
 }
 
 /** Local view: self plus direct children only. Mirrors
@@ -368,6 +401,8 @@ export interface AgentDirectoryEntry {
   max_rounds: number | null;
   depth: number;
   children: AgentDirectoryEntry[];
+  /** Model routing decision recorded for this agent. */
+  model_routing?: ModelRoutingInfo | null;
 }
 
 /** Full subagent tree for a session. Mirrors `AgentDirectoryResponse`
