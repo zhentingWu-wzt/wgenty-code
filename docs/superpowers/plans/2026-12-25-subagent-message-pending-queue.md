@@ -295,7 +295,7 @@ git commit -m "feat(subagent): add message id to team messages and Mailbox::remo
 **Interfaces:**
 - Produces: `pub consumed_message_ids: Vec<String>`（`#[serde(default, skip_serializing_if = "Vec::is_empty")]`）。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 `src/progress.rs` 的 `mod tests` 内追加：
 
@@ -343,12 +343,12 @@ git commit -m "feat(subagent): add message id to team messages and Mailbox::remo
     }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test -p wgenty_code progress::tests::consumed_message_ids`
 Expected: 编译错误 `no field `consumed_message_ids``。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 `SubagentProgress` 的 `messages` 字段之后追加：
 
@@ -366,12 +366,12 @@ Run: `cargo build -p wgenty_code --all-targets 2>&1 | grep -E '^error\[E0063\]' 
 
 Expected: 列出全部缺失字面量所在文件:行。每处在该字面量的 `messages: …,` 之后补一行 `consumed_message_ids: Vec::new(),`。重复运行直到 `cargo build -p wgenty_code --all-targets` 零错误。
 
-- [ ] **Step 4: 运行确认通过**
+- [x] **Step 4: 运行确认通过**
 
 Run: `cargo test -p wgenty_code progress::tests::consumed_message_ids`
 Expected: PASS。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add -A src tests

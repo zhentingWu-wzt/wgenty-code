@@ -1,14 +1,14 @@
 ## 1. 数据层：消息标识与消费回执（纯逻辑，无 UI）
 
 - [x] 1.1 `src/teams/mailbox.rs`：`TeamMessage::Message` 新增 `#[serde(default)] id: Option<String>`；补全 6 处构造点（`team_message.rs:124,260`、`handlers/agents.rs:555`、`subagent_loop.rs:3132,3237`、`mailbox.rs:286`）；新增 `Mailbox::remove(id: &str) -> Result<bool>`（读全文件 → 过滤 `Message{id: Some(x) if x == id}` → 写临时文件 + rename 原子替换）；补单测「旧 jsonl 行无 id 可反序列化」「remove 只删目标行且保留其他行顺序」「remove 不存在的 id 返回 false」
-- [ ] 1.2 `src/progress.rs`：`SubagentProgress` 新增 `#[serde(default, skip_serializing_if = "Vec::is_empty")] consumed_message_ids: Vec<String>`；逐处补全 `SubagentProgress { .. }` 字面量（13 个文件，不加 `Default`）；确认 `cargo build` 通过
+- [x] 1.2 `src/progress.rs`：`SubagentProgress` 新增 `#[serde(default, skip_serializing_if = "Vec::is_empty")] consumed_message_ids: Vec<String>`；逐处补全 `SubagentProgress { .. }` 字面量（13 个文件，不加 `Default`）；确认 `cargo build` 通过
 - [ ] 1.3 `src/teams/subagent_loop.rs`：`MailboxInbox` 新增 `consumed_user_ids: Arc<Mutex<Vec<String>>>`，`drain` 开头 `clear()` 再 push 本轮 `from == "user" && id.is_some()` 的 id；`SubagentObserver` 持有同一 `Arc`，每次构造 `SubagentProgress` 时只读写入 `consumed_message_ids`（不清空，整轮携带）；`run_subagent_loop_with_permissions` 构造处共享该 `Arc`；补单测「消费两条用户消息后该轮 progress 携带两个 id」「下一轮 drain 后被新一轮覆盖」「agent 间消息（id=None / from!=user）不计入」
 
 ## 2. daemon API
 
 - [ ] 2.1 `src/daemon/handlers/agents.rs` + `src/daemon/models.rs` + `src/daemon/routes.rs`：`send_child_message` 生成 `uuid` 写入 `id`，`SendChildMessageResponse` 新增 `message_id: Option<String>`（与 Design Doc D1 一致）；新增 `DELETE /api/v1/agents/children/:capability/message/:message_id?session_id=`（capability 解析复用 `resolve_navigation_context`；调 `Mailbox::remove`；404 当 id 不存在/已消费；409 当子代理终态）；补 handler 测试「响应含 message_id」「删除后 inbox 文件不含该行」「删除已消费的 id 返回 404」
 - [ ] 2.2 `src/teams/trace_sink.rs`：`TraceEvent` 新增 `#[serde(default, skip_serializing_if = "Vec::is_empty")] consumed_message_ids`，`from_progress` 透传；补单测「事件 JSON 含字段且空时不序列化」
-- [ ] 2.3 `src/daemon/models.rs` + `src/daemon/handlers/agents.rs`：`SelfAgentResponse` / `DirectChildResponse` / `AgentDirectoryEntry` 新增 `consumed_message_ids`，`assemble_local_view` 与 `to_directory_entry` 交叉填充；补 handler 测试
+- [ ] 2.3 `src/daemon/models.rs` + `src/daemon/handlers/agents.rs`：`SelfAgentResponse` / `DirectChildResponse` / `AgentDirectoryEntry` 新增 `consumed_message_ids`，`assemble_local_view` 与 `to_directory_entry` 交叉填充；补 handler 测试；**移交（Task 2 审查）**：TUI `subagent_tree.rs::replace_local`（:110/:130）从 `LocalAgentViewResponse` 构造 `SubagentProgress`，须透传 `self_view.consumed_message_ids` / `child.consumed_message_ids`，否则 local view 轮询会把 trace upsert 带来的回执归零
 
 ## 3. Web：待投递队列
 
