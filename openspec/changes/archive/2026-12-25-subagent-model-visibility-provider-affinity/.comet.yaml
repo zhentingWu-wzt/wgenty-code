@@ -16,6 +16,6 @@ verification_report: docs/superpowers/reports/2026-12-25-subagent-model-visibili
 branch_status: handled
 created_at: 2026-12-25
 verified_at: 2026-12-25
-archived: false
+archived: true
 handoff_context: openspec/changes/subagent-model-visibility-provider-affinity/.comet/handoff/design-context.json
 handoff_hash: 8be40deaffc81ce4b476c71648db1af255e82c44aec3b9eaccc7fc8be102b218

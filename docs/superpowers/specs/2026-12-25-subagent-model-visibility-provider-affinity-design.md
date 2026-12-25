@@ -2,6 +2,8 @@
 comet_change: subagent-model-visibility-provider-affinity
 role: technical-design
 canonical_spec: openspec
+archived-with: 2026-12-25-subagent-model-visibility-provider-affinity
+status: final
 ---
 
 # 子代理模型可见性与厂商亲和路由 — 技术设计

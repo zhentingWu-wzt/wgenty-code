@@ -2,6 +2,7 @@
 change: subagent-model-visibility-provider-affinity
 design-doc: docs/superpowers/specs/2026-12-25-subagent-model-visibility-provider-affinity-design.md
 base-ref: 0242e4a7ad77658e66d986a2031f552d66e78b6f
+archived-with: 2026-12-25-subagent-model-visibility-provider-affinity
 ---
 
 # Subagent 模型可见性与厂商亲和路由 Implementation Plan
@@ -30,6 +31,7 @@ base-ref: 0242e4a7ad77658e66d986a2031f552d66e78b6f
 
 **阶段顺序：** 第 1 组 → 第 2 组 → 第 3 组 → 第 4 组 →（第 5 组 ∥ 第 6 组）→ 第 7 组。每组内任务按编号顺序。
 
+archived-with: 2026-12-25-subagent-model-visibility-provider-affinity
 ---
 
 ### Task 1.1: 数据结构与 13 处 `SubagentProgress` 字面量补全
@@ -123,6 +125,7 @@ git add src/progress.rs src/tools/meta/task/routing.rs src/config/models.rs src/
 git commit -m "feat(progress): ModelRoutingInfo + SubagentProgress.model_routing（占位 None）"
 ```
 
+archived-with: 2026-12-25-subagent-model-visibility-provider-affinity
 ---
 
 ### Task 1.2: `session_provider()` 与 `endpoint_for_tier_affine()`
@@ -181,6 +184,7 @@ git add src/config/models.rs
 git commit -m "feat(config): endpoint_for_tier_affine — 会话厂商亲和 + 跨厂商兜底"
 ```
 
+archived-with: 2026-12-25-subagent-model-visibility-provider-affinity
 ---
 
 ### Task 1.3: `small_model_settings` 走亲和
@@ -218,6 +222,7 @@ git add src/config/mod.rs src/config/tests.rs
 git commit -m "feat(config): small_model_settings 跟随会话厂商（classifier 亲和）"
 ```
 
+archived-with: 2026-12-25-subagent-model-visibility-provider-affinity
 ---
 
 ### Task 2.1: `task` 路径的失败测试
@@ -258,6 +263,7 @@ Expected: FAIL（仍按字典序选 a；`model_routing` 为 None）
 
 - [x] **Step 5: 与 2.2 一起 commit**（见 2.2 Step 5）
 
+archived-with: 2026-12-25-subagent-model-visibility-provider-affinity
 ---
 
 ### Task 2.2: `task` 路径实现
@@ -317,6 +323,7 @@ git add src/tools/meta/task.rs src/tools/meta/task/tests.rs src/teams/subagent_l
 git commit -m "feat(task): 子代理路由写入 model_routing 并挂到 SpawnChildRequest"
 ```
 
+archived-with: 2026-12-25-subagent-model-visibility-provider-affinity
 ---
 
 ### Task 2.3: coordinator 的 `model_routing` 链路
@@ -367,6 +374,7 @@ git add src/agent/coordinator.rs
 git commit -m "feat(coordinator): model_routing 随 SpawnChildRequest → ScopeState → ChildResult 传递"
 ```
 
+archived-with: 2026-12-25-subagent-model-visibility-provider-affinity
 ---
 
 ### Task 2.4: `delegate` 路径的失败测试
@@ -399,6 +407,7 @@ Expected: FAIL（`subtask_client` 仍返回 `ApiClient`）
 
 - [x] **Step 3: 与 2.5 合并 commit**（同 2.1 / 2.2 的处理）
 
+archived-with: 2026-12-25-subagent-model-visibility-provider-affinity
 ---
 
 ### Task 2.5: `pipeline.rs` 实现
@@ -462,6 +471,7 @@ git add src/tools/meta/rlm/pipeline.rs
 git commit -m "feat(rlm): planner/sub-task 亲和路由 + FallbackReason 补齐 + build_sub_progress 携带路由"
 ```
 
+archived-with: 2026-12-25-subagent-model-visibility-provider-affinity
 ---
 
 ### Task 2.6: `RlmDelegateTool` 接 session resolver + planner 路由挂 root node
@@ -510,6 +520,7 @@ git add src/tools/meta/rlm/mod.rs src/daemon/state.rs
 git commit -m "feat(rlm): RlmDelegateTool 接入 session settings resolver，planner 路由挂 delegate root node"
 ```
 
+archived-with: 2026-12-25-subagent-model-visibility-provider-affinity
 ---
 
 ### Task 2.7: `resolve_session_model` 三条返回路径写 `session_model`
@@ -548,6 +559,7 @@ git add src/daemon/state.rs
 git commit -m "feat(daemon): resolve_session_model 在全部返回路径保留根会话模型"
 ```
 
+archived-with: 2026-12-25-subagent-model-visibility-provider-affinity
 ---
 
 ### Task 3.1: interception-2 跨厂商回归的失败测试
@@ -583,6 +595,7 @@ Expected: FAIL（仍走 fallback 链）
 
 - [x] **Step 3: 与 3.2 / 3.3 一起实现**
 
+archived-with: 2026-12-25-subagent-model-visibility-provider-affinity
 ---
 
 ### Task 3.2: 抽 `redispatch_child` + `attempt_return_to_session` + 分支
@@ -614,6 +627,7 @@ match attempt { Ok(n) => out.push(n), Err(reason) => { tracing::warn!(...); out.
 
 - [x] **Step 6: Commit**（与 3.3 合并）
 
+archived-with: 2026-12-25-subagent-model-visibility-provider-affinity
 ---
 
 ### Task 3.3: `ProgressPatcher` 通道
@@ -649,6 +663,7 @@ git add src/progress.rs src/teams/subagent_loop.rs src/tools/meta/task.rs
 git commit -m "feat(subagent): interception-2 跨厂商回归会话模型 + ProgressPatcher 回写"
 ```
 
+archived-with: 2026-12-25-subagent-model-visibility-provider-affinity
 ---
 
 ### Task 4.1: `trace_sink` 透出
@@ -666,6 +681,7 @@ git commit -m "feat(subagent): interception-2 跨厂商回归会话模型 + Prog
 
 - [x] **Step 5: Commit**（`git commit -m "feat(trace): SubagentProgressEvent 携带 model_routing"`）
 
+archived-with: 2026-12-25-subagent-model-visibility-provider-affinity
 ---
 
 ### Task 4.2: daemon API 透出
@@ -684,6 +700,7 @@ git commit -m "feat(subagent): interception-2 跨厂商回归会话模型 + Prog
 
 - [x] **Step 5: Commit**（`git commit -m "feat(daemon): 子代理目录与详情响应携带 model_routing"`）
 
+archived-with: 2026-12-25-subagent-model-visibility-provider-affinity
 ---
 
 ### Task 4.3: TUI trace 透传
@@ -701,6 +718,7 @@ git commit -m "feat(subagent): interception-2 跨厂商回归会话模型 + Prog
 
 - [x] **Step 5: Commit**（`git commit -m "feat(tui): server_side trace 事件透传 model_routing"`）
 
+archived-with: 2026-12-25-subagent-model-visibility-provider-affinity
 ---
 
 ### Task 4.4: `restore.rs` 确认
@@ -718,6 +736,7 @@ git commit -m "feat(subagent): interception-2 跨厂商回归会话模型 + Prog
 
 - [x] **Step 5: Commit**（`git commit -m "test(restore): 恢复的 progress 无 model_routing"`）
 
+archived-with: 2026-12-25-subagent-model-visibility-provider-affinity
 ---
 
 ### Task 5.1: Web 类型
@@ -761,6 +780,7 @@ export interface ModelRoutingInfo {
 
 - [x] **Step 5: Commit**（`git commit -m "feat(web): ModelRoutingInfo 类型 + trace store 携带路由"`）
 
+archived-with: 2026-12-25-subagent-model-visibility-provider-affinity
 ---
 
 ### Task 5.2: `ModelRoutingBadge.tsx`
@@ -779,6 +799,7 @@ export interface ModelRoutingInfo {
 
 - [x] **Step 5: Commit**（`git commit -m "feat(web): ModelRoutingBadge（tier / 跨厂商 / 已回归）"`）
 
+archived-with: 2026-12-25-subagent-model-visibility-provider-affinity
 ---
 
 ### Task 5.3: `SubagentTreePanel` 行内徽章
@@ -797,6 +818,7 @@ export interface ModelRoutingInfo {
 
 - [x] **Step 5: Commit**（`git commit -m "feat(web): SubagentTreePanel 行内档位徽章与模型"`）
 
+archived-with: 2026-12-25-subagent-model-visibility-provider-affinity
 ---
 
 ### Task 5.4: `SubagentDetailPanel` 头部路由行
@@ -815,6 +837,7 @@ export interface ModelRoutingInfo {
 
 - [x] **Step 5: Commit**（`git commit -m "feat(web): SubagentDetailPanel 头部路由依据"`）
 
+archived-with: 2026-12-25-subagent-model-visibility-provider-affinity
 ---
 
 ### Task 5.5: Web 全量验证
@@ -823,6 +846,7 @@ export interface ModelRoutingInfo {
 - [x] **Step 2: 运行** `cd web && npm run lint`
 - [x] **Step 3: 全绿后 Commit**（如有 lint 修复）
 
+archived-with: 2026-12-25-subagent-model-visibility-provider-affinity
 ---
 
 ### Task 6.1: TUI `subagent_status_bar` 档位短标
@@ -841,6 +865,7 @@ export interface ModelRoutingInfo {
 
 - [x] **Step 5: Commit**（`git commit -m "feat(tui): 子代理状态栏档位短标与模型"`）
 
+archived-with: 2026-12-25-subagent-model-visibility-provider-affinity
 ---
 
 ### Task 6.2: TUI `subagent_focus_view` 头部路由行
@@ -858,6 +883,7 @@ export interface ModelRoutingInfo {
 
 - [x] **Step 5: Commit**（`git commit -m "feat(tui): focus view 头部路由依据"`）
 
+archived-with: 2026-12-25-subagent-model-visibility-provider-affinity
 ---
 
 ### Task 6.3: TUI 宽度阈值手动验证
@@ -866,6 +892,7 @@ export interface ModelRoutingInfo {
 - [x] **Step 2: 若 80 列挤压 label，把阈值从 100 调高或去掉模型名**
 - [x] **Step 3: 在 `tasks.md` 的 6.3 勾选说明中记录最终阈值**
 
+archived-with: 2026-12-25-subagent-model-visibility-provider-affinity
 ---
 
 ### Task 7.1: `cargo fmt` + `clippy`
@@ -874,6 +901,7 @@ export interface ModelRoutingInfo {
 - [x] **Step 2:** `cargo clippy --all-targets -- -D warnings`（零 warning）
 - [x] **Step 3: Commit**（如有修复）
 
+archived-with: 2026-12-25-subagent-model-visibility-provider-affinity
 ---
 
 ### Task 7.2: `cargo test --all` + 回归
@@ -881,6 +909,7 @@ export interface ModelRoutingInfo {
 - [x] **Step 1:** `cargo test --all`（全绿）
 - [x] **Step 2: 特别确认三个回归测试**：`spawned_tier_model_stays_inside_session_override_provider`、`resolve_session_model_applies_override_without_global_write`、`endpoint_for_tier_cross_provider_deterministic`
 
+archived-with: 2026-12-25-subagent-model-visibility-provider-affinity
 ---
 
 ### Task 7.3: 手动验证（端到端）
@@ -891,6 +920,7 @@ export interface ModelRoutingInfo {
 
 > **验证方式说明（用户决定）**：未做真实 provider 端到端。本机 `active_model` 为 Zhipu-Max/glm-5.4 且该厂商有 heavy，无法在不改写用户真实 `settings.json`、不消耗 Kimi 额度的前提下复现跨厂商场景。三项场景由已有自动化测试覆盖并全绿：跨厂商亲和 `config/tests.rs::affine_cross_provider_when_session_provider_missing_tier`、`task/tests.rs::heavy_falls_back_cross_provider_when_session_lacks_tier`、`rlm/pipeline.rs::subtask_client_cross_provider_heavy_marks_flag`；回归重派 `teams/subagent_loop.rs::cross_provider_failure_returns_to_session_model`；面板显示 `SubagentTreePanel.test.tsx`（跨厂商警示）/ `SubagentDetailPanel.test.tsx`（回归标识）/ TUI `subagent_focus_view` 路由行测试。
 
+archived-with: 2026-12-25-subagent-model-visibility-provider-affinity
 ---
 
 ### Task 7.4: 文档
