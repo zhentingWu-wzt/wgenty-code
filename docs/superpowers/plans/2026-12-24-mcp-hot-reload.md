@@ -633,7 +633,7 @@ git commit -m "feat(mcp): register startup MCP tools via register_external path"
 
 实现要点：为保持可测性，`reload_with_connector` 不调用 `connect_server`，而是用注入的 `connect` 拿工具列表，再复用"build proxies + register"的注册段；`servers` 状态更新仅在生产 `reload` 路径由 `connect_server` 负责，fake 路径下测试直接断言 outcomes 与 registry 内容。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```rust
 #[cfg(test)]
@@ -787,12 +787,12 @@ mod reload_executor_tests {
 
 注意：`reload_with_connector` 的 old 集合取“上一轮 effective configs 快照”（见 Step 3 的 `last_effective_configs` 字段），不是 `servers` 运行时态；因此 fake 路径不需要真实 session。所有 outcomes 均按 server 名查找，避免自动注入的 codegraph 条目影响断言。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p wgenty-code --lib mcp::reload_executor_tests 2>&1 | tail -20`
 Expected: 编译失败，`reload_with_connector`/`ConnectFn` 不存在。
 
-- [ ] **Step 3: 实现执行器**
+- [x] **Step 3: 实现执行器**
 
 `McpManager` 增加上次生效配置快照字段（重载 diff 的 old 侧；启动后台任务完成后由 `connect_configured_tools` 写入）：
 
@@ -1010,12 +1010,12 @@ impl McpToolCaller for FakeCaller {
 
 （`configs` 为函数开头 `resolve_effective_configs(settings)` 的产物；收集 `auto_start_configs` 只借用 `configs`，因此返回值前可直接把 `configs` 移入快照。）
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cargo test -p wgenty-code --lib mcp 2>&1 | tail -30`
 Expected: `reload_executor_tests` 4 个测试 PASS，Task 1/3 测试不回归。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/mcp/mod.rs
