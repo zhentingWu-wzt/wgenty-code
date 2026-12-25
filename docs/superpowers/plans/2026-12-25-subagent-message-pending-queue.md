@@ -1194,7 +1194,7 @@ git commit -m "feat(subagent): carry consumed_message_ids on trace events"
 **Interfaces:**
 - Produces (ts): `SendChildMessageResponse { queued: boolean; message_id: string }`；`DaemonClient.sendChildMessage(...): Promise<SendChildMessageResponse>`；`DaemonClient.removeChildMessage(sessionId, capability, messageId): Promise<"removed" | "not_found">`（409 抛 `DaemonError`）；store 字段与方法见 Step 3。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 `web/src/state/subagentComposerStore.test.ts` 末尾追加：
 
@@ -1278,12 +1278,12 @@ describe("setChildMessagesForTest", () => {
 });
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cd web && npx vitest run src/state/subagentComposerStore.test.ts`
 Expected: FAIL —— `enqueueChildMessage is not a function` / `clearAllQueues` 不存在。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 `types.ts` 三个 view 类型的 `messages` 字段之后（`AgentDirectoryEntry` 放 `depth` 之前）加：
 
@@ -1498,12 +1498,12 @@ export function resolveComposerTarget(
 
 更新既有 `resolveComposerTarget` 测试里的 `toEqual({ kind: "child", sessionId: "sess-1", cap: "cap-1" })` 为包含 `agentId`（tab id `subagent:sess-1:n1` → `"n1"`），并给三条 `falls back` 用例的 `Pick` 补 `agentId: null`。
 
-- [ ] **Step 4: 运行确认通过**
+- [x] **Step 4: 运行确认通过**
 
 Run: `cd web && npx vitest run src/state/subagentComposerStore.test.ts && npx tsc --noEmit`
 Expected: 全 PASS，tsc 零错误（`Composer.tsx` / `SubagentDetailPanel.tsx` 若因 `setTarget` 签名报错，Task 9/10 处理；此处只要求类型文件本身通过——若 tsc 报错来自 `setTarget` 调用处，先把那两处调用的第 4 参数补 `null`）。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add web/src/api/types.ts web/src/api/client.ts web/src/state/subagentComposerStore.ts web/src/state/subagentComposerStore.test.ts
