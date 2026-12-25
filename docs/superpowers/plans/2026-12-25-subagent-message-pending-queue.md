@@ -1518,7 +1518,7 @@ git commit -m "feat(web): add per-subagent pending message queue store and remov
 **Interfaces:**
 - Consumes: `resolveComposerTarget` 返回的 `agentId`（Task 7）；`enqueueChildMessage`。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 `web/src/App.test.tsx` 若不存在则新建（若 App 组件在 vitest 下难以挂载，改为把该分支抽成纯函数 `handleChildSend` 放在 `subagentComposerStore.ts` 并直接测试——推荐后者，App 不再内联逻辑）：
 
@@ -1555,12 +1555,12 @@ describe("sendChildMessageOrReport", () => {
 });
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cd web && npx vitest run src/state/subagentComposerStore.test.ts`
 Expected: FAIL —— `sendChildMessageOrReport` 未导出。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 `subagentComposerStore.ts` 追加：
 
@@ -1622,12 +1622,12 @@ export async function sendChildMessageOrReport(
 
 并删除原分支的 `toast.success("消息已发送，…")`。import 处加 `sendChildMessageOrReport`。
 
-- [ ] **Step 4: 运行确认通过**
+- [x] **Step 4: 运行确认通过**
 
 Run: `cd web && npx vitest run src/state/subagentComposerStore.test.ts && npx tsc --noEmit && npm run lint`
 Expected: 全 PASS。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add web/src/App.tsx web/src/state/subagentComposerStore.ts web/src/state/subagentComposerStore.test.ts
