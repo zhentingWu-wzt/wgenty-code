@@ -271,7 +271,7 @@ mod tests {
     }
 
     #[test]
-    fn multibyte_strings_sharing_an_80_byte_prefix_stay_distinct() {
+    fn multibyte_strings_sharing_a_truncated_prefix_stay_distinct() {
         // Old code gated on `s.len() > 80` (bytes) but truncated with `{:.80}`
         // (chars). 100 CJK chars = 300 bytes > 80 (triggers truncation) and
         // 100 chars > 80 (so the 81st+ chars are actually cut). The differing
