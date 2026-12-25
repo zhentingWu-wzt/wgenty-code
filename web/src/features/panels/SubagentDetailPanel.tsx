@@ -126,8 +126,12 @@ export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Pr
       if (consumed.length > 0) {
         useSubagentComposerStore.getState().markChildMessagesConsumed(nodeId, consumed);
       }
-      // 终态：剩余消息不会再被消费，清空并提示数量。
-      if (isTerminal(v.self_view.status)) {
+      // 终态：剩余消息不会再被消费，清空并提示数量。Trace-first：the SSE
+      // terminal event usually lands before the poll that would observe it, so
+      // trust the trace store's node status alongside the view.
+      const traceStatus =
+        useSubagentTraceStore.getState().nodes.get(nodeId)?.status ?? "";
+      if (isTerminal(v.self_view.status) || isTerminal(traceStatus)) {
         const discarded = useSubagentComposerStore.getState().clearChildMessages(nodeId);
         if (discarded > 0) {
           toast.info(`子代理已结束，${discarded} 条消息未送达`);
@@ -191,6 +195,22 @@ export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Pr
   // Publish the Composer routing target for the App-level Composer (the
   // panel's in-panel textarea is gone; the shared Composer owns send/stop).
   const terminalNow = isTerminal(status);
+  // Terminal usually arrives via the trace store before the next poll tick
+  // would observe it; the poll effect above then stops without a final load.
+  // Run one final load on that flip so receipts apply and leftovers clear.
+  // Idempotent: a queue already cleared returns 0 → no second toast. Skip the
+  // mount pass (loadInitial already covers a view that is terminal on mount).
+  const mountedRef = useRef(false);
+  useEffect(() => {
+    if (!mountedRef.current) {
+      mountedRef.current = true;
+      return;
+    }
+    if (!terminalNow) return;
+    // Deferred like the poll tick so the rule sees no synchronous setState.
+    const t = setTimeout(() => void load(), 0);
+    return () => clearTimeout(t);
+  }, [terminalNow, load]);
   useEffect(() => {
     useSubagentComposerStore.getState().setTarget(targetCap, rootSessionId, terminalNow, nodeId);
     return () => useSubagentComposerStore.getState().clear();

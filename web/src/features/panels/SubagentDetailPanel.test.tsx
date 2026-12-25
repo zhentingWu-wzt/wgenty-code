@@ -526,7 +526,10 @@ describe("SubagentDetailPanel composer handoff", () => {
 
 describe("SubagentDetailPanel pending queue receipts", () => {
   beforeEach(resetStores);
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
 
   it("轮询到 consumed_message_ids 后移出对应队列项", async () => {
     vi.stubGlobal(
@@ -583,6 +586,69 @@ describe("SubagentDetailPanel pending queue receipts", () => {
     await screen.findByText("done");
 
     expect(infoSpy).not.toHaveBeenCalled();
+  });
+
+  it("终态帧同时携带 consumed_message_ids：已消费的不计入未送达数", async () => {
+    const infoSpy = vi.spyOn(toast, "info").mockImplementation(() => "");
+    vi.stubGlobal(
+      "fetch",
+      stubFetchRich(
+        { status: "Completed", messages: [{ role: "assistant", content: "done" }] },
+        { consumed_message_ids: ["m-1"] },
+      ),
+    );
+    seedDirectory("Completed");
+    useSubagentComposerStore.getState().clearAllQueues();
+    useSubagentComposerStore.getState().enqueueChildMessage(NODE_ID, "m-1", "a");
+    useSubagentComposerStore.getState().enqueueChildMessage(NODE_ID, "m-2", "b");
+
+    renderPanel();
+
+    await waitFor(() => {
+      expect(useSubagentComposerStore.getState().pendingChildMessages[NODE_ID]).toBeUndefined();
+    });
+    expect(infoSpy).toHaveBeenCalledTimes(1);
+    expect(infoSpy).toHaveBeenCalledWith("子代理已结束，1 条消息未送达");
+  });
+
+  it("trace 先报终态（轮询已停）：触发一次最终 load，清空队列并提示", async () => {
+    const infoSpy = vi.spyOn(toast, "info").mockImplementation(() => "");
+    // Poll responses say Running; terminal arrives via the trace store only.
+    vi.stubGlobal(
+      "fetch",
+      stubFetchRich({ status: "Running", messages: [{ role: "user", content: "initial" }] }),
+    );
+    seedDirectory("Running");
+    useSubagentComposerStore.getState().clearAllQueues();
+    useSubagentComposerStore.getState().enqueueChildMessage(NODE_ID, "m-1", "a");
+    useSubagentComposerStore.getState().enqueueChildMessage(NODE_ID, "m-2", "b");
+
+    renderPanel();
+    await screen.findByText("initial");
+    // Queue untouched so far.
+    expect(useSubagentComposerStore.getState().pendingChildMessages[NODE_ID]).toHaveLength(2);
+
+    // SSE terminal event lands BEFORE the next 3s poll tick.
+    act(() => {
+      useSubagentTraceStore.getState().upsertFromEvent({
+        ts: Date.now(),
+        session_id: SESSION_ID,
+        node_id: NODE_ID,
+        parent_id: "root-agent",
+        label: "task",
+        status: "Completed",
+        elapsed_ms: 1,
+        cumulative_tokens: 1,
+        kind: "progress",
+      } as TraceEvent);
+    });
+
+    // Fetch still answers Running — the terminal truth comes from the trace
+    // store. The panel must still clear the queue and report the leftovers.
+    await waitFor(() => {
+      expect(useSubagentComposerStore.getState().pendingChildMessages[NODE_ID]).toBeUndefined();
+    });
+    expect(infoSpy).toHaveBeenCalledWith("子代理已结束，2 条消息未送达");
   });
 });
 
