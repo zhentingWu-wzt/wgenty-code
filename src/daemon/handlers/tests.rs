@@ -11,6 +11,17 @@ async fn test_app_state(settings: crate::config::Settings) -> (DaemonState, temp
     let temp = tempfile::tempdir().expect("tempdir for test_app_state");
     let mut settings = settings;
     settings.storage.working_dir = temp.path().to_path_buf();
+    // Hermetic (I2 fix): dismiss codegraph for the tempdir so MCP connect /
+    // reload paths always take the skip branch regardless of whether the host
+    // has `codegraph` on PATH. Without this, `probe_install_state` →
+    // `which::which("codegraph")` made test outcomes host-dependent (CI
+    // without codegraph passed; dev machines with codegraph but a failing /
+    // slow `serve` in a tempdir failed deterministically).
+    settings
+        .integrations
+        .codegraph
+        .dismissed_paths
+        .push(temp.path().to_path_buf());
     let app = crate::state::AppState::with_paths(
         settings,
         crate::utils::AppPaths {
@@ -18,8 +29,9 @@ async fn test_app_state(settings: crate::config::Settings) -> (DaemonState, temp
         },
     );
     let state = DaemonState::new(app).await;
-    // 测试不走真实 daemon 启动流程（不等待后台 MCP 连接任务完成），
-    // 这里显式打开 startup-ready 门闸，否则 reload_mcp 会等真实连接。
+    // 测试不走真实 daemon 启动流程（new() 不再 spawn 后台 MCP 连接任务，
+    // spawn_mcp_startup_connect 由生产启动点显式调用），这里显式打开
+    // startup-ready 门闸，否则 reload_mcp 会等真实连接。
     state.mark_mcp_startup_ready();
     (state, temp)
 }
@@ -4946,8 +4958,10 @@ async fn reload_mcp_is_noop_when_config_unchanged() {
     let third = tokio::time::timeout(std::time::Duration::from_secs(120), async {
         let (state, _temp) = test_app_state_default().await;
         let state = std::sync::Arc::new(state);
-        // 默认 settings 无用户 MCP server。第一轮建立 effective-config 快照；
-        // 即使 codegraph 连接失败，失败项会保留下次重试，第二轮最多重试一次。
+        // 默认 settings 无用户 MCP server（helper 已注入 codegraph dismissed，
+        // 使三轮 reload 的 codegraph 探测固定走 skip 路径，不依赖主机是否
+        // 安装 codegraph —— I2）。第一轮建立 effective-config 快照；三轮
+        // 配置一致，收敛为 no-op。
         let _first = state.reload_mcp().await.expect("first reload");
         let _second = state.reload_mcp().await.expect("second reload");
         state.reload_mcp().await.expect("third reload")
@@ -4959,4 +4973,52 @@ async fn reload_mcp_is_noop_when_config_unchanged() {
         "unchanged config must converge to no-op, got {third:?}"
     );
     assert!(third.outcomes.is_empty());
+}
+
+/// C1 回归（fix round 1）：**不手动开门**的接线测试。
+///
+/// 前一实现中 `new()` 后台连接任务 clone 的是局部 `startup_ready_gate`（实例
+/// A），而 `Self.mcp_startup_ready` 字段初始化为 `Arc::new(StartupGate::new())`
+/// （全新实例 B）——生产 `reload_mcp` 等待的 B 永不就绪，首次 reload 永久挂起
+/// 且永久持有 `mcp_reload_mutex`，后续 reload 排队死锁。现有测试全部经
+/// `mark_mcp_startup_ready()` 手动开门（对 B 置位），掩盖了断连。
+///
+/// 本测试驱动生产启动点使用的同一入口 `spawn_mcp_startup_connect()`（daemon::
+/// run / tui::spawn_embedded_daemon 都调用它），**不调用任何开门 helper**：
+/// 后台连接任务完成后，`state` 字段持有的门闸必须变为就绪——闭包里的门闸
+/// 与字段里的门闸必须同源，C1 类断连会被这里捕获。
+///
+/// hermetic（I2 同源诉求）：注入 codegraph dismissed 状态（working_dir 在
+/// dismissed_paths），`connect_configured_tools` 走 skip 路径立即完成，测试
+/// 不依赖主机是否安装 codegraph。timeout 保护：门闸若再次断连，测试快速
+/// 失败而非挂死 CI。
+#[tokio::test]
+async fn mcp_startup_ready_gate_opens_after_background_connect() {
+    let temp = tempfile::tempdir().expect("temp directory");
+    let mut settings = crate::config::Settings::default();
+    settings.storage.working_dir = temp.path().to_path_buf();
+    settings
+        .integrations
+        .codegraph
+        .dismissed_paths
+        .push(temp.path().to_path_buf());
+    let app = crate::state::AppState::with_paths(
+        settings,
+        crate::utils::AppPaths {
+            config_dir: temp.path().join(".wgenty-code"),
+        },
+    );
+    let state = std::sync::Arc::new(DaemonState::new(app).await);
+    // 生产接线：后台连接任务由启动入口显式 spawn（不手动 mark ready）。
+    state.spawn_mcp_startup_connect();
+    let opened = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        state.mcp_startup_ready.wait_ready().await;
+    })
+    .await;
+    assert!(
+        opened.is_ok(),
+        "startup-ready gate never opened: the background MCP connect task marks \
+         a different StartupGate instance than the one DaemonState.mcp_startup_ready \
+         holds (C1: dual gate instances -> production reload_mcp deadlocks)"
+    );
 }
