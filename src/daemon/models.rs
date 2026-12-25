@@ -431,6 +431,9 @@ pub struct SelfAgentResponse {
     /// Model messages captured by the progress callback during the subagent loop.
     #[serde(default)]
     pub messages: Vec<crate::api::ChatMessage>,
+    /// 本轮已消费的用户消息 id（非累计）。Web 轮询兜底用；与 trace 事件同源。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub consumed_message_ids: Vec<String>,
 }
 
 /// Direct-child projection, including an opaque navigation capability the
@@ -465,6 +468,9 @@ pub struct DirectChildResponse {
     /// loop. Carried for the TUI focus view; not intended for model consumption.
     #[serde(default)]
     pub messages: Vec<crate::api::ChatMessage>,
+    /// 本轮已消费的用户消息 id（非累计）。Web 轮询兜底用；与 trace 事件同源。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub consumed_message_ids: Vec<String>,
 }
 
 /// Local view: self plus direct children only. No parent ID, descendant
@@ -505,6 +511,9 @@ pub struct AgentDirectoryEntry {
     /// Trusted hierarchy depth of this agent (root at zero).
     #[serde(default)]
     pub depth: usize,
+    /// 本轮已消费的用户消息 id（非累计）。Web 轮询兜底用；与 trace 事件同源。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub consumed_message_ids: Vec<String>,
     /// Child entries, sorted by agent_id ascending.
     pub children: Vec<AgentDirectoryEntry>,
 }

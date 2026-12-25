@@ -205,6 +205,9 @@ pub(super) async fn assemble_local_view(
             round,
             max_rounds,
             messages,
+            consumed_message_ids: node
+                .map(|p| p.consumed_message_ids.clone())
+                .unwrap_or_default(),
         });
     }
     Ok(LocalAgentViewResponse {
@@ -222,6 +225,9 @@ pub(super) async fn assemble_local_view(
             max_rounds: self_node.and_then(|progress| progress.max_rounds),
             messages: self_node
                 .map(|progress| progress.messages.clone())
+                .unwrap_or_default(),
+            consumed_message_ids: self_node
+                .map(|progress| progress.consumed_message_ids.clone())
                 .unwrap_or_default(),
         },
         children,
@@ -318,6 +324,9 @@ pub(super) fn to_directory_entry(
         round: node.and_then(|p| p.round),
         max_rounds: node.and_then(|p| p.max_rounds),
         depth: entry.depth,
+        consumed_message_ids: node
+            .map(|p| p.consumed_message_ids.clone())
+            .unwrap_or_default(),
         children,
     }
 }

@@ -5161,3 +5161,59 @@ async fn remove_child_message_on_terminal_child_is_409() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::CONFLICT);
 }
+
+// ── Task 5: 轮询 view 透出 consumed_message_ids ─────────────────────────────
+
+#[tokio::test]
+async fn local_view_carries_consumed_message_ids_from_progress() {
+    use crate::daemon::models::LocalAgentViewResponse;
+    let (client, base_url, viewer, capability, _inbox, state) = child_message_fixture().await;
+    let root_view = client
+        .get(format!("{base_url}/api/v1/agents/self?session_id=session"))
+        .header(VIEWER_TOKEN_HEADER, &viewer)
+        .send()
+        .await
+        .unwrap()
+        .json::<LocalAgentViewResponse>()
+        .await
+        .unwrap();
+    let child_id = root_view.children[0].agent_id.clone();
+    assert!(
+        root_view.children[0].consumed_message_ids.is_empty(),
+        "no progress yet -> empty"
+    );
+
+    let mut p = directory_progress(
+        &child_id,
+        crate::agent::SubagentStatus::Running,
+        1,
+        1,
+        0,
+        None,
+        None,
+    );
+    p.consumed_message_ids = vec!["m-1".into()];
+    state
+        .subagent_progress
+        .write()
+        .await
+        .entry("session".to_string())
+        .or_default()
+        .insert(child_id.clone(), p);
+
+    let scoped = client
+        .get(format!(
+            "{base_url}/api/v1/agents/children/{capability}?session_id=session"
+        ))
+        .header(VIEWER_TOKEN_HEADER, &viewer)
+        .send()
+        .await
+        .unwrap()
+        .json::<LocalAgentViewResponse>()
+        .await
+        .unwrap();
+    assert_eq!(
+        scoped.self_view.consumed_message_ids,
+        vec!["m-1".to_string()]
+    );
+}
