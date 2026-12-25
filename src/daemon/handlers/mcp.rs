@@ -116,7 +116,7 @@ pub async fn reload_mcp_servers(
     let summary = state
         .reload_mcp()
         .await
-        .map_err(|e| (StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
     Ok(Json(ReloadMcpResponse {
         changed: summary.changed,
         actions: summary
