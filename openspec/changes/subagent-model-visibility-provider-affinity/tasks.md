@@ -2,7 +2,7 @@
 
 - [x] 1.1 在 `src/progress.rs` 定义 `ModelRoutingInfo`（provider / model / tier / route_source / fallback_reason / cross_provider / score / returned_to_session；因 `score: Option<f64>` 只 derive `PartialEq` 不 derive `Eq`），把 `RouteSource` / `FallbackReason` 从 `tools/meta/task/routing.rs` 迁到 `progress.rs`（两者原本**没有** `Serialize`，迁移时补 `Serialize, Deserialize` derive）并在 `routing.rs` 用 `pub use crate::progress::{FallbackReason, RouteSource}` 转发；`FallbackReason` 新增 `CrossProviderReturn` 变体；`SubagentProgress` 新增 `#[serde(default, skip_serializing_if = "Option::is_none")] model_routing: Option<ModelRoutingInfo>`；`ModelsConfig` 新增 `#[serde(skip)] session_model: Option<ModelEndpoint>`（`Default` 补 `None`；唯一的 struct literal `models.rs:1169` 已用 `..Default::default()`，无需改动）；逐处补全 13 个文件中的 `SubagentProgress { .. }` 构造点（不加 `Default`），并给 `SubagentObserver`（`subagent_loop.rs`）新增 `model_routing` 字段在每次回调构造时透传（否则首次回调会把 `task.rs` 写入的值覆盖成 `None`）；确认 `cargo build` 通过
 - [x] 1.2 TDD：在 `src/config/models.rs` 为 `session_provider()` 与 `endpoint_for_tier_affine()` 写单测（会话厂商有/无该档位、无 `active_model` 退化、跨厂商标记、多候选确定性顺序、legacy profiles 路径、Light→small→main 兜底），再实现两个函数与 `TierResolution` 结构；现有 `endpoint_for_tier` 单测全部保留并通过
-- [ ] 1.3 `Settings::small_model_settings()`（`src/config/mod.rs`）改调 `endpoint_for_tier_affine(Light).endpoint`；补一个单测断言 classifier 用的 light 端点跟随 `active_model.provider`
+- [x] 1.3 `Settings::small_model_settings()`（`src/config/mod.rs`）改调 `endpoint_for_tier_affine(Light).endpoint`；补一个单测断言 classifier 用的 light 端点跟随 `active_model.provider`
 
 ## 2. 三条派发路径写入路由信息
 

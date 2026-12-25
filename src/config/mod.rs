@@ -275,7 +275,8 @@ impl Settings {
         let mut s = self.clone();
         s.models.main = self
             .models
-            .endpoint_for_tier(crate::config::models::ModelTier::Light);
+            .endpoint_for_tier_affine(crate::config::models::ModelTier::Light)
+            .endpoint;
         s
     }
 

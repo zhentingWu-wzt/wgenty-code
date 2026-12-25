@@ -947,6 +947,23 @@ fn affine_after_override_retain_sees_single_provider() {
 }
 
 #[test]
+fn small_model_settings_follows_session_provider() {
+    // active_model = z；z/light 与字典序更前的 a/light 都有 → classifier 用 z/light。
+    let mut settings = Settings::default();
+    for (provider, model) in [("a", "a-light"), ("z", "z-light")] {
+        settings
+            .models
+            .providers
+            .insert(provider.into(), affine_group(model, ModelTier::Light));
+    }
+    settings.models.active_model = Some(crate::config::models::ActiveModelRef {
+        provider: "z".into(),
+        model: "z-light".into(),
+    });
+    assert_eq!(settings.small_model_settings().models.main.name, "z-light");
+}
+
+#[test]
 fn has_tier_recognizes_provider_model_tiers() {
     let mut cfg = ModelsConfig::default();
     cfg.providers.insert(
