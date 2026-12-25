@@ -45,7 +45,7 @@ base-ref: 0242e4a7ad77658e66d986a2031f552d66e78b6f
 - Produces: `progress::RouteSource { Explicit, TypeDefault, Scored, Classified, Fallback }`、`progress::FallbackReason { RoutingDisabled, NoTierModels, TierUnavailable(ModelTier), Borderline, ClassifierFailed, CrossProviderReturn }`
 - `routing::RouteSource` / `routing::FallbackReason` 通过 `pub use` 转发保持可用（零改动调用方）
 
-- [ ] **Step 1: 写失败测试**（`src/progress.rs` 测试模块）
+- [x] **Step 1: 写失败测试**（`src/progress.rs` 测试模块）
 
 ```rust
 #[test]
@@ -81,12 +81,12 @@ fn cross_provider_return_variant_serializes_snake_case() {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test --lib progress::tests::model_routing_info_round_trips_with_fallback_reason`
 Expected: FAIL（`ModelRoutingInfo` / `CrossProviderReturn` 未定义）
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 1. 把 `RouteSource` / `FallbackReason` 的定义（含文档注释）从 `routing.rs:50-73` 移到 `progress.rs`，derive 改为 `#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]` + `#[serde(rename_all = "snake_case")]`；`FallbackReason` 追加 `CrossProviderReturn`。**serde 风格定案**：项目里 `SubagentStatus` 无 rename（PascalCase）、`SubagentPhase` 用 `snake_case`、`ModelTier` 用 `lowercase`；新 enum 取 `snake_case`（与同文件 `SubagentPhase` 一致），`ModelTier` 保持 `lowercase` 不动。因此 `RouteSource::TypeDefault` → `"type_default"`、`FallbackReason::TierUnavailable(Heavy)` → `{"tier_unavailable":"heavy"}`。
 2. `routing.rs` 顶部加 `pub use crate::progress::{FallbackReason, RouteSource};`，删除被移走的定义。
@@ -111,12 +111,12 @@ Expected: FAIL（`ModelRoutingInfo` / `CrossProviderReturn` 未定义）
 | `src/tui/components/subagent_tree.rs` | `make_progress` :350 |
 | `src/progress.rs` | :551, :595 |
 
-- [ ] **Step 4: 运行转绿**
+- [x] **Step 4: 运行转绿**
 
 Run: `cargo test --lib progress::` && `cargo build`
 Expected: 全绿 + 编译通过
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/progress.rs src/tools/meta/task/routing.rs src/config/models.rs src/tools/meta/task.rs src/tools/meta/rlm/ src/teams/ src/daemon/ src/tui/
@@ -136,7 +136,7 @@ git commit -m "feat(progress): ModelRoutingInfo + SubagentProgress.model_routing
 - Produces: `pub struct TierResolution { pub endpoint: ModelEndpoint, pub cross_provider: bool, pub matched_provider: Option<String> }`
 - Produces: `ModelsConfig::session_provider(&self) -> Option<&str>`、`ModelsConfig::endpoint_for_tier_affine(&self, tier: ModelTier) -> TierResolution`
 
-- [ ] **Step 1: 写 7 个失败测试**（测试辅助 `fn cfg(providers: &[(&str, &[(&str, ModelTier)])], active: Option<(&str, &str)>) -> ModelsConfig` 构造 `ProviderGroup { base_url: format!("https://{}.example", p), models: … }`，`active_model` 用 `ActiveModelRef`）
+- [x] **Step 1: 写 7 个失败测试**（测试辅助 `fn cfg(providers: &[(&str, &[(&str, ModelTier)])], active: Option<(&str, &str)>) -> ModelsConfig` 构造 `ProviderGroup { base_url: format!("https://{}.example", p), models: … }`，`active_model` 用 `ActiveModelRef`）
 
 ```rust
 #[test] fn affine_prefers_session_provider() {
@@ -162,19 +162,19 @@ git commit -m "feat(progress): ModelRoutingInfo + SubagentProgress.model_routing
 }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test --lib config::models::tests::affine_`
 Expected: 全部 FAIL（`session_provider` / `endpoint_for_tier_affine` 未定义）
 
-- [ ] **Step 3: 实现**（严格按 Design Doc §1.5：候选收集与排序与 `endpoint_for_tier` :660-672 完全一致；`session_provider` 命中候选用 `.find()`，否则 `.first()`；`resolve_endpoint` 返回 `None` 时与现有行为一致掉到 legacy profiles；legacy profiles 分支（:679-695）与 small/main 兜底（:696-703）原样复用，抽私有辅助避免复制；`cross_provider = session_provider.is_some_and(|p| p != provider)`）
+- [x] **Step 3: 实现**（严格按 Design Doc §1.5：候选收集与排序与 `endpoint_for_tier` :660-672 完全一致；`session_provider` 命中候选用 `.find()`，否则 `.first()`；`resolve_endpoint` 返回 `None` 时与现有行为一致掉到 legacy profiles；legacy profiles 分支（:679-695）与 small/main 兜底（:696-703）原样复用，抽私有辅助避免复制；`cross_provider = session_provider.is_some_and(|p| p != provider)`）
 
-- [ ] **Step 4: 运行转绿 + 现有测试回归**
+- [x] **Step 4: 运行转绿 + 现有测试回归**
 
 Run: `cargo test --lib config::models::` && `cargo test --lib endpoint_for_tier`
 Expected: 全绿；`endpoint_for_tier_cross_provider_deterministic` 继续通过
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/config/models.rs
@@ -192,7 +192,7 @@ git commit -m "feat(config): endpoint_for_tier_affine — 会话厂商亲和 + �
 **Interfaces:**
 - Consumes: `ModelsConfig::endpoint_for_tier_affine`（1.2）
 
-- [ ] **Step 1: 写失败测试**（`src/config/tests.rs`）
+- [x] **Step 1: 写失败测试**（`src/config/tests.rs`）
 
 ```rust
 #[test]
@@ -202,16 +202,16 @@ fn small_model_settings_follows_session_provider() {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test --lib small_model_settings_follows_session_provider`
 Expected: FAIL（选到 a 的 light）
 
-- [ ] **Step 3: 实现**（`small_model_settings` 的 `.endpoint_for_tier(ModelTier::Light)` 改为 `.endpoint_for_tier_affine(ModelTier::Light).endpoint`，其余逻辑不动）
+- [x] **Step 3: 实现**（`small_model_settings` 的 `.endpoint_for_tier(ModelTier::Light)` 改为 `.endpoint_for_tier_affine(ModelTier::Light).endpoint`，其余逻辑不动）
 
-- [ ] **Step 4: 运行转绿**（含 `small_model_settings` 现有 2 个测试）
+- [x] **Step 4: 运行转绿**（含 `small_model_settings` 现有 2 个测试）
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/config/mod.rs src/config/tests.rs
@@ -229,7 +229,7 @@ git commit -m "feat(config): small_model_settings 跟随会话厂商（classifie
 **Interfaces:**
 - Produces（供 2.2 断言）：`SubagentProgress.model_routing` 字段值、`child_settings.models.main.name`
 
-- [ ] **Step 1: 写 4 个失败测试**
+- [x] **Step 1: 写 4 个失败测试**
 
 ```rust
 #[test] fn routed_light_prefers_session_provider() {
@@ -247,16 +247,16 @@ git commit -m "feat(config): small_model_settings 跟随会话厂商（classifie
 }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test --lib task::tests::routed_light_prefers_session_provider` 等 4 个
 Expected: FAIL（仍按字典序选 a；`model_routing` 为 None）
 
-- [ ] **Step 3: 留待 Task 2.2 转绿**（本任务只产出测试；`git commit` 时先 `git stash` 或让 2.2 一起提交——**选择**：本任务与 2.2 合并为一个 commit，步骤顺序写测试→失败→2.2 实现→转绿）
+- [x] **Step 3: 留待 Task 2.2 转绿**（本任务只产出测试；`git commit` 时先 `git stash` 或让 2.2 一起提交——**选择**：本任务与 2.2 合并为一个 commit，步骤顺序写测试→失败→2.2 实现→转绿）
 
-- [ ] **Step 4: 在 2.2 完成后运行**（见 2.2 Step 4）
+- [x] **Step 4: 在 2.2 完成后运行**（见 2.2 Step 4）
 
-- [ ] **Step 5: 与 2.2 一起 commit**（见 2.2 Step 5）
+- [x] **Step 5: 与 2.2 一起 commit**（见 2.2 Step 5）
 
 ---
 
@@ -272,9 +272,9 @@ Expected: FAIL（仍按字典序选 a；`model_routing` 为 None）
 - Produces: `ModelRoutingInfo` 的 `provider` 解析规则（`matched_provider` → `session_provider()` → `"legacy"`）
 - Produces: `run_subagent_loop_with_permissions(..., model_routing: Option<ModelRoutingInfo>, progress_patcher: Option<ProgressPatcher>)` 签名（其余 7 个调用点在 2.5 / 3.2 补 `None, None`）
 
-- [ ] **Step 1: 完成 2.1 的失败测试并确认失败**（见 2.1）
+- [x] **Step 1: 完成 2.1 的失败测试并确认失败**（见 2.1）
 
-- [ ] **Step 2: 实现 `task.rs` 的路由信息构造**
+- [x] **Step 2: 实现 `task.rs` 的路由信息构造**
 
 ```rust
 // :949 替换 tier_endpoint 计算
@@ -298,19 +298,19 @@ let routing_info = ModelRoutingInfo {
 };
 ```
 
-- [ ] **Step 3: 接入三处**
+- [x] **Step 3: 接入三处**
 
 1. :953 `tracing::debug!` 加 `provider = %routing_info.provider, cross_provider = %routing_info.cross_provider`。
 2. :1006 `SubagentProgress { ..., model_routing: Some(routing_info.clone()) }`。
 3. :838 `SpawnChildRequest::new(description).with_node_type(node_type.clone()).with_model_routing(routing_info.clone())`（builder 由 2.3 提供；**先完成 2.3 的 builder 签名**再写这里，否则编译失败——执行顺序：2.3 → 2.2）。
 4. `SubagentObserver` 加 `model_routing: Option<ModelRoutingInfo>` 字段；`run_subagent_loop_with_permissions` 加两个尾参数；`task.rs` 正常 spawn 调用传 `Some(routing_info)` + `Some(patcher)`（patcher 由 3.3 实现，本任务先传 `None`）；interception-1（:465）传 `None, None`。**注**：为了让本任务独立编译，2.5 与 3.2 的调用点必须**在本任务内**一并补 `None, None`（否则 cargo build 失败）。这与"每组顺序"不矛盾——补参数是机械改动，行为由后续任务实现。
 
-- [ ] **Step 4: 运行转绿**
+- [x] **Step 4: 运行转绿**
 
 Run: `cargo test --lib task::` && `cargo build`
 Expected: 2.1 的 4 个测试 PASS；既有 `spawned_tier_model_stays_inside_session_override_provider` 继续通过
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/tools/meta/task.rs src/tools/meta/task/tests.rs src/teams/subagent_loop.rs src/progress.rs src/tools/meta/rlm/ src/tools/meta/run_script.rs
@@ -329,7 +329,7 @@ git commit -m "feat(task): 子代理路由写入 model_routing 并挂到 SpawnCh
 - Produces: `ChildResult.model_routing: Option<ModelRoutingInfo>`（`#[serde(default, skip_serializing_if = "Option::is_none")]`）
 - Produces: `Coordinator::attach_model_routing(&self, session_id: &SessionId, result: &mut ChildResult)`（私有）
 
-- [ ] **Step 1: 写失败测试**（`coordinator.rs` 测试模块，参考现有 `spawn_child_request_with_node_type_overrides_default` :2209 与 `join_children` 的测试构造）
+- [x] **Step 1: 写失败测试**（`coordinator.rs` 测试模块，参考现有 `spawn_child_request_with_node_type_overrides_default` :2209 与 `join_children` 的测试构造）
 
 ```rust
 #[tokio::test]
@@ -341,12 +341,12 @@ async fn child_result_carries_model_routing_after_failure() {
 async fn child_result_without_model_routing_is_none() { /* … */ }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test --lib coordinator::tests::child_result_carries_model_routing_after_failure`
 Expected: FAIL（`with_model_routing` 未定义）
 
-- [ ] **Step 3: 实现**（严格按 Design Doc §2.3）
+- [x] **Step 3: 实现**（严格按 Design Doc §2.3）
 
 1. `SpawnChildRequest` 加 `pub model_routing: Option<ModelRoutingInfo>`，`new()` 置 `None`，加 `#[must_use] pub fn with_model_routing(mut self, info) -> Self`。
 2. `ScopeState`（:281）加 `model_routing: Option<ModelRoutingInfo>`；:759 `reserve_child` 的 `ScopeState { ... }` 加 `model_routing: request.model_routing.clone()`；:522 `register_root` 的 root scope 加 `model_routing: None`。
@@ -355,12 +355,12 @@ Expected: FAIL（`with_model_routing` 未定义）
 5. `child_result_from_terminal`（:1724）改实例方法 `fn child_result_from_terminal(&self, session_id: &SessionId, child_id: &AgentId, terminal: &ChildTerminal) -> ChildResult`，构造后 `self.attach_model_routing(...)` 需要 `&mut result` + `await` → 改 `async fn`，两处调用点（:1793、:2091）改 `self.child_result_from_terminal(&child.session_id, &child.agent_id, &terminal).await`。
 6. `record_mapped_child_result`（:996）：在 `self.node_types.write().await.remove(&child_key)` **之前**构造 `let mut result` 并 `self.attach_model_routing(&child.session_id, &mut result).await`（注意 result 当前的构造顺序：`with_diagnostic(sanitize_child_result(...), terminal.failure_diagnostic())` 之后再 attach；group-less early return :1015 不影响——那条路径由 `child_result_from_terminal` 覆盖）。
 
-- [ ] **Step 4: 运行转绿**
+- [x] **Step 4: 运行转绿**
 
 Run: `cargo test --lib coordinator::`
 Expected: 新测试 + 既有 coordinator 测试全绿
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/agent/coordinator.rs
@@ -377,7 +377,7 @@ git commit -m "feat(coordinator): model_routing 随 SpawnChildRequest → ScopeS
 **Interfaces:**
 - Produces（供 2.5 断言）：`subtask_client(...)` 返回的 `(ApiClient, ModelRoutingInfo)`、`planner_endpoint(...)` 返回的 `TierResolution`
 
-- [ ] **Step 1: 写 2 个失败测试**
+- [x] **Step 1: 写 2 个失败测试**
 
 ```rust
 #[test] fn subtask_client_uses_override_provider_light() {
@@ -392,12 +392,12 @@ git commit -m "feat(coordinator): model_routing 随 SpawnChildRequest → ScopeS
 }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test --lib rlm::pipeline::tests::subtask_client_cross_provider_heavy_marks_flag`
 Expected: FAIL（`subtask_client` 仍返回 `ApiClient`）
 
-- [ ] **Step 3: 与 2.5 合并 commit**（同 2.1 / 2.2 的处理）
+- [x] **Step 3: 与 2.5 合并 commit**（同 2.1 / 2.2 的处理）
 
 ---
 
@@ -413,9 +413,9 @@ Expected: FAIL（`subtask_client` 仍返回 `ApiClient`）
 - Produces: `subtask_client(...) -> (ApiClient, ModelRoutingInfo)`
 - Produces: `build_sub_progress(progress_store, root_node_id, node_id, label, max_rounds, routing: Option<ModelRoutingInfo>)`
 
-- [ ] **Step 1: 完成 2.4 的失败测试并确认失败**
+- [x] **Step 1: 完成 2.4 的失败测试并确认失败**
 
-- [ ] **Step 2: 实现 `tier_for_subtask` 的 `FallbackReason`**
+- [x] **Step 2: 实现 `tier_for_subtask` 的 `FallbackReason`**
 
 ```rust
 TierRequest::Explicit(t) if settings.models.has_tier(t) =>
@@ -440,7 +440,7 @@ TierRequest::Unspecified => {
 
 （边界带用**闭区间** `>= low && <= high`，与 `score_only_tier` 的 `< low` / `> high` 互补）
 
-- [ ] **Step 3: 实现 `planner_endpoint` / `subtask_client` / `build_sub_progress`**
+- [x] **Step 3: 实现 `planner_endpoint` / `subtask_client` / `build_sub_progress`**
 
 - `planner_endpoint`：`has_tier(Heavy)` → `endpoint_for_tier_affine(Heavy)`；否则 `TierResolution { endpoint: models.main.clone(), cross_provider: false, matched_provider: None }`。两个调用点（:220、:675）解构 `.endpoint`。
 - `subtask_client`：`(tier, source, fallback_reason, score)` → `endpoint_for_tier_affine`（`None` 时用 `main`）→ 构造 `ModelRoutingInfo`（`provider` 规则与 `task.rs` 一致）→ `(client_for_endpoint(...), info)`。
@@ -450,12 +450,12 @@ TierRequest::Unspecified => {
 - :185、:933 路由日志加 `provider` / `cross_provider` / `fallback_reason`。
 - 3 处 `run_subagent_loop_with_permissions`（:433 → `None, None`；:516 → `Some(info)`、`None`；:817 → `Some(info)`、`None`）。
 
-- [ ] **Step 4: 运行转绿 + 现有 4 个 `tier_for_subtask_*` 测试按新元组调整**
+- [x] **Step 4: 运行转绿 + 现有 4 个 `tier_for_subtask_*` 测试按新元组调整**
 
 Run: `cargo test --lib rlm::pipeline::`
 Expected: 全绿（含 :1412, :1420, :1435, :1471, :1484 的断言更新）
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/tools/meta/rlm/pipeline.rs
@@ -475,7 +475,7 @@ git commit -m "feat(rlm): planner/sub-task 亲和路由 + FallbackReason 补齐 
 - Produces: `RlmDelegateTool::with_session_settings_resolver(resolver: SessionSettingsResolver) -> Self`
 - delegate root node `SubagentProgress.model_routing = Some(planner_info)`
 
-- [ ] **Step 1: 写失败测试**（`rlm/mod.rs` 测试模块）
+- [x] **Step 1: 写失败测试**（`rlm/mod.rs` 测试模块）
 
 ```rust
 #[tokio::test]
@@ -485,12 +485,12 @@ async fn resolver_err_falls_back_to_global_settings() {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test --lib rlm::tests::resolver_err_falls_back_to_global_settings`
 Expected: FAIL（尚无 `with_session_settings_resolver`）
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 1. `RlmDelegateTool` 加 `session_settings_resolver: Option<SessionSettingsResolver>`，`new()` 置 `None`，加 `#[must_use] pub fn with_session_settings_resolver(mut self, r) -> Self`。
 2. `execute_with_context` 的 `settings_snapshot`（:149）改为：`self.session_settings_resolver.as_ref().and_then(|r| r(session_id.as_str()).ok()).unwrap_or_else(|| self.settings_handle.read().expect("lock poisoned: settings").clone())`；`Err` 时 `tracing::warn!`（delegate 不整体失败，避免孤儿 Running root node）。
@@ -498,12 +498,12 @@ Expected: FAIL（尚无 `with_session_settings_resolver`）
 4. **类型可见性**：`SessionSettingsResolver` 当前是 `task.rs:103` 的私有 `type`，改为 `pub(crate) type SessionSettingsResolver = Arc<dyn Fn(&str) -> anyhow::Result<Settings> + Send + Sync>;`；`task` 是文件模块（`task.rs` + 同名目录），路径 `crate::tools::meta::task::SessionSettingsResolver` 在改 `pub(crate)` 后直接可达，`rlm/mod.rs` 加 `use crate::tools::meta::task::SessionSettingsResolver;`，无需额外转发。
 5. `state.rs:1364` 的 `RlmDelegateTool::new(...)` 后链 `.with_session_settings_resolver(session_settings_resolver.clone())`。
 
-- [ ] **Step 4: 运行转绿 + 2.4 的 delegate 测试**
+- [x] **Step 4: 运行转绿 + 2.4 的 delegate 测试**
 
 Run: `cargo test --lib rlm::` && `cargo build`
 Expected: 全绿
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/tools/meta/rlm/mod.rs src/daemon/state.rs
@@ -521,7 +521,7 @@ git commit -m "feat(rlm): RlmDelegateTool 接入 session settings resolver，pla
 - Consumes: 1.1 `ModelsConfig.session_model`
 - Produces: `resolved.models.session_model = Some(resolved.models.main.clone())`（三条返回路径都有）
 
-- [ ] **Step 1: 写失败测试**（`state.rs` 测试模块，复用 `session_model_settings` :2955）
+- [x] **Step 1: 写失败测试**（`state.rs` 测试模块，复用 `session_model_settings` :2955）
 
 ```rust
 #[tokio::test]
@@ -532,16 +532,16 @@ async fn resolve_session_model_sets_session_model_on_all_paths() {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test --lib resolve_session_model_sets_session_model_on_all_paths`
 Expected: FAIL（`session_model == None`）
 
-- [ ] **Step 3: 实现**（`resolve_session_model` 的两个 early return `Ok(global)` 前 `global.models.session_model = Some(global.models.main.clone())`（`global` 改 `let mut global`）；末尾 `resolved.models.session_model = Some(resolved.models.main.clone())`）
+- [x] **Step 3: 实现**（`resolve_session_model` 的两个 early return `Ok(global)` 前 `global.models.session_model = Some(global.models.main.clone())`（`global` 改 `let mut global`）；末尾 `resolved.models.session_model = Some(resolved.models.main.clone())`）
 
-- [ ] **Step 4: 运行转绿 + 回归 `resolve_session_model_applies_override_without_global_write`**
+- [x] **Step 4: 运行转绿 + 回归 `resolve_session_model_applies_override_without_global_write`**
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/daemon/state.rs
@@ -558,7 +558,7 @@ git commit -m "feat(daemon): resolve_session_model 在全部返回路径保留�
 **Interfaces:**
 - Produces（供 3.2 断言）：`attempt_return_to_session` 的替换 `ChildResult`、`model_routing.returned_to_session`
 
-- [ ] **Step 1: 写 6 个失败测试**
+- [x] **Step 1: 写 6 个失败测试**
 
 ```rust
 #[tokio::test] async fn cross_provider_failure_returns_to_session_model() {
@@ -576,12 +576,12 @@ git commit -m "feat(daemon): resolve_session_model 在全部返回路径保留�
 #[tokio::test] async fn return_falls_back_to_main_when_session_model_none() { /* session_model = None → main */ }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test --lib subagent_loop::tests::cross_provider_failure_returns_to_session_model`
 Expected: FAIL（仍走 fallback 链）
 
-- [ ] **Step 3: 与 3.2 / 3.3 一起实现**
+- [x] **Step 3: 与 3.2 / 3.3 一起实现**
 
 ---
 
@@ -594,13 +594,13 @@ Expected: FAIL（仍走 fallback 链）
 - Produces: `SubagentSynthesis::redispatch_child(&self, failed: &ChildResult, redispatch_settings: Arc<Settings>, routing: Option<ModelRoutingInfo>, description: &str) -> Result<ChildResult, String>`
 - Produces: `SubagentSynthesis::attempt_return_to_session(&self, failed: &ChildResult) -> Result<ChildResult, String>`
 
-- [ ] **Step 1: 抽公共 `redispatch_child`**（内容 = 原 `attempt_model_fallback` :998-1140 的步骤 2-6；`redispatch_settings` 替代 `fallback_settings`；返回的替换 `ChildResult.model_routing = routing`；`run_subagent_loop_with_permissions` 传 `routing` + `None` patcher）
+- [x] **Step 1: 抽公共 `redispatch_child`**（内容 = 原 `attempt_model_fallback` :998-1140 的步骤 2-6；`redispatch_settings` 替代 `fallback_settings`；返回的替换 `ChildResult.model_routing = routing`；`run_subagent_loop_with_permissions` 传 `routing` + `None` patcher）
 
-- [ ] **Step 2: `attempt_model_fallback` 退化为薄封装**（步骤 1 选模型 + `fallback_model_settings` + `redispatch_child(failed, settings, None, "model fallback")`）
+- [x] **Step 2: `attempt_model_fallback` 退化为薄封装**（步骤 1 选模型 + `fallback_model_settings` + `redispatch_child(failed, settings, None, "model fallback")`）
 
-- [ ] **Step 3: 实现 `attempt_return_to_session`**（严格按 Design Doc §3.2：`target = self.settings.models.session_model.clone().unwrap_or_else(|| self.settings.models.main.clone())`；`updated` 保留 `route_source` / `score`，`tier: None`，`fallback_reason: Some(CrossProviderReturn)`，`cross_provider: false`，`returned_to_session: true`；`provider = self.settings.models.session_provider().map(str::to_string).unwrap_or_else(|| "legacy".into())`；成功后调 `progress_patcher`）
+- [x] **Step 3: 实现 `attempt_return_to_session`**（严格按 Design Doc §3.2：`target = self.settings.models.session_model.clone().unwrap_or_else(|| self.settings.models.main.clone())`；`updated` 保留 `route_source` / `score`，`tier: None`，`fallback_reason: Some(CrossProviderReturn)`，`cross_provider: false`，`returned_to_session: true`；`provider = self.settings.models.session_provider().map(str::to_string).unwrap_or_else(|| "legacy".into())`；成功后调 `progress_patcher`）
 
-- [ ] **Step 4: `apply_runtime_fallback` 分支**（:962 `mark_fallback_used` 之后）
+- [x] **Step 4: `apply_runtime_fallback` 分支**（:962 `mark_fallback_used` 之后）
 
 ```rust
 let attempt = match r.model_routing.as_ref() {
@@ -610,9 +610,9 @@ let attempt = match r.model_routing.as_ref() {
 match attempt { Ok(n) => out.push(n), Err(reason) => { tracing::warn!(...); out.push(r); } }
 ```
 
-- [ ] **Step 5: 运行转绿**（3.1 的 6 个测试 + 既有 subagent_loop 53 个测试）
+- [x] **Step 5: 运行转绿**（3.1 的 6 个测试 + 既有 subagent_loop 53 个测试）
 
-- [ ] **Step 6: Commit**（与 3.3 合并）
+- [x] **Step 6: Commit**（与 3.3 合并）
 
 ---
 
@@ -627,7 +627,7 @@ match attempt { Ok(n) => out.push(n), Err(reason) => { tracing::warn!(...); out.
 - Produces: `ProgressPatcher = Arc<dyn Fn(&str, &ModelRoutingInfo) + Send + Sync>`（签名：`(child_id, info)`）
 - `SubagentSynthesis.progress_patcher: Option<ProgressPatcher>`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```rust
 #[tokio::test] async fn return_success_patches_original_child_progress() {
@@ -636,13 +636,13 @@ match attempt { Ok(n) => out.push(n), Err(reason) => { tracing::warn!(...); out.
 #[tokio::test] async fn patcher_skips_missing_node() { /* 节点不存在 → 不报错 */ }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
-- [ ] **Step 3: 实现**（Design Doc §3.4：patcher 在 `TaskTool` spawn 闭包中构造，与 `make_progress_callback` 同源 store，捕获 `sid` + `nid`，`tokio::spawn` 里 `if let Some(p) = s.get_mut(&sid).and_then(|m| m.get_mut(&nid)) { p.model_routing = Some(info.clone()); }`，**不回拨 status**；`run_subagent_loop_with_permissions` 的 `progress_patcher` 参数 → `SubagentSynthesis`；`make_synthesis` 测试构造补 `progress_patcher: None`）
+- [x] **Step 3: 实现**（Design Doc §3.4：patcher 在 `TaskTool` spawn 闭包中构造，与 `make_progress_callback` 同源 store，捕获 `sid` + `nid`，`tokio::spawn` 里 `if let Some(p) = s.get_mut(&sid).and_then(|m| m.get_mut(&nid)) { p.model_routing = Some(info.clone()); }`，**不回拨 status**；`run_subagent_loop_with_permissions` 的 `progress_patcher` 参数 → `SubagentSynthesis`；`make_synthesis` 测试构造补 `progress_patcher: None`）
 
-- [ ] **Step 4: 运行转绿**
+- [x] **Step 4: 运行转绿**
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/progress.rs src/teams/subagent_loop.rs src/tools/meta/task.rs
