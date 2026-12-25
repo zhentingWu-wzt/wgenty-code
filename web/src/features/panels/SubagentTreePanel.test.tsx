@@ -6,7 +6,10 @@
 import { render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DaemonClient } from "../../api/client";
+import type { AgentDirectoryResponse } from "../../api/types";
 import { useSessionManager } from "../../state/sessionManager";
+import { useSubagentDirectoryStore } from "../../state/subagentDirectoryStore";
+import { useSubagentTraceStore } from "../../state/subagentTraceStore";
 import { useSubagentDirectory } from "../../hooks/useSubagentDirectory";
 import { SubagentTreePanel } from "./SubagentTreePanel";
 
@@ -166,5 +169,204 @@ describe("SubagentTreePanel (real daemon payload)", () => {
     expect(await screen.findByText("测试subagent功能")).toBeInTheDocument();
     expect(viewerCalls).toBe(2);
     expect(directoryCalls).toBeGreaterThanOrEqual(2);
+  });
+});
+
+// ── Task 5.3: 行内档位徽章与模型 ─────────────────────────────────────────────
+
+const ROUTED_DIRECTORY: AgentDirectoryResponse = {
+  session_id: "s-routing",
+  root: {
+    agent_id: "root-a",
+    status: "Running",
+    label: "根代理",
+    summary: null,
+    cumulative_tokens: 0,
+    started_at: 0,
+    elapsed_ms: 0,
+    round: null,
+    max_rounds: null,
+    depth: 0,
+    children: [
+      {
+        agent_id: "routed-a",
+        status: "Completed",
+        label: "带路由的子代理",
+        summary: null,
+        cumulative_tokens: 0,
+        started_at: 100,
+        elapsed_ms: 50,
+        round: null,
+        max_rounds: null,
+        depth: 1,
+        children: [],
+        model_routing: {
+          provider: "anthropic",
+          model: "claude-sonnet-4-5",
+          tier: "medium",
+          route_source: "explicit",
+          fallback_reason: null,
+          cross_provider: false,
+          score: null,
+          returned_to_session: false,
+        },
+      },
+      {
+        agent_id: "routed-b",
+        status: "Completed",
+        label: "trace回落的子代理",
+        summary: null,
+        cumulative_tokens: 0,
+        started_at: 200,
+        elapsed_ms: 60,
+        round: null,
+        max_rounds: null,
+        depth: 1,
+        children: [],
+        model_routing: null,
+      },
+      {
+        agent_id: "routed-c",
+        status: "Completed",
+        label: "无路由的子代理",
+        summary: null,
+        cumulative_tokens: 0,
+        started_at: 300,
+        elapsed_ms: 70,
+        round: null,
+        max_rounds: null,
+        depth: 1,
+        children: [],
+        model_routing: null,
+      },
+      {
+        agent_id: "routed-d",
+        status: "Completed",
+        label: "跨厂商的子代理",
+        summary: null,
+        cumulative_tokens: 0,
+        started_at: 400,
+        elapsed_ms: 80,
+        round: null,
+        max_rounds: null,
+        depth: 1,
+        children: [],
+        model_routing: {
+          provider: "openai",
+          model: "gpt-5.1-codex",
+          tier: "heavy",
+          route_source: "scored",
+          fallback_reason: null,
+          cross_provider: true,
+          score: 0.9,
+          returned_to_session: false,
+        },
+      },
+    ],
+  },
+};
+
+function seedRoutingTree() {
+  useSessionManager.setState({
+    entries: {
+      "s-routing": {
+        id: "s-routing",
+        daemonId: "s-routing",
+        name: "routing session",
+        status: "idle",
+      },
+    } as never,
+    order: ["s-routing"],
+    activeId: "s-routing",
+  });
+  useSubagentTraceStore.setState({ nodes: new Map(), rootSessionId: null });
+  useSubagentDirectoryStore.setState({
+    bySession: {
+      "s-routing": {
+        tree: ROUTED_DIRECTORY.root,
+        fetchedAt: Date.now(),
+        stale: false,
+      },
+    },
+  });
+}
+
+describe("SubagentTreePanel (Task 5.3 行内档位徽章)", () => {
+  beforeEach(reset);
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("有路由信息：行内显示档位徽章与模型，directory 缺省时回落 traceNodes", () => {
+    seedRoutingTree();
+    useSubagentTraceStore.setState({
+      nodes: new Map([
+        [
+          "routed-b",
+          {
+            nodeId: "routed-b",
+            parentId: "root-a",
+            sessionId: "s-routing",
+            label: "trace回落的子代理",
+            status: "Completed",
+            round: null,
+            currentTool: null,
+            liveText: "",
+            liveReasoning: "",
+            resultText: null,
+            elapsedMs: 0,
+            cumulativeTokens: 0,
+            lastUpdated: 0,
+            model_routing: {
+              provider: "google",
+              model: "gemini-3-pro",
+              tier: "light",
+              route_source: "type_default",
+              fallback_reason: null,
+              cross_provider: false,
+              score: null,
+              returned_to_session: false,
+            },
+          },
+        ],
+      ]),
+    });
+
+    render(<SubagentTreePanel />);
+
+    // directory entry 自带路由：档位 + 模型行内展示（TierBadge 用 CSS
+    // uppercase 视觉大写，textContent 保留原始小写）。
+    const rowA = screen.getByText("带路由的子代理").closest("li")!;
+    expect(rowA.textContent).toContain("medium");
+    expect(rowA.textContent).toContain("claude-sonnet-4-5");
+
+    // directory 无路由 → 回落 traceNodes 同 agent_id。
+    const rowB = screen.getByText("trace回落的子代理").closest("li")!;
+    expect(rowB.textContent).toContain("light");
+    expect(rowB.textContent).toContain("gemini-3-pro");
+  });
+
+  it("无路由信息：不显示档位徽章与模型", () => {
+    seedRoutingTree();
+    render(<SubagentTreePanel />);
+
+    const rowC = screen.getByText("无路由的子代理").closest("li")!;
+    // 无路由时该行不应出现任何档位/模型。
+    expect(rowC.textContent).not.toMatch(/light|medium|heavy/);
+    expect(rowC.textContent).not.toContain("claude-sonnet-4-5");
+    expect(rowC.textContent).not.toContain("gemini-3-pro");
+    expect(rowC.textContent).not.toContain("gpt-5.1-codex");
+    expect(rowC.querySelector(".hidden.xl\\:inline")).toBeNull();
+  });
+
+  it("跨厂商路由：显示跨厂商警示标签", () => {
+    seedRoutingTree();
+    render(<SubagentTreePanel />);
+
+    const rowD = screen.getByText("跨厂商的子代理").closest("li")!;
+    expect(
+      rowD.querySelector('[aria-label*="跨厂商"]'),
+    ).not.toBeNull();
+    // 非跨厂商节点不显示警示。
+    const rowA = screen.getByText("带路由的子代理").closest("li")!;
+    expect(rowA.querySelector('[aria-label*="跨厂商"]')).toBeNull();
   });
 });

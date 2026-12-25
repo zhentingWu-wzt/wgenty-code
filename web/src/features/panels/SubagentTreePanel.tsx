@@ -5,6 +5,7 @@ import { useSubagentDirectoryStore, flattenCount } from "../../state/subagentDir
 import { useSessionManager } from "../../state/sessionManager";
 import { useUiStore } from "../../state/uiStore";
 import type { AgentDirectoryEntry } from "../../api/types";
+import { CrossProviderTag, TierBadge } from "./ModelRoutingBadge";
 
 /**
  * Subagent execution tree panel — renders the whole-session agent hierarchy
@@ -115,6 +116,9 @@ function toSubagentNode(
     elapsedMs: entry.elapsed_ms,
     cumulativeTokens: entry.cumulative_tokens,
     lastUpdated: Date.now(),
+    // Directory snapshot is authoritative; fall back to the live trace node
+    // with the same agent id when the polled entry carries no routing info.
+    model_routing: entry.model_routing ?? trace?.model_routing,
   };
 }
 
@@ -202,6 +206,13 @@ function TreeNode({
         <Network size={11} className="shrink-0 text-primary" />
         {/* Label + status */}
         <span className="min-w-0 flex-1 truncate text-[12px]">{node.label}</span>
+        <TierBadge tier={node.model_routing?.tier ?? null} />
+        {node.model_routing && (
+          <span className="hidden shrink-0 text-[10px] text-muted-foreground xl:inline">
+            {node.model_routing.model}
+          </span>
+        )}
+        {node.model_routing?.cross_provider && <CrossProviderTag />}
         <span className={`shrink-0 text-[10px] ${statusColor(node.status)}`}>{node.status}</span>
 
         {/* Current tool (if executing) */}
