@@ -3,6 +3,312 @@ use super::*;
 use crate::config::agent::SubagentLimits;
 use crate::org_graph::{NodeContract, NodeRegistry, NodeType};
 
+// ── provider-affine dispatch ────────────────────────────────────────
+
+fn affine_provider(
+    base_url: &str,
+    models: Vec<(&str, Option<crate::config::models::ModelTier>)>,
+) -> crate::config::models::ProviderGroup {
+    crate::config::models::ProviderGroup {
+        display_name: None,
+        base_url: base_url.to_string(),
+        api_key: Some("test-key".to_string()),
+        protocol: Some("openai".to_string()),
+        models: models
+            .into_iter()
+            .map(|(name, tier)| crate::config::models::ProviderModel {
+                name: name.to_string(),
+                profile_key: None,
+                tier,
+                api_key: Some("test-key".to_string()),
+                base_url: None,
+                context_window: None,
+                temperature: None,
+            })
+            .collect(),
+    }
+}
+
+async fn affine_mock_server(
+    request_tx: tokio::sync::mpsc::UnboundedSender<serde_json::Value>,
+) -> (String, tokio::task::JoinHandle<()>) {
+    async fn mock_chat(
+        axum::extract::State(tx): axum::extract::State<
+            tokio::sync::mpsc::UnboundedSender<serde_json::Value>,
+        >,
+        axum::Json(request): axum::Json<serde_json::Value>,
+    ) -> (
+        [(axum::http::header::HeaderName, &'static str); 1],
+        &'static str,
+    ) {
+        let _ = tx.send(request);
+        (
+            [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+            "data: {\"id\":\"mock\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"mock\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"done\"},\"finish_reason\":null}]}\n\n\
+             data: {\"id\":\"mock\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"mock\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+             data: [DONE]\n\n",
+        )
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind model mock");
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            axum::Router::new()
+                .route("/v1/chat/completions", axum::routing::post(mock_chat))
+                .with_state(request_tx),
+        )
+        .await
+        .unwrap();
+    });
+    (format!("http://{address}/v1"), server)
+}
+
+#[tokio::test]
+async fn routed_light_prefers_session_provider() {
+    let (request_tx, mut request_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (base_url, server) = affine_mock_server(request_tx).await;
+    let mut settings = Settings::default();
+    for (provider, models) in [
+        (
+            "a",
+            vec![("a-light", Some(crate::config::models::ModelTier::Light))],
+        ),
+        (
+            "z",
+            vec![
+                ("z-main", None),
+                ("z-light", Some(crate::config::models::ModelTier::Light)),
+            ],
+        ),
+    ] {
+        settings
+            .models
+            .providers
+            .insert(provider.to_string(), affine_provider(&base_url, models));
+    }
+    settings.models.active_model = Some(crate::config::models::ActiveModelRef {
+        provider: "z".to_string(),
+        model: "z-main".to_string(),
+    });
+    settings.models.main.name = "z-main".to_string();
+    settings.models.main.base_url = Some(base_url.clone());
+    settings.models.routing.llm_fallback = false;
+    let (tool, _registry, root, ctx) = root_task_fixture(4, 3, "affine-light").await;
+    *tool.settings_handle.write().unwrap() = settings;
+    let output = tool
+        .execute_with_context(
+            &ctx,
+            serde_json::json!({
+                "description": "affine routing",
+                "prompt": "read src/lib.rs and summarize",
+                "model_tier": "light"
+            }),
+        )
+        .await
+        .unwrap();
+    let child_id = output.metadata["child_id"].as_str().unwrap().to_string();
+    let request = tokio::time::timeout(std::time::Duration::from_secs(5), request_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(request["model"], "z-light");
+    let progress = tool.progress_store.read().await;
+    let routing = progress[root.session_id.as_str()][&child_id]
+        .model_routing
+        .as_ref()
+        .expect("routing info");
+    assert_eq!(routing.provider, "z");
+    assert_eq!(routing.model, "z-light");
+    assert_eq!(routing.route_source, crate::progress::RouteSource::Explicit);
+    assert_eq!(routing.tier, Some(crate::config::models::ModelTier::Light));
+    assert!(!routing.cross_provider);
+    drop(progress);
+    let results = tool
+        .coordinator
+        .join_children(&root, crate::agent::JoinPolicy::AllRequired)
+        .await
+        .unwrap();
+    assert_eq!(results[0].model_routing.as_ref().unwrap().model, "z-light");
+    let _ = tool
+        .coordinator
+        .cancel_subtree(&root, AgentId::new(child_id))
+        .await;
+    root.cancellation.cancel();
+    server.abort();
+}
+
+#[tokio::test]
+async fn heavy_falls_back_cross_provider_when_session_lacks_tier() {
+    use crate::config::models::{ActiveModelRef, ModelTier};
+    let (request_tx, mut request_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (base_url, server) = affine_mock_server(request_tx).await;
+    let mut settings = Settings::default();
+    settings.models.providers.insert(
+        "z".to_string(),
+        affine_provider(&base_url, vec![("z-light", Some(ModelTier::Light))]),
+    );
+    settings.models.providers.insert(
+        "k".to_string(),
+        affine_provider(&base_url, vec![("k-heavy", Some(ModelTier::Heavy))]),
+    );
+    settings.models.active_model = Some(ActiveModelRef {
+        provider: "z".to_string(),
+        model: "z-light".to_string(),
+    });
+    settings.models.routing.llm_fallback = false;
+    let (tool, _registry, root, ctx) = root_task_fixture(4, 3, "affine-heavy").await;
+    *tool.settings_handle.write().unwrap() = settings;
+    let output = tool
+        .execute_with_context(
+            &ctx,
+            serde_json::json!({
+                "description": "affine routing",
+                "prompt": "solve the architecture",
+                "model_tier": "heavy"
+            }),
+        )
+        .await
+        .unwrap();
+    let child_id = output.metadata["child_id"].as_str().unwrap().to_string();
+    let request = tokio::time::timeout(std::time::Duration::from_secs(5), request_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(request["model"], "k-heavy");
+    let routing = tool.progress_store.read().await[root.session_id.as_str()][&child_id]
+        .model_routing
+        .clone()
+        .expect("routing info");
+    assert_eq!(routing.provider, "k");
+    assert!(routing.cross_provider);
+    assert_eq!(routing.tier, Some(ModelTier::Heavy));
+    let _ = tool
+        .coordinator
+        .cancel_subtree(&root, AgentId::new(child_id))
+        .await;
+    root.cancellation.cancel();
+    server.abort();
+}
+
+#[tokio::test]
+async fn session_override_lacking_tier_uses_session_model() {
+    use crate::config::models::{ActiveModelRef, ModelTier};
+    let (request_tx, mut request_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (base_url, server) = affine_mock_server(request_tx).await;
+    let mut global = Settings::default();
+    global.models.providers.insert(
+        "z".to_string(),
+        affine_provider(
+            &base_url,
+            vec![("z-main", None), ("z-light", Some(ModelTier::Light))],
+        ),
+    );
+    global.models.providers.insert(
+        "k".to_string(),
+        affine_provider(&base_url, vec![("k-heavy", Some(ModelTier::Heavy))]),
+    );
+    let mut session = global.clone();
+    session.models.active_model = Some(ActiveModelRef {
+        provider: "z".to_string(),
+        model: "z-main".to_string(),
+    });
+    session.models.main = session.models.resolve_endpoint("z", "z-main").unwrap();
+    session
+        .models
+        .providers
+        .retain(|provider, _| provider == "z");
+    let (tool, _registry, root, ctx) = root_task_fixture(4, 3, "affine-override").await;
+    *tool.settings_handle.write().unwrap() = global;
+    let tool = tool.with_session_settings_resolver(Arc::new(move |_| Ok(session.clone())));
+    let output = tool
+        .execute_with_context(
+            &ctx,
+            serde_json::json!({
+                "description": "affine routing",
+                "prompt": "solve the architecture",
+                "model_tier": "heavy"
+            }),
+        )
+        .await
+        .unwrap();
+    let child_id = output.metadata["child_id"].as_str().unwrap().to_string();
+    let request = tokio::time::timeout(std::time::Duration::from_secs(5), request_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(request["model"], "z-main");
+    let routing = tool.progress_store.read().await[root.session_id.as_str()][&child_id]
+        .model_routing
+        .clone()
+        .expect("routing info");
+    assert_eq!(routing.provider, "z");
+    assert_eq!(routing.tier, None);
+    assert_eq!(routing.route_source, crate::progress::RouteSource::Fallback);
+    assert_eq!(
+        routing.fallback_reason,
+        Some(crate::progress::FallbackReason::TierUnavailable(
+            ModelTier::Heavy
+        ))
+    );
+    assert!(!routing.cross_provider);
+    let _ = tool
+        .coordinator
+        .cancel_subtree(&root, AgentId::new(child_id))
+        .await;
+    root.cancellation.cancel();
+    server.abort();
+}
+
+#[tokio::test]
+async fn no_active_model_matches_legacy_selection() {
+    use crate::config::models::ModelTier;
+    let (request_tx, mut request_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (base_url, server) = affine_mock_server(request_tx).await;
+    let mut settings = Settings::default();
+    settings.models.providers.insert(
+        "b".to_string(),
+        affine_provider(&base_url, vec![("b-light", Some(ModelTier::Light))]),
+    );
+    settings.models.providers.insert(
+        "a".to_string(),
+        affine_provider(&base_url, vec![("a-light", Some(ModelTier::Light))]),
+    );
+    let (tool, _registry, root, ctx) = root_task_fixture(4, 3, "affine-legacy").await;
+    *tool.settings_handle.write().unwrap() = settings;
+    let output = tool
+        .execute_with_context(
+            &ctx,
+            serde_json::json!({
+                "description": "affine routing",
+                "prompt": "read src/lib.rs and summarize",
+                "model_tier": "light"
+            }),
+        )
+        .await
+        .unwrap();
+    let child_id = output.metadata["child_id"].as_str().unwrap().to_string();
+    let request = tokio::time::timeout(std::time::Duration::from_secs(5), request_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(request["model"], "a-light");
+    let routing = tool.progress_store.read().await[root.session_id.as_str()][&child_id]
+        .model_routing
+        .clone()
+        .expect("routing info");
+    assert_eq!(routing.provider, "a");
+    assert!(!routing.cross_provider);
+    let _ = tool
+        .coordinator
+        .cancel_subtree(&root, AgentId::new(child_id))
+        .await;
+    root.cancellation.cancel();
+    server.abort();
+}
+
 #[test]
 fn subagent_workdir_falls_back_to_invocation_workdir() {
     let fallback = std::path::Path::new("/projects/alpha");
