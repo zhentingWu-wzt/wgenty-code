@@ -543,6 +543,18 @@ impl ToolRegistry {
             .cloned()
     }
 
+    /// Source server name for a registered external tool (read-clone), used by
+    /// MCP hot-reload tests to assert `tool_sources` mapping without exposing
+    /// the private field. Returns None for built-in tools.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn external_tool_source(&self, tool_name: &str) -> Option<String> {
+        self.tool_sources
+            .read()
+            .expect("lock poisoned: tool sources")
+            .get(tool_name)
+            .cloned()
+    }
+
     pub fn list(&self) -> Vec<Arc<dyn Tool>> {
         self.tools
             .read()

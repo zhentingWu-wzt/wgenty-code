@@ -196,6 +196,13 @@ pub struct McpError {
     pub message: String,
 }
 
+/// Injectable connect function used by the reload executor: takes a config,
+/// returns the remote tool list. Production `reload` passes `connect_server`
+/// semantics; tests inject a fake that fabricates tools without spawning.
+pub(crate) type ConnectFn = dyn Fn(&McpConfig) -> futures::future::BoxFuture<'static, anyhow::Result<Vec<McpRemoteTool>>>
+    + Send
+    + Sync;
+
 pub struct McpManager {
     servers: Arc<RwLock<HashMap<String, McpServerConnection>>>,
     tool_registry: Arc<ToolRegistry>,
@@ -205,6 +212,10 @@ pub struct McpManager {
     /// daemon 启动时注入的 agent 工具注册表；CLI 直连场景为 None，
     /// 此时 connect/reload 只维护 servers 状态，不触碰任何 registry。
     agent_registry: RwLock<Option<Arc<crate::tools::ToolRegistry>>>,
+    /// 上一次生效的 effective configs（含 codegraph 注入）。reload diff 的
+    /// old 侧由此而来，而非 `servers` 运行时态；启动后台任务完成后由
+    /// `connect_configured_tools` 写入。
+    last_effective_configs: RwLock<Vec<McpConfig>>,
 }
 
 struct McpServerConnection {
@@ -224,6 +235,7 @@ impl McpManager {
             prompt_manager: Arc::new(PromptManager::new()),
             sampling_manager: Arc::new(SamplingManager::new()),
             agent_registry: RwLock::new(None),
+            last_effective_configs: RwLock::new(Vec::new()),
         }
     }
 
@@ -424,6 +436,8 @@ impl McpManager {
                 }
             }
         }
+        // 启动完成后把生效配置写入快照，作为后续 reload diff 的 old 侧。
+        *self.last_effective_configs.write().await = configs;
         registered
     }
 
@@ -512,6 +526,185 @@ impl McpManager {
     pub fn sampling_manager(&self) -> Arc<SamplingManager> {
         self.sampling_manager.clone()
     }
+
+    /// 生产重载入口：真实 connect_server（内部维护 servers 状态与 last_error）。
+    /// 互斥锁由 DaemonState::reload_mcp 持有；McpManager 本身不嵌套加锁。
+    pub async fn reload(&self, settings: &crate::config::Settings) -> ReloadSummary {
+        let new = resolve_effective_configs(settings);
+        let old = self.last_effective_configs.read().await.clone();
+        let plan = plan_reload(&old, &new);
+        if plan.actions.is_empty() {
+            return ReloadSummary {
+                changed: false,
+                outcomes: vec![],
+            };
+        }
+        let skip_codegraph =
+            codegraph::should_skip_codegraph(codegraph::probe_install_state(settings));
+        let agent = self.agent_registry.read().await.clone();
+        let mut outcomes = Vec::new();
+        for (action, config) in plan.actions {
+            let name = config.name.clone();
+            let result = self
+                .apply_reload_action(&action, &config, skip_codegraph, agent.as_ref(), None)
+                .await;
+            outcomes.push(ServerReloadOutcome {
+                name,
+                action,
+                error: result.err().map(|e| format!("{e:#}")),
+            });
+        }
+        // 失败项保留旧快照，使下一次 watcher/手动 reload 能重试；成功项推进
+        // 快照，避免成功 server 被重复 Connect/Remove。
+        let next = Self::advance_snapshot(old, new, &outcomes);
+        *self.last_effective_configs.write().await = next;
+        ReloadSummary {
+            changed: true,
+            outcomes,
+        }
+    }
+
+    /// 可注入连接函数的重载入口（测试用 fake，不 spawn 子进程）。
+    /// servers 状态更新仅由生产 `reload` 路径的 `connect_server` 负责；
+    /// 本路径只校验 outcomes 与 registry 内容。
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) async fn reload_with_connector(
+        &self,
+        settings: &crate::config::Settings,
+        connect: &ConnectFn,
+    ) -> ReloadSummary {
+        let new = resolve_effective_configs(settings);
+        let old = self.last_effective_configs.read().await.clone();
+        let plan = plan_reload(&old, &new);
+        if plan.actions.is_empty() {
+            return ReloadSummary {
+                changed: false,
+                outcomes: vec![],
+            };
+        }
+        let agent = self.agent_registry.read().await.clone();
+        let mut outcomes = Vec::new();
+        for (action, config) in plan.actions {
+            let name = config.name.clone();
+            let result = self
+                .apply_reload_action(&action, &config, false, agent.as_ref(), Some(connect))
+                .await;
+            outcomes.push(ServerReloadOutcome {
+                name,
+                action,
+                error: result.err().map(|e| format!("{e:#}")),
+            });
+        }
+        // 与生产 reload 相同：失败项不推进快照，保留后续重试机会。
+        let next = Self::advance_snapshot(old, new, &outcomes);
+        *self.last_effective_configs.write().await = next;
+        ReloadSummary {
+            changed: true,
+            outcomes,
+        }
+    }
+
+    /// 单个 action 的执行体。`fake_connect` 为 None 时走真实 connect_server。
+    async fn apply_reload_action(
+        &self,
+        action: &ReloadAction,
+        config: &McpConfig,
+        skip_codegraph: bool,
+        agent: Option<&Arc<crate::tools::ToolRegistry>>,
+        fake_connect: Option<&ConnectFn>,
+    ) -> anyhow::Result<()> {
+        let name = config.name.clone();
+        match action {
+            ReloadAction::Remove => {
+                self.stop_server(&name).await?;
+                if let Some(registry) = agent {
+                    registry.remove_external_tools_for(&name);
+                }
+                Ok(())
+            }
+            ReloadAction::Connect | ReloadAction::Reconnect => {
+                if matches!(action, ReloadAction::Reconnect) {
+                    self.stop_server(&name).await?;
+                    if let Some(registry) = agent {
+                        registry.remove_external_tools_for(&name);
+                    }
+                }
+                if !config.auto_start
+                    || name == "filesystem"
+                    || (skip_codegraph && name.eq_ignore_ascii_case("codegraph"))
+                {
+                    // auto_start=false 的新条目不主动连接，视为成功空操作。
+                    return Ok(());
+                }
+                let tools = match fake_connect {
+                    Some(connect) => connect(config).await?,
+                    None => self.connect_server(config).await.map(|(_, tools)| tools)?,
+                };
+                if let Some(registry) = agent {
+                    let mut reserved: HashSet<String> = registry
+                        .list()
+                        .iter()
+                        .map(|t| t.name().to_string())
+                        .collect();
+                    let caller: Arc<dyn McpToolCaller> = match fake_connect {
+                        // fake 路径没有真实 session；用占位 caller（工具不会被
+                        // 真正调用，测试只断言注册表内容）。
+                        Some(_) => Arc::new(FakeCaller),
+                        None => {
+                            // 真实路径：connect_server 已把 session 写进 servers。
+                            let session = self
+                                .servers
+                                .read()
+                                .await
+                                .get(&name)
+                                .and_then(|c| c.session.clone())
+                                .ok_or_else(|| anyhow::anyhow!("session missing after connect"))?;
+                            session
+                        }
+                    };
+                    let proxies = build_tool_proxies(&name, tools, caller, &mut reserved);
+                    for proxy in proxies {
+                        registry.register_external_pre_exposed(&name, proxy);
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// 快照推进：成功项取 new 值；失败项回退为 old 值（Connect/Reconnect 失败
+    /// 保留旧配置或整体移除，Remove 失败把旧配置加回），使下一次 reload 可重试。
+    fn advance_snapshot(
+        old: Vec<McpConfig>,
+        new: Vec<McpConfig>,
+        outcomes: &[ServerReloadOutcome],
+    ) -> Vec<McpConfig> {
+        let mut next = new;
+        for outcome in outcomes {
+            if outcome.error.is_none() {
+                continue;
+            }
+            match outcome.action {
+                ReloadAction::Connect | ReloadAction::Reconnect => {
+                    if let Some(old_config) = old.iter().find(|c| c.name == outcome.name) {
+                        if let Some(slot) = next.iter_mut().find(|c| c.name == outcome.name) {
+                            *slot = old_config.clone();
+                        } else {
+                            next.push(old_config.clone());
+                        }
+                    } else {
+                        next.retain(|c| c.name != outcome.name);
+                    }
+                }
+                ReloadAction::Remove => {
+                    if let Some(old_config) = old.iter().find(|c| c.name == outcome.name) {
+                        next.push(old_config.clone());
+                    }
+                }
+            }
+        }
+        next
+    }
 }
 
 pub(crate) fn build_tool_proxies(
@@ -546,6 +739,21 @@ pub(crate) fn build_tool_proxies(
 impl Default for McpManager {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// 测试专用占位 caller：任何调用都返回错误，不会被测试触发。
+/// 仅在 `reload_with_connector` 的 fake 路径中作为 proxies 的占位 session。
+struct FakeCaller;
+
+#[async_trait::async_trait]
+impl McpToolCaller for FakeCaller {
+    async fn call_tool(
+        &self,
+        _name: &str,
+        _arguments: serde_json::Value,
+    ) -> anyhow::Result<serde_json::Value> {
+        anyhow::bail!("FakeCaller cannot execute tools")
     }
 }
 
@@ -776,5 +984,162 @@ mod reload_plan_tests {
             .args
             .push("--changed".to_string());
         assert_ne!(mcp_config_fingerprint(&a), mcp_config_fingerprint(&b));
+    }
+}
+
+#[cfg(test)]
+mod reload_executor_tests {
+    use super::*;
+    use crate::mcp::client::McpRemoteTool;
+    use serde_json::json;
+
+    fn cfg(name: &str) -> McpConfig {
+        McpConfig {
+            name: name.to_string(),
+            command: "cmd".to_string(),
+            args: vec![],
+            env: Default::default(),
+            cwd: None,
+            status: McpServerStatus::Unknown,
+            capabilities: vec![],
+            auto_start: true,
+            filesystem_path: None,
+        }
+    }
+
+    fn tool(name: &str) -> McpRemoteTool {
+        McpRemoteTool {
+            name: name.to_string(),
+            description: "d".to_string(),
+            input_schema: json!({"type": "object"}),
+        }
+    }
+
+    fn outcome<'a>(summary: &'a ReloadSummary, name: &str) -> &'a ServerReloadOutcome {
+        summary
+            .outcomes
+            .iter()
+            .find(|outcome| outcome.name == name)
+            .unwrap_or_else(|| panic!("missing outcome for {name}: {summary:?}"))
+    }
+
+    #[tokio::test]
+    async fn reload_connect_registers_and_remove_cleans_up() {
+        let manager = McpManager::new();
+        let agent = Arc::new(crate::tools::ToolRegistry::new());
+        manager.set_agent_registry(agent.clone()).await;
+
+        // 第一轮：old 为空，settings 有 alpha；resolve_effective_configs 还会
+        // 注入 codegraph，所以按名字找 alpha，不断言 outcomes 总数。
+        let mut settings = crate::config::Settings::default();
+        settings.integrations.mcp_servers = vec![cfg("alpha")];
+        let connect: &ConnectFn = &|config: &McpConfig| {
+            let tools = if config.name.eq_ignore_ascii_case("codegraph") {
+                vec![]
+            } else {
+                vec![tool(&format!("{}_tool", config.name))]
+            };
+            Box::pin(async move { Ok(tools) })
+        };
+        let summary = manager.reload_with_connector(&settings, connect).await;
+        assert!(summary.changed);
+        let alpha = outcome(&summary, "alpha");
+        assert_eq!(alpha.action, ReloadAction::Connect);
+        assert!(alpha.error.is_none());
+        assert!(agent.get("alpha_tool").is_some());
+
+        // 第二轮：配置不变 → 空跑 changed=false
+        let summary = manager.reload_with_connector(&settings, connect).await;
+        assert!(!summary.changed);
+        assert!(summary.outcomes.is_empty());
+
+        // 第三轮：alpha 消失 → Remove，工具被清理
+        settings.integrations.mcp_servers = vec![];
+        let summary = manager.reload_with_connector(&settings, connect).await;
+        assert!(summary.changed);
+        assert_eq!(outcome(&summary, "alpha").action, ReloadAction::Remove);
+        assert!(agent.get("alpha_tool").is_none());
+    }
+
+    #[tokio::test]
+    async fn reload_isolates_single_server_failure() {
+        let manager = McpManager::new();
+        let agent = Arc::new(crate::tools::ToolRegistry::new());
+        manager.set_agent_registry(agent.clone()).await;
+
+        let mut settings = crate::config::Settings::default();
+        settings.integrations.mcp_servers = vec![cfg("good"), cfg("bad")];
+        let connect: &ConnectFn = &|config: &McpConfig| {
+            let name = config.name.clone();
+            Box::pin(async move {
+                if name == "bad" {
+                    anyhow::bail!("boom")
+                } else if name.eq_ignore_ascii_case("codegraph") {
+                    Ok(vec![])
+                } else {
+                    Ok(vec![tool("good_tool")])
+                }
+            })
+        };
+        let summary = manager.reload_with_connector(&settings, connect).await;
+        assert!(summary.changed);
+        let bad = outcome(&summary, "bad");
+        assert!(bad.error.as_deref().unwrap().contains("boom"));
+        let good = outcome(&summary, "good");
+        assert!(good.error.is_none());
+        assert!(agent.get("good_tool").is_some());
+    }
+
+    #[tokio::test]
+    async fn reload_without_agent_registry_degrades_to_noop_registration() {
+        let manager = McpManager::new(); // 不 set agent registry
+        let mut settings = crate::config::Settings::default();
+        settings.integrations.mcp_servers = vec![cfg("alpha")];
+        let connect: &ConnectFn = &|config: &McpConfig| {
+            let tools = if config.name.eq_ignore_ascii_case("codegraph") {
+                vec![]
+            } else {
+                vec![tool("alpha_tool")]
+            };
+            Box::pin(async move { Ok(tools) })
+        };
+        let summary = manager.reload_with_connector(&settings, connect).await;
+        assert!(summary.changed);
+        assert!(outcome(&summary, "alpha").error.is_none());
+    }
+
+    #[tokio::test]
+    async fn reload_reconnect_replaces_changed_server_tools() {
+        let manager = McpManager::new();
+        let agent = Arc::new(crate::tools::ToolRegistry::new());
+        manager.set_agent_registry(agent.clone()).await;
+        let mut settings = crate::config::Settings::default();
+        settings.integrations.mcp_servers = vec![cfg("alpha")];
+        let connect: &ConnectFn = &|config: &McpConfig| {
+            let tools = if config.name.eq_ignore_ascii_case("codegraph") {
+                vec![]
+            } else {
+                vec![tool(&format!("{}_tool", config.name))]
+            };
+            Box::pin(async move { Ok(tools) })
+        };
+        let _ = manager.reload_with_connector(&settings, connect).await;
+
+        settings.integrations.mcp_servers[0].args = vec!["--new".to_string()];
+        let summary = manager.reload_with_connector(&settings, connect).await;
+        assert!(summary.changed);
+        assert_eq!(outcome(&summary, "alpha").action, ReloadAction::Reconnect);
+        let tools = agent.list();
+        assert_eq!(
+            tools
+                .iter()
+                .filter(|tool| tool.name() == "alpha_tool")
+                .count(),
+            1
+        );
+        assert_eq!(
+            agent.external_tool_source("alpha_tool").as_deref(),
+            Some("alpha")
+        );
     }
 }
