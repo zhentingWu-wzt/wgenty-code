@@ -2522,7 +2522,7 @@ git commit -m "feat(tui): focus view input mode (i), delete head (d), shared is_
 - Consumes: `DaemonClient::send_child_message / remove_child_message`（Task 11）；`AppEvent` 三变体。
 - Produces: 行为——发送成功入队（key = `focus.node_id`）；失败 `SystemNotice` 且**保留**输入与草稿；删除 `Removed`/`NotFound` 都移出，`NotFound` 加提示「已被读取」；trace upsert 后按 `consumed_message_ids` 移出；终态且队列非空 → 清空 + `ChildMessagesUndelivered`。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```rust
     fn running_progress(node: &str, consumed: &[&str], status: crate::progress::SubagentStatus) -> crate::progress::SubagentProgress {
@@ -2572,12 +2572,12 @@ git commit -m "feat(tui): focus view input mode (i), delete head (d), shared is_
     }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test -p wgenty_code tui::app::event::tests::trace_progress_drops`
 Expected: FAIL —— 队列仍含 `m-1`。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 `SubagentTraceProgress` 分支在 `self.subagent_tree.upsert(progress);` 之前（progress 被 move 前）加：
 
@@ -2681,12 +2681,12 @@ Expected: FAIL —— 队列仍含 `m-1`。
 
 > 这需要 `AppEvent` 再加三个内部变体：`ChildMessageQueued { node_id, message_id, text }`、`ChildMessageSendFailed { node_id, draft, error }`、`ChildMessageRemoved { node_id, message_id, already_read }`（在 Task 11 的 types.rs 改动上追加）。`focus.show_undelivered_notice` 在 Task 14 实现。`self.session_id` 字段名以 `mod.rs:109 pub session_id: String` 为准。
 
-- [ ] **Step 4: 运行确认通过**
+- [x] **Step 4: 运行确认通过**
 
 Run: `cargo test -p wgenty_code tui::app::event`
 Expected: 新测试 PASS，既有 PASS。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/tui/app/event.rs src/tui/app/types.rs
