@@ -258,6 +258,7 @@ describe("Composer child queue", () => {
     useUiStore.setState({ activeTabId: null });
     useSubagentComposerStore.getState().clearAllQueues();
     useSubagentComposerStore.getState().clear();
+    vi.restoreAllMocks();
   });
 
   it("子代理 tab 显示子代理队列，文案为『下一轮读取』且无 Send now", () => {
