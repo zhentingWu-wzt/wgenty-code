@@ -1644,7 +1644,7 @@ git commit -m "feat(web): enqueue child messages on send instead of toast"
 - Consumes: `useSubagentComposerStore.pendingChildMessages / removeChildMessage / enqueueChildMessage`；`resolveComposerTarget` + `useUiStore.activeTabId` 判定子代理 tab；`DaemonClient` 实例经 prop 传入（Composer 目前不持 client）。
 - Produces: `ComposerProps.onRemoveChildMessage(messageId): Promise<"removed" | "not_found">`、`ComposerProps.onResendChildMessage(oldId, newText): Promise<void>`（App 注入，避免 Composer 依赖 client 单例）。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 `Composer.test.tsx` 的 `renderComposer` 增加两个可选 prop，并追加：
 
@@ -1753,12 +1753,12 @@ describe("Composer child queue", () => {
 });
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cd web && npx vitest run src/features/chat/Composer.test.tsx`
 Expected: FAIL —— 找不到 `1 queued — 子代理下一轮读取`、`Queued child message 1`。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 `ComposerProps` 追加：
 
@@ -1895,12 +1895,12 @@ function ChildQueueItem({
 
 `onRemoveChildMessage` 同样从 `useSubagentComposerStore.getState()` 取 cap / session（写成与 `onResendChildMessage` 同样风格的闭包）。
 
-- [ ] **Step 4: 运行确认通过**
+- [x] **Step 4: 运行确认通过**
 
 Run: `cd web && npx vitest run src/features/chat/Composer.test.tsx && npx tsc --noEmit && npm run lint`
 Expected: 全 PASS（既有 Composer 用例不变）。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add web/src/features/chat/Composer.tsx web/src/features/chat/Composer.test.tsx web/src/App.tsx
