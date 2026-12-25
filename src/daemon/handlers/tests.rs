@@ -4080,6 +4080,7 @@ fn sample_bg_result(
         task_id: task_id.to_string(),
         session_id: session_id.map(str::to_string),
         agent_id: None,
+        name: None,
         result_type: "command".to_string(),
         command: "true".to_string(),
         stdout: String::new(),
@@ -4244,6 +4245,44 @@ async fn get_background_results_returns_snapshot_without_draining() {
     assert_eq!(first, second);
 }
 
+/// `POST /background/tasks/:id/cancel` returns `cancelled: true` for a
+/// running task (and the task then delivers no result), `false` for an
+/// unknown id — both as 200 so a stale panel row is a harmless no-op.
+#[cfg(unix)] // spawn + process-group kill chain uses Unix shell primitives.
+#[tokio::test]
+async fn cancel_background_task_stops_running_task_and_reports_unknown_ids() {
+    use axum::extract::{Path, State};
+    use axum::Json;
+
+    let state = Arc::new(global_event_test_state().await);
+    let task_id = state
+        .background_manager
+        .spawn_for_session(
+            "sleep 30",
+            30,
+            crate::sandbox::EffectiveMode::Yolo,
+            None,
+            crate::tools::execution::background::SpawnOptions {
+                session_id: Some("session-a".to_string()),
+                agent_id: None,
+                name: None,
+            },
+        )
+        .await
+        .expect("spawn long-running task");
+
+    let Json(body) = cancel_background_task(State(state.clone()), Path(task_id.clone())).await;
+    assert_eq!(body["cancelled"], serde_json::json!(true));
+    // Cancelled tasks never deliver a result; a second cancel is a no-op.
+    assert!(state.background_manager.drain_results().await.is_empty());
+    let Json(again) = cancel_background_task(State(state.clone()), Path(task_id.clone())).await;
+    assert_eq!(again["cancelled"], serde_json::json!(false));
+
+    // Unknown id → {"cancelled": false} with 200.
+    let Json(unknown) = cancel_background_task(State(state), Path("bg_unknown".to_string())).await;
+    assert_eq!(unknown["cancelled"], serde_json::json!(false));
+}
+
 /// End-to-end wiring: results completed in the tool-layer background
 /// manager flow into the daemon's retained queue (hook replaces the
 /// drain queue daemon-side) and are broadcast on the global event bus.
@@ -4258,8 +4297,11 @@ async fn background_manager_results_flow_into_retained_queue() {
             300,
             crate::sandbox::EffectiveMode::Yolo,
             None,
-            Some("session-a".to_string()),
-            None,
+            crate::tools::execution::background::SpawnOptions {
+                session_id: Some("session-a".to_string()),
+                agent_id: None,
+                name: None,
+            },
         )
         .await
         .expect("background command starts");

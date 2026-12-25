@@ -28,6 +28,11 @@ pub struct BackgroundResult {
     /// agent 自己的 subagent loop 认领，绝不注入父 session 的主 agent。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
+    /// 调用方给这个任务起的可读名字（如 "run tests"），仅用于 UI 展示。
+    /// `None` 表示调用方没提供——前端会从 `command` 推导一个兜底标签。
+    /// 不参与任何路由/去重逻辑，`task_id` 仍是唯一标识。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub result_type: String,
     pub command: String,
     pub stdout: String,
@@ -54,7 +59,7 @@ impl BackgroundResult {
     pub(crate) fn format_completion_notification(&self) -> String {
         format!(
             "[Background task {} completed: {}]\ncommand: {}\nexit code: {}\nstdout:\n{}\nstderr:\n{}",
-            self.task_id,
+            self.display_label(),
             if self.success { "SUCCESS" } else { "FAILED" },
             self.command,
             self.exit_code
@@ -63,6 +68,16 @@ impl BackgroundResult {
             self.stdout,
             self.stderr,
         )
+    }
+
+    /// Label for humans: the caller-supplied `name` when present, else the
+    /// opaque `task_id`. `command` stays the fallback of last resort in UIs
+    /// that have it; this keeps notification text short.
+    pub fn display_label(&self) -> &str {
+        self.name
+            .as_deref()
+            .filter(|n| !n.is_empty())
+            .unwrap_or(&self.task_id)
     }
 }
 
@@ -127,11 +142,12 @@ fn kill_process_group(pgid: i32) {
 
 /// 一个运行中的 background 任务：归属 agent、abort 句柄与进程组。
 ///
-/// 只有 subagent 归属的任务（`agent_id = Some(_)`）才登记：root 任务永远不会
-/// 被取消，无需跟踪。每个 subagent 退出时都会调用 `cancel_agent_tasks`，因此
-/// 极端情况下残留的已完成条目也一定会被回收。
+/// 所有任务（含 root）都登记：root 任务可以通过 [`BackgroundManager::cancel_task`]
+/// 被 UI 手动停止，subagent 任务额外在 agent 退出时被 `cancel_agent_tasks` 批量
+/// 回收。任务体结束时会自清理（见 `spawn_for_session`），已完成条目不会残留。
 struct AgentTaskHandle {
-    agent_id: String,
+    /// `None` 表示 root 任务；`Some(_)` 表示该 subagent 归属。
+    agent_id: Option<String>,
     abort: tokio::task::AbortHandle,
     /// 子进程 PID，也即它的 PGID（Unix 上 spawn 前设置了 `process_group(0)`）。
     ///
@@ -139,6 +155,23 @@ struct AgentTaskHandle {
     /// 非 Unix 平台恒为 `None`：`abort()` 只杀直接子进程（已知限制，
     /// Windows 上只有 WindowsBackend 使用 Job Object，直连路径没有）。
     pgid: Arc<std::sync::Mutex<Option<i32>>>,
+}
+
+/// Optional per-task metadata for [`BackgroundManager::spawn_for_session`].
+///
+/// Keeps the spawn signature stable as metadata grows — callers build the
+/// struct and only set what they have. Every field defaults to "absent".
+#[derive(Debug, Clone, Default)]
+pub struct SpawnOptions {
+    /// Owning daemon session; retained results are delivered only to it.
+    pub session_id: Option<String>,
+    /// Initiating subagent, letting its own loop claim the result instead of
+    /// injecting it into the parent session's root agent. `None` = root agent
+    /// (or a context-free caller).
+    pub agent_id: Option<String>,
+    /// Caller-supplied human-readable task name (UI display only). Blank
+    /// strings are normalized to `None` so "unnamed" has one representation.
+    pub name: Option<String>,
 }
 
 /// Manages background command execution and notification delivery.
@@ -150,7 +183,7 @@ pub struct BackgroundManager {
     /// `.await`.
     result_hook: Arc<std::sync::RwLock<Option<ResultHook>>>,
     next_id: Arc<Mutex<u64>>,
-    /// 运行中的 subagent 归属任务：task_id -> (agent, abort handle)。
+    /// 运行中的任务（root 与 subagent）：task_id -> (agent, abort handle)。
     /// std::sync::Mutex：仅在登记/取消/自清理时短暂持有，不跨 `.await`。
     running_tasks: Arc<std::sync::Mutex<HashMap<String, AgentTaskHandle>>>,
     /// Shared with shell tools when attached via [`with_sandbox`](Self::with_sandbox).
@@ -214,8 +247,14 @@ impl BackgroundManager {
         mode: EffectiveMode,
         workdir: Option<&std::path::Path>,
     ) -> Result<String, ToolError> {
-        self.spawn_for_session(command, timeout_secs, mode, workdir, None, None)
-            .await
+        self.spawn_for_session(
+            command,
+            timeout_secs,
+            mode,
+            workdir,
+            SpawnOptions::default(),
+        )
+        .await
     }
 
     /// Spawn a command associated with a daemon session.
@@ -224,18 +263,23 @@ impl BackgroundManager {
     /// can be delivered only to the owning session. Library callers that do
     /// not have a session continue to use [`Self::spawn`].
     ///
-    /// `agent_id` records the initiating subagent, letting its own loop claim
-    /// the result instead of injecting it into the parent session's root agent.
-    /// `None` means the root agent (or a context-free caller).
+    /// See [`SpawnOptions`] for the optional per-task metadata.
     pub async fn spawn_for_session(
         &self,
         command: &str,
         timeout_secs: u64,
         mode: EffectiveMode,
         workdir: Option<&std::path::Path>,
-        session_id: Option<String>,
-        agent_id: Option<String>,
+        opts: SpawnOptions,
     ) -> Result<String, ToolError> {
+        let SpawnOptions {
+            session_id,
+            agent_id,
+            name,
+        } = opts;
+        // Normalize once: blank names are "no name", so every downstream
+        // consumer (result payload, UI) can rely on `None` meaning unnamed.
+        let name = name.filter(|n| !n.trim().is_empty());
         let mut id_lock = self.next_id.lock().await;
         let task_id = format!("bg_{}", *id_lock);
         *id_lock += 1;
@@ -270,6 +314,7 @@ impl BackgroundManager {
         let task_id_clone = task_id.clone();
         let session_id_clone = session_id.clone();
         let agent_id_clone = agent_id.clone();
+        let name_clone = name.clone();
         let command_clone = command.to_string();
         let results = self.results.clone();
         let result_hook = self.result_hook.clone();
@@ -283,7 +328,6 @@ impl BackgroundManager {
         let workdir_owned = workdir.map(|p| p.to_path_buf());
         let running_tasks = self.running_tasks.clone();
         let task_id_for_cleanup = task_id.clone();
-        let tracked_agent_id = agent_id.clone();
         // PGID 槽：任务体在子进程 spawn 成功后写入，`cancel_agent_tasks` 读取后
         // 用它杀整个进程组。Arc 共享是因为子进程在独占的 tokio task 里才诞生。
         let pgid_slot: Arc<std::sync::Mutex<Option<i32>>> = Arc::new(std::sync::Mutex::new(None));
@@ -293,6 +337,18 @@ impl BackgroundManager {
             let timeout = std::time::Duration::from_secs(timeout_secs.max(300));
             let cmd_inner = command_clone.clone();
             let started_at = std::time::Instant::now();
+            // Each terminal path consumes a fresh meta (the fields are moved
+            // into the result), so build per-use instead of once.
+            let meta = || TaskMeta {
+                task_id: task_id_clone.clone(),
+                command: cmd_inner.clone(),
+                mode: mode_str.clone(),
+                level: level_str.clone(),
+                session_id: session_id_clone.clone(),
+                agent_id: agent_id_clone.clone(),
+                name: name_clone.clone(),
+            };
+            let elapsed_ms = || started_at.elapsed().as_millis() as u64;
 
             let run = async {
                 // Prefer sandboxed execute when enabled and manager present.
@@ -306,35 +362,23 @@ impl BackgroundManager {
                             .await
                         {
                             Ok(out) => {
-                                return background_from_sandbox(
-                                    &task_id_clone,
-                                    &cmd_inner,
-                                    out,
-                                    false,
-                                    &mode_str,
-                                    &level_str,
-                                    session_id_clone.clone(),
-                                    agent_id_clone.clone(),
-                                    started_at.elapsed().as_millis() as u64,
-                                );
+                                let mut r = background_from_sandbox(meta(), out, false);
+                                r.duration_ms = Some(elapsed_ms());
+                                return r;
                             }
                             Err(e) => {
                                 if !should_degrade_to_direct(fail_mode) {
-                                    return failed_result(
-                                        &task_id_clone,
-                                        &cmd_inner,
+                                    let mut r = failed_result(
+                                        meta(),
                                         format!(
                                             "sandbox unavailable ({}): {}",
                                             sb.status().backend_name,
                                             e
                                         ),
                                         false,
-                                        &mode_str,
-                                        &level_str,
-                                        session_id_clone.clone(),
-                                        agent_id_clone.clone(),
-                                        started_at.elapsed().as_millis() as u64,
                                     );
+                                    r.duration_ms = Some(elapsed_ms());
+                                    return r;
                                 }
                                 tracing::warn!(
                                     command = %cmd_inner,
@@ -364,79 +408,62 @@ impl BackgroundManager {
                     Ok(child) => {
                         record_pgid(&pgid_for_task, child.id());
                         match child.wait_with_output().await {
-                            Ok(out) => BackgroundResult {
-                                task_id: task_id_clone.clone(),
-                                session_id: session_id_clone.clone(),
-                                agent_id: agent_id_clone.clone(),
-                                result_type: "command".to_string(),
-                                command: cmd_inner.clone(),
-                                stdout: String::from_utf8_lossy(&out.stdout).to_string(),
-                                stderr: String::from_utf8_lossy(&out.stderr).to_string(),
-                                exit_code: out.status.code(),
-                                success: out.status.success(),
-                                duration_ms: Some(started_at.elapsed().as_millis() as u64),
-                                sandbox_bypassed: true,
-                                permission_mode: Some(mode_str.clone()),
-                                sandbox_level: Some(level_str.clone()),
-                            },
-                            Err(e) => failed_result(
-                                &task_id_clone,
-                                &cmd_inner,
-                                format!("Failed to execute: {}", e),
-                                true,
-                                &mode_str,
-                                &level_str,
-                                session_id_clone.clone(),
-                                agent_id_clone.clone(),
-                                started_at.elapsed().as_millis() as u64,
-                            ),
+                            Ok(out) => {
+                                let mut r = meta().into_result(
+                                    String::from_utf8_lossy(&out.stdout).to_string(),
+                                    String::from_utf8_lossy(&out.stderr).to_string(),
+                                    out.status.code(),
+                                );
+                                r.success = out.status.success();
+                                r.duration_ms = Some(elapsed_ms());
+                                r.sandbox_bypassed = true;
+                                r
+                            }
+                            Err(e) => {
+                                let mut r = failed_result(
+                                    meta(),
+                                    format!("Failed to execute: {}", e),
+                                    true,
+                                );
+                                r.duration_ms = Some(elapsed_ms());
+                                r
+                            }
                         }
                     }
-                    Err(e) => failed_result(
-                        &task_id_clone,
-                        &cmd_inner,
-                        format!("Failed to execute: {}", e),
-                        true,
-                        &mode_str,
-                        &level_str,
-                        session_id_clone.clone(),
-                        agent_id_clone.clone(),
-                        started_at.elapsed().as_millis() as u64,
-                    ),
+                    Err(e) => {
+                        let mut r =
+                            failed_result(meta(), format!("Failed to execute: {}", e), true);
+                        r.duration_ms = Some(elapsed_ms());
+                        r
+                    }
                 }
             };
 
             // Silence unused warning when start_bypassed only used for future metadata.
-            let _ = (start_bypassed, hardware_enforced, backend_name);
+            let _ = (hardware_enforced, backend_name);
 
             let final_result = match tokio::time::timeout(timeout, run).await {
                 Ok(r) => r,
-                Err(_) => failed_result(
-                    &task_id_clone,
-                    &command_clone,
-                    "Command timed out".to_string(),
-                    start_bypassed,
-                    &mode_str,
-                    &level_str,
-                    session_id_clone,
-                    agent_id_clone,
-                    started_at.elapsed().as_millis() as u64,
-                ),
+                Err(_) => {
+                    let mut r =
+                        failed_result(meta(), "Command timed out".to_string(), start_bypassed);
+                    r.duration_ms = Some(elapsed_ms());
+                    r
+                }
             };
 
             // 自清理：先移除跟踪条目，再投递结果，这样结果可见时条目一定已消失。
-            if tracked_agent_id.is_some() {
-                running_tasks
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .remove(&task_id_for_cleanup);
-            }
+            running_tasks
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(&task_id_for_cleanup);
             Self::deliver_result(&results, &result_hook, final_result).await;
         });
 
-        // 登记到 agent 跟踪表：只有 subagent 归属的任务会被取消。已结束的任务
-        // 不登记（其结果路径已越过自清理）。
-        if let Some(agent_id) = agent_id {
+        // 登记到跟踪表：所有任务都登记（root 可被 UI 通过 cancel_task 手动停止，
+        // subagent 另有 cancel_agent_tasks 批量回收）。已结束的任务不登记
+        // （其结果路径已越过自清理）。
+        {
             let abort = handle.abort_handle();
             let mut tasks = self
                 .running_tasks
@@ -457,6 +484,42 @@ impl BackgroundManager {
         Ok(task_id)
     }
 
+    /// 按 task_id 终止一个运行中的后台任务（UI「停止」按钮入口）。
+    ///
+    /// 返回 `true` 表示找到并终止了该任务；`false` 表示任务不存在或已结束。
+    /// 被终止的任务**不会**投递 `BackgroundResult`：abort 掉的 future 走不到
+    /// `deliver_result`，模型侧不会收到一条伪结果；UI 应在收到本调用成功后
+    /// 自行把该行标记为已取消。
+    ///
+    /// 终止语义与 [`Self::cancel_agent_tasks`] 一致：Unix 上 abort + 按进程组
+    /// SIGKILL 整棵树；Windows 仅 abort + kill_on_drop（直接子进程）。
+    pub fn cancel_task(&self, task_id: &str) -> bool {
+        let handle = self
+            .running_tasks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(task_id);
+        let Some(handle) = handle else {
+            return false;
+        };
+        if handle.abort.is_finished() {
+            return false;
+        }
+        // 先读 PGID 再 abort：abort 之后任务体可能已完成或被取消。
+        let pgid = *handle
+            .pgid
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        handle.abort.abort();
+        #[cfg(unix)]
+        if let Some(pgid) = pgid {
+            kill_process_group(pgid);
+        }
+        #[cfg(not(unix))]
+        let _ = pgid;
+        true
+    }
+
     /// Push a subagent result into the completed queue (for background subagents).
     pub async fn push_subagent_result(&self, description: &str, stdout: &str, success: bool) {
         let mut id_lock = self.next_id.lock().await;
@@ -471,6 +534,7 @@ impl BackgroundManager {
                 task_id,
                 session_id: None,
                 agent_id: None,
+                name: None,
                 result_type: "subagent".to_string(),
                 command: description.to_string(),
                 stdout: stdout.to_string(),
@@ -487,6 +551,9 @@ impl BackgroundManager {
     }
 
     /// 终止 `agent_id` 名下仍在运行的 background 任务，返回被 abort 的任务数。
+    ///
+    /// 只匹配 subagent 归属的任务；root 任务（`agent_id = None`）不受影响，
+    /// 只能通过 [`Self::cancel_task`] 按 task_id 单独停止。
     ///
     /// 已完成（`is_finished`）的条目只回收不计数；它们的 future 已经越过
     /// 提交结果的路径，abort 不再有意义。abort 掉的 future 不会走到
@@ -509,7 +576,7 @@ impl BackgroundManager {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let owned: Vec<String> = tasks
             .iter()
-            .filter(|(_, handle)| handle.agent_id == agent_id)
+            .filter(|(_, handle)| handle.agent_id.as_deref() == Some(agent_id))
             .map(|(task_id, _)| task_id.clone())
             .collect();
         for task_id in owned {
@@ -568,80 +635,85 @@ impl BackgroundManager {
             } else {
                 output.clone()
             };
+            // Show the caller's name next to the id so the model can map the
+            // result back to its intent without re-reading the command.
+            let label = match r.name.as_deref() {
+                Some(name) if !name.is_empty() => format!("{} ({})", r.task_id, name),
+                _ => r.task_id.clone(),
+            };
             lines.push(format!(
                 "### {} [{}]{} (exit: {:?})\n```\n{}\n```",
-                r.task_id, status, bypass, r.exit_code, truncated
+                label, status, bypass, r.exit_code, truncated
             ));
         }
         Some(lines.join("\n"))
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn background_from_sandbox(
-    task_id: &str,
-    command: &str,
-    out: SandboxOutput,
-    bypassed: bool,
-    mode: &str,
-    level: &str,
+/// Identity + policy context every result variant carries. Bundled so the
+/// result builders take one struct instead of a 9-argument list that grows
+/// with every new field (owner, name, …).
+struct TaskMeta {
+    task_id: String,
+    command: String,
+    mode: String,
+    level: String,
     session_id: Option<String>,
     agent_id: Option<String>,
-    duration_ms: u64,
-) -> BackgroundResult {
-    let success = out.exit_code == 0 && !out.killed_by_sandbox;
-    let stderr = if out.killed_by_sandbox {
+    name: Option<String>,
+}
+
+impl TaskMeta {
+    /// Fill the fields every `BackgroundResult` shares regardless of how the
+    /// command ended; callers add stdout/stderr/exit/success on top.
+    fn into_result(
+        self,
+        stdout: String,
+        stderr: String,
+        exit_code: Option<i32>,
+    ) -> BackgroundResult {
+        BackgroundResult {
+            task_id: self.task_id,
+            session_id: self.session_id,
+            agent_id: self.agent_id,
+            name: self.name,
+            result_type: "command".to_string(),
+            command: self.command,
+            stdout,
+            stderr,
+            exit_code,
+            // Callers overwrite `success` where it differs from "exited 0".
+            success: exit_code == Some(0),
+            duration_ms: None,
+            sandbox_bypassed: false,
+            permission_mode: Some(self.mode),
+            sandbox_level: Some(self.level),
+        }
+    }
+}
+
+/// Successful or non-zero sandboxed execution: full output + exit code.
+fn background_from_sandbox(meta: TaskMeta, out: SandboxOutput, bypassed: bool) -> BackgroundResult {
+    let killed = out.killed_by_sandbox;
+    let stderr = if killed {
         format!("killed by sandbox\n{}", out.stderr)
     } else {
         out.stderr
     };
-    BackgroundResult {
-        task_id: task_id.to_string(),
-        session_id,
-        agent_id,
-        result_type: "command".to_string(),
-        command: command.to_string(),
-        stdout: out.stdout,
-        stderr,
-        exit_code: Some(out.exit_code),
-        success,
-        duration_ms: Some(duration_ms),
-        sandbox_bypassed: bypassed,
-        permission_mode: Some(mode.to_string()),
-        sandbox_level: Some(level.to_string()),
-    }
+    let mut result = meta.into_result(out.stdout, stderr, Some(out.exit_code));
+    result.success = result.success && !killed;
+    result.sandbox_bypassed = bypassed;
+    result
 }
 
 /// A failed / non-executed background command: no stdout, no exit code, and
 /// the failure reason on stderr. Shared by the sandbox-unavailable (HardFail),
 /// spawn-failure and timeout paths so their shape stays identical.
-#[allow(clippy::too_many_arguments)]
-fn failed_result(
-    task_id: &str,
-    command: &str,
-    stderr: String,
-    sandbox_bypassed: bool,
-    mode: &str,
-    level: &str,
-    session_id: Option<String>,
-    agent_id: Option<String>,
-    duration_ms: u64,
-) -> BackgroundResult {
-    BackgroundResult {
-        task_id: task_id.to_string(),
-        session_id,
-        agent_id,
-        result_type: "command".to_string(),
-        command: command.to_string(),
-        stdout: String::new(),
-        stderr,
-        exit_code: None,
-        success: false,
-        duration_ms: Some(duration_ms),
-        sandbox_bypassed,
-        permission_mode: Some(mode.to_string()),
-        sandbox_level: Some(level.to_string()),
-    }
+fn failed_result(meta: TaskMeta, stderr: String, sandbox_bypassed: bool) -> BackgroundResult {
+    let mut result = meta.into_result(String::new(), stderr, None);
+    result.success = false;
+    result.sandbox_bypassed = sandbox_bypassed;
+    result
 }
 
 impl Default for BackgroundManager {
@@ -668,9 +740,18 @@ impl Tool for BackgroundTool {
     }
 
     fn description(&self) -> &str {
-        "Run a shell command in the background. Returns a task_id immediately. \
-         Results will be delivered when the command completes. \
-         Use for long-running commands where you don't need the result right away. \
+        "Run a shell command in the background and return a task_id immediately; the \
+         command keeps running in parallel with your other work and its full result \
+         (stdout/stderr/exit code) is delivered to you automatically on completion. \
+         Always pass `name` — a 2-5 word label of what the task is for (\"run unit \
+         tests\"), shown to the user in the Background Tasks panel so they can tell \
+         tasks apart at a glance. \
+         Use when you do not need the result right away and can do other things first \
+         (e.g. a slow test suite while you keep editing) — or to run several commands \
+         concurrently. Not for commands whose output you must see before the next step \
+         (use run_shell_command) and not for stdin-driven interaction (use \
+         start_shell_session). The user can stop a task from the Background Tasks \
+         panel; a stopped task delivers no result. \
          Do NOT use this tool to poll subagent/task results — those are delivered automatically. \
          Uses the same sandbox policy as run_shell_command for the current permission mode."
     }
@@ -686,6 +767,10 @@ impl Tool for BackgroundTool {
                 "command": {
                     "type": "string",
                     "description": "The shell command to run in the background"
+                },
+                "name": {
+                    "type": "string",
+                    "description": "Short human-readable label for this task, shown to the user in the Background Tasks panel (e.g. \"run unit tests\", \"build release\"). 2-5 words; describe the purpose, not the command."
                 },
                 "timeout_secs": {
                     "type": "integer",
@@ -741,6 +826,8 @@ impl BackgroundTool {
         let timeout = input["timeout_secs"]
             .as_u64()
             .unwrap_or(super::DEFAULT_BACKGROUND_TIMEOUT_SECS);
+        // Display-only label; blank / missing means "derive from command".
+        let name = input["name"].as_str().map(str::to_string);
 
         let policy = resolve_for_context(mode, workdir, None);
         let backend_name = self
@@ -764,8 +851,11 @@ impl BackgroundTool {
                 timeout,
                 mode,
                 workdir,
-                session_id.map(str::to_string),
-                agent_id.map(str::to_string),
+                SpawnOptions {
+                    session_id: session_id.map(str::to_string),
+                    agent_id: agent_id.map(str::to_string),
+                    name: name.clone(),
+                },
             )
             .await?;
 
@@ -786,6 +876,7 @@ impl BackgroundTool {
             content: serde_json::json!({
                 "success": true,
                 "task_id": task_id,
+                "name": name,
                 "message": format!(
                     "Background task '{}' started. Results will be delivered when ready.",
                     task_id
@@ -986,6 +1077,7 @@ mod tests {
             task_id: "bg_1".to_string(),
             session_id: Some("session-a".to_string()),
             agent_id: None,
+            name: None,
             result_type: "command".to_string(),
             command: "true".to_string(),
             stdout: String::new(),
@@ -1079,8 +1171,11 @@ mod tests {
                 30,
                 EffectiveMode::Yolo,
                 None,
-                Some("session-a".to_string()),
-                Some("child-1".to_string()),
+                SpawnOptions {
+                    session_id: Some("session-a".to_string()),
+                    agent_id: Some("child-1".to_string()),
+                    name: None,
+                },
             )
             .await
             .expect("spawn child-1 task");
@@ -1090,8 +1185,11 @@ mod tests {
                 30,
                 EffectiveMode::Yolo,
                 None,
-                Some("session-a".to_string()),
-                Some("child-2".to_string()),
+                SpawnOptions {
+                    session_id: Some("session-a".to_string()),
+                    agent_id: Some("child-2".to_string()),
+                    name: None,
+                },
             )
             .await
             .expect("spawn child-2 task");
@@ -1134,8 +1232,11 @@ mod tests {
                 30,
                 EffectiveMode::Yolo,
                 None,
-                Some("session-a".to_string()),
-                None,
+                SpawnOptions {
+                    session_id: Some("session-a".to_string()),
+                    agent_id: None,
+                    name: None,
+                },
             )
             .await
             .expect("spawn root task");
@@ -1157,8 +1258,11 @@ mod tests {
                 30,
                 EffectiveMode::Yolo,
                 None,
-                Some("session-a".to_string()),
-                Some("child-1".to_string()),
+                SpawnOptions {
+                    session_id: Some("session-a".to_string()),
+                    agent_id: Some("child-1".to_string()),
+                    name: None,
+                },
             )
             .await
             .expect("spawn");
@@ -1169,8 +1273,11 @@ mod tests {
                 30,
                 EffectiveMode::Yolo,
                 None,
-                Some("session-a".to_string()),
-                Some("child-2".to_string()),
+                SpawnOptions {
+                    session_id: Some("session-a".to_string()),
+                    agent_id: Some("child-2".to_string()),
+                    name: None,
+                },
             )
             .await
             .expect("spawn sibling");
@@ -1184,5 +1291,132 @@ mod tests {
         );
         // 跟踪表此刻仍能命中未完成的任务，说明上面的 0 不是「表空了」的假象。
         assert_eq!(manager.cancel_agent_tasks("child-2"), 1);
+    }
+
+    /// UI「停止」入口：按 task_id 终止单个任务（含 root 归属），被终止的
+    /// 任务不投递结果，且再次 cancel 返回 false。
+    #[cfg(unix)] // grandchild-process spawn + kill chain uses Unix shell primitives.
+    #[tokio::test]
+    async fn cancel_task_stops_root_task_without_delivering_result() {
+        let manager = Arc::new(BackgroundManager::new());
+        let marker_dir = tempfile::tempdir().expect("tempdir");
+        let marker = marker_dir.path().join("survived");
+        let ready = marker_dir.path().join("ready");
+        let cmd = format!(
+            "(touch {}; sleep 1; touch {})",
+            ready.display(),
+            marker.display()
+        );
+        let task_id = manager
+            .spawn_for_session(
+                &cmd,
+                30,
+                EffectiveMode::Yolo,
+                None,
+                SpawnOptions {
+                    session_id: Some("session-a".to_string()),
+                    agent_id: None,
+                    name: None,
+                },
+            )
+            .await
+            .expect("spawn root task");
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !ready.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("子 shell（孙进程）应在 5 秒内写下就绪标记");
+
+        assert!(manager.cancel_task(&task_id), "root 任务应可被按 id 停止");
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        assert!(
+            !marker.exists(),
+            "被取消的 root 命令（含孙进程）必须真的被终止"
+        );
+        assert!(
+            manager.drain_results().await.is_empty(),
+            "被取消的任务不得投递结果"
+        );
+        assert!(!manager.cancel_task(&task_id), "取消后跟踪条目必须已移除");
+        assert!(
+            !manager.cancel_task("bg_does_not_exist"),
+            "未知 task_id 返回 false"
+        );
+    }
+
+    /// `name` is display-only metadata: it rides along to the completed
+    /// result (so the UI keeps showing it after the receipt lands) and never
+    /// affects identity, which stays `task_id`.
+    #[tokio::test]
+    async fn name_rides_along_to_the_completed_result() {
+        let manager = Arc::new(BackgroundManager::new());
+        let tool = BackgroundTool::new(manager.clone());
+        let root = AgentExecutionContext::root(SessionId::new("session-named"));
+        let context = ToolContext {
+            agent: &root,
+            invocation_id: ToolInvocationId::new("inv"),
+            origin_turn_id: None,
+            workdir: None,
+            effective_mode: EffectiveMode::Yolo,
+            checkpoint: None,
+        };
+
+        let out = tool
+            .execute_with_context(
+                &context,
+                json!({"command": "echo hi", "name": "run unit tests"}),
+            )
+            .await
+            .expect("background command should start");
+        // The accept-time payload already carries the name so the UI can
+        // label the row before completion (no waiting for the receipt).
+        let accepted: serde_json::Value =
+            serde_json::from_str(&out.content).expect("accept payload is JSON");
+        assert_eq!(accepted["name"], json!("run unit tests"));
+
+        let result = wait_for_result(&manager).await;
+        assert_eq!(result.name.as_deref(), Some("run unit tests"));
+        assert_eq!(result.command, "echo hi");
+    }
+
+    /// Blank names are normalized to "unnamed" so the UI has one
+    /// representation to derive a fallback label from.
+    #[tokio::test]
+    async fn blank_name_is_normalized_to_none() {
+        let manager = Arc::new(BackgroundManager::new());
+        let task_id = manager
+            .spawn_for_session(
+                "echo hi",
+                30,
+                EffectiveMode::Yolo,
+                None,
+                SpawnOptions {
+                    session_id: Some("session-blank".to_string()),
+                    agent_id: None,
+                    name: Some("   ".to_string()),
+                },
+            )
+            .await
+            .expect("spawn");
+        let result = wait_for_result(&manager).await;
+        assert_eq!(result.task_id, task_id);
+        assert_eq!(result.name, None, "blank name must normalize to None");
+    }
+
+    /// Results persisted before `name` existed still deserialize (the field
+    /// is `#[serde(default)]`), and unnamed results omit it on the wire.
+    #[test]
+    fn name_is_backward_compatible_on_the_wire() {
+        let legacy = r#"{"task_id":"bg_1","result_type":"command","command":"true","stdout":"","stderr":"","exit_code":0,"success":true}"#;
+        let r: BackgroundResult =
+            serde_json::from_str(legacy).expect("legacy payload deserializes");
+        assert_eq!(r.name, None);
+        assert!(
+            !serde_json::to_string(&r).unwrap().contains("\"name\""),
+            "unnamed results must not emit a name field"
+        );
     }
 }

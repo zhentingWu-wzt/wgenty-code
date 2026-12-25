@@ -55,7 +55,7 @@ impl Tool for RunShellCommandTool {
     }
 
     fn description(&self) -> &str {
-        "Execute a shell command and block until it completes or times out (sandboxed when available). Use for one-shot commands including long-running ones (builds, tests, sleep, watches); set timeout (seconds, default 120) for commands that may exceed it. The effective limit is your timeout plus a 30s buffer, never below 120s. Returns full stdout on success; returns an error on non-zero exit or timeout. For interactive sessions needing follow-up stdin, use start_shell_session instead."
+        "Execute a shell command and block until it completes or times out (sandboxed when available). This is the default for one-shot commands, including long-running ones (builds, tests, sleep, watches) — set timeout (seconds, default 120) for commands that may exceed it. The effective limit is your timeout plus a 30s buffer, never below 120s. Returns full stdout on success; returns an error on non-zero exit or timeout. Alternatives: background when you do not need the result right away (it runs in parallel and notifies you on completion); start_shell_session when you must write to stdin or read output incrementally."
     }
 
     fn input_schema(&self) -> serde_json::Value {

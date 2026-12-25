@@ -825,8 +825,10 @@ function handleEvent(
       if (pendingName === "background") {
         const taskId = parseBackgroundTaskId(content);
         if (taskId) {
+          const toolArgs = (pending?.args ?? args) as Record<string, unknown>;
           store.getState().bindBackgroundTask(taskId, {
-            command: String((pending?.args ?? args).command ?? ""),
+            command: String(toolArgs.command ?? ""),
+            name: typeof toolArgs.name === "string" ? toolArgs.name : null,
             msgId: pending?.msgId,
           });
         } else if (pending?.msgId) {

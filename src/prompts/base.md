@@ -196,7 +196,8 @@ If it fails any gate, do not write. Effort-to-acquire is not retention value - j
 | Make a targeted edit | `apply_patch` or `file_edit` |
 | Create a new file | `file_write` |
 | Search for text patterns or strings | `grep` |
-| Run a shell command | `run_shell_command` (blocks until done; use `start_shell_session` only for interactive/long-running sessions) |
+| Run a shell command | `run_shell_command` (blocks until done — the default, even for long builds/tests; use `background` when you don't need the result right away, `start_shell_session` only for stdin-driven interaction) |
+| Run a command in the background | `background` (returns a task_id; result is delivered to you on completion) |
 | Run project tests | `run_test` |
 | Search the web | `web_search` → `web_fetch` |
 | Break down complex work | `TodoWrite` or `update_plan` |

@@ -158,6 +158,10 @@ pub fn create_routers(state: Arc<DaemonState>, api_token: String) -> (Router, Ro
             "/api/v1/background/results",
             get(handlers::get_background_results),
         )
+        .route(
+            "/api/v1/background/tasks/:task_id/cancel",
+            post(handlers::cancel_background_task),
+        )
         // Scoped agent APIs (strict subagent isolation). The flat
         // /api/v1/subagent/progress endpoint is retired in favor of these
         // capability-scoped local views.

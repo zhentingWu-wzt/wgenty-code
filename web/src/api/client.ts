@@ -1019,6 +1019,17 @@ export class DaemonClient {
     );
   }
 
+  /** POST /background/tasks/:taskId/cancel — stop one running background
+   *  command (the tasks panel's stop button). `cancelled: false` means the
+   *  task already finished or is unknown; callers treat that as a no-op. */
+  async cancelBackgroundTask(taskId: string): Promise<{ cancelled: boolean }> {
+    return jsonOrThrow(
+      await this.authedFetch(`${this.base}/background/tasks/${encodeURIComponent(taskId)}/cancel`, {
+        method: "POST",
+      }),
+    );
+  }
+
   /** POST /sessions/:id/compact — user-initiated context compaction (the
    *  web twin of the TUI's /compact). Synchronous: the daemon summarizes the
    *  conversation with the session's model, persists the summary as the
