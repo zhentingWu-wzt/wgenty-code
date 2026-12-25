@@ -62,7 +62,7 @@ impl Default for DaemonConfig {
 }
 impl Settings {
     /// Resolve the path to ~/.wgenty-code/settings.json
-    fn config_path() -> PathBuf {
+    pub(crate) fn config_path() -> PathBuf {
         // `WGENTY_HOME` overrides the user home directory (same layout:
         // $WGENTY_HOME/.wgenty-code/settings.json). This is the canonical way
         // to point the config at a custom location — required for hermetic
