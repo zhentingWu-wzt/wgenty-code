@@ -66,6 +66,19 @@ pub(crate) fn resolve_login_shell() -> Result<PathBuf, String> {
         if !shell.is_file() {
             return Err(format!("$SHELL points to a missing file: {}", shell.display()));
         }
+        // The Global Constraints require "not executable -> Err" here, not a
+        // deferred failure: a `chmod -x` shell would otherwise surface as an
+        // opaque exit-126 only after spawn.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if !std::fs::metadata(&shell)
+                .map(|m| m.permissions().mode() & 0o111 != 0)
+                .unwrap_or(true)
+            {
+                return Err(format!("$SHELL is not executable: {}", shell.display()));
+            }
+        }
         Ok(shell)
     }
 }

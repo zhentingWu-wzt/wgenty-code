@@ -29,7 +29,7 @@ base-ref: 47b35a6b1cc18baafa69ccfa6af67863c1dbc32c
 - sandbox 模式取 `state.effective_permission(sid).await.effective_mode`（`PermissionModeEntry.effective_mode: EffectiveMode`；tasks.md 2.1 写的 `root_mode` 是 `RootPermissionMode` 类型，不能直接传给 `CommandSessionManager::spawn`，以 `effective_mode` 为准）。`SessionShellManager` 的 `CommandSessionManager` 与 `ToolRegistry::with_project_root`（`src/tools/mod.rs:223-224`）同样挂 `with_sandbox(Arc::new(SandboxManager::new()))`；沙箱 profile 的 `workdir` 由 `resolve_for_context(mode, Some(cwd), None)` 设为传入 cwd，因此 cwd 在 sandbox 路径同样生效。
 - 外层 shell 为 `CommandSessionManager` 固定的 `sh -c`；POSIX 下 `wrap_bang_command` 再 `exec "$SHELL" -c '<inner>'` 执行用户登录 shell。`$SHELL` 缺失或不可执行 → 发布 `shell_output`（`exit_code: -1`，`chunk` 为可读错误），**不静默回退 `/bin/sh`**（设计 §4）。已知边界：`$SHELL` 指向非 POSIX shell（如 fish）时 inner 脚本语法不兼容，不在本 change 范围。
 - Windows 非目标：`!` 必须执行并显示输出，但**不传递 cwd**——`cfg!(windows)` 时 `wrap_bang_command` 不注入 sentinel、不 `exec $SHELL`，`split_cwd_sentinel` 不解析，每条命令以工作根为起始目录。
-- 起始 cwd 初值 = `state.effective_session_root(sid)`（async），修复原 `std::env::current_dir()` 的 worktree bug。越界判定：双方 `canonicalize`（失败则原样）后 `starts_with`。只认工作根，不含「附加工作目录」。
+- 起始 cwd 初值 = `state.effective_session_root(sid)`（async），修复原 `std::env::current_dir()` 的 worktree bug。越界判定：双方 `canonicalize`（失败则原样）后 `starts_with`。只认工作根，不含「附加工作目录」。（Task 2 审查勘误：实际实现为「canonicalize 最长存在祖先再拼回不存在尾部」——`unwrap_or(raw)` 在一侧存在一侧不存在时不对称，macOS `/var→/private/var` 下相同前缀会误判；行为严格更优，Task 3 的 `is_within_root` 语义以此为准。`resolve_login_shell` 按约束补了可执行位检查。）
 - TUI **client-side 模式下 session-event SSE reader 默认不运行**（只在 `/server-side` 模式或 server-side run 时创建）。`!` 分支必须先确保 reader 存在（`session_event_reader.is_none()` 时 `respawn_session_event_reader(Some(ready))`），并等 `ready` 后再 `POST /shell`，否则事件无人接收。
 - Web 端 `handleEvent`（`sessionRunner.ts`）只在 turn 生命周期内被调用；`shell_output` 的唯一消费者是常驻 hook `useShellOutput`（`wsChannel.subscribeSession(activeDaemonId)`），turn 内的 `case "shell_output"` 为 no-op，避免双写。
 - 路由 `POST /shell` **不校验 session 是否已存在**：TUI 本地生成 session id，daemon 在首次 PUT save 前不认识该 session；未知 session 的 `effective_session_root` 自然回退到主工作根。
@@ -296,7 +296,7 @@ git commit -m "feat(daemon): add SessionEventKind::ShellOutput and publish_sessi
   - `pub(crate) fn decide_cwd(exit_code: Option<i32>, cancelled: bool, end_cwd: Option<PathBuf>, root: &Path) -> CwdDecision`
   - `pub(crate) fn is_within_root(path: &Path, root: &Path) -> bool` — 双方 canonicalize（失败回退原路径）后 `starts_with`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 `src/daemon/shell.rs` 末尾：
 
@@ -430,12 +430,12 @@ mod pure_tests {
 }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p wgenty-code --lib daemon::shell 2>&1 | tail -20`
 Expected: 编译失败：`unresolved module shell`（mod.rs 尚未声明）。
 
-- [ ] **Step 3: 实现纯函数**
+- [x] **Step 3: 实现纯函数**
 
 `src/daemon/mod.rs` 在 `pub mod run_loop;` 之后：
 
@@ -601,12 +601,12 @@ pub(crate) fn is_within_root(path: &Path, root: &Path) -> bool {
 }
 ```
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cargo test -p wgenty-code --lib daemon::shell 2>&1 | tail -25`
 Expected: `pure_tests` 全部 PASS（含 cfg 门控的 POSIX 用例）。若 `holdback_keeps_unclosed_sentinel_and_partial_prefix` 的字节数断言与实际 `"\x01CWD:/tmp"` 长度不符，以 `CWD_SENTINEL_PREFIX.len() + "/tmp".len()` 为准修正期望值（不是改实现）。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/daemon/shell.rs src/daemon/mod.rs
@@ -614,6 +614,8 @@ git commit -m "feat(daemon): add bang shell pure helpers (wrap, cwd sentinel, cw
 ```
 
 ---
+
+- [x] Task 2 complete: shell.rs 纯函数（wrap / sentinel / holdback / decide_cwd）（双审查通过，commits 88c88484 + cf2bd31e + 0cf186d1 merge dev）
 
 ### Task 3: `SessionShellManager`：run_command / reader 循环 / cancel / cleanup + `DaemonState` 挂载（覆盖 2.1 / 2.3 / 2.5 / 2.6 / 2.7）
 

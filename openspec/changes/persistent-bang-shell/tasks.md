@@ -6,9 +6,9 @@
 ## 2. Daemon：Shell 命令管理器
 
 - [ ] 2.1 新建 `src/daemon/shell.rs`，定义 `SessionShellManager`（`states: RwLock<HashMap<session_id, ShellState>>`，`ShellState { cwd: RwLock<PathBuf>, generation: AtomicU64, running: Mutex<HashMap<u64 /*gen*/, u64 /*proc*/>> }`），挂载到 `DaemonState`，sandbox 模式取自 `effective_permission(sid).root_mode`
-- [ ] 2.2 实现纯函数 `wrap_bang_command(command) -> String`（`{ cmd\n}\n__c=$?\nprintf '\n\x01CWD:%s\x03\n' "$PWD"\nexit $__c`）与 `split_cwd_sentinel(text) -> (body, Option<PathBuf>)`；单测覆盖：`$?` 保留、多行命令、输出含 `\x01CWD:` 字面量、sentinel 截断、无 sentinel
+- [x] 2.2 实现纯函数 `wrap_bang_command(command) -> String`（`{ cmd\n}\n__c=$?\nprintf '\n\x01CWD:%s\x03\n' "$PWD"\nexit $__c`）与 `split_cwd_sentinel(text) -> (body, Option<PathBuf>)`；单测覆盖：`$?` 保留、多行命令、输出含 `\x01CWD:` 字面量、sentinel 截断、无 sentinel
 - [ ] 2.3 实现 `run_command(sid, command) -> u64`：分配 generation、取 `state.cwd`（初值 `effective_session_root(sid)`）、`CommandSessionManager::spawn`、spawn 失败时以工作根重试一次、`tokio::spawn` reader 循环 `read_incremental(150ms, max_chars=0)` 并发布 `shell_output`（首事件带 `command`）
-- [ ] 2.4 实现工作目录三规则：退出 0 且 cwd 在工作根内 → 采纳；非 0 → 不变；退出 0 但越界 → 重置为工作根并在末事件带 `cwd_reset`
+- [x] 2.4 实现工作目录三规则：退出 0 且 cwd 在工作根内 → 采纳；非 0 → 不变；退出 0 但越界 → 重置为工作根并在末事件带 `cwd_reset`
 - [ ] 2.5 实现 `cancel(sid, generation)`：`kill_session(proc)`；中断的命令按非零退出处理（不采纳 cwd）
 - [ ] 2.6 实现 `cleanup(sid)`：终止该 session 全部运行中命令并移除 `ShellState`；接入 `delete_session` 与 `set_archived`
 - [ ] 2.7 单测：cwd 三规则、两会话隔离、起始 cwd 取 `effective_session_root`、cleanup 终止进程、`/clear` 后旧 session 惰性清理
