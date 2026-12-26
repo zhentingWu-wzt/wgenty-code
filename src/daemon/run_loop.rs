@@ -6176,10 +6176,7 @@ mod publish_session_event_tests {
                 config_dir: temp.path().join(".wgenty-code"),
             },
         );
-        (
-            std::sync::Arc::new(DaemonState::new(app).await),
-            temp,
-        )
+        (std::sync::Arc::new(DaemonState::new(app).await), temp)
     }
 
     /// run 外事件与 run 内事件共用同一 seq 空间：先发布两条 run 外事件，
@@ -6203,7 +6200,12 @@ mod publish_session_event_tests {
         );
         assert_eq!(a.run_id, "");
         assert_eq!(b.run_id, "");
-        assert!(b.seq > a.seq, "seq must be monotonic: {} > {}", b.seq, a.seq);
+        assert!(
+            b.seq > a.seq,
+            "seq must be monotonic: {} > {}",
+            b.seq,
+            a.seq
+        );
 
         let mut rx = state.session_event_hub.subscribe();
         let c = publish_session_event(
@@ -6248,7 +6250,11 @@ mod publish_session_event_tests {
             .events_after(first.seq)
             .filter(|e| e.session_id == sid && e.kind == SessionEventKind::ShellOutput)
             .collect();
-        assert_eq!(events.len(), 2, "after=first.seq replays the two later events");
+        assert_eq!(
+            events.len(),
+            2,
+            "after=first.seq replays the two later events"
+        );
         assert_eq!(events[0].data["generation"], 2);
         assert_eq!(events[1].data["generation"], 3);
         drop(binding);

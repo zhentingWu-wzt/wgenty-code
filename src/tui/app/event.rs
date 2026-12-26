@@ -36,7 +36,10 @@ impl App {
         let client = self.daemon_client.clone();
         let session_id = self.session_id.clone();
         tokio::spawn(async move {
-            if let Err(e) = client.post_shell_cancel(&session_id, Some(generation)).await {
+            if let Err(e) = client
+                .post_shell_cancel(&session_id, Some(generation))
+                .await
+            {
                 tracing::debug!(error = %e, generation, "bang shell cancel request failed");
             }
         });
@@ -1990,9 +1993,9 @@ mod tests {
     use crate::daemon::models::{DirectChildResponse, LocalAgentViewResponse, SelfAgentResponse};
     use crate::progress::{SubagentProgress, SubagentStatus};
     use crate::tui::client::DaemonClient;
+    use crossterm::event::KeyCode;
     use std::sync::{Arc, RwLock};
     use std::time::Duration;
-    use crossterm::event::KeyCode;
 
     fn build_app_for_events() -> App {
         let client = DaemonClient::new("http://localhost:0".to_string());
@@ -3125,7 +3128,10 @@ mod tests {
         assert_eq!(msgs[0].role, MessageRole::System);
         assert_eq!(msgs[0].content, "$ ls\na\nb\nc\n");
         assert_eq!(msgs[1].content, "$ pwd\n/x\n");
-        assert!(!app.has_running_turn(), "bang output never marks a turn running");
+        assert!(
+            !app.has_running_turn(),
+            "bang output never marks a turn running"
+        );
     }
 
     #[tokio::test]
@@ -3133,11 +3139,16 @@ mod tests {
         let mut app = build_app();
         let base = app.committed_messages.len();
         app.handle_event(shell_ev(3, "false", "")).await;
-        app.handle_event(shell_done(3, "false", Some(1), false, None)).await;
+        app.handle_event(shell_done(3, "false", Some(1), false, None))
+            .await;
         app.handle_event(shell_ev(3, "false", "late\n")).await; // 完成后忽略
-        app.handle_event(shell_done(3, "false", Some(1), false, None)).await;
+        app.handle_event(shell_done(3, "false", Some(1), false, None))
+            .await;
 
-        assert_eq!(app.committed_messages[base].content, "$ false\n[exit code 1]");
+        assert_eq!(
+            app.committed_messages[base].content,
+            "$ false\n[exit code 1]"
+        );
         assert_eq!(app.committed_messages.len(), base + 1);
     }
 
@@ -3146,11 +3157,13 @@ mod tests {
         let mut app = build_app();
         let base = app.committed_messages.len();
         app.handle_event(shell_ev(4, "sleep 9", "")).await;
-        app.handle_event(shell_done(4, "sleep 9", None, true, None)).await;
+        app.handle_event(shell_done(4, "sleep 9", None, true, None))
+            .await;
         assert_eq!(app.committed_messages[base].content, "$ sleep 9\n^C");
 
         app.handle_event(shell_ev(5, "cd /", "")).await;
-        app.handle_event(shell_done(5, "cd /", Some(0), false, Some("/root"))).await;
+        app.handle_event(shell_done(5, "cd /", Some(0), false, Some("/root")))
+            .await;
         assert_eq!(
             app.committed_messages[base + 1].content,
             "$ cd /\n(no output)\nShell cwd was reset to /root"
@@ -3210,7 +3223,8 @@ mod tests {
         let mut app = build_app();
         let base = app.committed_messages.len();
         app.handle_event(shell_ev(6, "kill -9 $$", "")).await;
-        app.handle_event(shell_done(6, "kill -9 $$", None, false, None)).await;
+        app.handle_event(shell_done(6, "kill -9 $$", None, false, None))
+            .await;
         assert_eq!(
             app.committed_messages[base].content,
             "$ kill -9 $$\n[terminated by signal]"
@@ -3226,7 +3240,10 @@ mod tests {
 
         app.handle_key_event(KeyCode::Esc.into());
         assert_eq!(app.latest_running_shell_generation(), None);
-        assert_eq!(app.committed_messages.last().unwrap().content, "$ sleep 30\n^C");
+        assert_eq!(
+            app.committed_messages.last().unwrap().content,
+            "$ sleep 30\n^C"
+        );
     }
 
     #[tokio::test]
@@ -3237,6 +3254,9 @@ mod tests {
         assert!(app.latest_running_shell_generation().is_none());
         // 清理后再来同 gen 事件：建新块（索引已失效，不能写坏旧消息）
         app.handle_event(shell_ev(8, "sleep 30", "x\n")).await;
-        assert!(app.committed_messages.iter().any(|m| m.content == "$ sleep 30\nx\n"));
+        assert!(app
+            .committed_messages
+            .iter()
+            .any(|m| m.content == "$ sleep 30\nx\n"));
     }
 }

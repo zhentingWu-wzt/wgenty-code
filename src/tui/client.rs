@@ -895,10 +895,7 @@ impl DaemonClient {
             .await?
             .error_for_status()
             .context("post shell command")?;
-        let dto: ShellRunResponseDto = resp
-            .json()
-            .await
-            .context("decode shell run response")?;
+        let dto: ShellRunResponseDto = resp.json().await.context("decode shell run response")?;
         Ok(dto.generation)
     }
 

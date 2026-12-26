@@ -466,7 +466,9 @@ impl App {
                     .map(|r| r.is_ok())
                     .unwrap_or(false);
                 if !subscribed {
-                    tracing::warn!("session event reader not ready before bang command; posting anyway");
+                    tracing::warn!(
+                        "session event reader not ready before bang command; posting anyway"
+                    );
                 }
                 if let Err(e) = client.post_shell_command(&session_id, &command).await {
                     let _ = tx.send(AppEvent::SystemNotice(format!(

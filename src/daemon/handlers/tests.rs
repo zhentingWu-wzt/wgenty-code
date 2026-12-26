@@ -5657,8 +5657,7 @@ async fn mcp_startup_ready_gate_opens_after_background_connect() {
 // ── Bang shell endpoints (persistent-bang-shell Task 4) ───────────────────
 
 /// 搭建带 token 鉴权的完整 router；返回 (base_url, client-with-auth)。
-async fn shell_test_server(
-) -> (String, reqwest::Client, Arc<DaemonState>, tempfile::TempDir) {
+async fn shell_test_server() -> (String, reqwest::Client, Arc<DaemonState>, tempfile::TempDir) {
     let (state, temp) = test_app_state_default().await;
     let state = Arc::new(state);
     let (health, protected) =
@@ -5682,9 +5681,7 @@ async fn shell_test_server(
 }
 
 /// 读取一行 SSE `data:` 载荷为 SessionEvent（跳过 keep-alive 空行）。
-async fn next_session_event(
-    body: &mut reqwest::Response,
-) -> crate::daemon::run_loop::SessionEvent {
+async fn next_session_event(body: &mut reqwest::Response) -> crate::daemon::run_loop::SessionEvent {
     let bytes = body.chunk().await.unwrap().unwrap();
     let text = String::from_utf8_lossy(&bytes);
     for line in text.lines() {
@@ -5776,7 +5773,10 @@ async fn shell_output_streams_over_sse_replays_and_keeps_generations_apart() {
         .json()
         .await
         .unwrap();
-    let (g1, g2) = (g1["generation"].as_u64().unwrap(), g2["generation"].as_u64().unwrap());
+    let (g1, g2) = (
+        g1["generation"].as_u64().unwrap(),
+        g2["generation"].as_u64().unwrap(),
+    );
     assert_ne!(g1, g2, "each command gets its own generation");
     assert_eq!(g2, g1 + 1, "generations are monotonic");
 
@@ -5786,18 +5786,30 @@ async fn shell_output_streams_over_sse_replays_and_keeps_generations_apart() {
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
     let mut by_gen: HashMap<u64, Vec<serde_json::Value>> = HashMap::new();
     while !seen_g2_terminal {
-        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for g2 terminal");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for g2 terminal"
+        );
         let ev = tokio::time::timeout_at(deadline, next_session_event(&mut sse))
             .await
             .unwrap();
         if ev.session_id != sid {
             continue;
         }
-        assert_eq!(ev.kind, crate::daemon::run_loop::SessionEventKind::ShellOutput);
+        assert_eq!(
+            ev.kind,
+            crate::daemon::run_loop::SessionEventKind::ShellOutput
+        );
         assert_eq!(ev.run_id, "");
         let generation = ev.data["generation"].as_u64().unwrap();
-        assert!(generation == g1 || generation == g2, "no cross-talk: {generation}");
-        assert!(ev.data["command"].is_string(), "command is repeated on every event");
+        assert!(
+            generation == g1 || generation == g2,
+            "no cross-talk: {generation}"
+        );
+        assert!(
+            ev.data["command"].is_string(),
+            "command is repeated on every event"
+        );
         if generation == g1 && first_g1_seq.is_none() {
             first_g1_seq = Some(ev.seq);
         }
@@ -5812,20 +5824,24 @@ async fn shell_output_streams_over_sse_replays_and_keeps_generations_apart() {
         .map(|d| d["chunk"].as_str().unwrap_or(""))
         .collect();
     assert!(g2_text.contains("two"), "g2 output: {g2_text:?}");
-    assert!(!g2_text.contains('\u{1}'), "sentinel never reaches the client");
+    assert!(
+        !g2_text.contains('\u{1}'),
+        "sentinel never reaches the client"
+    );
 
     // after=N 重放：从 g1 首事件之前重放，必须包含 g1 的事件。
     let after = first_g1_seq.unwrap() - 1;
     let mut replay = client
-        .get(format!(
-            "{base}/api/v1/sessions/{sid}/events?after={after}"
-        ))
+        .get(format!("{base}/api/v1/sessions/{sid}/events?after={after}"))
         .send()
         .await
         .unwrap();
     let ev = next_session_event(&mut replay).await;
     assert_eq!(ev.session_id, sid);
-    assert_eq!(ev.kind, crate::daemon::run_loop::SessionEventKind::ShellOutput);
+    assert_eq!(
+        ev.kind,
+        crate::daemon::run_loop::SessionEventKind::ShellOutput
+    );
     assert_eq!(ev.data["generation"].as_u64().unwrap(), g1);
 
     // cancel 幂等：命中返回 204，再取消同 generation 仍 204。
@@ -5856,5 +5872,8 @@ async fn shell_output_streams_over_sse_replays_and_keeps_generations_apart() {
         );
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
-    assert!(state.shell.running_generations(&sid).is_empty(), "g1 was cancelled, g2 finished");
+    assert!(
+        state.shell.running_generations(&sid).is_empty(),
+        "g1 was cancelled, g2 finished"
+    );
 }
