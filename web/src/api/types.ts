@@ -724,7 +724,33 @@ export type SessionEventKind =
   /** Queued-message steering state change: a message was steered ("send
    *  now") into the active run, consumed by a round, or restored to the
    *  FIFO when the run ended. `data.snapshot` carries the fresh queue. */
-  | "queue_update";
+  | "queue_update"
+  /** Daemon-owned `!` bang shell stream (run-independent, empty run_id).
+   *  Keyed by data.generation; the terminal event carries exit_code and/or
+   *  cancelled plus an optional cwd_reset. */
+  | "shell_output";
+
+/** `shell_output` event payload (src/daemon/shell.rs). The daemon publishes an
+ *  empty-chunk receipt as the FIRST event of a run (no echo text — the `command`
+ *  field itself is the display source) and repeats `command` on every event so
+ *  a late subscriber can still build the block. */
+export interface ShellOutputData {
+  generation: number;
+  command: string;
+  chunk: string;
+  /** Set on the terminal event only; null while streaming. */
+  exit_code: number | null;
+  /** True on the terminal event when the command was interrupted (^C). */
+  cancelled?: boolean;
+  /** Set on the terminal event when the daemon reset the persistent shell's
+   *  cwd back to the project root (e.g. after a `cd` in a finished command). */
+  cwd_reset: string | null;
+}
+
+/** POST /sessions/:id/shell response. */
+export interface ShellRunResponse {
+  generation: number;
+}
 
 /** Mirrors SessionEvent (src/daemon/run_loop.rs:26). Server-side run broadcasts
  * these on GET /sessions/:id/events (SSE). data shape varies by kind. */

@@ -45,6 +45,7 @@ import type {
   SessionRunStatus,
   SessionInfo,
   SessionResponse,
+  ShellRunResponse,
   SkillInfoDto,
   ReloadSkillsResponse,
   SendChildMessageResponse,
@@ -1036,6 +1037,30 @@ export class DaemonClient {
     await jsonOrThrow(
       await this.authedFetch(`${this.base}/sessions/${encodeURIComponent(sessionId)}/cancel`, {
         method: "POST",
+      }),
+    );
+  }
+
+  /** POST /sessions/:id/shell — run one `!` command on the daemon (persistent
+   *  shell; output streams back as `shell_output` session events). */
+  async postShellCommand(sessionId: string, command: string): Promise<ShellRunResponse> {
+    return jsonOrThrow(
+      await this.authedFetch(`${this.base}/sessions/${encodeURIComponent(sessionId)}/shell`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ command }),
+      }),
+    );
+  }
+
+  /** POST /sessions/:id/shell/cancel — interrupt one bang command (newest
+   *  when `generation` is omitted). Idempotent. */
+  async postShellCancel(sessionId: string, generation?: number): Promise<void> {
+    await jsonOrThrow(
+      await this.authedFetch(`${this.base}/sessions/${encodeURIComponent(sessionId)}/shell/cancel`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ generation: generation ?? null }),
       }),
     );
   }

@@ -11,6 +11,7 @@ import {
 } from "./agent/sessionRunner";
 import { useContinuationObserver } from "./hooks/useContinuationObserver";
 import { useBackgroundResults } from "./hooks/useBackgroundResults";
+import { useShellOutput } from "./hooks/useShellOutput";
 import { useSessionManager } from "./state/sessionManager";
 import { SessionStoreContext } from "./state/sessionContext";
 import { ConfirmProvider } from "./components/ui/ConfirmModal";
@@ -314,6 +315,12 @@ export function App() {
   // into the owning session's task list so cards flip to done with their real
   // exit code / duration, and the Background Tasks panel stays current.
   useBackgroundResults(client);
+
+  // Always-on `shell_output` consumer for the active session: `!` bang shell
+  // blocks must stream while the session is idle (handleEvent only runs
+  // inside a turn), so this hook owns the session-subscription side of the
+  // bang shell pipeline (Composer/ChatView wiring lands in Task 8).
+  useShellOutput(client);
 
   // Model events update only their routed entry. A global switch can also
   // change the context window, so refresh that app-level config value.

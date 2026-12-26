@@ -1,13 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSessionManager } from "../state/sessionManager";
 import {
+  applyShellOutput,
   awaitTurnOverWs,
   compactSessionTurn,
   runSessionTurn,
   stopSessionTurn,
 } from "./sessionRunner";
+import { createSessionStore } from "../state/sessionStore";
 import type { DaemonClient } from "../api/client";
-import type { SessionEvent } from "../api/types";
+import type { SessionEvent, ShellOutputData } from "../api/types";
 
 // ── Fake ws push channel ─────────────────────────────────────────────────────
 // sessionRunner consumes the wsChannel singleton; tests swap it for a local
@@ -1163,5 +1165,59 @@ describe("awaitTurnOverWs (run adoption / sync_lost reconcile)", () => {
     h.push(seamEvent(4, "rq", "turn_done", { finish_reason: "stop" }));
     await settleGrace();
     await expect(p).resolves.toBe("finished");
+  });
+});
+
+describe("applyShellOutput", () => {
+  const ev = (p: Partial<ShellOutputData> & { generation: number; command: string }): ShellOutputData => ({
+    chunk: "",
+    exit_code: null,
+    cancelled: false,
+    cwd_reset: null,
+    ...p,
+  });
+
+  it("builds one block per generation and appends chunks in order", () => {
+    const store = createSessionStore();
+    applyShellOutput(store, ev({ generation: 1, command: "ls", chunk: "a\n" }));
+    applyShellOutput(store, ev({ generation: 2, command: "pwd", chunk: "/x\n" }));
+    applyShellOutput(store, ev({ generation: 1, command: "ls", chunk: "b\n" }));
+    const s = store.getState();
+    expect(s.shellBlocks["1"].content).toBe("a\nb\n");
+    expect(s.shellBlocks["1"].running).toBe(true);
+    expect(s.shellBlocks["2"].content).toBe("/x\n");
+    // 时间线里有两个锚点消息，顺序 = 首次出现顺序
+    const anchors = s.messages.filter((m) => m.shell);
+    expect(anchors.map((m) => m.shell!.generation)).toEqual([1, 2]);
+    expect(anchors.every((m) => m.role === "tool")).toBe(true);
+  });
+
+  it("closes the block with exit code / ^C / cwd reset and ignores later events", () => {
+    const store = createSessionStore();
+    applyShellOutput(store, ev({ generation: 3, command: "false" }));
+    applyShellOutput(store, ev({ generation: 3, command: "false", exit_code: 1 }));
+    expect(store.getState().shellBlocks["3"]).toMatchObject({ running: false, exitCode: 1, cancelled: false });
+    applyShellOutput(store, ev({ generation: 3, command: "false", chunk: "late" }));
+    expect(store.getState().shellBlocks["3"].content).toBe("");
+
+    applyShellOutput(store, ev({ generation: 4, command: "sleep 9", cancelled: true }));
+    expect(store.getState().shellBlocks["4"]).toMatchObject({ running: false, cancelled: true, exitCode: null });
+
+    applyShellOutput(store, ev({ generation: 5, command: "cd /", exit_code: 0, cwd_reset: "/root" }));
+    expect(store.getState().shellBlocks["5"]).toMatchObject({ running: false, exitCode: 0, cwdReset: "/root" });
+  });
+
+  it("is idempotent for a replayed event (same generation, same chunk)", () => {
+    const store = createSessionStore();
+    applyShellOutput(store, ev({ generation: 6, command: "echo", chunk: "x" }));
+    applyShellOutput(store, ev({ generation: 6, command: "echo", chunk: "x" }));
+    expect(store.getState().shellBlocks["6"].content).toBe("x");
+  });
+
+  it("clearShellBlocks drops every block", () => {
+    const store = createSessionStore();
+    applyShellOutput(store, ev({ generation: 7, command: "sleep" }));
+    store.getState().clearShellBlocks();
+    expect(store.getState().shellBlocks).toEqual({});
   });
 });

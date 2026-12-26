@@ -18,7 +18,7 @@ import { wsChannel } from "../api/wsChannel";
 import { sessionMessagesToDisplay } from "./sessionLoad";
 import { sessionTitleFromMessage, useSessionManager } from "../state/sessionManager";
 import type { SessionStore, RuntimeNotice } from "../state/sessionStore";
-import type { SessionEvent, SessionEventKind, SessionRunStatus } from "../api/types";
+import type { SessionEvent, SessionEventKind, SessionRunStatus, ShellOutputData } from "../api/types";
 import type { SessionCacheTotals } from "../state/sessionStore";
 import type { ToolExecution } from "./types";
 
@@ -644,6 +644,13 @@ export async function steerQueuedInput(
 /** Local session ids with an observer already attached (dedup). */
 const observingRuns = new Set<string>();
 
+/** Apply one `shell_output` session event to the owning session's store.
+ *  Thin wrapper so the live subscription (`useShellOutput`) and tests share
+ *  one entry point. */
+export function applyShellOutput(store: SessionStore, data: ShellOutputData): void {
+  store.getState().applyShellOutput(data);
+}
+
 /**
  * Attach to a DAEMON-INITIATED run (e.g. the task-group synthesis continuation
  * the daemon's scheduler spawns when subagents finish) and mirror its events
@@ -912,6 +919,12 @@ function handleEvent(
     }
     case "save":
       break; // daemon persisted; nothing to do client-side
+    case "shell_output":
+      // Bang shell blocks are owned by the always-on `useShellOutput`
+      // subscription (they must render while no turn is running). Doing it
+      // here as well would double-apply during a turn; the hook is the single
+      // consumer and `applyShellOutput` is replay-idempotent anyway.
+      break;
     case "queue_update": {
       // Queue steering reconcile (send-now): daemon-side truth about the
       // session queue. Web's local pendingInputs is the source of truth for
