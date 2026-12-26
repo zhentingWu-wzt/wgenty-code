@@ -30,7 +30,9 @@ export function useShellOutput(client: DaemonClient | null): void {
     if (!store) return;
     const sub = wsChannel.subscribeSession(daemonId, (ev) => {
       if (ev.kind !== "shell_output") return;
-      applyShellOutput(store, ev.data as unknown as ShellOutputData);
+      // Pass the envelope's seq into the payload: the store dedups WS replays
+      // by event sequence (ShellBlock.lastSeq), not by chunk text.
+      applyShellOutput(store, { ...(ev.data as unknown as ShellOutputData), seq: ev.seq });
     });
     wsChannel.connect();
     return () => sub.unsubscribe();

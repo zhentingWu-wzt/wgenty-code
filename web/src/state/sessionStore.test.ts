@@ -76,6 +76,30 @@ describe("createSessionStore", () => {
     expect(s.getState().messages).toHaveLength(0);
   });
 
+  it("applyShellOutput block-creation flushes pending stream deltas BEFORE set (F1: flush result must not be rolled back)", () => {
+    const s = createSessionStore();
+    const id = s.getState().beginAssistantRound(0);
+    // Uncommitted streaming delta sits in the batch buffer.
+    s.getState().appendAssistant(id, { type: "contentDelta", text: "streamed" });
+    expect(s.getState().messages.find((m) => m.id === id)!.content).toBe("");
+    // First `shell_output` event for a new generation arrives now — the
+    // flush-then-set inside the block-creation branch must keep the flushed
+    // assistant text AND append the shell anchor after it.
+    s.getState().applyShellOutput({
+      generation: 1,
+      command: "ls",
+      chunk: "",
+      exit_code: null,
+      cancelled: false,
+      cwd_reset: null,
+    });
+    const msgs = s.getState().messages;
+    expect(msgs.find((m) => m.id === id)!.content).toBe("streamed");
+    const anchor = msgs[msgs.length - 1];
+    expect(anchor.shell?.generation).toBe(1);
+    expect(msgs.indexOf(anchor)).toBeGreaterThan(msgs.indexOf(msgs.find((m) => m.id === id)!));
+  });
+
   it("setAgentPhase skips identical values (per-delta callers)", () => {
     const s = createSessionStore();
     s.getState().setAgentPhase({ phase: "streaming" });

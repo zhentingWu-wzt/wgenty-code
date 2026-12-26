@@ -109,9 +109,11 @@ export interface ShellBlock {
   cancelled: boolean;
   cwdReset: string | null;
   running: boolean;
-  /** Last applied (chunk, terminal) pair — replayed events are no-ops. */
-  lastChunk: string;
-  lastTerminal: boolean;
+  /** Highest SessionEvent seq applied to this block. Out-of-order or replayed
+   *  events (`seq <= lastSeq`) are no-ops; equal-text consecutive chunks stay
+   *  because the seq advanced. Initialized from the creating event, bumped on
+   *  every applied event while `running`. */
+  lastSeq: number;
 }
 
 /** Lifecycle state of one tracked background command. `running` entries are
@@ -711,16 +713,23 @@ export function createSessionStore() {
           ),
         })),
 
-      applyShellOutput: (data) =>
+      applyShellOutput: (data) => {
+        // 先同步落掉未提交的流式增量，保证锚点插在当前流式位置之后。必须像
+        // 兄弟 action（pushUserMessage 等）一样在 set(...) **之前**调用：
+        // zustand 先完整求值 updater，再以其返回值对旧快照做浅合并——嵌套在
+        // updater 内部的 flush 刚写入的文本会被外层返回的旧 s.messages 整体
+        // 回滚。缓冲为空时 flushDeltas 本身是 no-op。
+        flushDeltas();
         set((s) => {
           const key = String(data.generation);
           const terminal = data.exit_code !== null || data.cancelled === true;
+          const seq = data.seq ?? 0;
           const existing = s.shellBlocks[key];
           if (existing) {
             if (!existing.running) return {}; // block finished: ignore late events
-            if (existing.lastTerminal) return {};
-            // 幂等：同一事件被 WS 重放（after 游标重叠）时不重复追加。
-            if (existing.lastChunk === data.chunk && existing.lastTerminal === terminal) return {};
+            // 幂等：同一事件被 WS 重放或乱序到达（seq 不大于已应用值）时
+            // 不重复追加——文本相同但 seq 递增的合法连续 chunk 不受影响。
+            if (seq <= existing.lastSeq) return {};
             const next: ShellBlock = {
               ...existing,
               content: existing.content + data.chunk,
@@ -728,8 +737,7 @@ export function createSessionStore() {
               cancelled: data.cancelled === true,
               cwdReset: data.cwd_reset ?? null,
               running: !terminal,
-              lastChunk: data.chunk,
-              lastTerminal: terminal,
+              lastSeq: seq,
             };
             return { shellBlocks: { ...s.shellBlocks, [key]: next } };
           }
@@ -745,8 +753,7 @@ export function createSessionStore() {
             cancelled: data.cancelled === true,
             cwdReset: data.cwd_reset ?? null,
             running: !terminal,
-            lastChunk: data.chunk,
-            lastTerminal: terminal,
+            lastSeq: seq,
           };
           const anchor: DisplayMessage = {
             id: msgId,
@@ -754,13 +761,12 @@ export function createSessionStore() {
             content: "",
             shell: { generation: data.generation },
           };
-          // 先同步落掉未提交的流式增量，保证锚点插在当前流式位置之后。
-          flushDeltas();
           return {
             messages: [...s.messages, anchor],
             shellBlocks: { ...s.shellBlocks, [key]: block },
           };
-        }),
+        });
+      },
       clearShellBlocks: () => set({ shellBlocks: {} }),
 
       enqueueInput: (text) => set((s) => ({ pendingInputs: [...s.pendingInputs, text] })),

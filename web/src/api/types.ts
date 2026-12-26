@@ -733,7 +733,12 @@ export type SessionEventKind =
 /** `shell_output` event payload (src/daemon/shell.rs). The daemon publishes an
  *  empty-chunk receipt as the FIRST event of a run (no echo text — the `command`
  *  field itself is the display source) and repeats `command` on every event so
- *  a late subscriber can still build the block. */
+ *  a late subscriber can still build the block.
+ *
+ *  `seq` is envelope pass-through, NOT a daemon payload field: the Rust
+ *  payload has no seq — the value comes from the enclosing `SessionEvent.seq`
+ *  and is copied in by the WS consumer (`useShellOutput`) so the store can
+ *  dedup replays by sequence instead of by chunk text. */
 export interface ShellOutputData {
   generation: number;
   command: string;
@@ -745,6 +750,10 @@ export interface ShellOutputData {
   /** Set on the terminal event when the daemon reset the persistent shell's
    *  cwd back to the project root (e.g. after a `cd` in a finished command). */
   cwd_reset: string | null;
+  /** 信封透传，非 daemon 载荷：the enclosing `SessionEvent.seq`, copied in by
+   *  the WS consumer. Optional so pre-passthrough callers stay type-valid;
+   *  treated as 0 (never deduped) when absent. */
+  seq?: number;
 }
 
 /** POST /sessions/:id/shell response. */

@@ -1169,11 +1169,19 @@ describe("awaitTurnOverWs (run adoption / sync_lost reconcile)", () => {
 });
 
 describe("applyShellOutput", () => {
-  const ev = (p: Partial<ShellOutputData> & { generation: number; command: string }): ShellOutputData => ({
+  // `seq` is the SessionEvent envelope field passed through by the WS consumer
+  // (useShellOutput); the daemon payload itself has no seq. The helper
+  // auto-increments it so well-ordered events are the default; tests construct
+  // replays by reusing one event object (same seq).
+  let seqCounter = 0;
+  const ev = (
+    p: Partial<ShellOutputData> & { generation: number; command: string; seq?: number },
+  ): ShellOutputData => ({
     chunk: "",
     exit_code: null,
     cancelled: false,
     cwd_reset: null,
+    seq: ++seqCounter,
     ...p,
   });
 
@@ -1207,11 +1215,45 @@ describe("applyShellOutput", () => {
     expect(store.getState().shellBlocks["5"]).toMatchObject({ running: false, exitCode: 0, cwdReset: "/root" });
   });
 
-  it("is idempotent for a replayed event (same generation, same chunk)", () => {
+  it("is idempotent for a replayed event (same generation, same seq)", () => {
     const store = createSessionStore();
-    applyShellOutput(store, ev({ generation: 6, command: "echo", chunk: "x" }));
-    applyShellOutput(store, ev({ generation: 6, command: "echo", chunk: "x" }));
+    const first = ev({ generation: 6, command: "echo", chunk: "x" });
+    applyShellOutput(store, first);
+    applyShellOutput(store, { ...first }); // WS 重放：seq 相同 → 丢弃
     expect(store.getState().shellBlocks["6"].content).toBe("x");
+  });
+
+  it("keeps consecutive identical-text chunks when seq advances (F2: no (lastChunk, lastTerminal) tuple dedup)", () => {
+    const store = createSessionStore();
+    // `printf 'a\n'; sleep 0.3; printf 'a\n'` — two legitimate chunks with the
+    // exact same text; the old (lastChunk, lastTerminal) heuristic swallowed
+    // the second one (deterministic output loss, diverging from the TUI).
+    applyShellOutput(store, ev({ generation: 8, command: "printf 'a'", chunk: "a\n" }));
+    applyShellOutput(store, ev({ generation: 8, command: "printf 'a'", chunk: "a\n" }));
+    expect(store.getState().shellBlocks["8"].content).toBe("a\na\n");
+  });
+
+  it("drops an out-of-order / replayed event whose seq regresses", () => {
+    const store = createSessionStore();
+    const first = ev({ generation: 9, command: "tail", chunk: "one" });
+    applyShellOutput(store, first);
+    applyShellOutput(store, ev({ generation: 9, command: "tail", chunk: "two" }));
+    // Stale replay of the FIRST event (seq below the block's lastSeq) — must
+    // be dropped even though its text no longer matches the last chunk.
+    applyShellOutput(store, { ...first });
+    expect(store.getState().shellBlocks["9"].content).toBe("onetwo");
+  });
+
+  it("a late subscriber receiving only the terminal event builds an already-closed block (Minor #4 half)", () => {
+    const store = createSessionStore();
+    applyShellOutput(
+      store,
+      ev({ generation: 10, command: "echo done", chunk: "", exit_code: 0, cwd_reset: null }),
+    );
+    const block = store.getState().shellBlocks["10"];
+    expect(block).toBeDefined();
+    expect(block.running).toBe(false);
+    expect(block.exitCode).toBe(0);
   });
 
   it("clearShellBlocks drops every block", () => {
