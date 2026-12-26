@@ -451,6 +451,9 @@ pub struct SelfAgentResponse {
     /// Model messages captured by the progress callback during the subagent loop.
     #[serde(default)]
     pub messages: Vec<crate::api::ChatMessage>,
+    /// 本轮已消费的用户消息 id（非累计）。Web 轮询兜底用；与 trace 事件同源。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub consumed_message_ids: Vec<String>,
     /// Model routing actually used by this agent, when routing was reported.
     /// Omitted from the wire format when unknown (pre-routing sessions).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -489,6 +492,9 @@ pub struct DirectChildResponse {
     /// loop. Carried for the TUI focus view; not intended for model consumption.
     #[serde(default)]
     pub messages: Vec<crate::api::ChatMessage>,
+    /// 本轮已消费的用户消息 id（非累计）。Web 轮询兜底用；与 trace 事件同源。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub consumed_message_ids: Vec<String>,
     /// Model routing actually used by this subagent, when routing was
     /// reported. Omitted from the wire format when unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -533,6 +539,9 @@ pub struct AgentDirectoryEntry {
     /// Trusted hierarchy depth of this agent (root at zero).
     #[serde(default)]
     pub depth: usize,
+    /// 本轮已消费的用户消息 id（非累计）。Web 轮询兜底用；与 trace 事件同源。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub consumed_message_ids: Vec<String>,
     /// Model routing actually used by this agent, when routing was reported.
     /// Omitted from the wire format when unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -599,15 +608,23 @@ pub struct ResetAgentGenerationRequest {
 /// `POST /api/v1/agents/children/:capability/message` -- inject a user message
 /// into a running direct child. The message lands in the child's mailbox and
 /// is drained at its next round boundary.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct SendChildMessageRequest {
     pub content: String,
 }
 
 /// `POST /api/v1/agents/children/:capability/message` response.
-#[derive(Debug, Serialize)]
+///
+/// `Serialize` for the daemon's JSON response, `Deserialize` for test/clients
+/// that read the response back (round-trip parity with the request DTO).
+#[derive(Debug, Serialize, Deserialize)]
 pub struct SendChildMessageResponse {
     pub queued: bool,
+    /// 服务端分配的消息标识（uuid）；客户端以它作为待投递队列项的键，
+    /// 用于后续 `DELETE …/message/:message_id` 或「已被消费」对账。
+    /// `#[serde(default)]` 保持旧客户端（只读 `queued`）兼容。
+    #[serde(default)]
+    pub message_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]

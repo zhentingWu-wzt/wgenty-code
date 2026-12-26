@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+
+- **子代理消息待投递队列（Web + TUI）**：发给运行中子代理的消息现在立即进入
+  Composer（Web）/ focus view 队列行（TUI）上方的队列，显示排队数量与最旧一条
+  文本；子代理在下一轮边界消费后队列项自动移出。队列项可删除（Web `✕` /
+  TUI `d`，daemon 真正从 inbox 移除；已被读取时提示「无法撤回」）；Web 端编辑 =
+  失焦后「删除 + 重发」。子代理结束时未送达的消息被清空并提示数量（Web
+  子代理面板顶部的内联提示；TUI focus view 顶部 ≤5s 的 transient 行 + 状态栏
+  提示）。TUI focus view 新增 `i` 输入模式（Enter 发送，Shift+Enter / Ctrl+J
+  换行，Esc 退出输入且不关闭 focus view；终态节点 `i` 无效）。发送成功不再弹
+  「消息已发送」提示（队列本身就是反馈），失败（含对终态子代理发送的 409）
+  在 Composer 上方内联提示并保留草稿。
+  - daemon：`POST /agents/children/:cap/message` 响应新增 `message_id`；新增
+    `DELETE /api/v1/agents/children/:capability/message/:message_id`（204 移除 /
+    404 已消费 / 409 终态）；`SubagentProgress`、`TraceEvent`、`SelfAgentResponse`、
+    `DirectChildResponse`、`AgentDirectoryEntry` 新增 `consumed_message_ids`
+    （本轮已消费的用户消息 id，非累计，空时不序列化）。
 ### Added (Routing)
 
 - **Sub-agent tier routing prefers the session provider** (`feat(routing)`): when a

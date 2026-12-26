@@ -1281,6 +1281,7 @@ fn directory_progress(
         error_details: None,
         events: Vec::new(),
         messages: Vec::new(),
+        consumed_message_ids: Vec::new(),
         text_delta: None,
         reasoning_delta: None,
         llm_phase: None,
@@ -1885,6 +1886,7 @@ fn should_emit_live_filters_session_and_since() {
         kind: crate::teams::trace_sink::TraceEventKind::Progress,
         permission: None,
         question: None,
+        consumed_message_ids: Vec::new(),
         rate_limit: None,
     };
 
@@ -4992,6 +4994,395 @@ async fn unbind_sessions_for_worktree_clears_matching_bindings() {
     }
 }
 
+// ── Task 4: send_child_message message_id + DELETE endpoint ─────────────────
+
+/// 启动一个带单个已预留子节点的 daemon，返回 `(client, base_url, viewer,
+/// capability, inbox 路径, state)`。供 send / remove / view 三组端点测试共用。
+/// 启动流程克隆自 `transcript_and_cancel_endpoints_work_via_navigation_capability`。
+async fn child_message_fixture() -> (
+    reqwest::Client,
+    String,
+    String,
+    String,
+    std::path::PathBuf,
+    Arc<DaemonState>,
+) {
+    use crate::agent::SpawnChildRequest;
+    use crate::config::Settings;
+    use crate::daemon::models::CreateViewerResponse;
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut settings = Settings::default();
+    settings.storage.working_dir = temp.path().to_path_buf();
+    let app = crate::state::AppState::with_paths(
+        settings,
+        crate::utils::AppPaths {
+            config_dir: temp.path().join(".wgenty-code"),
+        },
+    );
+    let state = Arc::new(DaemonState::new(app).await);
+    let root = state.root_context("session").await.unwrap();
+    assert_eq!(
+        state.coordinator.advance_generation(&root.session_id).await,
+        1
+    );
+    let child = state
+        .coordinator
+        .reserve_child(&root, SpawnChildRequest::new("child"))
+        .await
+        .unwrap()
+        .context;
+    let inbox = crate::teams::mailbox::agent_inbox_path(child.agent_id.as_str()).unwrap();
+
+    let app = crate::daemon::routes::agent_routes().with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let base_url = format!("http://{address}");
+    let client = reqwest::Client::new();
+    let viewer = client
+        .post(format!("{base_url}/api/v1/ui/viewers"))
+        .send()
+        .await
+        .unwrap()
+        .json::<CreateViewerResponse>()
+        .await
+        .unwrap()
+        .viewer_token;
+    let root_view = client
+        .get(format!("{base_url}/api/v1/agents/self?session_id=session"))
+        .header(VIEWER_TOKEN_HEADER, &viewer)
+        .send()
+        .await
+        .unwrap()
+        .json::<LocalAgentViewResponse>()
+        .await
+        .unwrap();
+    let capability = root_view.children[0].navigation_capability.clone();
+    // Keep the tempdir alive for the caller by leaking it: tests are short-lived.
+    std::mem::forget(temp);
+    (client, base_url, viewer, capability, inbox, state)
+}
+
+#[tokio::test]
+async fn send_child_message_returns_id_and_persists_it() {
+    use crate::daemon::models::{SendChildMessageRequest, SendChildMessageResponse};
+    let (client, base_url, viewer, capability, inbox, _state) = child_message_fixture().await;
+
+    let sent = client
+        .post(format!(
+            "{base_url}/api/v1/agents/children/{capability}/message?session_id=session"
+        ))
+        .header(VIEWER_TOKEN_HEADER, &viewer)
+        .json(&SendChildMessageRequest {
+            content: "hello child".to_string(),
+        })
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sent.status(), StatusCode::OK);
+    let body: SendChildMessageResponse = sent.json().await.unwrap();
+    assert!(body.queued);
+    let id = body
+        .message_id
+        .expect("send response must carry message_id");
+    assert!(!id.is_empty());
+
+    let line = tokio::fs::read_to_string(&inbox).await.unwrap();
+    assert!(
+        line.contains(&format!("\"id\":\"{id}\"")),
+        "id persisted in inbox: {line}"
+    );
+    assert!(line.contains("\"from\":\"user\""));
+}
+
+#[tokio::test]
+async fn remove_child_message_deletes_persists_then_404() {
+    use crate::daemon::models::{SendChildMessageRequest, SendChildMessageResponse};
+    let (client, base_url, viewer, capability, inbox, _state) = child_message_fixture().await;
+
+    let send = |content: &str| {
+        let client = client.clone();
+        let url =
+            format!("{base_url}/api/v1/agents/children/{capability}/message?session_id=session");
+        let viewer = viewer.clone();
+        let content = content.to_string();
+        async move {
+            client
+                .post(url)
+                .header(VIEWER_TOKEN_HEADER, &viewer)
+                .json(&SendChildMessageRequest { content })
+                .send()
+                .await
+                .unwrap()
+                .json::<SendChildMessageResponse>()
+                .await
+                .unwrap()
+                .message_id
+                .unwrap()
+        }
+    };
+    let keep = send("keep me").await;
+    let drop = send("delete me").await;
+
+    let remove = |id: &str, session: &str| {
+        let client = client.clone();
+        let url = format!(
+            "{base_url}/api/v1/agents/children/{capability}/message/{id}?session_id={session}"
+        );
+        let viewer = viewer.clone();
+        async move {
+            client
+                .delete(url)
+                .header(VIEWER_TOKEN_HEADER, &viewer)
+                .send()
+                .await
+                .unwrap()
+        }
+    };
+
+    assert_eq!(
+        remove(&drop, "session").await.status(),
+        StatusCode::NO_CONTENT
+    );
+    let left = tokio::fs::read_to_string(&inbox).await.unwrap();
+    assert!(left.contains(&keep), "other message untouched");
+    assert!(!left.contains(&drop), "removed id gone from inbox");
+
+    // 再删一次：已不在 inbox（与"已被消费"同一路径）→ 404。
+    assert_eq!(
+        remove(&drop, "session").await.status(),
+        StatusCode::NOT_FOUND
+    );
+    // 缺 session_id → 400。
+    assert_eq!(remove(&keep, "").await.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn remove_child_message_on_terminal_child_is_409() {
+    use crate::daemon::models::{SendChildMessageRequest, SendChildMessageResponse};
+    let (client, base_url, viewer, capability, _inbox, state) = child_message_fixture().await;
+    let id = client
+        .post(format!(
+            "{base_url}/api/v1/agents/children/{capability}/message?session_id=session"
+        ))
+        .header(VIEWER_TOKEN_HEADER, &viewer)
+        .json(&SendChildMessageRequest {
+            content: "later".to_string(),
+        })
+        .send()
+        .await
+        .unwrap()
+        .json::<SendChildMessageResponse>()
+        .await
+        .unwrap()
+        .message_id
+        .unwrap();
+    let child_id = {
+        let root_view = client
+            .get(format!("{base_url}/api/v1/agents/self?session_id=session"))
+            .header(VIEWER_TOKEN_HEADER, &viewer)
+            .send()
+            .await
+            .unwrap()
+            .json::<LocalAgentViewResponse>()
+            .await
+            .unwrap();
+        root_view.children[0].agent_id.clone()
+    };
+    state
+        .subagent_progress
+        .write()
+        .await
+        .entry("session".to_string())
+        .or_default()
+        .insert(
+            child_id.clone(),
+            directory_progress(
+                &child_id,
+                crate::agent::SubagentStatus::Completed,
+                1,
+                1,
+                0,
+                Some(1),
+                Some(1),
+            ),
+        );
+
+    let resp = client
+        .delete(format!(
+            "{base_url}/api/v1/agents/children/{capability}/message/{id}?session_id=session"
+        ))
+        .header(VIEWER_TOKEN_HEADER, &viewer)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+}
+
+// ── Task 5: 轮询 view 透出 consumed_message_ids ─────────────────────────────
+
+#[tokio::test]
+async fn local_view_carries_consumed_message_ids_from_progress() {
+    use crate::daemon::models::LocalAgentViewResponse;
+    let (client, base_url, viewer, capability, _inbox, state) = child_message_fixture().await;
+    let root_view = client
+        .get(format!("{base_url}/api/v1/agents/self?session_id=session"))
+        .header(VIEWER_TOKEN_HEADER, &viewer)
+        .send()
+        .await
+        .unwrap()
+        .json::<LocalAgentViewResponse>()
+        .await
+        .unwrap();
+    let child_id = root_view.children[0].agent_id.clone();
+    assert!(
+        root_view.children[0].consumed_message_ids.is_empty(),
+        "no progress yet -> empty"
+    );
+
+    let mut p = directory_progress(
+        &child_id,
+        crate::agent::SubagentStatus::Running,
+        1,
+        1,
+        0,
+        None,
+        None,
+    );
+    p.consumed_message_ids = vec!["m-1".into()];
+    state
+        .subagent_progress
+        .write()
+        .await
+        .entry("session".to_string())
+        .or_default()
+        .insert(child_id.clone(), p);
+
+    let scoped = client
+        .get(format!(
+            "{base_url}/api/v1/agents/children/{capability}?session_id=session"
+        ))
+        .header(VIEWER_TOKEN_HEADER, &viewer)
+        .send()
+        .await
+        .unwrap()
+        .json::<LocalAgentViewResponse>()
+        .await
+        .unwrap();
+    assert_eq!(
+        scoped.self_view.consumed_message_ids,
+        vec!["m-1".to_string()]
+    );
+}
+
+#[tokio::test]
+async fn reload_mcp_endpoint_contract_and_auth() {
+    use tower::Service as _;
+
+    let (state, _temp) = test_app_state_default().await;
+    let state = std::sync::Arc::new(state);
+    // 启动后台连接可能尚未写完快照；先建立快照，再验证 no-op。
+    let _ = state.reload_mcp().await.expect("baseline reload");
+    let _ = state.reload_mcp().await.expect("converged reload");
+
+    let (_health, mut protected) =
+        crate::daemon::routes::create_routers(state.clone(), "test-token".to_string());
+    let unauthorized = protected
+        .call(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/v1/mcp/reload")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+
+    let response = protected
+        .call(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/v1/mcp/reload")
+                .header("authorization", "Bearer test-token")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["changed"], serde_json::json!(false));
+    assert_eq!(value["actions"], serde_json::json!([]));
+}
+
+/// 回归（final review I3）：auto_start=false 的 server 在 reload 中是"有意
+/// 不连接"的空操作，但结果摘要必须如实标注 `skipped: true`（而非
+/// connect + 无 error 的成功假象）。走生产 reload 路径（不 spawn 子进程：
+/// skip 分支在连接之前返回），经 HTTP 端点断言 wire 契约。
+#[tokio::test]
+async fn reload_mcp_endpoint_marks_skipped_actions() {
+    use tower::Service as _;
+
+    let mut settings = crate::config::Settings::default();
+    settings.integrations.mcp_servers = vec![crate::config::mcp_config::McpConfig {
+        name: "alpha".to_string(),
+        command: "cmd".to_string(),
+        args: vec![],
+        env: Default::default(),
+        cwd: None,
+        status: crate::config::mcp_config::McpServerStatus::Unknown,
+        capabilities: vec![],
+        auto_start: false,
+        filesystem_path: None,
+    }];
+    let (state, _temp) = test_app_state(settings).await;
+    let state = std::sync::Arc::new(state);
+
+    // 首轮 reload 经 HTTP 端点：快照为空 → alpha 进 plan（Connect）→
+    // auto_start=false → skipped 空操作（不 spawn 子进程：skip 分支在连接
+    // 之前返回；codegraph 注入条目经 dismissed 也走 skip）。
+    let (_health, mut protected) =
+        crate::daemon::routes::create_routers(state.clone(), "test-token".to_string());
+    let response = protected
+        .call(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/v1/mcp/reload")
+                .header("authorization", "Bearer test-token")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["changed"], serde_json::json!(true), "{value}");
+    let alpha_action = value["actions"]
+        .as_array()
+        .and_then(|actions| {
+            actions
+                .iter()
+                .find(|action| action["name"] == serde_json::json!("alpha"))
+        })
+        .unwrap_or_else(|| panic!("missing alpha action: {value}"));
+    assert_eq!(
+        alpha_action["skipped"],
+        serde_json::json!(true),
+        "auto_start=false 条目必须标注 skipped: {alpha_action}"
+    );
+    assert_eq!(alpha_action["error"], serde_json::json!(null));
+}
+
 // ── Task 4.2: daemon API 透出 model_routing ─────────────────────────────────
 
 fn routing_info() -> crate::progress::ModelRoutingInfo {
@@ -5261,109 +5652,4 @@ async fn mcp_startup_ready_gate_opens_after_background_connect() {
          a different StartupGate instance than the one DaemonState.mcp_startup_ready \
          holds (C1: dual gate instances -> production reload_mcp deadlocks)"
     );
-}
-
-#[tokio::test]
-async fn reload_mcp_endpoint_contract_and_auth() {
-    use tower::Service as _;
-
-    let (state, _temp) = test_app_state_default().await;
-    let state = std::sync::Arc::new(state);
-    // 启动后台连接可能尚未写完快照；先建立快照，再验证 no-op。
-    let _ = state.reload_mcp().await.expect("baseline reload");
-    let _ = state.reload_mcp().await.expect("converged reload");
-
-    let (_health, mut protected) =
-        crate::daemon::routes::create_routers(state.clone(), "test-token".to_string());
-    let unauthorized = protected
-        .call(
-            axum::http::Request::builder()
-                .method("POST")
-                .uri("/api/v1/mcp/reload")
-                .body(axum::body::Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
-
-    let response = protected
-        .call(
-            axum::http::Request::builder()
-                .method("POST")
-                .uri("/api/v1/mcp/reload")
-                .header("authorization", "Bearer test-token")
-                .body(axum::body::Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
-        .await
-        .unwrap();
-    let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(value["changed"], serde_json::json!(false));
-    assert_eq!(value["actions"], serde_json::json!([]));
-}
-
-/// 回归（final review I3）：auto_start=false 的 server 在 reload 中是"有意
-/// 不连接"的空操作，但结果摘要必须如实标注 `skipped: true`（而非
-/// connect + 无 error 的成功假象）。走生产 reload 路径（不 spawn 子进程：
-/// skip 分支在连接之前返回），经 HTTP 端点断言 wire 契约。
-#[tokio::test]
-async fn reload_mcp_endpoint_marks_skipped_actions() {
-    use tower::Service as _;
-
-    let mut settings = crate::config::Settings::default();
-    settings.integrations.mcp_servers = vec![crate::config::mcp_config::McpConfig {
-        name: "alpha".to_string(),
-        command: "cmd".to_string(),
-        args: vec![],
-        env: Default::default(),
-        cwd: None,
-        status: crate::config::mcp_config::McpServerStatus::Unknown,
-        capabilities: vec![],
-        auto_start: false,
-        filesystem_path: None,
-    }];
-    let (state, _temp) = test_app_state(settings).await;
-    let state = std::sync::Arc::new(state);
-
-    // 首轮 reload 经 HTTP 端点：快照为空 → alpha 进 plan（Connect）→
-    // auto_start=false → skipped 空操作（不 spawn 子进程：skip 分支在连接
-    // 之前返回；codegraph 注入条目经 dismissed 也走 skip）。
-    let (_health, mut protected) =
-        crate::daemon::routes::create_routers(state.clone(), "test-token".to_string());
-    let response = protected
-        .call(
-            axum::http::Request::builder()
-                .method("POST")
-                .uri("/api/v1/mcp/reload")
-                .header("authorization", "Bearer test-token")
-                .body(axum::body::Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
-        .await
-        .unwrap();
-    let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(value["changed"], serde_json::json!(true), "{value}");
-    let alpha_action = value["actions"]
-        .as_array()
-        .and_then(|actions| {
-            actions
-                .iter()
-                .find(|action| action["name"] == serde_json::json!("alpha"))
-        })
-        .unwrap_or_else(|| panic!("missing alpha action: {value}"));
-    assert_eq!(
-        alpha_action["skipped"],
-        serde_json::json!(true),
-        "auto_start=false 条目必须标注 skipped: {alpha_action}"
-    );
-    assert_eq!(alpha_action["error"], serde_json::json!(null));
 }

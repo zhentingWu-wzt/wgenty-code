@@ -1227,6 +1227,10 @@ struct SubagentObserver {
     messages: Mutex<Vec<ChatMessage>>,
     /// Shared with GuardingToolPort — drained into action_log on emit.
     permission_events: Arc<Mutex<Vec<(String, String)>>>,
+    /// 本轮消费的用户消息 id（消费回执）。与 `MailboxInbox` 共享：drain 写
+    /// （clear + push），`emit` 每帧只读 clone，整轮携带，绝不清空。
+    /// std Mutex，锁内不 await。
+    consumed_user_ids: Arc<Mutex<Vec<String>>>,
 }
 
 impl SubagentObserver {
@@ -1362,6 +1366,11 @@ impl SubagentObserver {
             error_details,
             events: action_log_snapshot,
             messages: self.cached_messages(),
+            consumed_message_ids: self
+                .consumed_user_ids
+                .lock()
+                .expect("lock poisoned: consumed_user_ids")
+                .clone(),
             text_delta,
             reasoning_delta,
             llm_phase: self
@@ -1581,6 +1590,9 @@ struct MailboxInbox {
     /// request_id -> pending approval waiter. Shared so the `request_approval`
     /// tool can register a waiter and this drain can resolve it.
     pending_approvals: Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>>,
+    /// 本轮消费的用户消息 id。与 `SubagentObserver` 共享：drain 写（clear + push），
+    /// observer 每帧只读 clone。std Mutex，锁内不 await。
+    consumed_user_ids: Arc<Mutex<Vec<String>>>,
 }
 
 impl MailboxInbox {
@@ -1590,6 +1602,7 @@ impl MailboxInbox {
         agent_id: &str,
         cancellation: tokio_util::sync::CancellationToken,
         pending_approvals: Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>>,
+        consumed_user_ids: Arc<Mutex<Vec<String>>>,
     ) -> Option<Self> {
         let path = crate::teams::mailbox::agent_inbox_path(agent_id)?;
         Some(Self {
@@ -1597,6 +1610,7 @@ impl MailboxInbox {
             name: agent_id.to_string(),
             cancellation,
             pending_approvals,
+            consumed_user_ids,
         })
     }
 }
@@ -1610,6 +1624,7 @@ impl MailboxInbox {
             name: "test".to_string(),
             cancellation: tokio_util::sync::CancellationToken::new(),
             pending_approvals: Arc::new(Mutex::new(HashMap::new())),
+            consumed_user_ids: Arc::new(Mutex::new(Vec::new())),
         }
     }
 }
@@ -1617,6 +1632,12 @@ impl MailboxInbox {
 #[async_trait]
 impl InboxPort for MailboxInbox {
     async fn drain(&self) -> Vec<crate::api::ChatMessage> {
+        // 新一轮开始：上一轮的消费回执作废（整轮携带、下一轮覆盖）。
+        // 先清再读：即便 receive_all 失败，也不会继续携带陈旧 id。
+        self.consumed_user_ids
+            .lock()
+            .expect("lock poisoned: consumed_user_ids")
+            .clear();
         let messages = match self.mailbox.receive_all().await {
             Ok(m) => m,
             Err(e) => {
@@ -1633,12 +1654,21 @@ impl InboxPort for MailboxInbox {
         let mut got_shutdown = false;
         for m in &messages {
             match m {
-                TeamMessage::Message { from, content, .. } => {
+                TeamMessage::Message {
+                    id, from, content, ..
+                } => {
                     if from == "user" {
                         // A human message from the UI: deliver as a user-role
                         // turn so OpenAI-compatible providers reliably surface
                         // it mid-conversation (system notes can be ignored).
                         user_messages.push(content.clone());
+                        if let Some(id) = id {
+                            // 消费回执：只记录带 id 的用户消息（旧记录无回执）。
+                            self.consumed_user_ids
+                                .lock()
+                                .expect("lock poisoned: consumed_user_ids")
+                                .push(id.clone());
+                        }
                     } else {
                         body.push(format!("[from {from}] {content}"));
                     }
@@ -1928,6 +1958,9 @@ pub async fn run_subagent_loop_with_permissions(
         progress_patcher,
     };
 
+    // 消费回执缓冲：MailboxInbox::drain 写、SubagentObserver::emit 读。
+    let consumed_user_ids: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+
     let observer = SubagentObserver {
         on_progress: on_progress.clone(),
         trace_id,
@@ -1945,6 +1978,7 @@ pub async fn run_subagent_loop_with_permissions(
         current_round: AtomicUsize::new(0),
         messages: Mutex::new(history.get().await),
         permission_events: event_log,
+        consumed_user_ids: Arc::clone(&consumed_user_ids),
     };
     // Task 4: observer moves into an `Arc` so it can be shared by BOTH wiring
     // points: (a) `LoopHooks.observer` (plain `&dyn RoundObserver` deref of
@@ -2002,6 +2036,7 @@ pub async fn run_subagent_loop_with_permissions(
         context.agent_id.as_str(),
         context.cancellation.clone(),
         pending_approvals.clone(),
+        consumed_user_ids.clone(),
     );
     let inbox = SubagentInbox {
         mailbox,
@@ -2440,6 +2475,7 @@ mod tests {
             .insert(
                 "failed-child".to_string(),
                 SubagentProgress {
+                    consumed_message_ids: vec![],
                     node_id: "failed-child".to_string(),
                     parent_id: None,
                     label: "failed child".to_string(),
@@ -3617,6 +3653,7 @@ mod tests {
         let path = temp.path().join("child-1.jsonl");
         Mailbox::new(path.clone())
             .send(&TeamMessage::Message {
+                id: None,
                 from: "peer".to_string(),
                 to: "child-1".to_string(),
                 content: "ping".to_string(),
@@ -3700,6 +3737,7 @@ mod tests {
             current_round: AtomicUsize::new(0),
             messages: Mutex::new(Vec::new()),
             permission_events: Arc::new(Mutex::new(Vec::new())),
+            consumed_user_ids: Arc::new(Mutex::new(Vec::new())),
         };
         observer.on_round_start(1, &[ChatMessage::user("hi")]);
         observer.on_text_delta("streaming...");
@@ -3723,6 +3761,7 @@ mod tests {
         let mailbox = Mailbox::new(path);
         mailbox
             .send(&TeamMessage::Message {
+                id: None,
                 from: "user".to_string(),
                 to: "agent-1".to_string(),
                 content: "please also check the tests".to_string(),
@@ -3735,6 +3774,7 @@ mod tests {
             name: "agent-1".to_string(),
             cancellation: tokio_util::sync::CancellationToken::new(),
             pending_approvals: Arc::new(Mutex::new(HashMap::new())),
+            consumed_user_ids: Arc::new(Mutex::new(Vec::new())),
         };
         let drained = inbox.drain().await;
         assert_eq!(drained.len(), 1, "one user message -> one injected message");
@@ -3745,5 +3785,126 @@ mod tests {
             .unwrap_or_default()
             .contains("please also check the tests"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 构造一个与 observer 共享同一 consumed_user_ids 缓冲的 inbox。
+    fn inbox_with_shared_buffer(
+        path: std::path::PathBuf,
+        consumed: &Arc<Mutex<Vec<String>>>,
+    ) -> MailboxInbox {
+        MailboxInbox {
+            mailbox: Mailbox::new(path),
+            name: "agent-1".to_string(),
+            cancellation: tokio_util::sync::CancellationToken::new(),
+            pending_approvals: Arc::new(Mutex::new(HashMap::new())),
+            consumed_user_ids: Arc::clone(consumed),
+        }
+    }
+
+    #[tokio::test]
+    async fn drain_records_consumed_user_ids_and_overwrites_next_round() {
+        use crate::teams::mailbox::{Mailbox, TeamMessage};
+        let dir =
+            std::env::temp_dir().join(format!("wgenty_consumed_test_{}", uuid::Uuid::new_v4()));
+        let path = dir.join("agent-1.jsonl");
+        let mailbox = Mailbox::new(path.clone());
+        let user = |id: Option<&str>, content: &str| TeamMessage::Message {
+            id: id.map(str::to_string),
+            from: "user".to_string(),
+            to: "agent-1".to_string(),
+            content: content.to_string(),
+            timestamp: "2026-01-01T00:00:00Z".to_string(),
+        };
+        // 第 1 轮：两条带 id 的用户消息 + 一条无 id 的旧记录 + 一条 agent 间消息。
+        mailbox.send(&user(Some("m-1"), "one")).await.unwrap();
+        mailbox.send(&user(Some("m-2"), "two")).await.unwrap();
+        mailbox.send(&user(None, "legacy")).await.unwrap();
+        mailbox
+            .send(&TeamMessage::Message {
+                id: Some("m-agent".to_string()),
+                from: "peer".to_string(),
+                to: "agent-1".to_string(),
+                content: "not user".to_string(),
+                timestamp: "t".to_string(),
+            })
+            .await
+            .unwrap();
+
+        let consumed: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let inbox = inbox_with_shared_buffer(path.clone(), &consumed);
+        let drained = inbox.drain().await;
+        assert_eq!(drained.len(), 4);
+        assert_eq!(
+            *consumed.lock().unwrap(),
+            vec!["m-1".to_string(), "m-2".to_string()],
+            "only from==user && id.is_some(), in file order"
+        );
+
+        // 第 2 轮：只消费一条新的；集合被覆盖而不是累加。
+        mailbox.send(&user(Some("m-3"), "three")).await.unwrap();
+        inbox.drain().await;
+        assert_eq!(
+            *consumed.lock().unwrap(),
+            vec!["m-3".to_string()],
+            "next drain overwrites the previous round's set"
+        );
+
+        // 第 3 轮：没有消息 → 集合清空（上一轮回执不再携带）。
+        inbox.drain().await;
+        assert!(consumed.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn observer_emit_carries_consumed_ids_on_every_frame() {
+        let consumed: Arc<Mutex<Vec<String>>> =
+            Arc::new(Mutex::new(vec!["m-1".into(), "m-2".into()]));
+        let captured: Arc<Mutex<Vec<SubagentProgress>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured_cb = Arc::clone(&captured);
+        let observer = SubagentObserver {
+            on_progress: Some(Arc::new(move |p: SubagentProgress| {
+                captured_cb.lock().expect("lock poisoned: captured").push(p);
+            })),
+            trace_id: 1,
+            max_rounds: 3,
+            start: Instant::now(),
+            started_at_ms: 0,
+            token_budget_k: None,
+            context_char_limit: 1000,
+            action_log: Mutex::new(Vec::new()),
+            text_snapshot: Mutex::new(None),
+            current_params: Mutex::new(None),
+            cumulative_tokens: Mutex::new(0),
+            llm_phase: Mutex::new(None),
+            current_round: AtomicUsize::new(0),
+            messages: Mutex::new(Vec::new()),
+            permission_events: Arc::new(Mutex::new(Vec::new())),
+            model_routing: None,
+            consumed_user_ids: Arc::clone(&consumed),
+        };
+        // 同一轮内连发三帧（running → tool → terminal）。
+        observer.emit(SubagentStatus::Running, Some(1), None, None, None, None);
+        observer.emit(
+            SubagentStatus::Running,
+            Some(1),
+            Some("file_read".into()),
+            None,
+            None,
+            None,
+        );
+        observer.emit(SubagentStatus::Completed, Some(1), None, None, None, None);
+        {
+            let frames = captured.lock().unwrap();
+            assert_eq!(frames.len(), 3);
+            for f in frames.iter() {
+                assert_eq!(
+                    f.consumed_message_ids,
+                    vec!["m-1", "m-2"],
+                    "every frame carries the set"
+                );
+            }
+        }
+        // 缓冲必须没被 emit 清空（整轮携带；清空只发生在下一次 drain）。
+        assert_eq!(*consumed.lock().unwrap(), vec!["m-1", "m-2"]);
     }
 }

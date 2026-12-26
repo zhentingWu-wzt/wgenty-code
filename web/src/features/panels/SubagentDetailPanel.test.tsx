@@ -4,6 +4,7 @@
  */
 import { render, screen, waitFor, fireEvent, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { DaemonClient } from "../../api/client";
 import type { ChatMessage, TraceEvent } from "../../api/types";
@@ -353,11 +354,14 @@ function jsonResponse(payload: unknown, status = 200): Response {
 
 /** Stub fetch that returns a configurable child transcript (messages) and can
  *  record message POSTs. */
-function stubFetchRich(opts: {
-  status: string;
-  messages: ChatMessage[];
-  postCalls?: { url: string; body: unknown }[];
-}) {
+function stubFetchRich(
+  opts: {
+    status: string;
+    messages: ChatMessage[];
+    postCalls?: { url: string; body: unknown }[];
+  },
+  selfViewExtra: Record<string, unknown> = {},
+) {
   return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.includes("/__daemon-info")) return new Response("nf", { status: 404 });
@@ -384,6 +388,7 @@ function stubFetchRich(opts: {
           round: 2,
           max_rounds: 100,
           messages: opts.messages,
+          ...selfViewExtra,
         },
         children: [],
       });
@@ -524,6 +529,130 @@ describe("SubagentDetailPanel composer handoff", () => {
     expect(useSubagentComposerStore.getState().terminal).toBe(false);
     unmount();
     expect(useSubagentComposerStore.getState().targetCap).toBeNull();
+  });
+});
+
+describe("SubagentDetailPanel pending queue receipts", () => {
+  beforeEach(resetStores);
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("轮询到 consumed_message_ids 后移出对应队列项", async () => {
+    vi.stubGlobal(
+      "fetch",
+      stubFetchRich(
+        { status: "Running", messages: [{ role: "user", content: "initial" }] },
+        { consumed_message_ids: ["m-1"] },
+      ),
+    );
+    seedDirectory("Running");
+    useSubagentComposerStore.getState().clearAllQueues();
+    useSubagentComposerStore.getState().enqueueChildMessage(NODE_ID, "m-1", "a");
+    useSubagentComposerStore.getState().enqueueChildMessage(NODE_ID, "m-2", "b");
+
+    renderPanel();
+
+    await waitFor(() =>
+      expect(
+        useSubagentComposerStore.getState().pendingChildMessages[NODE_ID].map((m) => m.messageId),
+      ).toEqual(["m-2"]),
+    );
+    expect(useSubagentComposerStore.getState().agentId).toBe(NODE_ID);
+  });
+
+  it("终态且队列非空时清空并提示未送达数量", async () => {
+    vi.stubGlobal(
+      "fetch",
+      stubFetchRich({ status: "Completed", messages: [{ role: "assistant", content: "done" }] }),
+    );
+    seedDirectory("Completed");
+    useSubagentComposerStore.getState().clearAllQueues();
+    useSubagentComposerStore.getState().enqueueChildMessage(NODE_ID, "m-1", "a");
+    useSubagentComposerStore.getState().enqueueChildMessage(NODE_ID, "m-2", "b");
+
+    renderPanel();
+
+    await waitFor(() => {
+      expect(useSubagentComposerStore.getState().pendingChildMessages[NODE_ID]).toBeUndefined();
+    });
+    expect(await screen.findByRole("status")).toHaveTextContent("子代理已结束，2 条消息未送达");
+  });
+
+  it("终态但队列为空时不提示", async () => {
+    vi.stubGlobal(
+      "fetch",
+      stubFetchRich({ status: "Completed", messages: [{ role: "assistant", content: "done" }] }),
+    );
+    seedDirectory("Completed");
+    useSubagentComposerStore.getState().clearAllQueues();
+
+    renderPanel();
+    await screen.findByText("done");
+
+    expect(screen.queryByText(/未送达/)).not.toBeInTheDocument();
+  });
+
+  it("终态帧同时携带 consumed_message_ids：已消费的不计入未送达数", async () => {
+    vi.stubGlobal(
+      "fetch",
+      stubFetchRich(
+        { status: "Completed", messages: [{ role: "assistant", content: "done" }] },
+        { consumed_message_ids: ["m-1"] },
+      ),
+    );
+    seedDirectory("Completed");
+    useSubagentComposerStore.getState().clearAllQueues();
+    useSubagentComposerStore.getState().enqueueChildMessage(NODE_ID, "m-1", "a");
+    useSubagentComposerStore.getState().enqueueChildMessage(NODE_ID, "m-2", "b");
+
+    renderPanel();
+
+    await waitFor(() => {
+      expect(useSubagentComposerStore.getState().pendingChildMessages[NODE_ID]).toBeUndefined();
+    });
+    expect(await screen.findByRole("status")).toHaveTextContent("子代理已结束，1 条消息未送达");
+    expect(screen.getAllByText(/未送达/)).toHaveLength(1);
+  });
+
+  it("trace 先报终态（轮询已停）：触发一次最终 load，清空队列并提示", async () => {
+    // Poll responses say Running; terminal arrives via the trace store only.
+    vi.stubGlobal(
+      "fetch",
+      stubFetchRich({ status: "Running", messages: [{ role: "user", content: "initial" }] }),
+    );
+    seedDirectory("Running");
+    useSubagentComposerStore.getState().clearAllQueues();
+    useSubagentComposerStore.getState().enqueueChildMessage(NODE_ID, "m-1", "a");
+    useSubagentComposerStore.getState().enqueueChildMessage(NODE_ID, "m-2", "b");
+
+    renderPanel();
+    await screen.findByText("initial");
+    // Queue untouched so far.
+    expect(useSubagentComposerStore.getState().pendingChildMessages[NODE_ID]).toHaveLength(2);
+
+    // SSE terminal event lands BEFORE the next 3s poll tick.
+    act(() => {
+      useSubagentTraceStore.getState().upsertFromEvent({
+        ts: Date.now(),
+        session_id: SESSION_ID,
+        node_id: NODE_ID,
+        parent_id: "root-agent",
+        label: "task",
+        status: "Completed",
+        elapsed_ms: 1,
+        cumulative_tokens: 1,
+        kind: "progress",
+      } as TraceEvent);
+    });
+
+    // Fetch still answers Running — the terminal truth comes from the trace
+    // store. The panel must still clear the queue and report the leftovers.
+    await waitFor(() => {
+      expect(useSubagentComposerStore.getState().pendingChildMessages[NODE_ID]).toBeUndefined();
+    });
+    expect(await screen.findByRole("status")).toHaveTextContent("子代理已结束，2 条消息未送达");
   });
 });
 

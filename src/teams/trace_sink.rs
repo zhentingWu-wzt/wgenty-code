@@ -136,6 +136,10 @@ pub struct TraceEvent {
     /// subscribers can render a question modal without polling.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<crate::daemon::interaction_bridge::QuestionPayload>,
+    /// 本轮已被该 subagent 消费的用户消息 id（非累计，整轮每帧携带）。
+    /// 让 SSE / WS 订阅方（Web、TUI server-side）无需轮询即可移出待投递队列项。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub consumed_message_ids: Vec<String>,
     /// Present only for rate-limit events (`kind` = rate_limited /
     /// rate_limit_cleared). Advisory for the live UI badge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -244,6 +248,7 @@ impl TraceEvent {
             },
             permission: None,
             question: None,
+            consumed_message_ids: p.consumed_message_ids.clone(),
             rate_limit: None,
         }
     }
@@ -287,6 +292,7 @@ impl TraceEvent {
             },
             permission: Some(approval.clone()),
             question: None,
+            consumed_message_ids: Vec::new(),
             rate_limit: None,
         }
     }
@@ -327,6 +333,7 @@ impl TraceEvent {
             },
             permission: None,
             question: Some(payload.clone()),
+            consumed_message_ids: Vec::new(),
             rate_limit: None,
         }
     }
@@ -371,6 +378,7 @@ impl TraceEvent {
             },
             permission: None,
             question: None,
+            consumed_message_ids: Vec::new(),
             rate_limit: Some(RateLimitInfo {
                 agent_id,
                 session_id,
@@ -705,6 +713,7 @@ mod tests {
             error_details: None,
             events: vec![],
             messages: vec![],
+            consumed_message_ids: Vec::new(),
             text_delta: None,
             reasoning_delta: None,
             llm_phase: None,
@@ -1234,5 +1243,43 @@ mod tests {
     fn test_compose_progress_callback_none() {
         let composed = compose_progress_callback(None, None);
         assert!(composed.is_none(), "neither side must yield None");
+    }
+
+    #[test]
+    fn trace_event_carries_consumed_ids_and_omits_empty() {
+        // 复用本文件既有 `make_progress()` fixture（brief 中的
+        // `sample_progress(status)` 不存在；status 由调用方覆写）。
+        let sample_progress = |status: SubagentStatus| SubagentProgress {
+            status,
+            ..make_progress()
+        };
+
+        let mut p = sample_progress(SubagentStatus::Running);
+        p.consumed_message_ids = vec!["m-1".into(), "m-2".into()];
+        let ev = TraceEvent::from_progress(&p, "sess");
+        assert_eq!(ev.consumed_message_ids, vec!["m-1", "m-2"]);
+        let json = serde_json::to_value(&ev).unwrap();
+        assert_eq!(
+            json["consumed_message_ids"],
+            serde_json::json!(["m-1", "m-2"])
+        );
+
+        // Terminal frame carries the set just the same (receipt rides every frame).
+        let mut done = sample_progress(SubagentStatus::Completed);
+        done.consumed_message_ids = vec!["m-3".into()];
+        assert_eq!(
+            TraceEvent::from_progress(&done, "sess").consumed_message_ids,
+            vec!["m-3"]
+        );
+
+        // Empty -> field omitted on the wire.
+        p.consumed_message_ids.clear();
+        let json = serde_json::to_value(TraceEvent::from_progress(&p, "sess")).unwrap();
+        assert!(json.get("consumed_message_ids").is_none());
+
+        // Legacy JSONL line without the field still parses.
+        let legacy = r#"{"ts":1,"session_id":"s","node_id":"n","parent_id":null,"label":"","status":"Running","round":null,"current_tool":null,"current_params":null,"elapsed_ms":0,"progress_delta":null,"token_budget_k":null,"cumulative_tokens":0,"error":null,"kind":"progress"}"#;
+        let back: TraceEvent = serde_json::from_str(legacy).unwrap();
+        assert!(back.consumed_message_ids.is_empty());
     }
 }

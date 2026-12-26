@@ -107,6 +107,7 @@ impl SubagentTree {
                     error_details: None,
                     events: Vec::new(),
                     messages: self_view.messages,
+                    consumed_message_ids: self_view.consumed_message_ids.clone(),
                     text_delta: None,
                     reasoning_delta: None,
                     llm_phase: None,
@@ -127,6 +128,7 @@ impl SubagentTree {
                         text_snapshot: child.text_snapshot,
                         cumulative_tokens: child.cumulative_tokens,
                         messages: child.messages,
+                        consumed_message_ids: child.consumed_message_ids.clone(),
                         round: child.round,
                         max_rounds: child.max_rounds,
                         current_tool: None,
@@ -378,6 +380,7 @@ mod tests {
             model_routing: None,
             events: Vec::new(),
             messages: Vec::new(),
+            consumed_message_ids: Vec::new(),
         }
     }
 
@@ -612,6 +615,7 @@ mod tests {
                 elapsed_ms: 0,
                 round: None,
                 max_rounds: None,
+                consumed_message_ids: Vec::new(),
                 model_routing: None,
             },
             children: vec![crate::daemon::models::DirectChildResponse {
@@ -627,6 +631,7 @@ mod tests {
                 elapsed_ms: 0,
                 round: None,
                 max_rounds: None,
+                consumed_message_ids: Vec::new(),
                 model_routing: None,
             }],
         });
@@ -652,6 +657,7 @@ mod tests {
                 elapsed_ms: 0,
                 round: None,
                 max_rounds: None,
+                consumed_message_ids: Vec::new(),
                 model_routing: None,
             },
             children: Vec::new(),
@@ -686,6 +692,7 @@ mod tests {
                 elapsed_ms: 0,
                 round: None,
                 max_rounds: None,
+                consumed_message_ids: Vec::new(),
                 model_routing: None,
             },
             children: vec![crate::daemon::models::DirectChildResponse {
@@ -701,6 +708,7 @@ mod tests {
                 elapsed_ms: 0,
                 round: None,
                 max_rounds: None,
+                consumed_message_ids: Vec::new(),
                 model_routing: None,
             }],
         });
@@ -733,6 +741,7 @@ mod tests {
                 elapsed_ms: 0,
                 round: None,
                 max_rounds: None,
+                consumed_message_ids: Vec::new(),
                 model_routing: None,
             },
             children: vec![crate::daemon::models::DirectChildResponse {
@@ -748,6 +757,7 @@ mod tests {
                 elapsed_ms: 0,
                 round: None,
                 max_rounds: None,
+                consumed_message_ids: Vec::new(),
                 model_routing: None,
             }],
         });
@@ -759,6 +769,54 @@ mod tests {
         assert_eq!(cached.children[0].navigation_capability, "cap-child");
         assert_eq!(tree.nodes["root"].progress.messages.len(), 1);
         assert_eq!(tree.nodes["child"].progress.messages.len(), 1);
+    }
+
+    #[test]
+    fn replace_local_passes_consumed_message_ids_through() {
+        // local-view 轮询透传消费回执：self 与 child 节点都必须带上 view 里的
+        // consumed_message_ids，否则 trace upsert 之间的轮询帧会把它归零。
+        let mut tree = SubagentTree::default();
+        tree.replace_local(crate::daemon::models::LocalAgentViewResponse {
+            self_view: crate::daemon::models::SelfAgentResponse {
+                model_routing: None,
+                agent_id: "root".to_string(),
+                status: crate::agent::AgentLifecycleStatus::Running,
+                label: "Root".to_string(),
+                text_snapshot: None,
+                cumulative_tokens: 0,
+                messages: Vec::new(),
+                started_at: 0,
+                elapsed_ms: 0,
+                round: None,
+                max_rounds: None,
+                consumed_message_ids: vec!["m-root".to_string()],
+            },
+            children: vec![crate::daemon::models::DirectChildResponse {
+                model_routing: None,
+                agent_id: "child".to_string(),
+                status: crate::agent::AgentLifecycleStatus::Running,
+                label: "Child".to_string(),
+                summary: None,
+                navigation_capability: "cap-child".to_string(),
+                text_snapshot: None,
+                cumulative_tokens: 0,
+                messages: Vec::new(),
+                started_at: 0,
+                elapsed_ms: 0,
+                round: None,
+                max_rounds: None,
+                consumed_message_ids: vec!["m-1".to_string(), "m-2".to_string()],
+            }],
+        });
+
+        assert_eq!(
+            tree.nodes["child"].progress.consumed_message_ids,
+            vec!["m-1".to_string(), "m-2".to_string()]
+        );
+        assert_eq!(
+            tree.nodes["root"].progress.consumed_message_ids,
+            vec!["m-root".to_string()]
+        );
     }
 
     #[test]

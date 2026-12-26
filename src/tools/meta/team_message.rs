@@ -122,6 +122,7 @@ impl Tool for TeamMessageTool {
                     })?
                     .to_string();
                 let msg = TeamMessage::Message {
+                    id: None,
                     from: from.clone(),
                     to: to.clone(),
                     content,
@@ -258,6 +259,7 @@ mod tests {
         let mailbox = Mailbox::new(path);
         mailbox
             .send(&TeamMessage::Message {
+                id: None,
                 from: "sender".into(),
                 to: "recipient-1".into(),
                 content: "hello team".into(),

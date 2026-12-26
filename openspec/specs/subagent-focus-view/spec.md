@@ -2,7 +2,9 @@
 
 ## Purpose
 TBD - created by archiving change subagent-focus-view. Update Purpose after archive.
+
 ## Requirements
+
 ### Requirement: Full-screen subagent focus view
 The TUI SHALL provide a full-screen focus view that replaces the main chat layout when a user selects a subagent from the status bar and presses Enter. The focus view SHALL display the complete execution timeline of the selected subagent, including all events (Thought, Action, ToolResult, Error, Completion) without truncation.
 
@@ -26,6 +28,8 @@ The TUI SHALL provide a full-screen focus view that replaces the main chat layou
 ### Requirement: Focus view navigation and exit
 The focus view SHALL use the subagent selector as the sole keyboard-interactive area for navigation: ↑↓ SHALL navigate the selector (the "main" entry plus all visible subagents) and Enter SHALL switch the displayed subagent or exit to the main chat. The event timeline SHALL be read-only, scrollable only via mouse wheel. Fold shortcuts (`t`, `Ctrl+O`, `Ctrl+E`) SHALL be always available and SHALL NOT depend on any focus area; while the focus view is open they SHALL operate on the focus view's timeline and SHALL NOT affect the main chat's message collapse state. The focus view SHALL return to the main chat layout when the user presses Esc or selects the "main" entry and presses Enter.
 
+**Input mode exception.** While the displayed subagent is non-terminal, pressing `i` SHALL enter the focus view's input mode: an input box SHALL appear below the header, keyboard input SHALL route to that input box (navigation and fold shortcuts SHALL be suspended), Enter SHALL send the text to the displayed subagent's inbox and exit input mode, and Esc SHALL discard the draft and exit input mode without sending. While in input mode, Esc SHALL NOT close the focus view. Pressing `i` while the displayed subagent is terminal SHALL be a no-op. The input mode SHALL NOT be available for the "main" entry.
+
 #### Scenario: Arrow keys navigate the selector
 - **WHEN** the focus view is open
 - **THEN** ↑↓ SHALL move the selector cursor (▶) among the "main" entry and all visible subagents, wrapping at both ends
@@ -44,32 +48,61 @@ The focus view SHALL use the subagent selector as the sole keyboard-interactive 
 - **AND** PageUp/PageDown SHALL have no effect inside the focus view
 
 #### Scenario: Fold toggle is always available
-- **WHEN** the user presses `t` inside the focus view
+- **WHEN** the user presses `t` inside the focus view (not in input mode)
 - **THEN** the focus view SHALL toggle fold/expand of all tool calls in the timeline
 - **AND** this behavior SHALL NOT depend on any focus area
 
 #### Scenario: Ctrl+E toggles fold of all tool calls in focus view
-- **WHEN** the focus view is open and the user presses Ctrl+E
+- **WHEN** the focus view is open and the user presses Ctrl+E (not in input mode)
 - **THEN** the focus view SHALL toggle fold/expand of all tool calls in the timeline (same as `t`)
 - **AND** SHALL NOT affect the main chat's message collapse state
 
 #### Scenario: Ctrl+O toggles fold of the last tool call in focus view
-- **WHEN** the focus view is open and the user presses Ctrl+O
+- **WHEN** the focus view is open and the user presses Ctrl+O (not in input mode)
 - **THEN** the focus view SHALL toggle fold/expand of the last tool call in the timeline
 - **AND** SHALL NOT affect the main chat's message collapse state
 
 #### Scenario: Tab is a no-op
-- **WHEN** the user presses Tab inside the focus view
+- **WHEN** the user presses Tab inside the focus view (not in input mode)
 - **THEN** no focus toggle SHALL occur; Tab SHALL be a no-op
 
 #### Scenario: Exiting focus view returns to main chat
-- **WHEN** the user presses Esc while in the focus view
+- **WHEN** the user presses Esc while in the focus view (not in input mode)
 - **THEN** the TUI SHALL close the focus view and restore the main chat + input layout
 - **AND** the input box SHALL regain focus for text entry
 - **AND** the subagent status bar SHALL remain visible if subagents are still running
 
+#### Scenario: Enter input mode with i
+- **WHEN** the focus view displays a non-terminal subagent and the user presses `i`
+- **THEN** an input box SHALL appear below the header
+- **AND** the selector border SHALL no longer be highlighted as the active interactive area
+- **AND** typing SHALL edit the input box rather than trigger navigation shortcuts
+
+#### Scenario: Send from input mode
+- **WHEN** the user types text in input mode and presses Enter
+- **THEN** the text SHALL be sent to the displayed subagent's inbox
+- **AND** the text SHALL appear in the focus view's pending queue row
+- **AND** input mode SHALL exit and the selector SHALL regain interactive highlight
+
+#### Scenario: Cancel input mode
+- **WHEN** the user presses Esc in input mode
+- **THEN** the draft SHALL be discarded without sending
+- **AND** input mode SHALL exit and the focus view SHALL remain open
+
+#### Scenario: i is a no-op on terminal subagent
+- **WHEN** the focus view displays a terminal (completed / failed / cancelled) subagent and the user presses `i`
+- **THEN** no input box SHALL appear
+- **AND** the selector SHALL remain the interactive area
+
+#### Scenario: d deletes the head of the queue
+- **WHEN** the displayed subagent has one or more queued messages and the user presses `d` (not in input mode)
+- **THEN** the focus view SHALL request deletion of the oldest queued message via the message deletion endpoint
+- **AND** on success the queue row SHALL reflect the remaining count (or disappear when empty)
+- **AND** if the message was already consumed (deletion rejected as not found), the queue item SHALL be removed and the user SHALL see a notice that it was already read
+- **AND** when the queue is empty `d` SHALL be a no-op
+
 ### Requirement: Focus view subagent selector bar
-The focus view SHALL include a subagent selector bar at the bottom of the screen, listing a "main" entry (for returning to the main chat) followed by all real subagents (active and completed) with their status icons and labels. Placeholder/wrapper nodes that carry no execution information SHALL NOT appear in the selector — this includes both 1:1 wrapper nodes (e.g., a "task:" entry wrapping a single subagent) and 1:N grouping nodes (e.g., a "delegate:" entry that groups several sub-tasks but has no events or messages of its own). Grouping nodes SHALL be excluded from the selector, from active/total counts, and from the active-node list used by the status bar. The selector allows direct switching between subagent views without returning to the main chat. The selector SHALL be the sole keyboard-interactive area in the focus view.
+The focus view SHALL include a subagent selector bar at the bottom of the screen, listing a "main" entry (for returning to the main chat) followed by all real subagents (active and completed) with their status icons and labels. Placeholder/wrapper nodes that carry no execution information SHALL NOT appear in the selector — this includes both 1:1 wrapper nodes (e.g., a "task:" entry wrapping a single subagent) and 1:N grouping nodes (e.g., a "delegate:" entry that groups several sub-tasks but has no events or messages of its own). Grouping nodes SHALL be excluded from the selector, from active/total counts, and from the active-node list used by the status bar. The selector allows direct switching between subagent views without returning to the main chat. The selector SHALL be the sole keyboard-interactive area in the focus view, except while input mode is active (see 「Focus view navigation and exit」).
 
 #### Scenario: Selector shows main entry plus real subagents only
 - **WHEN** the focus view is open and there are 3 real subagents (1 running, 2 completed)
@@ -104,7 +137,7 @@ The focus view SHALL include a subagent selector bar at the bottom of the screen
 - **THEN** the selector SHALL visually distinguish the currently viewed subagent (● marker) from the cursor position (▶ marker)
 
 #### Scenario: Selector border indicates interactive area
-- **WHEN** the focus view is open
+- **WHEN** the focus view is open (not in input mode)
 - **THEN** the selector border SHALL be highlighted (active color) to indicate it is the interactive area
 - **AND** the timeline border SHALL be dimmed to indicate it is read-only
 
@@ -147,3 +180,27 @@ Each event type in the focus view timeline SHALL be visually distinguishable by 
 - **WHEN** a Completion event is displayed
 - **THEN** it SHALL be rendered with a ✅ icon and green color, showing the completion status and optional summary
 
+### Requirement: Focus view pending-message queue row
+
+While the focus view displays a subagent that has one or more messages waiting to be consumed, the focus view SHALL render a pending queue row directly below the header showing the number of queued messages and the text of the oldest queued message. The row SHALL disappear when the queue becomes empty. When the displayed subagent reaches a terminal state with messages still queued, the queue SHALL be cleared and the row SHALL be replaced by a transient notice stating that the subagent ended with N messages undelivered; the transient notice SHALL be displayed for no more than 5 seconds. The queue SHALL be keyed per subagent so that switching the displayed subagent shows that subagent's own queue.
+
+#### Scenario: Queue row appears after sending
+- **WHEN** the user sends a message from input mode
+- **THEN** a queue row SHALL appear below the header showing 1 queued message and its text
+
+#### Scenario: Queue row updates on consumption
+- **WHEN** the displayed subagent consumes a queued message
+- **THEN** the queue row SHALL show the remaining count
+- **AND** the consumed message SHALL appear in the timeline as a user message without the steering envelope
+- **AND** the row SHALL disappear once the queue is empty
+
+#### Scenario: Queue row is per subagent
+- **WHEN** subagent A has 2 queued messages and subagent B has none
+- **AND** the user switches the focus view from A to B
+- **THEN** the queue row SHALL not be shown for B
+- **AND** switching back to A SHALL show the queue row with 2 queued messages
+
+#### Scenario: Terminal subagent clears the queue
+- **WHEN** the displayed subagent reaches a terminal state with 2 messages still queued
+- **THEN** the queue SHALL be cleared
+- **AND** the focus view SHALL show a notice that the subagent ended with 2 messages undelivered

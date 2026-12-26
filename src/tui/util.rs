@@ -832,6 +832,13 @@ pub fn agent_phase_from_event(event: &AppEvent) -> Option<AgentPhase> {
         | AppEvent::SkillsReloadRequested
         | AppEvent::SkillsReloaded { .. }
         | AppEvent::SkillsReloadFailed(_)
+        | AppEvent::SendChildMessageRequested { .. }
+        | AppEvent::RemoveHeadChildMessageRequested
+        | AppEvent::ChildMessagesUndelivered { .. }
+        | AppEvent::ChildMessageQueued { .. }
+        | AppEvent::ChildMessageSendFailed { .. }
+        | AppEvent::ChildMessageRemoved { .. }
+        | AppEvent::ChildMessageDeleteFailed { .. }
         | AppEvent::McpListRequested
         | AppEvent::McpReloadRequested
         | AppEvent::McpServersLoaded(_)

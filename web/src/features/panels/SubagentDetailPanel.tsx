@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+
 import {
   AlertCircle,
   ChevronDown,
@@ -138,6 +139,10 @@ export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Pr
   const [cancelling, setCancelling] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [retryNotice, setRetryNotice] = useState<string | null>(null);
+  // Terminal-with-leftovers: the shared queue is cleared and this inline
+  // notice replaces the toast the spec asked for (the app no longer uses
+  // sonner). Disappears with the next non-terminal load or tab switch.
+  const [undeliveredNotice, setUndeliveredNotice] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   // The scroll container is the <main> wrapper in App.tsx (overflow-y-auto);
   // discovered from the bottom sentinel via closest(). Unlike the main chat
@@ -176,6 +181,24 @@ export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Pr
         parentChildren = v.children;
       }
       setView(v);
+      // 消费回执：按 id 移出待投递队列项（整轮每帧携带同一集合，重复调用幂等）。
+      const consumed = v.self_view.consumed_message_ids ?? [];
+      if (consumed.length > 0) {
+        useSubagentComposerStore.getState().markChildMessagesConsumed(nodeId, consumed);
+      }
+      // 终态：剩余消息不会再被消费，清空并提示数量。Trace-first：the SSE
+      // terminal event usually lands before the poll that would observe it, so
+      // trust the trace store's node status alongside the view.
+      const traceStatus =
+        useSubagentTraceStore.getState().nodes.get(nodeId)?.status ?? "";
+      if (isTerminal(v.self_view.status) || isTerminal(traceStatus)) {
+        const discarded = useSubagentComposerStore.getState().clearChildMessages(nodeId);
+        if (discarded > 0) {
+          setUndeliveredNotice(`子代理已结束，${discarded} 条消息未送达`);
+        }
+      } else {
+        setUndeliveredNotice(null);
+      }
       setTargetCap(chain.length > 1 ? cap : null);
       setError(null);
     } catch (e) {
@@ -234,10 +257,26 @@ export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Pr
   // Publish the Composer routing target for the App-level Composer (the
   // panel's in-panel textarea is gone; the shared Composer owns send/stop).
   const terminalNow = isTerminal(status);
+  // Terminal usually arrives via the trace store before the next poll tick
+  // would observe it; the poll effect above then stops without a final load.
+  // Run one final load on that flip so receipts apply and leftovers clear.
+  // Idempotent: a queue already cleared returns 0 → no second toast. Skip the
+  // mount pass (loadInitial already covers a view that is terminal on mount).
+  const mountedRef = useRef(false);
   useEffect(() => {
-    useSubagentComposerStore.getState().setTarget(targetCap, rootSessionId, terminalNow);
+    if (!mountedRef.current) {
+      mountedRef.current = true;
+      return;
+    }
+    if (!terminalNow) return;
+    // Deferred like the poll tick so the rule sees no synchronous setState.
+    const t = setTimeout(() => void load(), 0);
+    return () => clearTimeout(t);
+  }, [terminalNow, load]);
+  useEffect(() => {
+    useSubagentComposerStore.getState().setTarget(targetCap, rootSessionId, terminalNow, nodeId);
     return () => useSubagentComposerStore.getState().clear();
-  }, [targetCap, rootSessionId, terminalNow]);
+  }, [targetCap, rootSessionId, terminalNow, nodeId]);
 
   // Volatile rate-limit badge: driven by rate_limited / rate_limit_cleared
   // trace events keyed by nodeId; countdown ticks once a second.
@@ -369,6 +408,14 @@ export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Pr
       {retryNotice && (
         <div className="rounded-md border border-border bg-muted/40 px-3 py-2 text-[12px] text-muted-foreground">
           {retryNotice}
+        </div>
+      )}
+      {undeliveredNotice && (
+        <div
+          role="status"
+          className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-[12px] text-warning"
+        >
+          {undeliveredNotice}
         </div>
       )}
 

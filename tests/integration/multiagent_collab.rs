@@ -25,6 +25,7 @@ async fn mailbox_peer_to_peer_delivery() {
     // A sends to B.
     b_mailbox
         .send(&TeamMessage::Message {
+            id: None,
             from: "agent-A".into(),
             to: "agent-B".into(),
             content: "please review src/auth.rs".into(),

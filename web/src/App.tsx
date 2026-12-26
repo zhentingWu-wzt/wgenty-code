@@ -39,7 +39,11 @@ import { setSkillCommands } from "./components/slashCommands";
 import { sessionMessagesToDisplay } from "./agent/sessionLoad";
 import { loadSessionUsage } from "./agent/sessionUsage";
 import { usePermissionTrace } from "./hooks/usePermissionTrace";
-import { resolveComposerTarget, useSubagentComposerStore } from "./state/subagentComposerStore";
+import {
+  resolveComposerTarget,
+  sendChildMessageOrReport,
+  useSubagentComposerStore,
+} from "./state/subagentComposerStore";
 import { usePermissionModeSync } from "./hooks/usePermissionModeSync";
 import { useSubagentDirectory } from "./hooks/useSubagentDirectory";
 import { usePolling } from "./hooks/usePolling";
@@ -577,9 +581,9 @@ export function App() {
                 !previewTabMeta &&
                 !diffTabMeta &&
                 !workgraphTabId && (
-                  <>
-                    <TurnStatus />
-                    <ModelModeChips client={client} />
+                <>
+                  <TurnStatus />
+                  <ModelModeChips client={client} />
                     {composerNotice && composerNotice.key === composerNoticeKey && (
                       <div
                         role={composerNotice.kind === "error" ? "alert" : "status"}
@@ -592,73 +596,86 @@ export function App() {
                         {composerNotice.text}
                       </div>
                     )}
-                    <Composer
-                      onSend={(text) => {
-                        const route = resolveComposerTarget(
-                          activeTabId,
-                          useSubagentComposerStore.getState(),
+                  <Composer
+                    onSend={(text) => {
+                      const route = resolveComposerTarget(
+                        activeTabId,
+                        useSubagentComposerStore.getState(),
+                      );
+                      if (route.kind === "child") {
+                        setComposerNotice(null);
+                        void sendChildMessageOrReport(route, text, client.sendChildMessage.bind(client)).then(
+                          (outcome) => {
+                            if (!outcome.ok) {
+                              setComposerNotice({ key: composerNoticeKey, ...outcome.notice });
+                            }
+                          },
                         );
-                        if (route.kind === "child") {
-                          setComposerNotice(null);
-                          void client
-                            .sendChildMessage(route.sessionId, route.cap, text)
-                            .then(() => {
-                              setComposerNotice({
-                                key: composerNoticeKey,
-                                kind: "info",
-                                text: "消息已发送，子代理将在下一轮开始时收到。",
-                              });
-                            })
-                            .catch((e) => {
-                              setComposerNotice({
-                                key: composerNoticeKey,
-                                kind: "error",
-                                text: `发送失败：${e instanceof Error ? e.message : String(e)}`,
-                              });
-                            });
-                          return;
-                        }
-                        const subState = useSubagentComposerStore.getState();
-                        if (
-                          activeTabId?.startsWith("subagent:") &&
-                          (subState.terminal || !subState.targetCap)
-                        ) {
-                          setComposerNotice({
-                            key: composerNoticeKey,
-                            kind: "error",
-                            text: "该子代理已结束或不可寻址，无法继续对话。",
-                          });
-                          return;
-                        }
-                        if (!activeId || !activeStore) return;
-                        const state = activeStore.getState();
-                        if (state.isRunning) {
-                          // A turn is active — queue the message and auto-send it
-                          // once the current turn finishes cleanly. Mirrors the
-                          // TUI pending_inputs / submit_input path.
-                          state.enqueueInput(text);
-                        } else {
-                          void runSessionTurn(client, activeId, text);
-                        }
-                      }}
-                      onStop={() => {
-                        const route = resolveComposerTarget(
-                          activeTabId,
-                          useSubagentComposerStore.getState(),
-                        );
-                        if (route.kind === "child") {
-                          void client.cancelChild(route.sessionId, route.cap);
-                          return;
-                        }
-                        if (activeId) void stopSessionTurn(client, activeId);
-                      }}
-                      onSteer={(index) => {
-                        if (activeId) void steerQueuedInput(client, activeId, index);
-                      }}
-                      onCommand={handleCommand}
-                    />
-                  </>
-                )}
+                        return;
+                      }
+                      const subState = useSubagentComposerStore.getState();
+                      if (
+                        activeTabId?.startsWith("subagent:") &&
+                        (subState.terminal || !subState.targetCap)
+                      ) {
+                        setComposerNotice({
+                          key: composerNoticeKey,
+                          kind: "error",
+                          text: "该子代理已结束或不可寻址，无法继续对话。",
+                        });
+                        return;
+                      }
+                      if (!activeId || !activeStore) return;
+                      const state = activeStore.getState();
+                      if (state.isRunning) {
+                        // A turn is active — queue the message and auto-send it
+                        // once the current turn finishes cleanly. Mirrors the
+                        // TUI pending_inputs / submit_input path.
+                        state.enqueueInput(text);
+                      } else {
+                        void runSessionTurn(client, activeId, text);
+                      }
+                    }}
+                    onStop={() => {
+                      const route = resolveComposerTarget(
+                        activeTabId,
+                        useSubagentComposerStore.getState(),
+                      );
+                      if (route.kind === "child") {
+                        void client.cancelChild(route.sessionId, route.cap);
+                        return;
+                      }
+                      if (activeId) void stopSessionTurn(client, activeId);
+                    }}
+                    onSteer={(index) => {
+                      if (activeId) void steerQueuedInput(client, activeId, index);
+                    }}
+                    onRemoveChildMessage={async (id) => {
+                      const route = resolveComposerTarget(activeTabId, useSubagentComposerStore.getState());
+                      if (route.kind !== "child") throw new Error("子代理已结束或不可寻址");
+                      return client.removeChildMessage(route.sessionId, route.cap, id);
+                    }}
+                    onResendChildMessage={async (oldId, newText) => {
+                      const route = resolveComposerTarget(activeTabId, useSubagentComposerStore.getState());
+                      if (route.kind !== "child") return;
+                      await client.removeChildMessage(route.sessionId, route.cap, oldId).catch(() => {});
+                      useSubagentComposerStore.getState().removeChildMessage(route.agentId, oldId);
+                      const outcome = await sendChildMessageOrReport(
+                        route,
+                        newText,
+                        client.sendChildMessage.bind(client),
+                      );
+                      if (!outcome.ok) {
+                        setComposerNotice({ key: composerNoticeKey, ...outcome.notice });
+                      }
+                    }}
+                    onChildQueueNotice={(notice) =>
+                      setComposerNotice({ key: composerNoticeKey, ...notice })
+                    }
+                    onCommand={handleCommand}
+                  />
+                </>
+              )}
             </div>
           </SessionStoreContext.Provider>
           <RightRail client={client} />

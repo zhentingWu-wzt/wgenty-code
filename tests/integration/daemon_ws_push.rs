@@ -112,6 +112,7 @@ fn trace_event(session_id: &str) -> TraceEvent {
         kind: TraceEventKind::Progress,
         permission: None,
         question: None,
+        consumed_message_ids: Vec::new(),
         rate_limit: None,
     }
 }
@@ -295,6 +296,7 @@ fn progress_event(
             error_details: None,
             events: vec![],
             messages: vec![],
+            consumed_message_ids: Vec::new(),
             model_routing: None,
         },
         session_id,

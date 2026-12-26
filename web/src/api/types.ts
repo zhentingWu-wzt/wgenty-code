@@ -307,6 +307,8 @@ export interface TraceEvent {
   /** Present only for rate-limit events (`kind` = rate_limited /
    *  rate_limit_cleared). */
   rate_limit?: RateLimitInfo | null;
+  /** 本轮已消费的用户消息 id（非累计）。Rust 侧 `skip_serializing_if` 为空时不出现，故可选。 */
+  consumed_message_ids?: string[];
   /** Model routing decision for the subagent that emitted this progress
    *  event (Task 5.1). */
   model_routing?: ModelRoutingInfo | null;
@@ -374,6 +376,8 @@ export interface SelfAgentResponse {
   max_rounds?: number | null;
   /** Model messages captured by the progress callback. */
   messages: ChatMessage[];
+  /** 本轮已消费的用户消息 id（非累计）。用于把待投递队列项移出。 */
+  consumed_message_ids?: string[];
   /** Model routing decision recorded for this agent. */
   model_routing?: ModelRoutingInfo | null;
 }
@@ -393,6 +397,19 @@ export interface DirectChildResponse {
   round?: number | null;
   max_rounds?: number | null;
   messages: ChatMessage[];
+  /** 本轮已消费的用户消息 id（非累计）。用于把待投递队列项移出。 */
+  consumed_message_ids?: string[];
+  /** Model routing decision recorded for this child agent. */
+  model_routing?: ModelRoutingInfo | null;
+}
+
+/** `POST /agents/children/:cap/message` 的响应。Mirrors `SendChildMessageResponse`.
+ *  `message_id` is `Option<String>` on the Rust side (serialized as `null`
+ *  when absent); the 200 path always populates it today, but callers must
+ *  guard — treat a missing id as a failed send. */
+export interface SendChildMessageResponse {
+  queued: boolean;
+  message_id: string | null;
   /** Model routing decision recorded for this child agent. */
   model_routing?: ModelRoutingInfo | null;
 }
@@ -416,6 +433,8 @@ export interface AgentDirectoryEntry {
   elapsed_ms: number;
   round: number | null;
   max_rounds: number | null;
+  /** 本轮已消费的用户消息 id（非累计）。用于把待投递队列项移出。 */
+  consumed_message_ids?: string[];
   depth: number;
   children: AgentDirectoryEntry[];
   /** Model routing decision recorded for this agent. */

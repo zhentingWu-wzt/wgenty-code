@@ -17,7 +17,16 @@ impl App {
         let area = f.area();
 
         // Full-screen focus view takes over the entire terminal.
+        // `focus` borrows `self.subagent_focus` immutably for the whole
+        // block, so take the input box out first and put it back after —
+        // rendering it needs a `&mut` that the shared borrow would forbid.
+        let mut focus_input = self.focus_input.take();
         if let Some(ref focus) = self.subagent_focus {
+            let queue = self
+                .pending_child_messages
+                .get(focus.node_id.as_str())
+                .cloned()
+                .unwrap_or_default();
             components::subagent_focus_view::FocusView::render(
                 f,
                 area,
@@ -26,9 +35,13 @@ impl App {
                 &self.completed_at,
                 std::time::Instant::now(),
                 self.spinner_frame,
+                &queue,
+                focus_input.as_mut(),
             );
+            self.focus_input = focus_input;
             return;
         }
+        self.focus_input = focus_input;
 
         // Layout: chat | [panel] | status | [subagent_status_bar] | pending | input
         let has_question = self.question_state.visible;

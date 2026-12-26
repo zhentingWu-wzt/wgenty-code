@@ -2,7 +2,9 @@
 //!
 //! Each team member has a dedicated JSONL inbox file at `.team/inbox/{name}.jsonl`.
 //! Messages are appended; reading drains the mailbox (read + truncate).
-//! Thread safety is provided by per-mailbox tokio::sync::Mutex.
+//! Thread safety is provided by a per-instance tokio::sync::Mutex: it
+//! serializes calls on the SAME `Mailbox` instance only. Mutual exclusion
+//! across instances sharing one inbox path is the caller's responsibility.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -17,6 +19,12 @@ use tokio::sync::Mutex;
 pub enum TeamMessage {
     /// Direct message to a team member
     Message {
+        /// 发送方为用户消息分配的标识（daemon `send_child_message` 生成 uuid）。
+        /// `None` = agent 间消息或升级前的记录；不参与待投递队列。
+        /// 序列化时省略该字段（与 `ApprovalRequest` 可选字段风格一致，旧格
+        /// 式 agent 间消息保持逐字节不变，不产生 `"id":null`）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
         from: String,
         to: String,
         content: String,
@@ -211,6 +219,85 @@ impl Mailbox {
         Ok(messages)
     }
 
+    /// Remove all `Message` records whose `id` equals `id` (expected: exactly
+    /// one; uuid ids make duplicates impossible). Returns `true` if a line was
+    /// removed, `false` if no record matched (already drained, legacy record
+    /// without id, or unknown id).
+    ///
+    /// Concurrency: the mutex serializes `remove`/`send`/`receive_all` calls on
+    /// the SAME `Mailbox` instance only. Production opens multiple `Mailbox`
+    /// instances for the same inbox path (daemon `send_child_message` per
+    /// request, `MailboxInbox::for_agent`, the DELETE handler); cross-instance
+    /// mutual exclusion is the caller's responsibility (to be provided by
+    /// sharing one `Mailbox` instance per agent on the daemon side, Task 4).
+    /// For readers, `rename` is atomic: they observe either the old file or
+    /// the fully rewritten file, never a half-written one.
+    ///
+    /// Unparseable lines are preserved verbatim (unlike `receive_all`, which
+    /// drops them) — this is intentional, so unknown/legacy records are never
+    /// silently destroyed by a removal.
+    pub async fn remove(&self, id: &str) -> std::io::Result<bool> {
+        let _guard = self.lock.lock().await;
+
+        if !self.path.exists() {
+            return Ok(false);
+        }
+
+        let file = fs::File::open(&self.path).await?;
+        let reader = BufReader::new(file);
+        let mut lines = reader.lines();
+
+        let mut kept: Vec<String> = Vec::new();
+        let mut removed = false;
+        while let Some(line) = lines.next_line().await? {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let is_target = serde_json::from_str::<TeamMessage>(&line).ok().is_some_and(
+                |m| matches!(m, TeamMessage::Message { id: Some(ref x), .. } if x == id),
+            );
+            if is_target {
+                removed = true;
+            } else {
+                kept.push(line);
+            }
+        }
+
+        if !removed {
+            return Ok(false);
+        }
+
+        // 每次调用生成唯一临时文件名：多个 `Mailbox` 实例指向同一路径时
+        // 也不会互相覆盖对方的临时文件（rename 前中断最多残留一个孤儿
+        // tmp 文件，不影响主文件）。
+        let tmp = self
+            .path
+            .with_extension(format!("jsonl.{}.tmp", uuid::Uuid::new_v4()));
+        let result: std::io::Result<()> = async {
+            let mut out = fs::File::create(&tmp).await?;
+            // 空结果写 0 字节，与 `receive_all` 的 truncate 语义一致，保证
+            // `has_messages()`（length > 0）在清空后为 false。
+            let body = if kept.is_empty() {
+                String::new()
+            } else {
+                kept.join("\n") + "\n"
+            };
+            out.write_all(body.as_bytes()).await?;
+            // tokio `File` 无用户态缓冲，`flush` 是 no-op；`sync_all` 才真正
+            // 表达「rename 前数据落盘」的意图。
+            out.sync_all().await?;
+            drop(out);
+            fs::rename(&tmp, &self.path).await?;
+            Ok(())
+        }
+        .await;
+        // 失败路径清理临时文件，避免残留孤儿 tmp（rename 已成功时是 no-op）。
+        if result.is_err() {
+            let _ = fs::remove_file(&tmp).await;
+        }
+        result.map(|_| true)
+    }
+
     /// Check if there are pending messages (without draining)
     pub async fn has_messages(&self) -> std::io::Result<bool> {
         let _guard = self.lock.lock().await;
@@ -284,6 +371,7 @@ impl TeamManager {
     /// Send direct message
     pub async fn send_message(&self, from: &str, to: &str, content: &str) -> std::io::Result<()> {
         let msg = TeamMessage::Message {
+            id: None,
             from: from.to_string(),
             to: to.to_string(),
             content: content.to_string(),
@@ -314,5 +402,131 @@ impl TeamManager {
     /// Check if team is configured
     pub fn is_active(&self) -> bool {
         !self.config.members.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod mailbox_tests {
+    use super::*;
+
+    /// 返回 `(TempDir, Mailbox, 路径)`；`TempDir` 由测试持有到结束，panic
+    /// 时也会被 drop 清理，无需手动 `remove_dir_all`。
+    fn temp_mailbox() -> (tempfile::TempDir, Mailbox, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("inbox.jsonl");
+        (dir, Mailbox::new(path.clone()), path)
+    }
+
+    fn user_msg(id: &str, content: &str) -> TeamMessage {
+        TeamMessage::Message {
+            id: Some(id.to_string()),
+            from: "user".to_string(),
+            to: "agent-1".to_string(),
+            content: content.to_string(),
+            timestamp: "2026-01-01T00:00:00Z".to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn remove_deletes_only_the_matching_id() {
+        let (_dir, mailbox, _path) = temp_mailbox();
+        mailbox.send(&user_msg("a", "first")).await.unwrap();
+        mailbox.send(&user_msg("b", "second")).await.unwrap();
+        mailbox.send(&user_msg("c", "third")).await.unwrap();
+
+        assert!(mailbox.remove("b").await.unwrap(), "b must be removed");
+        let left = mailbox.receive_all().await.unwrap();
+        let ids: Vec<&str> = left
+            .iter()
+            .map(|m| match m {
+                TeamMessage::Message { id, .. } => id.as_deref().unwrap_or(""),
+                _ => "",
+            })
+            .collect();
+        assert_eq!(ids, vec!["a", "c"], "order preserved, b gone");
+    }
+
+    #[tokio::test]
+    async fn remove_missing_id_returns_false_and_keeps_file() {
+        let (_dir, mailbox, path) = temp_mailbox();
+        mailbox.send(&user_msg("a", "first")).await.unwrap();
+
+        assert!(!mailbox.remove("zzz").await.unwrap(), "no hit -> false");
+        assert!(path.exists(), "file must not vanish on a miss");
+        let left = mailbox.receive_all().await.unwrap();
+        assert_eq!(left.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn remove_skips_records_without_id_and_other_variants() {
+        let (_dir, mailbox, _path) = temp_mailbox();
+        // 升级前的记录：无 id 字段。
+        mailbox
+            .send(&TeamMessage::Message {
+                id: None,
+                from: "user".to_string(),
+                to: "agent-1".to_string(),
+                content: "legacy".to_string(),
+                timestamp: "2026-01-01T00:00:00Z".to_string(),
+            })
+            .await
+            .unwrap();
+        mailbox
+            .send(&TeamMessage::Broadcast {
+                from: "root".to_string(),
+                content: "hello all".to_string(),
+                timestamp: "2026-01-01T00:00:00Z".to_string(),
+            })
+            .await
+            .unwrap();
+        mailbox.send(&user_msg("x", "target")).await.unwrap();
+
+        assert!(mailbox.remove("x").await.unwrap());
+        let left = mailbox.receive_all().await.unwrap();
+        assert_eq!(left.len(), 2, "legacy + broadcast untouched");
+    }
+
+    #[test]
+    fn legacy_json_without_id_still_deserializes() {
+        let line = r#"{"type":"message","from":"user","to":"a","content":"old","timestamp":"t"}"#;
+        let msg: TeamMessage = serde_json::from_str(line).expect("legacy record must parse");
+        assert!(matches!(msg, TeamMessage::Message { id: None, .. }));
+    }
+
+    #[tokio::test]
+    async fn remove_racing_with_send_never_loses_the_new_message() {
+        let (_dir, mailbox, _path) = temp_mailbox();
+        mailbox.send(&user_msg("a", "first")).await.unwrap();
+        // 并发：删除 a 的同时追加 b。二者共用同一把 tokio 锁，串行化后
+        // 无论谁先拿锁，b 都必须存活。
+        let late = user_msg("b", "late");
+        let (removed, _) = tokio::join!(mailbox.remove("a"), mailbox.send(&late));
+        assert!(removed.unwrap());
+        let left = mailbox.receive_all().await.unwrap();
+        assert_eq!(left.len(), 1, "exactly the late message survives");
+    }
+
+    #[tokio::test]
+    async fn message_without_id_serializes_without_id_field() {
+        let msg = TeamMessage::Message {
+            id: None,
+            from: "user".to_string(),
+            to: "agent-1".to_string(),
+            content: "legacy".to_string(),
+            timestamp: "2026-01-01T00:00:00Z".to_string(),
+        };
+        let json = serde_json::to_string(&msg).unwrap();
+        assert!(!json.contains("\"id\""), "no \"id\" key: got {}", json);
+    }
+
+    #[tokio::test]
+    async fn remove_only_line_leaves_empty_file_and_no_pending() {
+        let (_dir, mailbox, path) = temp_mailbox();
+        mailbox.send(&user_msg("only", "solo")).await.unwrap();
+
+        assert!(mailbox.remove("only").await.unwrap());
+        let len = std::fs::metadata(&path).unwrap().len();
+        assert_eq!(len, 0, "file must be truncated to 0 bytes, got {}", len);
+        assert!(!mailbox.has_messages().await.unwrap());
     }
 }

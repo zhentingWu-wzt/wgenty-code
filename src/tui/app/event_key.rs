@@ -2,6 +2,7 @@
 
 use super::types::*;
 use super::App;
+use crate::tui::components::input::{is_submit_key, InputBox};
 use crate::tui::components::subagent_focus_view::{visible_node_ids, FocusViewState};
 use crate::tui::components::subagent_status_bar::active_node_ids;
 use crate::tui::traits::Component;
@@ -14,7 +15,72 @@ impl App {
         // Full-screen subagent focus view: while open it swallows all keys
         // (Esc exits; ↑↓ navigate the selector; Enter switches to the
         // selected subagent or exits on "main"; 't' folds tool calls;
+        // 'i' enters input mode; 'd' deletes the pending-queue head;
         // mouse wheel scrolls the read-only timeline).
+        //
+        // ── Input mode (`i`): everything but Esc / Ctrl+P / Ctrl+L / submit
+        //    goes to the textarea; navigation and fold shortcuts are suspended.
+        //    This layer sits BEFORE the `if let Some(ref mut focus)` block so
+        //    the `node_id` / capability are pre-extracted and never borrowed
+        //    across the `focus_input.as_mut()` mutable borrow.
+        // Guard: the event loop may close the focus view while a draft is open
+        // (TurnStarted / cancel). Drop the stale input instead of letting an
+        // invisible textarea swallow every key on the main screen.
+        if self.focus_input.is_some() && self.subagent_focus.is_none() {
+            self.focus_input = None;
+        }
+        if self.focus_input.is_some() {
+            if key.code == KeyCode::Esc {
+                // Leave input mode only; the focus view stays open (spec:
+                // "While in input mode, Esc SHALL NOT close the focus view").
+                self.focus_input = None;
+                return;
+            }
+            let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+            let is_passthrough =
+                ctrl && matches!(key.code, KeyCode::Char('p') | KeyCode::Char('l'));
+            if !is_passthrough {
+                let node_id = self.subagent_focus.as_ref().map(|f| f.node_id.clone());
+                let cap = node_id
+                    .as_deref()
+                    .and_then(|id| self.subagent_tree.capability_for_child(id));
+                if let Some(input) = self.focus_input.as_mut() {
+                    // Ctrl+J arrives as Char('j')+CONTROL in raw mode. The
+                    // textarea binds it to delete_line_by_head by default, so
+                    // intercept it exactly like the main input box does.
+                    if key.code == KeyCode::Char('j')
+                        && key.modifiers.contains(KeyModifiers::CONTROL)
+                    {
+                        input.textarea.insert_char('\n');
+                        input.update_style();
+                        return;
+                    }
+                    if is_submit_key(key) {
+                        let text = input.take_text().trim().to_string();
+                        self.focus_input = None; // sent → exit input mode
+                        if !text.is_empty() {
+                            if let Some(capability) = cap {
+                                let _ = self
+                                    .event_tx
+                                    .send(AppEvent::SendChildMessageRequested { capability, text });
+                            } else {
+                                let _ = self.event_tx.send(AppEvent::SystemNotice(
+                                    "无法寻址该子代理：它不在当前 local view 的直接子节点中。"
+                                        .to_string(),
+                                ));
+                            }
+                        }
+                        return;
+                    }
+                    // Everything else (incl. Shift+Enter, which tui-textarea
+                    // maps to a newline) is edited by the textarea.
+                    input.textarea.input(key);
+                    input.update_style();
+                    return;
+                }
+            }
+            // passthrough (Ctrl+P / Ctrl+L) falls through to the global handlers.
+        }
         let mut exit_focus = false;
         if let Some(ref mut focus) = self.subagent_focus {
             match key.code {
@@ -75,6 +141,28 @@ impl App {
                         }
                         return;
                     }
+                }
+                // `i`: enter input mode on a non-terminal node (spec: terminal → no-op).
+                KeyCode::Char('i') if key.modifiers.is_empty() => {
+                    if !focus.status.is_terminal() {
+                        self.focus_input = Some(InputBox::new());
+                    }
+                    return;
+                }
+                // `d`: delete the head of the displayed subagent's pending queue.
+                // Only emits the request — the local queue is popped by the
+                // event handler once the daemon confirms (never here).
+                KeyCode::Char('d') if key.modifiers.is_empty() => {
+                    if self
+                        .pending_child_messages
+                        .get(focus.node_id.as_str())
+                        .is_some_and(|q| !q.is_empty())
+                    {
+                        let _ = self
+                            .event_tx
+                            .send(AppEvent::RemoveHeadChildMessageRequested);
+                    }
+                    return;
                 }
                 // Toggle fold: if any tools are expanded, collapse all;
                 // otherwise expand all. Uses the conversion shared with
@@ -624,11 +712,13 @@ impl App {
         //     Enter branch and is safe to claim here.
         //   - unmodified Enter -> submit.
         // Memory / session panels are slash-only (`/memory`, `/session`).
-        if key.code == KeyCode::Enter {
-            if key.modifiers.contains(KeyModifiers::SHIFT) {
-                self.input_box.textarea.insert_char('\n');
-                self.input_box.update_style();
-            } else if !self.input_box.is_empty() {
+        if key.code == KeyCode::Enter && key.modifiers.contains(KeyModifiers::SHIFT) {
+            self.input_box.textarea.insert_char('\n');
+            self.input_box.update_style();
+            return;
+        }
+        if is_submit_key(key) {
+            if !self.input_box.is_empty() {
                 let text = self.input_box.take_text();
                 let _ = self.event_tx.send(AppEvent::Submit(text));
             }
@@ -907,7 +997,11 @@ mod tests {
 
         app.handle_key_event(KeyCode::Enter.into());
 
-        tokio::time::timeout(Duration::from_secs(1), async {
+        // Real HTTP round-trips (cancel probe + usage fetch) plus three SSE
+        // reader spawns run inside this window; under the full parallel
+        // `--lib` suite 1s was too tight (~1/3 runs timed out with no defect).
+        // A genuine hang still fails loudly at 10s.
+        tokio::time::timeout(Duration::from_secs(10), async {
             while app.session_id != "loaded-session" || app.session_usage.is_none() {
                 let event = app
                     .event_rx
@@ -1383,6 +1477,358 @@ mod tests {
         assert!(
             perm.contains("across the disk"),
             "Plan read-only copy should describe full-disk read: {perm}"
+        );
+    }
+
+    // ── Focus view input mode (`i` / `d`) ──────────────────────────────────
+
+    /// Seed a Running root node `node_id` and open the focus view on it.
+    fn seed_running_node(app: &mut App, node_id: &str) {
+        app.subagent_tree.upsert(crate::progress::SubagentProgress {
+            model_routing: None,
+            node_id: node_id.to_string(),
+            parent_id: None,
+            label: "task: explore".to_string(),
+            status: crate::progress::SubagentStatus::Running,
+            round: Some(1),
+            max_rounds: Some(5),
+            current_tool: None,
+            current_params: None,
+            action_log: vec![],
+            text_snapshot: None,
+            text_delta: None,
+            reasoning_delta: None,
+            llm_phase: None,
+            started_at: 1,
+            elapsed_ms: 1,
+            metadata: None,
+            progress_delta: None,
+            token_budget_k: None,
+            cumulative_tokens: 0,
+            error_details: None,
+            events: vec![],
+            messages: vec![],
+            consumed_message_ids: vec![],
+        });
+        let state = FocusViewState::build(node_id, &app.subagent_tree).expect("node seeded");
+        app.subagent_focus = Some(state);
+    }
+
+    /// Press `i` and assert the focus view entered input mode.
+    fn enter_input_mode(app: &mut App) {
+        app.handle_key_event(KeyCode::Char('i').into());
+        assert!(app.focus_input.is_some(), "i must enter input mode");
+    }
+
+    /// `App::new` pre-loads at least one event (e.g. `SkillsReady`) onto the
+    /// channel; drop anything already queued so `event_rx.try_recv()` only
+    /// observes what the key under test emitted.
+    fn drain_pending_events(app: &mut App) {
+        while app.event_rx.try_recv().is_ok() {}
+    }
+
+    /// Drain and report whether any drained event satisfies `pred`. Robust to
+    /// `App::new`'s background `SkillsReady` landing after a drain (a raw
+    /// `try_recv().is_err()` would misreport it as the key under test having
+    /// emitted something).
+    fn emitted_any(app: &mut App, pred: impl Fn(&AppEvent) -> bool) -> bool {
+        let mut hit = false;
+        while let Ok(ev) = app.event_rx.try_recv() {
+            if pred(&ev) {
+                hit = true;
+            }
+        }
+        hit
+    }
+
+    #[tokio::test]
+    async fn input_mode_arrows_do_not_move_selector_and_esc_keeps_focus_open() {
+        let mut app = build_app();
+        seed_running_node(&mut app, "n1");
+        enter_input_mode(&mut app);
+        let before = app.subagent_focus.as_ref().unwrap().selector_index;
+
+        app.handle_key_event(KeyCode::Down.into());
+        assert_eq!(
+            app.subagent_focus.as_ref().unwrap().selector_index,
+            before,
+            "↑↓ suspended in input mode"
+        );
+
+        app.handle_key_event(KeyCode::Esc.into());
+        assert!(app.focus_input.is_none(), "Esc leaves input mode");
+        assert!(
+            app.subagent_focus.is_some(),
+            "Esc must NOT close the focus view"
+        );
+    }
+
+    #[tokio::test]
+    async fn input_mode_runes_go_to_textarea_and_enter_sends() {
+        let mut app = build_app();
+        seed_running_node(&mut app, "n1");
+        enter_input_mode(&mut app);
+        drain_pending_events(&mut app);
+        app.handle_key_event(KeyCode::Char('h').into());
+        app.handle_key_event(KeyCode::Char('i').into());
+        assert_eq!(app.focus_input.as_ref().unwrap().text(), "hi");
+
+        app.handle_key_event(KeyCode::Enter.into());
+        assert!(
+            app.focus_input.is_none(),
+            "Enter sends and exits input mode"
+        );
+        // `event_tx` is private but `event_key` is a child module of `app`, so the
+        // test reads `app.event_rx` directly (same as the session-switch tests
+        // above). `UnboundedReceiver` is not Clone — `try_recv` it in place.
+        assert!(
+            app.event_rx.try_recv().is_ok(),
+            "Enter emits an event (send request or unaddressable notice)"
+        );
+    }
+
+    #[tokio::test]
+    async fn shift_enter_inserts_newline_in_input_mode() {
+        let mut app = build_app();
+        seed_running_node(&mut app, "n1");
+        enter_input_mode(&mut app);
+        drain_pending_events(&mut app);
+        app.handle_key_event(crossterm::event::KeyEvent::new(
+            KeyCode::Enter,
+            crossterm::event::KeyModifiers::SHIFT,
+        ));
+        assert!(
+            app.focus_input.is_some(),
+            "Shift+Enter is a newline, not send"
+        );
+        assert_eq!(
+            app.focus_input.as_ref().unwrap().text(),
+            "\n",
+            "Shift+Enter inserts a newline in the textarea"
+        );
+        assert!(
+            !emitted_any(&mut app, |ev| {
+                matches!(
+                    ev,
+                    AppEvent::SendChildMessageRequested { .. } | AppEvent::SystemNotice(_)
+                )
+            }),
+            "Shift+Enter must not emit a send"
+        );
+    }
+
+    #[tokio::test]
+    async fn ctrl_j_inserts_newline_in_input_mode() {
+        // tui-textarea binds Ctrl+J to delete_line_by_head by default; the
+        // focus-view input must intercept it like the main input box does,
+        // otherwise the documented "newline" key wipes the current line on
+        // non-kitty terminals.
+        let mut app = build_app();
+        seed_running_node(&mut app, "n1");
+        enter_input_mode(&mut app);
+        app.handle_key_event(KeyCode::Char('h').into());
+        app.handle_key_event(KeyCode::Char('i').into());
+        app.handle_key_event(crossterm::event::KeyEvent::new(
+            KeyCode::Char('j'),
+            crossterm::event::KeyModifiers::CONTROL,
+        ));
+        assert_eq!(
+            app.focus_input.as_ref().unwrap().text(),
+            "hi\n",
+            "Ctrl+J appends a newline and keeps the typed text"
+        );
+    }
+
+    #[tokio::test]
+    async fn focus_closed_externally_while_in_input_mode_drops_the_input() {
+        // The event loop can close the focus view (TurnStarted/cancel) while a
+        // draft is open. The next key must not be swallowed by an invisible
+        // textarea: the layer drops `focus_input` and falls through.
+        let mut app = build_app();
+        seed_running_node(&mut app, "n1");
+        enter_input_mode(&mut app);
+        app.subagent_focus = None; // simulated external close (event.rs)
+        app.handle_key_event(KeyCode::Char('x').into());
+        assert!(
+            app.focus_input.is_none(),
+            "stale focus_input is dropped when no focus view is open"
+        );
+        assert_eq!(
+            app.input_box.text(),
+            "x",
+            "the keystroke falls through to the main input box"
+        );
+    }
+
+    #[tokio::test]
+    async fn i_is_noop_on_terminal_node() {
+        let mut app = build_app();
+        let mut p = crate::progress::SubagentProgress {
+            model_routing: None,
+            node_id: "n1".into(),
+            parent_id: None,
+            label: String::new(),
+            status: crate::progress::SubagentStatus::Completed,
+            round: None,
+            max_rounds: None,
+            current_tool: None,
+            current_params: None,
+            action_log: vec![],
+            text_snapshot: None,
+            text_delta: None,
+            reasoning_delta: None,
+            llm_phase: None,
+            started_at: 1,
+            elapsed_ms: 1,
+            metadata: None,
+            progress_delta: None,
+            token_budget_k: None,
+            cumulative_tokens: 0,
+            error_details: None,
+            events: vec![],
+            messages: vec![],
+            consumed_message_ids: vec![],
+        };
+        app.subagent_tree.upsert(p.clone());
+        p.status = crate::progress::SubagentStatus::Completed;
+        app.subagent_tree.upsert(p);
+        app.subagent_focus = Some(FocusViewState::build("n1", &app.subagent_tree).unwrap());
+        app.handle_key_event(KeyCode::Char('i').into());
+        assert!(app.focus_input.is_none(), "terminal node: i does nothing");
+    }
+
+    #[tokio::test]
+    async fn i_with_modifier_does_not_enter() {
+        let mut app = build_app();
+        seed_running_node(&mut app, "n1");
+        app.handle_key_event(crossterm::event::KeyEvent::new(
+            KeyCode::Char('i'),
+            KeyModifiers::CONTROL,
+        ));
+        assert!(
+            app.focus_input.is_none(),
+            "Ctrl+I is not the input-mode key"
+        );
+    }
+
+    #[tokio::test]
+    async fn d_removes_queue_head_and_is_noop_when_empty() {
+        let mut app = build_app();
+        seed_running_node(&mut app, "n1");
+        app.pending_child_messages.insert(
+            "n1".to_string(),
+            vec![
+                PendingChildMessage {
+                    message_id: "m-1".into(),
+                    text: "a".into(),
+                },
+                PendingChildMessage {
+                    message_id: "m-2".into(),
+                    text: "b".into(),
+                },
+            ],
+        );
+        drain_pending_events(&mut app);
+        app.handle_key_event(KeyCode::Char('d').into());
+        assert!(
+            matches!(
+                app.event_rx.try_recv(),
+                Ok(AppEvent::RemoveHeadChildMessageRequested)
+            ),
+            "d with a non-empty queue requests a head removal"
+        );
+        // `d` only emits the event — the local queue is untouched until the
+        // daemon confirms (Task 13's handler pops it).
+        assert_eq!(
+            app.pending_child_messages.get("n1").map(Vec::len),
+            Some(2),
+            "d must not pop the local queue itself"
+        );
+
+        app.pending_child_messages.clear();
+        app.handle_key_event(KeyCode::Char('d').into());
+        assert!(
+            !emitted_any(&mut app, |ev| {
+                matches!(ev, AppEvent::RemoveHeadChildMessageRequested)
+            }),
+            "empty queue: d is a no-op"
+        );
+    }
+
+    #[tokio::test]
+    async fn d_in_input_mode_types_d_not_deletes() {
+        let mut app = build_app();
+        seed_running_node(&mut app, "n1");
+        app.pending_child_messages.insert(
+            "n1".to_string(),
+            vec![PendingChildMessage {
+                message_id: "m-1".into(),
+                text: "a".into(),
+            }],
+        );
+        enter_input_mode(&mut app);
+        drain_pending_events(&mut app);
+        app.handle_key_event(KeyCode::Char('d').into());
+        assert!(app.focus_input.is_some(), "still in input mode");
+        assert_eq!(
+            app.focus_input.as_ref().unwrap().text(),
+            "d",
+            "d is typed into the textarea in input mode"
+        );
+        assert!(
+            !emitted_any(&mut app, |ev| {
+                matches!(ev, AppEvent::RemoveHeadChildMessageRequested)
+            }),
+            "d in input mode must not request a head removal"
+        );
+        assert_eq!(
+            app.pending_child_messages.get("n1").map(Vec::len),
+            Some(1),
+            "queue untouched"
+        );
+    }
+
+    #[tokio::test]
+    async fn ctrl_p_and_ctrl_l_pass_through_in_input_mode() {
+        let mut app = build_app();
+        seed_running_node(&mut app, "n1");
+        enter_input_mode(&mut app);
+        app.handle_key_event(crossterm::event::KeyEvent::new(
+            KeyCode::Char('p'),
+            KeyModifiers::CONTROL,
+        ));
+        assert!(
+            app.focus_input.is_some(),
+            "Ctrl+P is not swallowed by the textarea"
+        );
+        assert_eq!(
+            app.mode,
+            AgentMode::PlanMode,
+            "Ctrl+P reaches the global handler from input mode"
+        );
+        assert!(
+            app.focus_input.as_ref().unwrap().text().is_empty(),
+            "Ctrl+P must not type a 'p' into the textarea"
+        );
+
+        // Ctrl+L's global effect is a screen reset (scroll_offset → 0), which
+        // is observable without rendering; `mode` is NOT touched by Ctrl+L.
+        app.scroll_offset = 7;
+        app.handle_key_event(crossterm::event::KeyEvent::new(
+            KeyCode::Char('l'),
+            KeyModifiers::CONTROL,
+        ));
+        assert!(
+            app.focus_input.is_some(),
+            "Ctrl+L is not swallowed by the textarea"
+        );
+        assert_eq!(
+            app.scroll_offset, 0,
+            "Ctrl+L reaches the global handler from input mode"
+        );
+        assert!(
+            app.focus_input.as_ref().unwrap().text().is_empty(),
+            "Ctrl+L must not type an 'l' into the textarea"
         );
     }
 }

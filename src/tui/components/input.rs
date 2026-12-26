@@ -8,6 +8,8 @@ use ratatui::Frame;
 use tui_textarea::TextArea;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use crossterm::event::{KeyCode, KeyModifiers};
+
 /// Accent color used for command / bang prefix highlighting.
 const ACCENT: Color = Color::Rgb(147, 112, 219);
 const FG: Color = Color::White;
@@ -339,6 +341,18 @@ fn wrap_line_segments(line: &str, width: usize) -> Vec<String> {
         .collect()
 }
 
+/// Whether `key` should submit the input (vs. insert a newline).
+///
+/// Mirrors the main input box: `Enter` without SHIFT submits; Shift+Enter
+/// inserts a newline (kitty protocol). Ctrl+J never reaches here as `Enter`
+/// (raw mode decodes it as `Char('j') + CONTROL`) and is handled separately.
+/// Other modifiers (Ctrl/Alt+Enter) are NOT special-cased — parity with the
+/// main input's existing `KeyCode::Enter` branch. Shared by the main input and
+/// the focus view's child-message input so the two never drift.
+pub fn is_submit_key(key: crossterm::event::KeyEvent) -> bool {
+    key.code == KeyCode::Enter && !key.modifiers.contains(KeyModifiers::SHIFT)
+}
+
 /// Text inserted when confirming a completion match for the given trigger prefix.
 pub fn completion_insert_text(prefix: char, match_text: &str) -> String {
     match prefix {
@@ -408,5 +422,54 @@ mod tests {
         let h = box_.preferred_height(40);
         assert!(h > MIN_OUTER_HEIGHT);
         assert!(h <= MAX_OUTER_HEIGHT);
+    }
+}
+
+#[cfg(test)]
+mod submit_key_tests {
+    use super::is_submit_key;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
+        KeyEvent::new(code, modifiers)
+    }
+
+    #[test]
+    fn plain_enter_submits_shift_enter_does_not() {
+        assert!(is_submit_key(key(KeyCode::Enter, KeyModifiers::empty())));
+        // Shift+Enter inserts a newline in the main input (kitty protocol).
+        assert!(!is_submit_key(key(KeyCode::Enter, KeyModifiers::SHIFT)));
+    }
+
+    #[test]
+    fn ctrl_j_is_newline_not_submit() {
+        // Raw mode decodes Ctrl+J as Char('j') + CONTROL.
+        assert!(!is_submit_key(key(
+            KeyCode::Char('j'),
+            KeyModifiers::CONTROL
+        )));
+    }
+
+    #[test]
+    fn ctrl_enter_still_submits_like_the_main_input() {
+        // The main input only special-cases SHIFT on Enter; other modifiers
+        // fall through to submit. Keep parity so Task 12's swap is behavior-
+        // preserving.
+        assert!(is_submit_key(key(KeyCode::Enter, KeyModifiers::CONTROL)));
+        // SHIFT still wins when combined with another modifier: Ctrl+Shift+Enter
+        // is a newline, exactly as in the main input's `contains(SHIFT)` check.
+        assert!(!is_submit_key(key(
+            KeyCode::Enter,
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT
+        )));
+    }
+
+    #[test]
+    fn other_keys_never_submit() {
+        assert!(!is_submit_key(key(
+            KeyCode::Char('a'),
+            KeyModifiers::empty()
+        )));
+        assert!(!is_submit_key(key(KeyCode::Esc, KeyModifiers::empty())));
     }
 }

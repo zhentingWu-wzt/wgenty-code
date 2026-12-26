@@ -493,6 +493,9 @@ fn trace_event_to_progress(ev: &TraceEvent) -> SubagentProgress {
         error_details,
         events: Vec::new(),
         messages: Vec::new(),
+        // SSE 帧携带的消费回执 id 原样透传（Task 6 协调者附加要求）：
+        // TUI server-side 依赖它把待投递队列项移出，无需轮询。
+        consumed_message_ids: ev.consumed_message_ids.clone(),
         // Nonterminal live text delta from the trace stream (None on
         // terminal events — the terminal `result` is authoritative).
         text_delta: ev.text_delta.clone(),
@@ -1343,6 +1346,7 @@ mod tests {
             kind,
             permission: None,
             question: None,
+            consumed_message_ids: Vec::new(),
             rate_limit: None,
         }
     }
@@ -1362,6 +1366,25 @@ mod tests {
                 assert_eq!(p.cumulative_tokens, 1234);
                 assert!(p.action_log.is_empty());
                 assert!(p.messages.is_empty());
+                assert!(
+                    p.consumed_message_ids.is_empty(),
+                    "empty trace event must map to empty receipts"
+                );
+            }
+            other => panic!("expected SubagentTraceProgress, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn trace_progress_carries_consumed_message_ids() {
+        // 协调者附加要求：SSE 帧上的回执 id 必须沿 trace -> progress 映射
+        // 透传，否则 TUI server-side 的回执队列永远为空。
+        let mut ev = trace_ev(TraceEventKind::Progress);
+        ev.consumed_message_ids = vec!["m-1".into(), "m-2".into()];
+        let apps = trace_event_to_app_events(ev);
+        match &apps[0] {
+            AppEvent::SubagentTraceProgress(p) => {
+                assert_eq!(p.consumed_message_ids, vec!["m-1", "m-2"]);
             }
             other => panic!("expected SubagentTraceProgress, got {other:?}"),
         }

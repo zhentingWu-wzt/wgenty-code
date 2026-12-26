@@ -533,6 +533,57 @@ pub enum AppEvent {
     },
     /// The forced rescan failed (daemon down, auth, etc.). Carries the error.
     SkillsReloadFailed(String),
+    /// Focus view input mode: send `text` to the displayed subagent.
+    SendChildMessageRequested {
+        capability: String,
+        text: String,
+    },
+    /// Focus view `d`: delete the head of the displayed subagent's queue.
+    RemoveHeadChildMessageRequested,
+    /// A terminal subagent left queued messages undelivered (focus-view notice).
+    ChildMessagesUndelivered {
+        node_id: String,
+        count: usize,
+    },
+    /// [Internal] `SendChildMessageRequested` succeeded; append to the node's
+    /// pending queue under the server-issued `message_id`.
+    ChildMessageQueued {
+        node_id: String,
+        message_id: String,
+        text: String,
+    },
+    /// [Internal] `SendChildMessageRequested` failed. The draft is restored to
+    /// the focus input unless the daemon reported 409 (terminal subagent).
+    ChildMessageSendFailed {
+        node_id: String,
+        draft: String,
+        error: String,
+    },
+    /// [Internal] `RemoveHeadChildMessageRequested` completed. The local queue
+    /// is only mutated here, after the daemon answered. `already_read` means
+    /// the daemon answered 404 (consumed or unknown id).
+    ChildMessageRemoved {
+        node_id: String,
+        message_id: String,
+        already_read: bool,
+    },
+    /// [Internal] `RemoveHeadChildMessageRequested` failed on the transport
+    /// level. Clears the in-flight delete marker for `(node_id, message_id)`
+    /// and surfaces `删除失败：…` as a system notice. Routed through the App
+    /// (not a direct notice from the spawned task) so the marker is released
+    /// on every outcome — otherwise a failed delete would block `d` forever.
+    ChildMessageDeleteFailed {
+        node_id: String,
+        message_id: String,
+        error: String,
+    },
+}
+
+/// One user message queued for a subagent, keyed by the server-issued id.
+#[derive(Debug, Clone)]
+pub struct PendingChildMessage {
+    pub message_id: String,
+    pub text: String,
 }
 
 /// Payload for [`AppEvent::SkillsReady`].

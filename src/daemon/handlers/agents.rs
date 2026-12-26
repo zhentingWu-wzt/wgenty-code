@@ -205,6 +205,9 @@ pub(super) async fn assemble_local_view(
             round,
             max_rounds,
             messages,
+            consumed_message_ids: node
+                .map(|p| p.consumed_message_ids.clone())
+                .unwrap_or_default(),
             model_routing: node.and_then(|p| p.model_routing.clone()),
         });
     }
@@ -223,6 +226,9 @@ pub(super) async fn assemble_local_view(
             max_rounds: self_node.and_then(|progress| progress.max_rounds),
             messages: self_node
                 .map(|progress| progress.messages.clone())
+                .unwrap_or_default(),
+            consumed_message_ids: self_node
+                .map(|progress| progress.consumed_message_ids.clone())
                 .unwrap_or_default(),
             model_routing: self_node.and_then(|progress| progress.model_routing.clone()),
         },
@@ -320,6 +326,9 @@ pub(super) fn to_directory_entry(
         round: node.and_then(|p| p.round),
         max_rounds: node.and_then(|p| p.max_rounds),
         depth: entry.depth,
+        consumed_message_ids: node
+            .map(|p| p.consumed_message_ids.clone())
+            .unwrap_or_default(),
         model_routing: node.and_then(|p| p.model_routing.clone()),
         children,
     }
@@ -494,42 +503,40 @@ pub async fn cancel_child(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `POST /api/v1/agents/children/:capability/message?session_id=<id>` --
-/// inject a user message into a running direct child. The message is appended
-/// to the child's `.team/inbox/{agent_id}.jsonl` mailbox and drained at the
-/// next round boundary by `MailboxInbox` (so the model sees it as a user turn).
-///
-/// 404 unknown capability/session/viewer target; 409 when the child is
-/// already terminal (no rounds remain to consume the message).
-pub async fn send_child_message(
-    State(state): State<Arc<DaemonState>>,
-    Path(capability): Path<String>,
-    Query(params): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-    Json(body): Json<SendChildMessageRequest>,
-) -> Result<Json<SendChildMessageResponse>, (StatusCode, String)> {
-    let viewer = resolve_viewer_from_headers(&state, &headers)
+/// Shared gate for the child-messaging endpoints: viewer → session_id →
+/// navigation capability → terminal rejection. Both `send_child_message` and
+/// `remove_child_message` resolve their target through this helper so the
+/// four validation stages stay isomorphic (indistinguishable 404/409).
+async fn resolve_messaging_target(
+    state: &DaemonState,
+    capability: &str,
+    params: &HashMap<String, String>,
+    headers: &HeaderMap,
+) -> Result<crate::agent::AgentExecutionContext, (StatusCode, String)> {
+    let viewer = resolve_viewer_from_headers(state, headers)
         .await
         .ok_or((StatusCode::NOT_FOUND, "viewer not found".to_string()))?;
-    let session_id = params.get("session_id").map(|s| s.as_str()).ok_or((
-        StatusCode::BAD_REQUEST,
-        "session_id is required".to_string(),
-    ))?;
-    let content = body.content.trim();
-    if content.is_empty() {
-        return Err((StatusCode::BAD_REQUEST, "content is required".to_string()));
-    }
+    // Empty `session_id=` is treated as missing: an empty session id is a
+    // client bug (400), not an unknown session (404).
+    let session_id = params
+        .get("session_id")
+        .map(|s| s.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or((
+            StatusCode::BAD_REQUEST,
+            "session_id is required".to_string(),
+        ))?;
     let target_context = resolve_navigation_context(
         &state.coordinator,
         &state.capability_service,
-        &capability,
+        capability,
         &viewer,
         session_id,
     )
     .await
     .map_err(|_| (StatusCode::NOT_FOUND, "capability not found".to_string()))?;
 
-    // Reject messages to a finished child: no loop remains to consume them.
+    // A finished child has no loop left to consume (or acknowledge) messages.
     let status = {
         let progress_store = state.subagent_progress.read().await;
         progress_store
@@ -548,14 +555,44 @@ pub async fn send_child_message(
             ));
         }
     }
+    Ok(target_context)
+}
+
+/// `POST /api/v1/agents/children/:capability/message?session_id=<id>` --
+/// inject a user message into a running direct child. The message is appended
+/// to the child's `.team/inbox/{agent_id}.jsonl` mailbox and drained at the
+/// next round boundary by `MailboxInbox` (so the model sees it as a user turn).
+///
+/// 404 unknown capability/session/viewer target; 409 when the child is
+/// already terminal (no rounds remain to consume the message). The response
+/// carries the server-assigned `message_id` so the client can reconcile its
+/// pending-delivery queue against consumption receipts.
+pub async fn send_child_message(
+    State(state): State<Arc<DaemonState>>,
+    Path(capability): Path<String>,
+    Query(params): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+    Json(body): Json<SendChildMessageRequest>,
+) -> Result<Json<SendChildMessageResponse>, (StatusCode, String)> {
+    let content = body.content.trim();
+    if content.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "content is required".to_string()));
+    }
+    let target_context = resolve_messaging_target(&state, &capability, &params, &headers).await?;
 
     let path =
         crate::teams::mailbox::agent_inbox_path(target_context.agent_id.as_str()).ok_or((
             StatusCode::INTERNAL_SERVER_ERROR,
             "cannot resolve inbox path".to_string(),
         ))?;
-    let mailbox = crate::teams::mailbox::Mailbox::new(path);
+    // Shared per-path instance: serializes daemon-side send/remove on the
+    // same inbox (Mailbox's lock is per-instance — see DaemonState::shared_mailbox).
+    let mailbox = state.shared_mailbox(path).await;
+    // 服务端分配消息 id：客户端用它在「已发送」与「已消费」回执之间对账，
+    // 也是 DELETE …/message/:message_id 的键。
+    let message_id = uuid::Uuid::new_v4().to_string();
     let message = crate::teams::mailbox::TeamMessage::Message {
+        id: Some(message_id.clone()),
         from: "user".to_string(),
         to: target_context.agent_id.as_str().to_string(),
         content: content.to_string(),
@@ -567,7 +604,45 @@ pub async fn send_child_message(
             format!("failed to write inbox: {e}"),
         )
     })?;
-    Ok(Json(SendChildMessageResponse { queued: true }))
+    Ok(Json(SendChildMessageResponse {
+        queued: true,
+        message_id: Some(message_id),
+    }))
+}
+
+/// `DELETE /api/v1/agents/children/:capability/message/:message_id?session_id=`
+///
+/// Removes a still-undelivered user message from the child's inbox.
+/// `204` removed · `404` no such id (already drained / legacy) ·
+/// `409` child is terminal · `400` missing session_id.
+pub async fn remove_child_message(
+    State(state): State<Arc<DaemonState>>,
+    Path((capability, message_id)): Path<(String, String)>,
+    Query(params): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let target_context = resolve_messaging_target(&state, &capability, &params, &headers).await?;
+    let path =
+        crate::teams::mailbox::agent_inbox_path(target_context.agent_id.as_str()).ok_or((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "cannot resolve inbox path".to_string(),
+        ))?;
+    // Shared per-path instance — same rationale as send_child_message.
+    let mailbox = state.shared_mailbox(path).await;
+    let removed = mailbox.remove(&message_id).await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("failed to rewrite inbox: {e}"),
+        )
+    })?;
+    if removed {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err((
+            StatusCode::NOT_FOUND,
+            "message not found (already consumed or unknown id)".to_string(),
+        ))
+    }
 }
 
 /// `POST /api/v1/agents/task-groups/claim` -- atomically claim one ready

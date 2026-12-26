@@ -23,6 +23,15 @@ pub(crate) enum CancelRunOutcome {
     NotRunning,
 }
 
+/// Outcome of `DELETE /api/v1/agents/children/:capability/message/:id`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoveChildMessageOutcome {
+    /// The message was still queued and is now gone.
+    Removed,
+    /// No such id in the inbox — already consumed (or never existed).
+    NotFound,
+}
+
 /// Result of `POST /api/v1/tools/undo-turn` (code rollback of a turn range).
 ///
 /// Mirrors `CheckpointStore::RewindRangeReport`. The TUI uses `restored` for
@@ -314,24 +323,45 @@ impl DaemonClient {
             .context("create trusted UI viewer before scoped agent request")
     }
 
-    async fn scoped_request(&self, method: Method, url: &str) -> anyhow::Result<Response> {
+    /// `body` is `None` for bodyless requests; `Some(json)` attaches it as a
+    /// JSON body (`Content-Type: application/json`).
+    async fn scoped_request(
+        &self,
+        method: Method,
+        url: &str,
+        body: Option<&serde_json::Value>,
+    ) -> anyhow::Result<Response> {
         let token = self
             .viewer_token
             .read()
             .await
             .clone()
             .ok_or_else(|| anyhow::anyhow!("trusted UI viewer token is unavailable"))?;
-        self.http_tools()
+        let mut request = self
+            .http_tools()
             .request(method, url)
-            .header("X-Wgenty-Viewer-Token", token)
+            .header("X-Wgenty-Viewer-Token", token);
+        if let Some(json) = body {
+            request = request.json(json);
+        }
+        request
             .send()
             .await
             .context("send capability-scoped agent request")
     }
 
-    async fn send_scoped_request(&self, method: Method, url: &str) -> anyhow::Result<Response> {
+    /// Shared impl of [`send_scoped_request`] / [`send_scoped_request_with_body`]:
+    /// ensures a viewer token, sends once, and on a 401/404 rejection (daemon
+    /// restarted → viewer token invalidated) recreates the viewer and retries
+    /// exactly once.
+    async fn send_scoped_request_impl(
+        &self,
+        method: Method,
+        url: &str,
+        body: Option<&serde_json::Value>,
+    ) -> anyhow::Result<Response> {
         self.ensure_viewer().await?;
-        let response = self.scoped_request(method.clone(), url).await?;
+        let response = self.scoped_request(method.clone(), url, body).await?;
         if matches!(
             response.status(),
             StatusCode::UNAUTHORIZED | StatusCode::NOT_FOUND
@@ -339,9 +369,24 @@ impl DaemonClient {
             self.create_viewer()
                 .await
                 .context("refresh trusted UI viewer after scoped request rejection")?;
-            return self.scoped_request(method, url).await;
+            return self.scoped_request(method, url, body).await;
         }
         Ok(response)
+    }
+
+    async fn send_scoped_request(&self, method: Method, url: &str) -> anyhow::Result<Response> {
+        self.send_scoped_request_impl(method, url, None).await
+    }
+
+    /// Same as [`send_scoped_request`] but with a JSON body (POST/PUT). The
+    /// body is re-attached on the 401/404 viewer-refresh retry.
+    async fn send_scoped_request_with_body(
+        &self,
+        method: Method,
+        url: &str,
+        body: &serde_json::Value,
+    ) -> anyhow::Result<Response> {
+        self.send_scoped_request_impl(method, url, Some(body)).await
     }
 
     /// GET /api/v1/agents/self — root local view for `session_id`.
@@ -411,6 +456,63 @@ impl DaemonClient {
             anyhow::bail!("cancel_child ({})", resp.status());
         }
         Ok(())
+    }
+
+    /// POST a user message to a child's inbox; returns the server-issued
+    /// `message_id` the caller uses as the pending-queue key.
+    ///
+    /// Like [`cancel_child`], `capability` is the daemon-issued opaque token
+    /// and is interpolated unencoded. Any non-2xx (incl. 409 for a terminal
+    /// subagent) is an `Err` whose message contains the status.
+    pub async fn send_child_message(
+        &self,
+        session_id: &str,
+        capability: &str,
+        content: &str,
+    ) -> anyhow::Result<String> {
+        let url = format!(
+            "{}/api/v1/agents/children/{}/message?session_id={}",
+            self.base_url, capability, session_id
+        );
+        let body = serde_json::json!({ "content": content });
+        let resp = self
+            .send_scoped_request_with_body(Method::POST, &url, &body)
+            .await?;
+        if !resp.status().is_success() {
+            anyhow::bail!("send_child_message ({})", resp.status());
+        }
+        #[derive(serde::Deserialize)]
+        struct Body {
+            #[serde(default)]
+            message_id: Option<String>,
+        }
+        let body: Body = resp
+            .json()
+            .await
+            .context("decode send_child_message body")?;
+        body.message_id.context("daemon returned no message_id")
+    }
+
+    /// Delete a queued child message. 404 maps to [`RemoveChildMessageOutcome::NotFound`]
+    /// (already consumed, or an unknown id/capability — callers must not assume it
+    /// was read); any other non-2xx (incl. 409 terminal) is an error whose message
+    /// contains the status.
+    pub async fn remove_child_message(
+        &self,
+        session_id: &str,
+        capability: &str,
+        message_id: &str,
+    ) -> anyhow::Result<RemoveChildMessageOutcome> {
+        let url = format!(
+            "{}/api/v1/agents/children/{}/message/{}?session_id={}",
+            self.base_url, capability, message_id, session_id
+        );
+        let resp = self.send_scoped_request(Method::DELETE, &url).await?;
+        match resp.status() {
+            s if s.is_success() => Ok(RemoveChildMessageOutcome::Removed),
+            StatusCode::NOT_FOUND => Ok(RemoveChildMessageOutcome::NotFound),
+            s => anyhow::bail!("remove_child_message ({s})"),
+        }
     }
 
     /// `POST /api/v1/agents/task-groups/claim` -- atomically claim one ready
