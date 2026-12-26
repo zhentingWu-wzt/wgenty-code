@@ -2704,7 +2704,7 @@ git commit -m "feat(tui): handle child message send/remove, consumed receipts an
 - Consumes: `App.pending_child_messages`、`App.focus_input`。
 - Produces: `FocusViewState.undelivered_notice: Option<(usize, Instant)>`；`pub fn show_undelivered_notice(&mut self, count: usize, now: Instant)`；`FocusView::render(f, area, state, tree, completed_at, now, spinner_frame, queue: &[PendingChildMessage], input: Option<&mut InputBox>)`。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```rust
     #[test]
@@ -2755,12 +2755,12 @@ git commit -m "feat(tui): handle child message send/remove, consumed receipts an
 
 > `render_focus` / `render_focus_at` / `buffer_to_string` / `running_progress_fixture` / `completed_progress_fixture` 若该测试模块尚无，按模块内既有渲染测试的 helper 命名复用；没有则新建（`TestBackend::new(width, height)` → `FocusView::render(...)` → `backend.buffer()` → 逐行拼接 `cell.symbol()`）。
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `cargo test -p wgenty_code tui::components::subagent_focus_view::tests::queue_row`
 Expected: 编译错误 —— `render_focus` 参数不匹配 / `show_undelivered_notice` 不存在。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 `FocusViewState` 加：
 
@@ -2866,12 +2866,12 @@ help（替换 :515 的 `format!`）：
         }
 ```
 
-- [ ] **Step 4: 运行确认通过**
+- [x] **Step 4: 运行确认通过**
 
 Run: `cargo test -p wgenty_code tui::components::subagent_focus_view`
 Expected: 新测试 + 既有 PASS。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/tui/components/subagent_focus_view.rs src/tui/app/render.rs
@@ -2886,15 +2886,15 @@ git commit -m "feat(tui): render pending queue row, input box and transient unde
 
 **Files:** 无（只跑命令；失败则回到对应 Task 修复，不在此 Task 内改代码）
 
-- [ ] **Step 1:** Run: `cargo fmt -- --check`
+- [x] **Step 1:** Run: `cargo fmt -- --check`
   Expected: 无输出。若有差异：`cargo fmt` 后 `git add -A && git commit -m "style: cargo fmt"`。
-- [ ] **Step 2:** Run: `cargo clippy -p wgenty_code --all-targets -- -D warnings`
+- [x] **Step 2:** Run: `cargo clippy -p wgenty_code --all-targets -- -D warnings`
   Expected: 零 warning。常见命中：`is_some_and` 之外的 `map_or` clippy、未用 import（`PendingChildMessage` 路径）、`needless_borrow`。
-- [ ] **Step 3:** Run: `cargo test -p wgenty_code`
+- [x] **Step 3:** Run: `cargo test -p wgenty_code`
   Expected: 全绿。特别确认 `teams::subagent_loop::tests`、`teams::trace_sink::tests`、`daemon::handlers::tests`、`tui::app::event_key::tests` 既有用例继续通过。
-- [ ] **Step 4:** Run: `cd web && npm test && npm run lint && npx tsc --noEmit`
+- [x] **Step 4:** Run: `cd web && npm test && npm run lint && npx tsc --noEmit`
   Expected: vitest 全绿，eslint 零错误，tsc 零错误。
-- [ ] **Step 5:** Run: `git status --short`
+- [x] **Step 5:** Run: `git status --short`
   Expected: 干净（若有 fmt 改动已在 Step 1 提交）。
 
 ### Task 16: CHANGELOG
@@ -2902,7 +2902,7 @@ git commit -m "feat(tui): render pending queue row, input box and transient unde
 **Files:**
 - Modify: `CHANGELOG.md`（`## Unreleased` 下新增 `### Added` 小节；若已有 `### Added` 则追加）
 
-- [ ] **Step 1:** 在 `## Unreleased` 下、`### Fixed` 之前插入：
+- [x] **Step 1:** 在 `## Unreleased` 下、`### Fixed` 之前插入：
 
 ```markdown
 ### Added
@@ -2910,7 +2910,7 @@ git commit -m "feat(tui): render pending queue row, input box and transient unde
 - **子代理消息待投递队列（Web + TUI）**：发给运行中子代理的消息现在立即进入 Composer（Web）/ focus view 队列行（TUI）上方的队列，显示排队数量与文本；子代理在下一轮边界消费后队列项自动移出。队列项可删除（`✕` / `d`，daemon 真正从 inbox 移除）；Web 端编辑 = 失焦后「删除 + 重发」。子代理结束时未送达的消息被清空并提示数量。TUI focus view 新增 `i` 输入模式（Enter 发送，Shift+Enter/Ctrl+J 换行，Esc 退出输入）。发送不再弹「消息已发送」toast。新增 `DELETE /api/v1/agents/children/:capability/message/:message_id`；`send_child_message` 响应新增 `message_id`；progress / trace / view 新增 `consumed_message_ids`。
 ```
 
-- [ ] **Step 2:** Run: `git add CHANGELOG.md && git commit -m "docs(changelog): subagent pending message queue"`
+- [x] **Step 2:** Run: `git add CHANGELOG.md && git commit -m "docs(changelog): subagent pending message queue"`
 
 ### Task 17: 手动验证（人工执行，不阻塞自动门槛）
 
