@@ -619,6 +619,8 @@ git commit -m "feat(daemon): add bang shell pure helpers (wrap, cwd sentinel, cw
 
 ### Task 3: `SessionShellManager`：run_command / reader 循环 / cancel / cleanup + `DaemonState` 挂载（覆盖 2.1 / 2.3 / 2.5 / 2.6 / 2.7）
 
+- [x] Task 3 complete: SessionShellManager + DaemonState 挂载（双审查通过，commit 47343579）
+
 **Files:**
 - Modify: `src/daemon/shell.rs`（在 `use` 之后、`#[cfg(test)] mod pure_tests` 之前插入 manager；测试模块新增 `manager_tests`）
 - Modify: `src/daemon/state.rs`（结构体字段区 747 行起；`new()` 构造 1620 行附近，`session_buffers: ...` 之后）
@@ -636,7 +638,7 @@ git commit -m "feat(daemon): add bang shell pure helpers (wrap, cwd sentinel, cw
   - `pub fn running_generations(&self, session_id: &str) -> Vec<u64>`（测试 / 调试用）
   - `DaemonState` 新字段 `pub shell: Arc<SessionShellManager>`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 `src/daemon/shell.rs` 新增测试模块：
 
@@ -867,12 +869,12 @@ mod manager_tests {
 }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p wgenty-code --lib daemon::shell::manager_tests 2>&1 | tail -20`
 Expected: 编译失败：`no struct named SessionShellManager` / `no field shell on DaemonState`。
 
-- [ ] **Step 3: 实现 manager 并挂载到 `DaemonState`**
+- [x] **Step 3: 实现 manager 并挂载到 `DaemonState`**
 
 `src/daemon/shell.rs` 在 `use` 区之后插入：
 
@@ -1384,12 +1386,12 @@ fn finish_shell_command(
     } else {
 ```
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cargo test -p wgenty-code --lib daemon::shell 2>&1 | tail -30 && cargo clippy -p wgenty-code --all-targets -- -D warnings 2>&1 | tail -5`
 Expected: `manager_tests` 7 个 + `pure_tests` 全部 PASS；clippy 零 warning。注意：`manager_tests` 会真实 spawn 子进程（`sleep`/`mkdir`/`cd`），依赖 `$SHELL` 已设置——若测试环境无 `$SHELL`，`resolve_login_shell` 会按设计报错导致 spawn 用例失败；在 CI 配置里设置 `SHELL=/bin/sh`，**不要**在实现里加回退。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/daemon/shell.rs src/daemon/state.rs src/daemon/handlers/sessions.rs src/daemon/session_admin.rs
