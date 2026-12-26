@@ -653,7 +653,32 @@ export function App() {
                         return;
                       }
                       if (activeId) void stopSessionTurn(client, activeId);
+                      // 同时中断该会话所有运行中的 `!` 命令（无 turn 时 Stop 亦可见）。
+                      if (activeId) {
+                        const store = useSessionManager.getState().entries[activeId]?.store;
+                        for (const b of Object.values(store?.getState().shellBlocks ?? {})) {
+                          if (b.running) void client.postShellCancel(activeId, b.generation);
+                        }
+                      }
                     }}
+                    onShell={(command) => {
+                      if (!activeId) return;
+                      setComposerNotice(null);
+                      void client.postShellCommand(activeId, command).catch((e) => {
+                        setComposerNotice({
+                          key: composerNoticeKey,
+                          kind: "error",
+                          text: `Shell 启动失败：${e instanceof Error ? e.message : String(e)}`,
+                        });
+                      });
+                    }}
+                    onShellUsage={() =>
+                      setComposerNotice({
+                        key: composerNoticeKey,
+                        kind: "info",
+                        text: "用法：! <command> —— 直接在会话工作目录执行 shell 命令，输出实时显示，ESC/Stop 可中断。",
+                      })
+                    }
                     onSteer={(index) => {
                       if (activeId) void steerQueuedInput(client, activeId, index);
                     }}

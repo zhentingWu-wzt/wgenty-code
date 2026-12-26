@@ -11,6 +11,7 @@ import { RunningToolCard, ToolCallCard } from "./ToolCallCard";
 import { BackgroundReceiptCard } from "./BackgroundReceiptCard";
 import { BackgroundTaskCard } from "./BackgroundTaskCard";
 import { RuntimeNoticeCard } from "./RuntimeNoticeCard";
+import { ShellBlockCard } from "./ShellBlockCard";
 import { deriveToolRuns, type ToolRunItem } from "./toolRuns";
 import { describeTool } from "./toolDescribe";
 import { CodeBlock } from "./CodeBlock";
@@ -232,10 +233,16 @@ const MessageRow = memo(function MessageRow({
       <div
         className={cn(
           "flex flex-col gap-1 px-2 py-2 sm:px-4",
-          m.role === "user" && !m.backgroundReceipt && !m.runtimeNotice && "items-end",
+          m.role === "user" &&
+            !m.backgroundReceipt &&
+            !m.runtimeNotice &&
+            !m.shell &&
+            "items-end",
         )}
       >
-        {m.backgroundReceipt ? (
+        {m.shell ? (
+          <ShellBlockCard generation={m.shell.generation} />
+        ) : m.backgroundReceipt ? (
           <ReceiptEntry m={m} />
         ) : m.runtimeNotice ? (
           <>
