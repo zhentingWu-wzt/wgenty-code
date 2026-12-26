@@ -2714,6 +2714,8 @@ git commit -m "feat(web): add shell_output event type, client calls, store block
 
 ### Task 8: Web UI：Composer `!` 识别 + Stop 取消 + `ShellBlockCard` 渲染（覆盖 5.4 / 5.5 / 5.6 的 Composer 部分）
 
+- [x] Task 8 complete: Web UI（Composer ! 识别 + Stop 取消 + ShellBlockCard 渲染）（coordinator 接管审查后通过，commits 0fa32ead + fbf6f242）
+
 **Files:**
 - Create: `web/src/features/chat/bangCommand.ts`
 - Create: `web/src/features/chat/bangCommand.test.ts`
@@ -2730,7 +2732,7 @@ git commit -m "feat(web): add shell_output event type, client calls, store block
   - `Composer` 新 props：`onShell: (command: string) => void`、`onShellUsage: () => void`
   - `ShellBlockCard({ generation }: { generation: number })`（从 store 读块）
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 `web/src/features/chat/bangCommand.test.ts`：
 
@@ -2816,12 +2818,12 @@ describe("parseBangCommand", () => {
 
 并把 `renderComposer` 扩展为接受 `onShell` / `onShellUsage` 并传给 `<Composer>`。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cd web && npx vitest run src/features/chat/bangCommand.test.ts src/features/chat/Composer.test.tsx 2>&1 | tail -25`
 Expected: `bangCommand.test.ts` 模块不存在；Composer 4 个新用例失败（`onShell` 未被调用 / 无 Stop 按钮）。
 
-- [ ] **Step 3: 实现 parse / Composer / Card / ChatView / App**
+- [x] **Step 3: 实现 parse / Composer / Card / ChatView / App**
 
 `web/src/features/chat/bangCommand.ts`：
 
@@ -2973,12 +2975,12 @@ export function ShellBlockCard({ generation }: { generation: number }) {
                         }
 ```
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cd web && npx vitest run src/features/chat 2>&1 | tail -20 && npx vitest run 2>&1 | tail -8 && npx tsc --noEmit 2>&1 | tail -10`
 Expected: `bangCommand` 4 个、Composer 新增 4 个用例 PASS；全量 vitest 全绿；tsc 无输出。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add web/src/features/chat/bangCommand.ts web/src/features/chat/bangCommand.test.ts web/src/features/chat/Composer.tsx web/src/features/chat/Composer.test.tsx web/src/features/chat/ShellBlockCard.tsx web/src/features/chat/ChatView.tsx web/src/App.tsx
