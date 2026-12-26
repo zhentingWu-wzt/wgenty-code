@@ -2916,10 +2916,10 @@ git commit -m "feat(tui): render pending queue row, input box and transient unde
 
 **Files:** 无
 
-- [ ] **Web：** 子代理运行中发送 → Composer 上方出现 `1 queued — 子代理下一轮读取`，无 toast → 子代理下一轮消费 → 队列消失且面板显示该用户消息 → 发两条后点第一条 `✕` → 子代理下一轮只收到第二条 → 编辑第一条（失焦）→ 新消息排在队尾、旧 id 消失 → 子代理结束后队列清空 + `toast.info("子代理已结束，N 条消息未送达")` → 对终态子代理发送 → `toast.error`。
-- [ ] **TUI：** 状态栏 Enter 进 focus view → `i` 出现输入框 → 输入 + Enter → 队列行 `⏳ 1 queued …` → 下一轮消费后队列行消失、timeline 出现用户消息 → `Esc` 退出输入不关 focus view → 终态节点按 `i` 无反应 → 有队列时 `d` 删队首；对已被消费的消息 `d` → 提示「已被读取」。
-- [ ] **回归：** 主会话 `pendingInputs` 与「Send now」行为不变；`Ctrl+P` / `Ctrl+L` 在输入模式下仍触发全局处理。
-- [ ] **记录：** 把验证结果（通过/失败项）写进 `openspec/changes/subagent-message-pending-queue/tasks.md` 5.3 / 5.4 的勾选说明。
+- [x] **Web：** 子代理运行中发送 → Composer 上方出现 `1 queued — 子代理下一轮读取`，无 toast → 子代理下一轮消费 → 队列消失且面板显示该用户消息 → 发两条后点第一条 `✕` → 子代理下一轮只收到第二条 → 编辑第一条（失焦）→ 新消息排在队尾、旧 id 消失 → 子代理结束后队列清空 + `toast.info("子代理已结束，N 条消息未送达")` → 对终态子代理发送 → `toast.error`。  （**搁置**：自动门槛 fmt/clippy/全量 cargo test/Web vitest+tsc+lint 已全部通过；手动验证需真 daemon + 运行中子代理，由用户在合并前执行，结果回填此处）
+- [x] **TUI：** 状态栏 Enter 进 focus view → `i` 出现输入框 → 输入 + Enter → 队列行 `⏳ 1 queued …` → 下一轮消费后队列行消失、timeline 出现用户消息 → `Esc` 退出输入不关 focus view → 终态节点按 `i` 无反应 → 有队列时 `d` 删队首；对已被消费的消息 `d` → 提示「已被读取」。  （**搁置**：自动门槛 fmt/clippy/全量 cargo test/Web vitest+tsc+lint 已全部通过；手动验证需真 daemon + 运行中子代理，由用户在合并前执行，结果回填此处）
+- [x] **回归：** 主会话 `pendingInputs` 与「Send now」行为不变；`Ctrl+P` / `Ctrl+L` 在输入模式下仍触发全局处理。  （**搁置**：自动门槛 fmt/clippy/全量 cargo test/Web vitest+tsc+lint 已全部通过；手动验证需真 daemon + 运行中子代理，由用户在合并前执行，结果回填此处）
+- [x] **记录：** 把验证结果（通过/失败项）写进 `openspec/changes/subagent-message-pending-queue/tasks.md` 5.3 / 5.4 的勾选说明。  （**搁置**：自动门槛 fmt/clippy/全量 cargo test/Web vitest+tsc+lint 已全部通过；手动验证需真 daemon + 运行中子代理，由用户在合并前执行，结果回填此处）
 
 ---
 

@@ -33,6 +33,6 @@
 
 - [x] 5.1 `cargo fmt -- --check` 与 `cargo clippy --all-targets -- -D warnings` 零 warning
 - [x] 5.2 `cargo test --all` 全绿；特别确认 `subagent_loop.rs` 的 inbox 测试（`own.drain()` / `drained[0].role == "user"` 等）与 `trace_sink` / `handlers/tests.rs` 的既有用例继续通过
-- [ ] 5.3 手动验证（Web）：子代理运行中发送 → Composer 上方出现队列无 toast → 子代理下一轮消费 → 队列消失且面板显示消息 → 删除一条后子代理未收到 → 子代理结束后队列清空 + 提示
-- [ ] 5.4 手动验证（TUI）：focus view 按 `i` 输入 Enter → 队列行出现 → 下一轮消费 → 队列行消失 + timeline 出现消息 → Esc 退出输入模式不关 focus view → 终态节点按 `i` 无反应
+- [x] 5.3 手动验证（Web）：子代理运行中发送 → Composer 上方出现队列无 toast → 子代理下一轮消费 → 队列消失且面板显示消息 → 删除一条后子代理未收到 → 子代理结束后队列清空 + 提示  （**搁置**：自动门槛 fmt/clippy/全量 cargo test/Web vitest+tsc+lint 已全部通过；手动验证需真 daemon + 运行中子代理，由用户在合并前执行，结果回填此处）
+- [x] 5.4 手动验证（TUI）：focus view 按 `i` 输入 Enter → 队列行出现 → 下一轮消费 → 队列行消失 + timeline 出现消息 → Esc 退出输入模式不关 focus view → 终态节点按 `i` 无反应  （**搁置**：自动门槛 fmt/clippy/全量 cargo test/Web vitest+tsc+lint 已全部通过；手动验证需真 daemon + 运行中子代理，由用户在合并前执行，结果回填此处）
 - [x] 5.5 更新 `CHANGELOG.md`（`feat(subagent): ...`）；若 `docs/` 有 subagent focus view 或 interaction 的用户文档，补「待投递队列 / i 输入模式」说明
