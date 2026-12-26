@@ -118,6 +118,12 @@ pub struct ReloadMcpSummaryDto {
     pub actions: Vec<ReloadMcpActionDto>,
 }
 
+/// `POST /sessions/:id/shell` response (persistent-bang-shell).
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct ShellRunResponseDto {
+    pub generation: u64,
+}
+
 #[derive(Clone)]
 pub struct DaemonClient {
     /// Client for SSE streaming requests (no timeout — streams can run for minutes).
@@ -871,6 +877,50 @@ impl DaemonClient {
     /// POST /api/v1/sessions/:id/cancel - cancel the active server-side run.
     pub async fn cancel_run(&self, session_id: &str) -> anyhow::Result<()> {
         self.try_cancel_run(session_id).await.map(|_| ())
+    }
+
+    /// `POST /sessions/:id/shell` — run one `!` command on the daemon
+    /// (streaming output arrives on the session events stream). Returns the
+    /// generation the `shell_output` events are keyed by.
+    pub async fn post_shell_command(&self, session_id: &str, command: &str) -> anyhow::Result<u64> {
+        let encoded = urlencode(session_id);
+        let url = format!("{}/api/v1/sessions/{}/shell", self.base_url, encoded);
+        let resp = self
+            .send_with_auth_retry(|c| {
+                c.http_tools()
+                    .post(&url)
+                    .header("Content-Type", "application/json")
+                    .json(&serde_json::json!({ "command": command }))
+            })
+            .await?
+            .error_for_status()
+            .context("post shell command")?;
+        let dto: ShellRunResponseDto = resp
+            .json()
+            .await
+            .context("decode shell run response")?;
+        Ok(dto.generation)
+    }
+
+    /// `POST /sessions/:id/shell/cancel` — interrupt one bang command
+    /// (`None` = the newest running one). Idempotent on the daemon side.
+    pub async fn post_shell_cancel(
+        &self,
+        session_id: &str,
+        generation: Option<u64>,
+    ) -> anyhow::Result<()> {
+        let encoded = urlencode(session_id);
+        let url = format!("{}/api/v1/sessions/{}/shell/cancel", self.base_url, encoded);
+        self.send_with_auth_retry(|c| {
+            c.http_tools()
+                .post(&url)
+                .header("Content-Type", "application/json")
+                .json(&serde_json::json!({ "generation": generation }))
+        })
+        .await?
+        .error_for_status()
+        .context("cancel shell command")?;
+        Ok(())
     }
 
     pub(crate) async fn try_cancel_run(

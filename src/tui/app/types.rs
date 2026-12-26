@@ -434,6 +434,19 @@ pub enum AppEvent {
     /// A completed daemon-owned background command scoped to this session and
     /// rendered as a notification only.
     BackgroundTaskCompleted(crate::tools::execution::BackgroundResult),
+    /// Daemon-owned `!` bang shell output (server-side persistent shell).
+    /// Keyed by `generation`: the first event for a generation builds the
+    /// block, later ones append `chunk`; the terminal event carries
+    /// `exit_code` (None when killed by signal) and/or `cancelled`, plus an
+    /// optional `cwd_reset` notice. `command` is repeated on every event.
+    ShellOutput {
+        generation: u64,
+        command: String,
+        chunk: String,
+        exit_code: Option<i32>,
+        cancelled: bool,
+        cwd_reset: Option<String>,
+    },
     SessionClearFailed {
         suppress_phase_updates: bool,
     },
