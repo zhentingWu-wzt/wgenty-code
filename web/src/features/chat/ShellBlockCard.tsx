@@ -14,9 +14,14 @@ export function ShellBlockCard({ generation }: { generation: number }) {
     ? null
     : block.cancelled
       ? "^C"
-      : block.exitCode !== null
-        ? `[exit code ${block.exitCode}]`
-        : "[terminated by signal]";
+      : // 对齐 TUI（spec 4.6）：零退出码不显示，避免噪音；仅当整块除头部外
+        // 无任何输出时补「无输出」提示；非零才显示 [exit code N]。
+        block.exitCode === 0
+        ? null
+        : block.exitCode !== null
+          ? `[exit code ${block.exitCode}]`
+          : "[terminated by signal]";
+  const noOutput = !block.running && block.exitCode === 0 && !block.content;
   return (
     <div className="w-full rounded-md border border-border bg-muted/30 font-mono text-[12px]">
       <div className="flex items-center gap-2 border-b border-border px-3 py-1 text-muted-foreground">
@@ -25,7 +30,7 @@ export function ShellBlockCard({ generation }: { generation: number }) {
         {block.running && <span className="ml-auto animate-pulse text-primary">running…</span>}
       </div>
       <pre className="max-h-80 overflow-auto px-3 py-2 whitespace-pre-wrap [overflow-wrap:anywhere]">
-        {block.content || (block.running ? "" : "(no output)")}
+        {block.content || (noOutput ? "(no output)" : "")}
       </pre>
       {status && <div className="px-3 pb-2 text-muted-foreground">{status}</div>}
       {block.cwdReset && (
