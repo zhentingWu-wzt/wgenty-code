@@ -752,7 +752,9 @@ export interface ShellOutputData {
   cwd_reset: string | null;
   /** 信封透传，非 daemon 载荷：the enclosing `SessionEvent.seq`, copied in by
    *  the WS consumer. Optional so pre-passthrough callers stay type-valid;
-   *  treated as 0 (never deduped) when absent. */
+   *  treated as 0 when absent — never deduped on block creation, but deduped
+   *  as stale on updates (0 <= lastSeq), which fails safe: prefer dropping a
+   *  chunk over double-applying a replay. */
   seq?: number;
 }
 

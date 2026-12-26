@@ -2375,6 +2375,8 @@ git commit -m "feat(tui): route bang commands through the daemon and render stre
 
 ### Task 7: Web：类型 / client / store / `applyShellOutput` / 常驻订阅 hook（覆盖 5.1 / 5.2 / 5.3 / 5.6 的 runner 部分）
 
+- [x] Task 7 complete: Web 类型 / client / store / useShellOutput hook（Approved + fix round 1，commits 750c8aef + b9bbe5f5）
+
 **Files:**
 - Modify: `web/src/api/types.ts`（`SessionEventKind` 681-708 行；其后新增载荷与响应类型）
 - Modify: `web/src/api/client.ts`（`cancelRun` 1014 行之后）
@@ -2397,7 +2399,7 @@ git commit -m "feat(tui): route bang commands through the daemon and render stre
   - `export function applyShellOutput(store: SessionStore, data: ShellOutputData): void`（sessionRunner.ts，薄封装 `store.getState().applyShellOutput(data)`，供 hook 与测试使用）
   - `export function useShellOutput(client: DaemonClient | null): void`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 `web/src/agent/sessionRunner.test.ts` 末尾新增（不依赖 ws mock，纯 store）：
 
@@ -2463,12 +2465,12 @@ describe("applyShellOutput", () => {
 
 （第 3 个用例的幂等性：实现里用 `lastChunk` 去重——见 Step 3 说明。）
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cd web && npx vitest run src/agent/sessionRunner.test.ts 2>&1 | tail -20`
 Expected: 失败：`applyShellOutput` 不是 `./sessionRunner` 的导出；`shellBlocks` 为 `undefined`。
 
-- [ ] **Step 3: 实现类型、client、store、runner、hook**
+- [x] **Step 3: 实现类型、client、store、runner、hook**
 
 `web/src/api/types.ts`：`SessionEventKind` 末尾
 
@@ -2696,12 +2698,12 @@ export function useShellOutput(client: DaemonClient | null): void {
 
 `web/src/App.tsx`：在既有 `useBackgroundResults(client)` 调用旁加 `useShellOutput(client);` 并补 import。
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cd web && npx vitest run src/agent/sessionRunner.test.ts 2>&1 | tail -15 && npx tsc --noEmit 2>&1 | tail -10`
 Expected: `applyShellOutput` 4 个用例 PASS；tsc 无输出。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add web/src/api/types.ts web/src/api/client.ts web/src/state/sessionStore.ts web/src/agent/sessionRunner.ts web/src/hooks/useShellOutput.ts web/src/agent/sessionRunner.test.ts web/src/App.tsx

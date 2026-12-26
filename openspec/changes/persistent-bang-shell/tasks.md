@@ -32,12 +32,12 @@
 
 ## 5. Web 接入
 
-- [ ] 5.1 `web/src/api/client.ts` 新增 `postShellCommand` / `postShellCancel`；`web/src/api/types.ts` 补 `shell_output` 事件类型
-- [ ] 5.2 `web/src/state/sessionStore.ts` 新增 `shellBlocks: Record<generation, { command, content, exitCode, cwdReset, running }>`
-- [ ] 5.3 `web/src/agent/sessionRunner.ts` 新增 `case "shell_output"`：按 generation 建块/累加/完成
+- [x] 5.1 `web/src/api/client.ts` 新增 `postShellCommand` / `postShellCancel`；`web/src/api/types.ts` 补 `shell_output` 事件类型
+- [x] 5.2 `web/src/state/sessionStore.ts` 新增 `shellBlocks: Record<generation, { command, content, exitCode, cwdReset, running }>`
+- [x] 5.3 `web/src/agent/sessionRunner.ts` 新增 `case "shell_output"`：按 generation 建块/累加/完成
 - [ ] 5.4 `web/src/features/chat/Composer.tsx` 识别 `!` 前缀（trim 首行规则与 TUI 一致）→ 调 `postShellCommand`；Stop 按钮在有运行中 bang 时调 cancel
 - [ ] 5.5 `web/src/features/chat/ChatView.tsx` 渲染 shell 块（等宽字体、`^C`、`[exit code N]`、cwd reset 提示）
-- [ ] 5.6 测试：Composer 对 `!ls` / `! ls` / 裸 `!` / 非首行 `!` 的分流；sessionRunner 建块/累加/完成/并行不串块
+- [x] 5.6 测试：Composer 对 `!ls` / `! ls` / 裸 `!` / 非首行 `!` 的分流；sessionRunner 建块/累加/完成/并行不串块
 
 ## 6. 收尾
 
