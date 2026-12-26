@@ -20,9 +20,12 @@ pub use pipeline::{extract_json, run_rlm_pipeline, RlmResult};
 pub use planner::{Planner, SubTask};
 
 use crate::agent::AgentCoordinator;
+use crate::config::models::ModelTier;
 use crate::config::watcher::SettingsHandle;
-use crate::progress::{SubagentProgress, SubagentStatus};
+use crate::config::Settings;
+use crate::progress::{ModelRoutingInfo, SubagentProgress, SubagentStatus};
 use crate::tools::context::ToolContext;
+use crate::tools::meta::task::SessionSettingsResolver;
 use crate::tools::{Tool, ToolError, ToolOutput, ToolRegistry};
 use async_trait::async_trait;
 use std::collections::HashMap;
@@ -37,6 +40,7 @@ pub struct RlmDelegateTool {
     coordinator: Arc<AgentCoordinator>,
     progress_store: Arc<RwLock<HashMap<String, HashMap<String, SubagentProgress>>>>,
     transcript_store: Option<Arc<crate::transcript::SubagentTranscriptStore>>,
+    session_settings_resolver: Option<SessionSettingsResolver>,
 }
 
 impl RlmDelegateTool {
@@ -53,7 +57,55 @@ impl RlmDelegateTool {
             coordinator,
             progress_store,
             transcript_store,
+            session_settings_resolver: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_session_settings_resolver(mut self, resolver: SessionSettingsResolver) -> Self {
+        self.session_settings_resolver = Some(resolver);
+        self
+    }
+
+    fn settings_for_session(&self, session_id: &str) -> Settings {
+        if let Some(resolver) = &self.session_settings_resolver {
+            match resolver(session_id) {
+                Ok(settings) => return settings,
+                Err(error) => tracing::warn!(
+                    session_id,
+                    %error,
+                    "session model resolution failed; delegate uses global settings"
+                ),
+            }
+        }
+        self.settings_handle
+            .read()
+            .expect("lock poisoned: settings")
+            .clone()
+    }
+}
+
+fn planner_routing_info(settings: &Settings) -> ModelRoutingInfo {
+    let resolution = pipeline::planner_endpoint(settings);
+    ModelRoutingInfo {
+        provider: resolution
+            .matched_provider
+            .clone()
+            .or_else(|| settings.models.session_provider().map(str::to_string))
+            .unwrap_or_else(|| "legacy".to_string()),
+        model: resolution.endpoint.name,
+        tier: resolution
+            .matched_provider
+            .as_ref()
+            .map(|_| ModelTier::Heavy),
+        route_source: crate::progress::RouteSource::Scored,
+        fallback_reason: resolution
+            .matched_provider
+            .is_none()
+            .then_some(crate::progress::FallbackReason::NoTierModels),
+        cross_provider: resolution.cross_provider,
+        score: None,
+        returned_to_session: false,
     }
 }
 
@@ -113,6 +165,8 @@ impl Tool for RlmDelegateTool {
             exit_code: None,
         })?;
 
+        let settings_snapshot = self.settings_for_session(&session_id);
+
         // Register root node in progress store.
         let root_node_id = uuid::Uuid::new_v4().to_string();
         {
@@ -143,15 +197,10 @@ impl Tool for RlmDelegateTool {
                     text_delta: None,
                     reasoning_delta: None,
                     llm_phase: None,
+                    model_routing: Some(planner_routing_info(&settings_snapshot)),
                 },
             );
         }
-        // Clone settings into a local so the read guard drops before the await.
-        let settings_snapshot = self
-            .settings_handle
-            .read()
-            .expect("lock poisoned: settings")
-            .clone();
         let result = run_rlm_pipeline(
             &settings_snapshot,
             tool_registry,
@@ -186,5 +235,59 @@ impl Tool for RlmDelegateTool {
                 m
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolver_err_falls_back_to_global_settings() {
+        let registry = Arc::new(ToolRegistry::new());
+        let coordinator = Arc::new(AgentCoordinator::new(2, 2));
+        let progress_store = Arc::new(RwLock::new(HashMap::new()));
+        let settings_handle = Arc::new(std::sync::RwLock::new(crate::config::Settings::default()));
+        settings_handle.write().unwrap().models.main.name = "global-model".to_string();
+        let tool = RlmDelegateTool::new(
+            settings_handle,
+            Arc::downgrade(&registry),
+            coordinator,
+            progress_store,
+            None,
+        )
+        .with_session_settings_resolver(Arc::new(|_| anyhow::bail!("override unavailable")));
+
+        let settings = tool.settings_for_session("session-a");
+        assert_eq!(settings.models.main.name, "global-model");
+    }
+
+    #[test]
+    fn planner_routing_marks_cross_provider_fallback() {
+        let mut settings = crate::config::Settings::default();
+        settings.models.profiles.clear();
+        settings.models.providers.insert(
+            "z".to_string(),
+            crate::config::models::ProviderGroup {
+                display_name: None,
+                base_url: "https://z.example".to_string(),
+                api_key: None,
+                protocol: Some("openai".to_string()),
+                models: vec![],
+            },
+        );
+        settings.models.active_model = Some(crate::config::models::ActiveModelRef {
+            provider: "z".to_string(),
+            model: "z-main".to_string(),
+        });
+        let routing = planner_routing_info(&settings);
+        assert_eq!(routing.provider, "z");
+        assert_eq!(routing.tier, None);
+        assert_eq!(routing.route_source, crate::progress::RouteSource::Scored);
+        assert_eq!(
+            routing.fallback_reason,
+            Some(crate::progress::FallbackReason::NoTierModels)
+        );
+        assert!(!routing.cross_provider);
     }
 }

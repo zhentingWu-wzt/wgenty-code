@@ -47,30 +47,7 @@ impl TierRequest {
     }
 }
 
-/// 档位判定的来源，进路由日志。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RouteSource {
-    Explicit,
-    TypeDefault,
-    Scored,
-    /// 仅 `task` 路径：分类器返回的分数落在阈值之外，据此刻意选档。
-    Classified,
-    /// 使用会话当前模型。
-    Fallback,
-}
-
-/// 回退到会话当前模型的原因，进路由日志。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FallbackReason {
-    RoutingDisabled,
-    NoTierModels,
-    /// 显式或类型默认要求的档位在会话厂商内没有候选。
-    TierUnavailable(ModelTier),
-    /// 分数落在边界带且未咨询分类器。
-    Borderline,
-    /// 分类器调用失败。
-    ClassifierFailed,
-}
+pub use crate::progress::{FallbackReason, RouteSource};
 
 /// The routing decision for a subagent task.
 ///

@@ -510,6 +510,18 @@ pub enum AppEvent {
     /// A `/model` switch failed (unknown profile, daemon error, etc.). Carries
     /// the actionable error message for display.
     ModelSwitchFailed(String),
+    /// `/mcp` (bare) — fetch the daemon's MCP server list. The async loop
+    /// calls `GET /api/v1/mcp/servers`; the result arrives as
+    /// [`AppEvent::McpServersLoaded`].
+    McpListRequested,
+    /// `/mcp reload` — trigger the daemon's MCP hot reload. The async loop
+    /// calls `POST /api/v1/mcp/reload`; the result arrives as
+    /// [`AppEvent::McpReloaded`].
+    McpReloadRequested,
+    /// MCP server list arrived from the daemon (or the fetch failed).
+    McpServersLoaded(Result<Vec<crate::tui::client::McpServerInfoDto>, String>),
+    /// MCP hot-reload summary arrived from the daemon (or the reload failed).
+    McpReloaded(Result<crate::tui::client::ReloadMcpSummaryDto, String>),
     /// `/skills` — ask the daemon to rescan its skill directories now. The
     /// async loop calls `POST /skills/reload`; the result arrives as
     /// [`AppEvent::SkillsReloaded`] (or [`AppEvent::SkillsReloadFailed`]).

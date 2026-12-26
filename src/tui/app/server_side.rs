@@ -500,6 +500,9 @@ fn trace_event_to_progress(ev: &TraceEvent) -> SubagentProgress {
         reasoning_delta: ev.reasoning_delta.clone(),
         // Fine-grained LLM phase (connecting / streaming / thinking).
         llm_phase: ev.llm_phase.clone(),
+        // Model routing info rides the trace round-trip so the TUI subagent
+        // view can display provider/model without re-deriving routing.
+        model_routing: ev.model_routing.clone(),
     }
 }
 
@@ -1336,6 +1339,7 @@ mod tests {
             text_delta: None,
             reasoning_delta: None,
             llm_phase: None,
+            model_routing: None,
             kind,
             permission: None,
             question: None,
@@ -1405,6 +1409,60 @@ mod tests {
         match &apps[0] {
             AppEvent::SubagentTraceProgress(p) => {
                 assert_eq!(p.status, SubagentStatus::Running);
+            }
+            other => panic!("expected SubagentTraceProgress, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn trace_progress_passthrough_model_routing_some() {
+        use crate::config::models::ModelTier;
+        use crate::progress::{FallbackReason, ModelRoutingInfo, RouteSource};
+
+        let mut ev = trace_ev(TraceEventKind::Progress);
+        ev.model_routing = Some(ModelRoutingInfo {
+            provider: "anthropic".into(),
+            model: "claude-haiku-4-5".into(),
+            tier: Some(ModelTier::Light),
+            route_source: RouteSource::Scored,
+            fallback_reason: Some(FallbackReason::CrossProviderReturn),
+            cross_provider: true,
+            score: Some(0.42),
+            returned_to_session: true,
+        });
+        let apps = trace_event_to_app_events(ev);
+        match &apps[0] {
+            AppEvent::SubagentTraceProgress(p) => {
+                let mr = p
+                    .model_routing
+                    .as_ref()
+                    .expect("model_routing must be passed through");
+                assert_eq!(mr.provider, "anthropic");
+                assert_eq!(mr.model, "claude-haiku-4-5");
+                assert_eq!(mr.tier, Some(ModelTier::Light));
+                assert_eq!(mr.route_source, RouteSource::Scored);
+                assert_eq!(
+                    mr.fallback_reason,
+                    Some(FallbackReason::CrossProviderReturn)
+                );
+                assert!(mr.cross_provider);
+                assert_eq!(mr.score, Some(0.42));
+                assert!(mr.returned_to_session);
+            }
+            other => panic!("expected SubagentTraceProgress, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn trace_progress_passthrough_model_routing_none() {
+        let apps = trace_event_to_app_events(trace_ev(TraceEventKind::Progress));
+        match &apps[0] {
+            AppEvent::SubagentTraceProgress(p) => {
+                assert!(
+                    p.model_routing.is_none(),
+                    "absent model_routing must stay None, got {:?}",
+                    p.model_routing
+                );
             }
             other => panic!("expected SubagentTraceProgress, got {other:?}"),
         }

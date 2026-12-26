@@ -816,6 +816,175 @@ fn endpoint_for_tier_cross_provider_deterministic() {
     );
 }
 
+/// 构造 provider group：`base_url` 形如 `https://<model>.test`，单模型带指定 tier。
+fn affine_group(model_name: &str, tier: ModelTier) -> ProviderGroup {
+    ProviderGroup {
+        display_name: None,
+        base_url: format!("https://{model_name}.test"),
+        api_key: Some(format!("key-{model_name}")),
+        protocol: None,
+        models: vec![ProviderModel {
+            name: model_name.into(),
+            profile_key: None,
+            tier: Some(tier),
+            api_key: None,
+            base_url: None,
+            context_window: None,
+            temperature: None,
+        }],
+    }
+}
+
+fn affine_cfg(providers: &[(&str, &str, ModelTier)], active: Option<(&str, &str)>) -> ModelsConfig {
+    let mut cfg = ModelsConfig::default();
+    for (provider, model, tier) in providers {
+        cfg.providers
+            .insert((*provider).into(), affine_group(model, *tier));
+    }
+    cfg.active_model = active.map(|(p, m)| crate::config::models::ActiveModelRef {
+        provider: p.into(),
+        model: m.into(),
+    });
+    cfg
+}
+
+#[test]
+fn affine_prefers_session_provider() {
+    // 会话厂商 z 与字典序更前的 a 都有 light → 选 z/light。
+    let cfg = affine_cfg(
+        &[
+            ("a", "a-light", ModelTier::Light),
+            ("z", "z-light", ModelTier::Light),
+        ],
+        Some(("z", "z-light")),
+    );
+    let r = cfg.endpoint_for_tier_affine(ModelTier::Light);
+    assert_eq!(r.endpoint.name, "z-light");
+    assert!(!r.cross_provider);
+    assert_eq!(r.matched_provider.as_deref(), Some("z"));
+}
+
+#[test]
+fn affine_cross_provider_when_session_provider_missing_tier() {
+    // 会话厂商 z 只有 light，k/heavy 有 → heavy 选 k/heavy，cross_provider = true。
+    let cfg = affine_cfg(
+        &[
+            ("z", "z-light", ModelTier::Light),
+            ("k", "k-heavy", ModelTier::Heavy),
+        ],
+        Some(("z", "z-light")),
+    );
+    let r = cfg.endpoint_for_tier_affine(ModelTier::Heavy);
+    assert_eq!(r.endpoint.name, "k-heavy");
+    assert!(r.cross_provider);
+    assert_eq!(r.matched_provider.as_deref(), Some("k"));
+}
+
+#[test]
+fn affine_without_active_model_matches_legacy() {
+    let cfg = affine_cfg(
+        &[
+            ("a", "a-light", ModelTier::Light),
+            ("b", "b-light", ModelTier::Light),
+        ],
+        None,
+    );
+    let r = cfg.endpoint_for_tier_affine(ModelTier::Light);
+    assert_eq!(
+        r.endpoint.name,
+        cfg.endpoint_for_tier(ModelTier::Light).name
+    );
+    assert!(!r.cross_provider);
+}
+
+#[test]
+fn affine_deterministic_across_other_providers() {
+    // z 无 light；k 与 d 都有 → 两次调用选同一个（字典序）。
+    let cfg = affine_cfg(
+        &[
+            ("k", "k-light", ModelTier::Light),
+            ("d", "d-light", ModelTier::Light),
+        ],
+        Some(("z", "z-heavy")),
+    );
+    let r1 = cfg.endpoint_for_tier_affine(ModelTier::Light);
+    let r2 = cfg.endpoint_for_tier_affine(ModelTier::Light);
+    assert_eq!(r1.endpoint.name, r2.endpoint.name);
+    assert_eq!(r1.endpoint.name, "d-light"); // d < k
+    assert!(r1.cross_provider);
+}
+
+#[test]
+fn affine_falls_through_to_legacy_profiles() {
+    // providers 全空，profiles 有 tier → matched_provider = None。
+    let ep = ModelEndpoint {
+        name: "legacy-light".into(),
+        tier: Some(ModelTier::Light),
+        ..Default::default()
+    };
+    let mut cfg = ModelsConfig::default();
+    cfg.profiles.insert("light".into(), ep);
+    let r = cfg.endpoint_for_tier_affine(ModelTier::Light);
+    assert_eq!(r.endpoint.name, "legacy-light");
+    assert!(r.matched_provider.is_none());
+    assert!(!r.cross_provider);
+}
+
+#[test]
+fn affine_light_falls_back_to_small_then_main() {
+    // 无任何 tier 声明 → Light 用 small 覆盖 main；无 small 用 main。
+    let cfg = ModelsConfig {
+        small: Some(ModelEndpoint {
+            name: "small-model".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let r = cfg.endpoint_for_tier_affine(ModelTier::Light);
+    assert_eq!(r.endpoint.name, "small-model");
+    assert!(r.matched_provider.is_none());
+
+    let cfg2 = ModelsConfig::default();
+    let r2 = cfg2.endpoint_for_tier_affine(ModelTier::Light);
+    assert_eq!(r2.endpoint.name, cfg2.main.name);
+    assert!(r2.matched_provider.is_none());
+}
+
+#[test]
+fn affine_after_override_retain_sees_single_provider() {
+    // 模拟 resolve_session_model 的 providers.retain：只剩 z。
+    let mut cfg = affine_cfg(
+        &[
+            ("z", "z-light", ModelTier::Light),
+            ("k", "k-heavy", ModelTier::Heavy),
+        ],
+        Some(("z", "z-light")),
+    );
+    cfg.providers.retain(|p, _| p == "z");
+    let r = cfg.endpoint_for_tier_affine(ModelTier::Heavy);
+    // z 无 heavy，且 k 已被裁掉 → 回退 main（会话模型），不跨厂商。
+    assert_eq!(r.endpoint.name, cfg.main.name);
+    assert!(!r.cross_provider);
+    assert!(r.matched_provider.is_none());
+}
+
+#[test]
+fn small_model_settings_follows_session_provider() {
+    // active_model = z；z/light 与字典序更前的 a/light 都有 → classifier 用 z/light。
+    let mut settings = Settings::default();
+    for (provider, model) in [("a", "a-light"), ("z", "z-light")] {
+        settings
+            .models
+            .providers
+            .insert(provider.into(), affine_group(model, ModelTier::Light));
+    }
+    settings.models.active_model = Some(crate::config::models::ActiveModelRef {
+        provider: "z".into(),
+        model: "z-light".into(),
+    });
+    assert_eq!(settings.small_model_settings().models.main.name, "z-light");
+}
+
 #[test]
 fn has_tier_recognizes_provider_model_tiers() {
     let mut cfg = ModelsConfig::default();

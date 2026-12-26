@@ -6,7 +6,7 @@
  * - 丢帧（SSE 重放 / 慢订阅 Lagged）容忍：delta 缺帧不炸，UI 不假设连续完整。
  */
 import { beforeEach, describe, expect, it } from "vitest";
-import type { TraceEvent } from "../api/types";
+import type { ModelRoutingInfo, TraceEvent } from "../api/types";
 import { useSubagentTraceStore } from "./subagentTraceStore";
 
 const SESSION = "sess-live";
@@ -26,6 +26,7 @@ function ev(partial: Partial<TraceEvent> & { node_id: string }): TraceEvent {
     result: partial.result,
     text_delta: partial.text_delta,
     reasoning_delta: partial.reasoning_delta,
+    model_routing: partial.model_routing,
     kind: "progress",
   };
 }
@@ -102,6 +103,62 @@ describe("subagentTraceStore liveText", () => {
     const s = useSubagentTraceStore.getState();
     s.upsertFromEvent(ev({ node_id: "fresh", current_tool: "read" }));
     expect(nodeOf("fresh")?.liveText).toBe("");
+  });
+});
+
+describe("subagentTraceStore model_routing", () => {
+  beforeEach(resetStore);
+
+  const ROUTING_HEAVY: ModelRoutingInfo = {
+    provider: "anthropic",
+    model: "claude-opus-4",
+    tier: "heavy",
+    route_source: "explicit",
+    fallback_reason: null,
+    cross_provider: false,
+    score: null,
+    returned_to_session: false,
+  };
+
+  const ROUTING_LIGHT: ModelRoutingInfo = {
+    provider: "zhipu",
+    model: "glm-4.5-air",
+    tier: "light",
+    route_source: "scored",
+    fallback_reason: { tier_unavailable: "heavy" },
+    cross_provider: true,
+    score: 0.87,
+    returned_to_session: true,
+  };
+
+  it("事件带 model_routing 时更新 SubagentNode.model_routing", () => {
+    const s = useSubagentTraceStore.getState();
+    s.upsertFromEvent(ev({ node_id: "n1", model_routing: ROUTING_HEAVY }));
+    expect(nodeOf("n1")?.model_routing).toEqual(ROUTING_HEAVY);
+
+    // 后续事件携带新的路由信息时覆盖旧值。
+    s.upsertFromEvent(ev({ node_id: "n1", model_routing: ROUTING_LIGHT }));
+    expect(nodeOf("n1")?.model_routing).toEqual(ROUTING_LIGHT);
+  });
+
+  it("事件不带 model_routing 或为 null 时保留同节点旧值，不影响其他节点", () => {
+    const s = useSubagentTraceStore.getState();
+    s.upsertFromEvent(ev({ node_id: "n1", model_routing: ROUTING_HEAVY }));
+
+    // 同一节点：后续事件缺省该字段 -> 保留旧值。
+    s.upsertFromEvent(ev({ node_id: "n1", current_tool: "grep" }));
+    expect(nodeOf("n1")?.model_routing).toEqual(ROUTING_HEAVY);
+
+    // 同一节点：显式 null -> 同样保留旧值。
+    s.upsertFromEvent(ev({ node_id: "n1", model_routing: null }));
+    expect(nodeOf("n1")?.model_routing).toEqual(ROUTING_HEAVY);
+
+    // 其他节点不受影响：新节点不带该字段 -> undefined。
+    s.upsertFromEvent(ev({ node_id: "n2", model_routing: ROUTING_LIGHT }));
+    s.upsertFromEvent(ev({ node_id: "n3" }));
+    expect(nodeOf("n1")?.model_routing).toEqual(ROUTING_HEAVY);
+    expect(nodeOf("n2")?.model_routing).toEqual(ROUTING_LIGHT);
+    expect(nodeOf("n3")?.model_routing).toBeUndefined();
   });
 });
 

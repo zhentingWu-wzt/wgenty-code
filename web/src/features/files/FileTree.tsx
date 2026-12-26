@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, FileMinus, FileText, Folder, Loader2 } from "lucide-react";
-import { toast } from "sonner";
 import type { DaemonClient } from "../../api/client";
 import type { FsEntries, GitChangeKind } from "../../api/types";
 import { cn } from "../../lib/utils";
@@ -21,172 +20,16 @@ import { useUiStore } from "../../state/uiStore";
  * they no longer exist on disk.
  */
 
-/** Daemon-side listing cap (src/daemon/workspace_files.rs). */
-const LIST_LIMIT = 2000;
-
-/** Generated dirs that are usually build output / deps: greyed out and stay
- *  collapsed by default (expanding is still allowed). */
-const MUTED_DIR_NAMES = new Set(["target", "node_modules", "dist"]);
-
-export function isMutedDir(name: string): boolean {
-  return MUTED_DIR_NAMES.has(name);
-}
-
-/** Tailwind text color per change kind — the single source of tree coloring. */
-export const STATUS_COLOR: Record<GitChangeKind, string> = {
-  added: "text-success",
-  modified: "text-warning",
-  deleted: "text-danger",
-};
-
-/** Extensions treated as text for the tab's first-guess `kind`. The preview
- *  panel re-checks against the actual fetchFile response, so this only picks
- *  the initial icon/fallback — unknown or non-text extensions guess "binary". */
-const TEXT_EXTENSIONS = new Set([
-  // systems languages
-  "rs",
-  "go",
-  "zig",
-  "py",
-  "rb",
-  "java",
-  "kt",
-  "swift",
-  "scala",
-  "dart",
-  "c",
-  "h",
-  "cpp",
-  "hpp",
-  "cc",
-  "hh",
-  "cs",
-  "m",
-  "mm",
-  "php",
-  "lua",
-  "pl",
-  "r",
-  // shell
-  "sh",
-  "bash",
-  "zsh",
-  "fish",
-  "ps1",
-  "bat",
-  "cmd",
-  // web / frontend
-  "ts",
-  "tsx",
-  "js",
-  "jsx",
-  "mjs",
-  "cjs",
-  "vue",
-  "svelte",
-  "html",
-  "htm",
-  "css",
-  "scss",
-  "sass",
-  "less",
-  // data & config
-  "json",
-  "jsonc",
-  "json5",
-  "toml",
-  "yaml",
-  "yml",
-  "xml",
-  "ini",
-  "cfg",
-  "conf",
-  "env",
-  "properties",
-  "lock",
-  "sql",
-  "csv",
-  "tsv",
-  // docs & text
-  "md",
-  "mdx",
-  "txt",
-  "rst",
-  "adoc",
-  "log",
-  "diff",
-  "patch",
-]);
-
-/** Common extensionless files that are text (matched lowercased). */
-const TEXT_FILENAMES = new Set([
-  "makefile",
-  "dockerfile",
-  "license",
-  "licence",
-  "readme",
-  "changelog",
-  "notice",
-  "authors",
-  "contributors",
-  "codeowners",
-  ".gitignore",
-  ".gitattributes",
-  ".gitmodules",
-  ".dockerignore",
-  ".editorconfig",
-  ".env",
-  ".npmrc",
-  ".nvmrc",
-  ".tool-versions",
-]);
-
-/** First-guess preview kind by file name; the panel re-checks on fetch. */
-export function guessFileKind(name: string): "text" | "binary" {
-  const lower = name.toLowerCase();
-  const dot = lower.lastIndexOf(".");
-  if (dot > 0) return TEXT_EXTENSIONS.has(lower.slice(dot + 1)) ? "text" : "binary";
-  return TEXT_FILENAMES.has(lower) ? "text" : "binary";
-}
-
-/** `dir + "/" + name` without doubling the slash at filesystem roots. */
-export function joinPath(dir: string, name: string): string {
-  return dir.endsWith("/") ? `${dir}${name}` : `${dir}/${name}`;
-}
-
-/** Parent directory of a `/`-joined rel path ("" at the root). */
-export function parentOfRel(rel: string): string {
-  const idx = rel.lastIndexOf("/");
-  return idx === -1 ? "" : rel.slice(0, idx);
-}
-
-/** Path of `abs` relative to workspace `root` ("" at the root itself).
- *  Falls back to `abs` unchanged if it is somehow not under the root. */
-export function relativeTo(root: string, abs: string): string {
-  if (root === "/") return abs.startsWith("/") ? abs.slice(1) : abs;
-  const trimmed = root.endsWith("/") ? root.slice(0, -1) : root;
-  if (abs === trimmed) return "";
-  if (abs.startsWith(`${trimmed}/`)) return abs.slice(trimmed.length + 1);
-  return abs;
-}
-
-/** Aggregate change kinds up the directory chain, keeping the strongest:
- *  deleted > modified > added (see `KIND_RANK`). */
-export function aggregateDirStatus(
-  statusByRel: Record<string, GitChangeKind>,
-): Map<string, GitChangeKind> {
-  const rank: Record<GitChangeKind, number> = { added: 1, modified: 2, deleted: 3 };
-  const out = new Map<string, GitChangeKind>();
-  for (const [rel, kind] of Object.entries(statusByRel)) {
-    let dir = parentOfRel(rel);
-    while (dir) {
-      const prev = out.get(dir);
-      if (!prev || rank[kind] > rank[prev]) out.set(dir, kind);
-      dir = parentOfRel(dir);
-    }
-  }
-  return out;
-}
+import {
+  LIST_LIMIT,
+  STATUS_COLOR,
+  aggregateDirStatus,
+  guessFileKind,
+  isMutedDir,
+  joinPath,
+  parentOfRel,
+  relativeTo,
+} from "./fileTreeUtils";
 
 export function FileTree({
   workspaceRoot,
@@ -201,6 +44,7 @@ export function FileTree({
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [loadingDirs, setLoadingDirs] = useState<Set<string>>(new Set());
   const [failedDirs, setFailedDirs] = useState<Set<string>>(new Set());
+  const [failedErrors, setFailedErrors] = useState<Record<string, string>>({});
   /** Changed files by root-relative path (""-rooted, forward slashes). */
   const [statusByRel, setStatusByRel] = useState<Record<string, GitChangeKind>>({});
   /** Canonical root as reported by the daemon (`FsEntries.current` may differ
@@ -224,8 +68,15 @@ export function FileTree({
         if (dir === workspaceRoot && res.current !== rootCanonical) {
           setRootCanonical(res.current);
         }
+        setFailedErrors((m) => {
+          if (!(dir in m)) return m;
+          const next = { ...m };
+          delete next[dir];
+          return next;
+        });
       } catch (e) {
-        toast.error(`加载目录失败 ${dir}: ${e instanceof Error ? e.message : String(e)}`);
+        const msg = e instanceof Error ? e.message : String(e);
+        setFailedErrors((m) => ({ ...m, [dir]: msg }));
         setFailedDirs((s) => new Set(s).add(dir));
       } finally {
         setLoadingDirs((s) => {
@@ -302,13 +153,16 @@ export function FileTree({
       );
     }
     if (failedDirs.has(dir)) {
+      const msg = failedErrors[dir];
       return (
         <button
           type="button"
           className="rounded-sm px-1 py-0.5 text-left text-[13px] text-muted-foreground hover:bg-accent hover:text-foreground"
+          title={msg ? `${msg}` : undefined}
           onClick={() => void load(dir)}
         >
           加载失败，点击重试
+          {msg ? `（${msg}）` : ""}
         </button>
       );
     }

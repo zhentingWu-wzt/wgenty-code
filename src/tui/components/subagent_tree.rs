@@ -111,6 +111,7 @@ impl SubagentTree {
                     text_delta: None,
                     reasoning_delta: None,
                     llm_phase: None,
+                    model_routing: None,
                 },
                 children: child_ids,
             },
@@ -143,6 +144,7 @@ impl SubagentTree {
                         text_delta: None,
                         reasoning_delta: None,
                         llm_phase: None,
+                        model_routing: None,
                     },
                     children: Vec::new(),
                 },
@@ -375,6 +377,7 @@ mod tests {
             text_delta: None,
             reasoning_delta: None,
             llm_phase: None,
+            model_routing: None,
             events: Vec::new(),
             messages: Vec::new(),
             consumed_message_ids: Vec::new(),
@@ -613,6 +616,7 @@ mod tests {
                 round: None,
                 max_rounds: None,
                 consumed_message_ids: Vec::new(),
+                model_routing: None,
             },
             children: vec![crate::daemon::models::DirectChildResponse {
                 agent_id: "child".to_string(),
@@ -628,6 +632,7 @@ mod tests {
                 round: None,
                 max_rounds: None,
                 consumed_message_ids: Vec::new(),
+                model_routing: None,
             }],
         });
 
@@ -653,6 +658,7 @@ mod tests {
                 round: None,
                 max_rounds: None,
                 consumed_message_ids: Vec::new(),
+                model_routing: None,
             },
             children: Vec::new(),
         });
@@ -687,6 +693,7 @@ mod tests {
                 round: None,
                 max_rounds: None,
                 consumed_message_ids: Vec::new(),
+                model_routing: None,
             },
             children: vec![crate::daemon::models::DirectChildResponse {
                 agent_id: "child".to_string(),
@@ -702,6 +709,7 @@ mod tests {
                 round: None,
                 max_rounds: None,
                 consumed_message_ids: Vec::new(),
+                model_routing: None,
             }],
         });
 
@@ -734,6 +742,7 @@ mod tests {
                 round: None,
                 max_rounds: None,
                 consumed_message_ids: Vec::new(),
+                model_routing: None,
             },
             children: vec![crate::daemon::models::DirectChildResponse {
                 agent_id: "child".to_string(),
@@ -749,6 +758,7 @@ mod tests {
                 round: None,
                 max_rounds: None,
                 consumed_message_ids: Vec::new(),
+                model_routing: None,
             }],
         });
 
@@ -768,6 +778,7 @@ mod tests {
         let mut tree = SubagentTree::default();
         tree.replace_local(crate::daemon::models::LocalAgentViewResponse {
             self_view: crate::daemon::models::SelfAgentResponse {
+                model_routing: None,
                 agent_id: "root".to_string(),
                 status: crate::agent::AgentLifecycleStatus::Running,
                 label: "Root".to_string(),
@@ -781,6 +792,7 @@ mod tests {
                 consumed_message_ids: vec!["m-root".to_string()],
             },
             children: vec![crate::daemon::models::DirectChildResponse {
+                model_routing: None,
                 agent_id: "child".to_string(),
                 status: crate::agent::AgentLifecycleStatus::Running,
                 label: "Child".to_string(),

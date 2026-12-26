@@ -248,6 +248,7 @@ pub(crate) async fn restore_session_subagents(
             text_delta: None,
             reasoning_delta: None,
             llm_phase: None,
+            model_routing: None,
         });
     }
 
@@ -393,5 +394,93 @@ mod tests {
             .collect();
         let records = restored_records_from_headers(&root(), &SessionId::new("s"), &headers);
         assert_eq!(records.len(), MAX_RESTORED_PER_SESSION);
+    }
+
+    /// Regression: restore rebuilds terminal progress rows from the transcript
+    /// DB, which has no routing column, so restored entries must never carry
+    /// the (dead) pre-restart trace routing. The spec explicitly allows the
+    /// field to be empty after restore; assert the full restore path leaves
+    /// `model_routing: None` instead of resurrecting stale routing state.
+    #[tokio::test]
+    async fn restored_progress_has_no_model_routing() {
+        use crate::transcript::{SubagentTranscript, TranscriptStatus};
+
+        // Persist two terminal transcripts for the session through the real
+        // SQLite store so restore reads them via the production query path.
+        let dir = tempfile::TempDir::new().unwrap();
+        let db_path = dir.path().join("restore.db");
+        let store = SubagentTranscriptStore::open(&db_path).unwrap();
+        let session_id = "restore-session";
+        for (id, status) in [
+            ("done-1", TranscriptStatus::Completed),
+            ("done-2", TranscriptStatus::Failed),
+        ] {
+            store
+                .save(
+                    &SubagentTranscript {
+                        id: id.to_string(),
+                        session_id: session_id.to_string(),
+                        parent_id: None,
+                        label: format!("label-{id}"),
+                        status,
+                        system_prompt: None,
+                        user_prompt: "do something".to_string(),
+                        started_at: 1000,
+                        finished_at: Some(2000),
+                        total_tokens: 500,
+                        max_rounds: Some(10),
+                        actual_rounds: 3,
+                        token_budget_k: None,
+                        error_message: None,
+                        summary: Some("done".to_string()),
+                        failure_diagnostics: None,
+                        project_path: None,
+                        node_type: None,
+                        events: Vec::new(),
+                    },
+                    None,
+                )
+                .unwrap();
+        }
+
+        // Drive the real restore entry point exactly as the daemon's first
+        // `root_context` does after a restart.
+        let coordinator = crate::agent::AgentCoordinator::new(4, 3);
+        let root_ctx = coordinator
+            .ensure_root(crate::tools::context::SessionId::new(session_id))
+            .await
+            .unwrap();
+        let progress_store: std::sync::Arc<
+            tokio::sync::RwLock<
+                HashMap<String, HashMap<String, crate::progress::SubagentProgress>>,
+            >,
+        > = std::sync::Arc::new(tokio::sync::RwLock::new(HashMap::new()));
+        restore_session_subagents(
+            Some(&std::sync::Arc::new(store)),
+            &coordinator,
+            &progress_store,
+            session_id,
+            &root_ctx.agent_id,
+        )
+        .await;
+
+        let store = progress_store.read().await;
+        let session_map = store
+            .get(session_id)
+            .expect("restore must seed a progress map for the session");
+        assert_eq!(session_map.len(), 2);
+        for id in ["done-1", "done-2"] {
+            assert!(
+                session_map.contains_key(id),
+                "restore must seed one progress record per transcript, missing {id}"
+            );
+        }
+        for progress in session_map.values() {
+            assert!(
+                progress.model_routing.is_none(),
+                "restored progress must not resurrect model routing, got {:?}",
+                progress.model_routing
+            );
+        }
     }
 }

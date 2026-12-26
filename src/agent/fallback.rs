@@ -134,6 +134,7 @@ mod tests {
             error_code: code.map(String::from),
             partial_result: None,
             failure: None,
+            model_routing: None,
         }
     }
 

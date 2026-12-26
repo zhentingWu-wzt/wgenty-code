@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { DaemonClient } from "../../api/client";
 import type { UsageAggregate, UsageGroupBy, UsageSummary } from "../../api/types";
+import { formatUsageCost } from "./usageFormat";
 
 export type UsageDimension = "total" | "provider" | "model" | "session";
 
@@ -10,12 +11,6 @@ const DIMENSIONS: { id: UsageDimension; label: string; groupBy: UsageGroupBy }[]
   { id: "model", label: "Model", groupBy: "model" },
   { id: "session", label: "Session", groupBy: "session" },
 ];
-
-/** Cost display shared by the stats page and session view. Unknown pricing is
- *  an explicit em dash — distinct from a known `$0`. */
-export function formatUsageCost(cost: number | null): string {
-  return cost === null ? "—" : `$${cost.toFixed(6)}`;
-}
 
 function formatInt(n: number): string {
   return n.toLocaleString();
@@ -73,19 +68,26 @@ export function UsageStatsView({
   const [dimension, setDimension] = useState<UsageDimension>("total");
   const [since, setSince] = useState("");
   const [until, setUntil] = useState("");
-  const [summary, setSummary] = useState<UsageSummary | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
 
   const groupBy = useMemo(
     () => DIMENSIONS.find((d) => d.id === dimension)?.groupBy ?? "none",
     [dimension],
   );
+  const request = useMemo(
+    () => ({ client, groupBy, since, until }),
+    [client, groupBy, since, until],
+  );
+  const [result, setResult] = useState<{
+    request: typeof request;
+    summary: UsageSummary | null;
+    error: string | null;
+  } | null>(null);
+  const loading = result?.request !== request;
+  const error = loading ? null : result.error;
+  const summary = loading ? null : result.summary;
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
-    setError(null);
     client
       .getUsageSummary({
         group_by: groupBy,
@@ -94,18 +96,16 @@ export function UsageStatsView({
       })
       .then((res) => {
         if (cancelled) return;
-        setSummary(res);
-        setLoading(false);
+        setResult({ request, summary: res, error: null });
       })
       .catch((e: unknown) => {
         if (cancelled) return;
-        setError(e instanceof Error ? e.message : String(e));
-        setLoading(false);
+        setResult({ request, summary: null, error: e instanceof Error ? e.message : String(e) });
       });
     return () => {
       cancelled = true;
     };
-  }, [client, groupBy, since, until]);
+  }, [client, groupBy, since, until, request]);
 
   return (
     <div className="flex h-full flex-col overflow-y-auto p-4">
@@ -166,7 +166,7 @@ export function UsageStatsView({
 
       <div className="mt-4 flex flex-col gap-4">
         {error && <div className="text-[12px] text-danger">Failed to load usage: {error}</div>}
-        {!error && loading && !summary && (
+        {!error && loading && (
           <div className="text-[12px] text-muted-foreground">Loading usage…</div>
         )}
         {summary && (

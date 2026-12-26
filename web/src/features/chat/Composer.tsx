@@ -1,6 +1,6 @@
 import { useRef, useState, type KeyboardEvent } from "react";
 import { Clock, Send, Square, X } from "lucide-react";
-import { toast } from "sonner";
+
 import { useSessionStore } from "../../state/sessionContext";
 import { useSessionManager } from "../../state/sessionManager";
 import { useUiStore } from "../../state/uiStore";
@@ -32,6 +32,8 @@ interface ComposerProps {
   onRemoveChildMessage?: (messageId: string) => Promise<"removed" | "not_found">;
   /** Edit = delete the old message and re-send `newText` (spec D-C: 不做原地修改). */
   onResendChildMessage?: (oldMessageId: string, newText: string) => Promise<void>;
+  /** Surface a child-queue notice (delete/resend outcome) inline via the App. */
+  onChildQueueNotice?: (notice: { kind: "info" | "error"; text: string }) => void;
 }
 
 /**
@@ -50,6 +52,7 @@ export function Composer({
   onSteer,
   onRemoveChildMessage,
   onResendChildMessage,
+  onChildQueueNotice,
 }: ComposerProps) {
   const [text, setText] = useState("");
   // Subagent tabs swap the pending block for that agent's own queue. Routing
@@ -213,6 +216,7 @@ export function Composer({
               message={m}
               onRemove={onRemoveChildMessage}
               onResend={onResendChildMessage}
+              onNotice={onChildQueueNotice}
             />
           ))}
         </div>
@@ -263,12 +267,14 @@ function ChildQueueItem({
   message,
   onRemove,
   onResend,
+  onNotice,
 }: {
   agentId: string;
   index: number;
   message: PendingChildMessage;
   onRemove?: (messageId: string) => Promise<"removed" | "not_found">;
   onResend?: (oldMessageId: string, newText: string) => Promise<void>;
+  onNotice?: (notice: { kind: "info" | "error"; text: string }) => void;
 }) {
   const [draft, setDraft] = useState(message.text);
   // Text the daemon last accepted for this row (the original on mount). A blur
@@ -299,7 +305,7 @@ function ChildQueueItem({
       // Resend failed — roll the draft back so the row shows what the daemon
       // actually holds, and surface why.
       setDraft(committed);
-      toast.error(`重发失败：${e instanceof Error ? e.message : String(e)}`);
+      onNotice?.({ kind: "error", text: `重发失败：${e instanceof Error ? e.message : String(e)}` });
     }
   };
 
@@ -315,10 +321,12 @@ function ChildQueueItem({
       // Both outcomes drop the local item: `not_found` means the subagent
       // already read it, which the user intended to prevent — inform, don't error.
       removeLocal(agentId, message.messageId);
-      if (outcome === "not_found") toast.info("消息已被子代理读取，无法撤回。");
+      if (outcome === "not_found") {
+        onNotice?.({ kind: "info", text: "消息已被子代理读取，无法撤回。" });
+      }
     } catch (e) {
       // Daemon rejected the delete (e.g. 409) — keep the row so the user can retry.
-      toast.error(`删除失败：${e instanceof Error ? e.message : String(e)}`);
+      onNotice?.({ kind: "error", text: `删除失败：${e instanceof Error ? e.message : String(e)}` });
       deleteInFlightRef.current = false;
     }
   };

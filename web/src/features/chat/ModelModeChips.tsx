@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { DaemonClient } from "../../api/client";
 import type { PermissionMode, ProviderGroupInfo } from "../../api/types";
 import { useSessionManager, type SessionEntry } from "../../state/sessionManager";
@@ -33,10 +33,7 @@ function ActiveModelModeChips({ client, entry }: { client: DaemonClient; entry: 
   } | null>(null);
   const catalogGeneration = useRef(0);
   const mounted = useRef(true);
-  const isRunning = useSyncExternalStore(
-    entry.store.subscribe,
-    () => entry.store.getState().isRunning,
-  );
+  const isRunning = entry.store((state) => state.isRunning);
 
   useEffect(() => {
     mounted.current = true;
@@ -46,22 +43,22 @@ function ActiveModelModeChips({ client, entry }: { client: DaemonClient; entry: 
     };
   }, []);
 
-  // A turn starting closes any open picker: switching applies at the next
-  // turn boundary, so the open list would be misleading mid-run.
-  useEffect(() => {
-    if (!isRunning) return;
-    catalogGeneration.current += 1;
-    setOpen(null);
-    setSelectedProvider(null);
-    setError(null);
-  }, [isRunning]);
-
   const closePopovers = () => {
     catalogGeneration.current += 1;
     setOpen(null);
     setSelectedProvider(null);
     setError(null);
   };
+
+  // React to the external store transition directly. This avoids mirroring the
+  // external running flag into local picker state through a cascading effect.
+  useEffect(
+    () =>
+      entry.store.subscribe((state, previous) => {
+        if (state.isRunning && !previous.isRunning) closePopovers();
+      }),
+    [entry.store],
+  );
 
   const loadModels = async () => {
     const generation = ++catalogGeneration.current;

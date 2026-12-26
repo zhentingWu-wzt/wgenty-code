@@ -488,6 +488,12 @@ pub struct ModelsConfig {
     /// context usage percentage. Default: 200_000 (200k tokens).
     #[serde(default = "default_context_window")]
     pub context_window: usize,
+    /// 根会话生效模型。由 `DaemonState::resolve_session_model` 写入，
+    /// `#[serde(skip)]` 不落盘；随 `child_settings = settings.clone()` 保留，
+    /// 让嵌套子代理（root→child→grandchild）的 interception-2 仍能回归
+    /// 根会话模型。`None`（无 resolver 的路径）时回退 `main`。
+    #[serde(skip)]
+    pub session_model: Option<ModelEndpoint>,
 }
 
 impl Default for ModelsConfig {
@@ -518,6 +524,7 @@ impl Default for ModelsConfig {
             roles: ModelRoles::default(),
             routing: ModelRoutingConfig::default(),
             context_window: 200_000,
+            session_model: None,
         }
     }
 }
@@ -580,6 +587,15 @@ pub fn provider_env_key(vendor: &str) -> Option<String> {
         _ => return None,
     };
     Some(key.to_string())
+}
+
+/// [`ModelsConfig::endpoint_for_tier_affine`] 的返回：命中的端点 + 是否跨厂商
+/// + 命中的厂商 key（走 legacy profiles / small / main 兜底时为 `None`）。
+#[derive(Debug, Clone)]
+pub struct TierResolution {
+    pub endpoint: ModelEndpoint,
+    pub cross_provider: bool,
+    pub matched_provider: Option<String>,
 }
 
 impl ModelsConfig {
@@ -676,6 +692,63 @@ impl ModelsConfig {
             }
         }
 
+        self.legacy_tier_fallback(tier)
+    }
+
+    /// 亲和基准：全局当前选中模型（`models.active_model`）所属的厂商。
+    /// 无 `active_model`（仅有 legacy `main` / `profiles` 的极旧配置）→ `None`。
+    pub fn session_provider(&self) -> Option<&str> {
+        self.active_model.as_ref().map(|r| r.provider.as_str())
+    }
+
+    /// [`Self::endpoint_for_tier`] 的会话厂商亲和版本：先在会话厂商内找该
+    /// 档位的候选，找不到再按 `(provider_key, model_name)` 字典序选其他厂商
+    /// 的候选并标记 `cross_provider`。
+    ///
+    /// 会话厂商来自会话级模型覆盖时，`resolve_session_model` 已经用
+    /// `providers.retain` 把其他厂商裁掉，所以本函数自然只会命中覆盖厂商；
+    /// 无覆盖时 `active_model` 只是软偏好，允许跨厂商兜底。
+    pub fn endpoint_for_tier_affine(&self, tier: ModelTier) -> TierResolution {
+        let session_provider = self.session_provider();
+        let mut matching: Vec<(&String, &ProviderModel)> = self
+            .providers
+            .iter()
+            .flat_map(|(provider, group)| {
+                group
+                    .models
+                    .iter()
+                    .filter(move |model| model.tier == Some(tier))
+                    .map(move |model| (provider, model))
+            })
+            .collect();
+        matching.sort_by(|a, b| a.0.cmp(b.0).then_with(|| a.1.name.cmp(&b.1.name)));
+        let pick = match session_provider {
+            Some(p) => matching
+                .iter()
+                .find(|(provider, _)| provider.as_str() == p)
+                .or_else(|| matching.first()),
+            None => matching.first(),
+        };
+        if let Some((provider, model)) = pick {
+            if let Some(endpoint) = self.resolve_endpoint(provider, &model.name) {
+                let cross_provider = session_provider.is_some_and(|p| p != provider.as_str());
+                return TierResolution {
+                    endpoint,
+                    cross_provider,
+                    matched_provider: Some((*provider).clone()),
+                };
+            }
+        }
+        TierResolution {
+            endpoint: self.legacy_tier_fallback(tier),
+            cross_provider: false,
+            matched_provider: None,
+        }
+    }
+
+    /// `endpoint_for_tier` 的 legacy 部分：profiles 按 key 字典序取第一个，
+    /// 然后 Light → small → main、Medium/Heavy → main。
+    fn legacy_tier_fallback(&self, tier: ModelTier) -> ModelEndpoint {
         let mut matching: Vec<(&String, &ModelEndpoint)> = self
             .profiles
             .iter()

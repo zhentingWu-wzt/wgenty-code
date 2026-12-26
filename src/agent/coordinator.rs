@@ -39,6 +39,8 @@ pub struct SpawnChildRequest {
     /// Defaults to [`NodeType::GeneralPurpose`](crate::org_graph::NodeType);
     /// `new()` callers that omit `with_node_type` behave exactly as before.
     pub node_type: crate::org_graph::NodeType,
+    /// Model selected by the dispatcher for this child.
+    pub model_routing: Option<crate::progress::ModelRoutingInfo>,
 }
 
 impl SpawnChildRequest {
@@ -49,6 +51,7 @@ impl SpawnChildRequest {
         Self {
             label: label.into(),
             node_type: crate::org_graph::NodeType::default(),
+            model_routing: None,
         }
     }
 
@@ -56,6 +59,12 @@ impl SpawnChildRequest {
     #[must_use]
     pub fn with_node_type(mut self, node_type: crate::org_graph::NodeType) -> Self {
         self.node_type = node_type;
+        self
+    }
+
+    #[must_use]
+    pub fn with_model_routing(mut self, info: crate::progress::ModelRoutingInfo) -> Self {
+        self.model_routing = Some(info);
         self
     }
 }
@@ -237,6 +246,8 @@ pub struct ChildResult {
     /// defaults keep deserialization backward compatible.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<crate::teams::subagent_health::ChildFailureDiagnostic>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_routing: Option<crate::progress::ModelRoutingInfo>,
 }
 
 /// Opaque handle to a child result, returned only to the direct parent.
@@ -288,6 +299,7 @@ struct ScopeState {
     task: Option<JoinHandle<ChildTerminal>>,
     permit: Option<OwnedSemaphorePermit>,
     terminal: Option<ChildTerminal>,
+    model_routing: Option<crate::progress::ModelRoutingInfo>,
 }
 
 /// Errors returned by the agent coordinator.
@@ -526,6 +538,7 @@ impl AgentCoordinator {
                 task: None,
                 permit: None,
                 terminal: None,
+                model_routing: None,
             },
         );
 
@@ -748,7 +761,7 @@ impl AgentCoordinator {
             Some(caller.agent_id.clone()),
             context.depth,
         )
-        .with_label(request.label)
+        .with_label(request.label.clone())
         .with_generation(generation);
         self.store.insert(record).await?;
 
@@ -763,6 +776,7 @@ impl AgentCoordinator {
                     task: None,
                     permit: Some(permit),
                     terminal: None,
+                    model_routing: request.model_routing.clone(),
                 },
             );
         }
@@ -1028,7 +1042,7 @@ impl AgentCoordinator {
             ),
             ChildTerminal::Cancelled => ("", None, None),
         };
-        let result = Self::with_diagnostic(
+        let mut result = Self::with_diagnostic(
             Self::sanitize_child_result(
                 child.agent_id.clone(),
                 terminal.to_child_status(),
@@ -1038,7 +1052,8 @@ impl AgentCoordinator {
             ),
             terminal.failure_diagnostic(),
         );
-        let mut result = result;
+        self.attach_model_routing(&child.session_id, &mut result)
+            .await;
         if let ChildTerminal::Failed { progress, .. } = terminal {
             result.failure = result.failure.map(|mut f| {
                 if f.progress.is_none() {
@@ -1128,6 +1143,17 @@ impl AgentCoordinator {
             error_code: error_code.map(|s| s.to_string()),
             partial_result: truncated_partial,
             failure: None,
+            model_routing: None,
+        }
+    }
+
+    async fn attach_model_routing(&self, session_id: &SessionId, result: &mut ChildResult) {
+        let scopes = self.scopes.read().await;
+        if let Some(info) = scopes
+            .get(&(session_id.clone(), result.child_id.clone()))
+            .and_then(|scope| scope.model_routing.clone())
+        {
+            result.model_routing = Some(info);
         }
     }
 
@@ -1721,7 +1747,12 @@ impl AgentCoordinator {
     }
 
     /// Converts a stored terminal into a bounded [`ChildResult`] for the parent.
-    fn child_result_from_terminal(child_id: &AgentId, terminal: &ChildTerminal) -> ChildResult {
+    async fn child_result_from_terminal(
+        &self,
+        session_id: &SessionId,
+        child_id: &AgentId,
+        terminal: &ChildTerminal,
+    ) -> ChildResult {
         let (summary, error_code, partial_result) = match terminal {
             ChildTerminal::Completed { summary } => (summary.as_str(), None, None),
             ChildTerminal::Failed {
@@ -1736,7 +1767,7 @@ impl AgentCoordinator {
             ),
             ChildTerminal::Cancelled => ("", None, None),
         };
-        Self::with_diagnostic(
+        let mut result = Self::with_diagnostic(
             Self::sanitize_child_result(
                 child_id.clone(),
                 terminal.to_child_status(),
@@ -1745,7 +1776,9 @@ impl AgentCoordinator {
                 partial_result,
             ),
             terminal.failure_diagnostic(),
-        )
+        );
+        self.attach_model_routing(session_id, &mut result).await;
+        result
     }
 
     /// Attaches a failure diagnostic to a sanitized result (builder-style, so
@@ -1790,7 +1823,10 @@ impl AgentCoordinator {
             };
 
             let terminal = self.await_child_terminal(&child_context).await?;
-            results.push(Self::child_result_from_terminal(&child.agent_id, &terminal));
+            results.push(
+                self.child_result_from_terminal(&child.session_id, &child.agent_id, &terminal)
+                    .await,
+            );
         }
 
         Ok(results)
@@ -2088,7 +2124,9 @@ impl AgentCoordinator {
             }
 
             let terminal = self.await_child_terminal(&child_context).await?;
-            let result = Self::child_result_from_terminal(&child.agent_id, &terminal);
+            let result = self
+                .child_result_from_terminal(&child.session_id, &child.agent_id, &terminal)
+                .await;
             if matches!(
                 terminal,
                 ChildTerminal::Failed { .. } | ChildTerminal::Cancelled
@@ -2210,6 +2248,115 @@ mod tests {
         let req =
             SpawnChildRequest::new("demo").with_node_type(crate::org_graph::NodeType::Explore);
         assert_eq!(req.node_type, crate::org_graph::NodeType::Explore);
+    }
+
+    #[tokio::test]
+    async fn child_result_carries_model_routing_after_failure() {
+        let coordinator = test_coordinator(2, 3);
+        let root = coordinator
+            .ensure_root(SessionId::new("routing"))
+            .await
+            .unwrap();
+        let routing = crate::progress::ModelRoutingInfo {
+            provider: "test-provider".to_string(),
+            model: "heavy-model".to_string(),
+            tier: Some(crate::config::models::ModelTier::Heavy),
+            route_source: crate::progress::RouteSource::Explicit,
+            fallback_reason: None,
+            cross_provider: true,
+            score: None,
+            returned_to_session: false,
+        };
+        let child = coordinator
+            .reserve_child(
+                &root,
+                SpawnChildRequest::new("routed").with_model_routing(routing.clone()),
+            )
+            .await
+            .unwrap();
+        coordinator
+            .finish_child(
+                &child.context,
+                ChildTerminal::Failed {
+                    code: "model_unavailable".to_string(),
+                    message: "model unavailable".to_string(),
+                    partial_result: None,
+                    progress: None,
+                },
+            )
+            .await
+            .unwrap();
+        let results = coordinator
+            .join_children(&root, JoinPolicy::AllRequired)
+            .await
+            .unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].model_routing, Some(routing));
+    }
+
+    #[tokio::test]
+    async fn child_result_without_model_routing_is_none() {
+        let coordinator = test_coordinator(2, 3);
+        let root = coordinator
+            .ensure_root(SessionId::new("unrouted"))
+            .await
+            .unwrap();
+        let child = coordinator
+            .reserve_child(&root, SpawnChildRequest::new("plain"))
+            .await
+            .unwrap();
+        coordinator
+            .finish_child(&child.context, ChildTerminal::completed("done"))
+            .await
+            .unwrap();
+        let results = coordinator
+            .join_children(&root, JoinPolicy::AllRequired)
+            .await
+            .unwrap();
+        assert_eq!(results.len(), 1);
+        assert!(results[0].model_routing.is_none());
+    }
+
+    #[tokio::test]
+    async fn task_group_result_carries_model_routing() {
+        let coordinator = test_coordinator(2, 3);
+        let root = coordinator
+            .ensure_root(SessionId::new("group-routing"))
+            .await
+            .unwrap();
+        let group = coordinator
+            .create_root_task_group(&root, "turn", Instant::now() + Duration::from_secs(30))
+            .await
+            .unwrap();
+        let routing = crate::progress::ModelRoutingInfo {
+            provider: "delegate-provider".to_string(),
+            model: "light-model".to_string(),
+            tier: Some(crate::config::models::ModelTier::Light),
+            route_source: crate::progress::RouteSource::Scored,
+            fallback_reason: None,
+            cross_provider: false,
+            score: Some(0.2),
+            returned_to_session: false,
+        };
+        let child = coordinator
+            .reserve_child_in_group(
+                &root,
+                SpawnChildRequest::new("group child").with_model_routing(routing.clone()),
+                group.clone(),
+            )
+            .await
+            .unwrap();
+        coordinator
+            .finish_child(&child.context, ChildTerminal::completed("done"))
+            .await
+            .unwrap();
+
+        let delivery = coordinator
+            .claim_ready_root_group(&root, 0)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(delivery.results[0].model_routing, Some(routing));
     }
 
     #[test]
@@ -3350,9 +3497,8 @@ mod tests {
     }
 
     #[test]
-    fn sanitize_child_result_has_only_six_fields() {
-        // The ChildResult struct physically has only child_id, status, summary,
-        // error_code, partial_result, failure. This test asserts the field set
+    fn sanitize_child_result_has_only_bounded_result_fields() {
+        // This test asserts the bounded result field set
         // so that any future addition of descendant/transcript/messages/events/
         // parent_id fields is caught at compile time here.
         let result = AgentCoordinator::sanitize_child_result(
@@ -3368,6 +3514,7 @@ mod tests {
         assert_eq!(result.error_code.as_deref(), Some("E1"));
         assert_eq!(result.partial_result.as_deref(), Some("partial"));
         assert!(result.failure.is_none());
+        assert!(result.model_routing.is_none());
     }
 
     #[test]

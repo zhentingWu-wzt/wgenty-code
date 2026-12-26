@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { toast } from "sonner";
+
 import { DaemonError } from "../api/client";
 import {
   resolveComposerTarget,
@@ -177,45 +177,55 @@ describe("sendChildMessageOrReport", () => {
   // Restore after every test so the last spy does not outlive this describe.
   afterEach(() => vi.restoreAllMocks());
 
-  it("成功时以响应 message_id 入队且不弹 toast", async () => {
-    const spies = [
-      vi.spyOn(toast, "success"),
-      vi.spyOn(toast, "error"),
-      vi.spyOn(toast, "info"),
-      vi.spyOn(toast, "warning"),
-    ];
+  it("成功时以响应 message_id 入队且不产生任何提示", async () => {
     const send = vi.fn(async () => ({ queued: true, message_id: "srv-1" }));
-    await sendChildMessageOrReport({ sessionId: "s", cap: "c", agentId: "A" }, "hello", send);
+    const outcome = await sendChildMessageOrReport(
+      { sessionId: "s", cap: "c", agentId: "A" },
+      "hello",
+      send,
+    );
     expect(useSubagentComposerStore.getState().pendingChildMessages.A).toEqual([
       { messageId: "srv-1", text: "hello", sentAt: expect.any(Number) },
     ]);
-    for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+    expect(outcome).toEqual({ ok: true });
   });
 
   it("409 时提示『已结束』且不入队", async () => {
-    const errorSpy = vi.spyOn(toast, "error");
     const send = vi.fn(async () => {
       throw new DaemonError("subagent A is Completed — no longer accepting messages", 409);
     });
-    await sendChildMessageOrReport({ sessionId: "s", cap: "c", agentId: "A" }, "hello", send);
-    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining("已结束"));
+    const outcome = await sendChildMessageOrReport(
+      { sessionId: "s", cap: "c", agentId: "A" },
+      "hello",
+      send,
+    );
+    expect(outcome).toEqual({ ok: false, notice: { kind: "error", text: expect.stringContaining("已结束") } });
     expect(useSubagentComposerStore.getState().pendingChildMessages.A).toBeUndefined();
   });
 
   it("响应缺 message_id 视为失败并提示，不入队", async () => {
-    const errorSpy = vi.spyOn(toast, "error");
     const send = vi.fn(async () => ({ queued: true, message_id: "" }));
-    await sendChildMessageOrReport({ sessionId: "s", cap: "c", agentId: "A" }, "hello", send);
-    expect(errorSpy).toHaveBeenCalled();
+    const outcome = await sendChildMessageOrReport(
+      { sessionId: "s", cap: "c", agentId: "A" },
+      "hello",
+      send,
+    );
+    expect(outcome).toMatchObject({ ok: false, notice: { kind: "error" } });
     expect(useSubagentComposerStore.getState().pendingChildMessages.A).toBeUndefined();
   });
 
   it("非 409 错误透传错误文案", async () => {
-    const errorSpy = vi.spyOn(toast, "error");
     const send = vi.fn(async () => {
       throw new DaemonError("boom", 500);
     });
-    await sendChildMessageOrReport({ sessionId: "s", cap: "c", agentId: "A" }, "hello", send);
-    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining("boom"));
+    const outcome = await sendChildMessageOrReport(
+      { sessionId: "s", cap: "c", agentId: "A" },
+      "hello",
+      send,
+    );
+    expect(outcome).toMatchObject({
+      ok: false,
+      notice: { kind: "error", text: expect.stringContaining("boom") },
+    });
   });
 });

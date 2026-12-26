@@ -11,7 +11,6 @@
  * reaches a terminal state.
  */
 import { create } from "zustand";
-import { toast } from "sonner";
 
 import { DaemonError } from "../api/client";
 
@@ -170,31 +169,37 @@ type SendFn = (
   content: string,
 ) => Promise<{ queued: boolean; message_id: string | null }>;
 
+/** Outcome of [`sendChildMessageOrReport`]. `notice` is what the caller should
+ *  surface inline (the queue itself is the success feedback — spec: 发送 SHALL
+ *  NOT 以 toast 作为唯一反馈); `null` means enqueued, say nothing. */
+export type ChildSendOutcome =
+  | { ok: true }
+  | { ok: false; notice: { kind: "error"; text: string } };
+
 /**
- * Send a message to a subagent inbox and enqueue it on success.
- * Feedback is the queue itself (spec: 发送 SHALL NOT 以 toast 作为唯一反馈);
- * toasts are reserved for failures and the terminal-409 case.
+ * Send a message to a subagent inbox and enqueue it on success. Returns the
+ * notice the caller should display (if any) instead of touching the UI, so
+ * this module stays free of presentation concerns.
  */
 export async function sendChildMessageOrReport(
   target: ChildSendTarget,
   text: string,
   send: SendFn,
-): Promise<void> {
+): Promise<ChildSendOutcome> {
   try {
     const res = await send(target.sessionId, target.cap, text);
     if (!res.message_id) {
       // `message_id` is `Option<String>` on the wire (types.ts); a null/empty
       // id can never be reconciled against `consumed_message_ids`, so it is a
       // failed send.
-      toast.error("发送失败：daemon 未返回消息标识");
-      return;
+      return { ok: false, notice: { kind: "error", text: "发送失败：daemon 未返回消息标识" } };
     }
     useSubagentComposerStore.getState().enqueueChildMessage(target.agentId, res.message_id, text);
+    return { ok: true };
   } catch (e) {
     if (e instanceof DaemonError && e.status === 409) {
-      toast.error("该子代理已结束，无法继续对话。");
-      return;
+      return { ok: false, notice: { kind: "error", text: "该子代理已结束，无法继续对话。" } };
     }
-    toast.error(`发送失败：${e instanceof Error ? e.message : String(e)}`);
+    return { ok: false, notice: { kind: "error", text: `发送失败：${e instanceof Error ? e.message : String(e)}` } };
   }
 }

@@ -2,9 +2,9 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { Terminal } from "lucide-react";
 import { useSessionManager } from "../state/sessionManager";
 import { useUiStore } from "../state/uiStore";
-import type { BackgroundTask } from "../state/sessionStore";
+import { isBackgroundTaskLive, type BackgroundTask } from "../state/sessionStore";
 import { deriveTurnVisual, formatDuration, phaseLabel, SPINNER, SPINNER_MS } from "./statusPhase";
-import { formatMs } from "../features/chat/BackgroundTaskCard";
+import { formatMs } from "../features/chat/backgroundTaskFormat";
 
 /**
  * Turn-status strip — the phase segment ONLY (spinner + label + elapsed,
@@ -46,7 +46,7 @@ export function TurnStatus() {
     activeStore?.subscribe ?? noopSubscribe,
     () => activeStore?.getState().backgroundTasks ?? EMPTY_TASKS,
   );
-  const runningTasks = backgroundTasks.filter((t) => t.status !== "completed");
+  const runningTasks = backgroundTasks.filter(isBackgroundTaskLive);
 
   // Priority: awaiting decision > error > busy (per-phase hue) > idle.
   const awaitingDecision = activeStatus === "awaiting_approval";

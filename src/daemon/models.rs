@@ -283,6 +283,26 @@ pub struct AddMcpServerRequest {
     pub auto_start: bool,
 }
 
+/// One per-server entry in the `POST /api/v1/mcp/reload` response. `action`
+/// is the serde snake_case string form of `crate::mcp::ReloadAction`
+/// (`"connect" | "reconnect" | "remove"`). `skipped` marks a deliberately
+/// not-applied action (auto_start=false / filesystem builtin / codegraph
+/// skip) — a successful no-op, not an error.
+#[derive(Debug, Serialize)]
+pub struct McpReloadAction {
+    pub name: String,
+    pub action: String,
+    pub skipped: bool,
+    pub error: Option<String>,
+}
+
+/// `POST /api/v1/mcp/reload` — structured summary of a manual hot reload.
+#[derive(Debug, Serialize)]
+pub struct ReloadMcpResponse {
+    pub changed: bool,
+    pub actions: Vec<McpReloadAction>,
+}
+
 // ── Tasks ─────────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Serialize)]
@@ -434,6 +454,10 @@ pub struct SelfAgentResponse {
     /// 本轮已消费的用户消息 id（非累计）。Web 轮询兜底用；与 trace 事件同源。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub consumed_message_ids: Vec<String>,
+    /// Model routing actually used by this agent, when routing was reported.
+    /// Omitted from the wire format when unknown (pre-routing sessions).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_routing: Option<crate::progress::ModelRoutingInfo>,
 }
 
 /// Direct-child projection, including an opaque navigation capability the
@@ -471,6 +495,10 @@ pub struct DirectChildResponse {
     /// 本轮已消费的用户消息 id（非累计）。Web 轮询兜底用；与 trace 事件同源。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub consumed_message_ids: Vec<String>,
+    /// Model routing actually used by this subagent, when routing was
+    /// reported. Omitted from the wire format when unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_routing: Option<crate::progress::ModelRoutingInfo>,
 }
 
 /// Local view: self plus direct children only. No parent ID, descendant
@@ -514,6 +542,10 @@ pub struct AgentDirectoryEntry {
     /// 本轮已消费的用户消息 id（非累计）。Web 轮询兜底用；与 trace 事件同源。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub consumed_message_ids: Vec<String>,
+    /// Model routing actually used by this agent, when routing was reported.
+    /// Omitted from the wire format when unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_routing: Option<crate::progress::ModelRoutingInfo>,
     /// Child entries, sorted by agent_id ascending.
     pub children: Vec<AgentDirectoryEntry>,
 }

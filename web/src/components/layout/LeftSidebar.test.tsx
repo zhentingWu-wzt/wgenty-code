@@ -1,13 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { toast } from "sonner";
 import { LeftSidebar } from "./LeftSidebar";
 import { useSessionManager } from "../../state/sessionManager";
 import { useUiStore } from "../../state/uiStore";
 import { DaemonClient } from "../../api/client";
-
-vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 const client = new DaemonClient();
 
@@ -89,7 +86,6 @@ describe("LeftSidebar", () => {
       );
       expect(mk).toBeDefined();
       expect(JSON.parse(mk![1]!.body as string)).toEqual({ path: "/home/docs" });
-      expect(toast.success).toHaveBeenCalledWith("Project docs added");
     });
   });
 
@@ -118,7 +114,7 @@ describe("LeftSidebar", () => {
     await user.click(screen.getByRole("button", { name: "Select folder" }));
 
     await waitFor(() => {
-      expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/directory does not exist/));
+      expect(screen.getByRole("alert")).toHaveTextContent(/directory does not exist/);
     });
   });
 });

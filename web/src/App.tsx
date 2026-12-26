@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Toaster, toast } from "sonner";
 import { DaemonClient } from "./api/client";
 import { wsChannel } from "./api/wsChannel";
 import { getPlatform } from "./platform";
 import {
   compactSessionTurn,
+  pushSessionNotice,
   runSessionTurn,
   steerQueuedInput,
   stopSessionTurn,
@@ -78,7 +78,6 @@ export function App() {
   const setConnection = useSessionManager((s) => s.setConnection);
   const setContextWindow = useSessionManager((s) => s.setContextWindow);
   const activeId = useSessionManager((s) => s.activeId);
-  const theme = useUiStore((s) => s.theme);
 
   // Active session's store. Each session keeps its own store; only the active
   // one is provided to the center pane.
@@ -90,6 +89,16 @@ export function App() {
   // stays bound for the Composer); a preview tab likewise swaps in the file
   // preview panel.
   const activeTabId = useUiStore((s) => s.activeTabId);
+  // Composer is hidden under preview/diff/workgraph tabs; for a subagent tab
+  // the App-level Composer sends into the child inbox. Its inline result
+  // stays next to the input instead of using a transient toast, and the
+  // attached key auto-hides it when the tab or active session changes.
+  const composerNoticeKey = `${activeTabId ?? ""}:${activeId ?? ""}`;
+  const [composerNotice, setComposerNotice] = useState<{
+    key: string;
+    kind: "info" | "error";
+    text: string;
+  } | null>(null);
   const subagentTabs = useUiStore((s) => s.subagentTabs);
   const subagentTabMeta =
     activeTabId && activeTabId.startsWith("subagent:") ? subagentTabs[activeTabId] : undefined;
@@ -232,23 +241,17 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [client]);
 
   // Ensure the daemon is running before the first health check. In the browser
   // this is a no-op (user starts the daemon manually). In Tauri, the host
   // spawns/reuses the daemon. Failures are non-fatal — the health poll below
-  // will keep retrying and surface a "disconnected" status, but we also toast
-  // the specific spawn error so the user knows why (e.g. binary not found).
+  // surfaces the persistent disconnected state in the StatusBar.
   useEffect(() => {
     getPlatform()
       .ensureDaemon?.()
       .catch((e) => {
         console.warn("ensureDaemon failed (non-fatal):", e);
-        // Only toast on desktop — in the browser ensureDaemon is a no-op and
-        // can't fail. The message helps the user diagnose spawn failures.
-        if (getPlatform().name === "desktop") {
-          toast.error(`Failed to start daemon: ${String(e).slice(0, 120)}`);
-        }
       });
   }, []);
 
@@ -339,26 +342,20 @@ export function App() {
   // death/recovery (was: one-shot probe that lied forever after a restart).
   // The global context window is read once on first connect.
   const configLoadedRef = useRef(false);
-  // Dedupes the "Daemon disconnected" toast — the poll runs every 10s and
-  // would otherwise re-toast on every failed tick while the daemon is down.
-  const disconnectToastedRef = useRef(false);
   usePolling(
     async () => {
       try {
         await client.health();
         setConnection("connected");
-        disconnectToastedRef.current = false;
         if (!configLoadedRef.current) {
           configLoadedRef.current = true;
           const cfg = await client.getConfig();
           setContextWindow(cfg.context_window);
         }
       } catch {
+        // Persistent state lives in the StatusBar (online / offline); no
+        // transient global toast for a condition the bar already shows.
         setConnection("disconnected");
-        if (!disconnectToastedRef.current) {
-          disconnectToastedRef.current = true;
-          toast.error("Daemon disconnected");
-        }
         // Daemon is gone — any in-flight turn is dead. Mark running sessions
         // errored so they don't sit in "running" forever.
         const m = useSessionManager.getState();
@@ -401,9 +398,84 @@ export function App() {
           .reloadSkills()
           .then((res) => {
             setSkillCommands(res.skills);
-            toast.success(`Skills reloaded (${res.count})`);
+            const entry = activeId ? useSessionManager.getState().entries[activeId] : null;
+            if (entry) {
+              pushSessionNotice(entry.store, "技能已重载", `共 ${res.count} 个技能。`);
+            }
           })
-          .catch((e) => toast.error(`Skills reload failed: ${String(e).slice(0, 120)}`));
+          .catch((e) => {
+            const entry = activeId ? useSessionManager.getState().entries[activeId] : null;
+            if (entry) {
+              entry.store.getState().setError({
+                message: `Skills reload failed: ${String(e).slice(0, 120)}`,
+                kind: "upstream",
+              });
+            }
+          });
+        break;
+      // MCP feedback follows the post-toast pattern (see /reload-skills):
+      // results land as inline notice cards on the ACTIVE session's
+      // timeline; without a session there is nowhere to show them, so we
+      // silently no-op just like /reload-skills.
+      case "/mcp":
+        client
+          .listMcpServers()
+          .then((servers) => {
+            const entry = activeId ? useSessionManager.getState().entries[activeId] : null;
+            if (entry) {
+              const text = servers
+                .map((s) => `${s.name}: ${s.status} (${s.tools_count} tools)`)
+                .join("\n");
+              pushSessionNotice(entry.store, "MCP servers", text || "No MCP servers configured");
+            }
+          })
+          .catch((e) => {
+            const entry = activeId ? useSessionManager.getState().entries[activeId] : null;
+            if (entry) {
+              entry.store.getState().setError({
+                message: `MCP list failed: ${String(e).slice(0, 120)}`,
+                kind: "upstream",
+              });
+            }
+          });
+        break;
+      case "/mcp reload":
+        client
+          .reloadMcp()
+          .then((res) => {
+            const entry = activeId ? useSessionManager.getState().entries[activeId] : null;
+            if (!entry) return;
+            if (!res.changed) {
+              pushSessionNotice(entry.store, "MCP 配置无变化", "no-op：配置未变化，未执行重载。");
+            } else {
+              const failed = res.actions.filter((a) => a.error);
+              // skipped: deliberately not applied (auto_start=false etc.) —
+              // neither a success nor a failure; rendered inline per line.
+              const text = res.actions
+                .map((a) => {
+                  const suffix = a.error ? ` — ${a.error}` : a.skipped ? " — skipped" : "";
+                  return `${a.action} ${a.name}${suffix}`;
+                })
+                .join("\n");
+              // Partial failure is domain-level feedback, not a session
+              // error (the turn/session itself is healthy) — the per-line
+              // "— <error>" suffixes carry the failure detail inline.
+              if (failed.length > 0) {
+                pushSessionNotice(entry.store, "MCP reloaded（部分失败）", text);
+              } else {
+                pushSessionNotice(entry.store, "MCP reloaded", text);
+              }
+            }
+          })
+          .catch((e) => {
+            const entry = activeId ? useSessionManager.getState().entries[activeId] : null;
+            if (entry) {
+              entry.store.getState().setError({
+                message: `MCP reload failed: ${String(e).slice(0, 120)}`,
+                kind: "upstream",
+              });
+            }
+          });
         break;
     }
   };
@@ -512,6 +584,18 @@ export function App() {
                 <>
                   <TurnStatus />
                   <ModelModeChips client={client} />
+                    {composerNotice && composerNotice.key === composerNoticeKey && (
+                      <div
+                        role={composerNotice.kind === "error" ? "alert" : "status"}
+                        className={`mx-3 mb-1 rounded-sm border px-2 py-1 text-[11px] ${
+                          composerNotice.kind === "error"
+                            ? "border-danger/40 bg-danger/10 text-danger"
+                            : "border-border bg-muted/40 text-muted-foreground"
+                        }`}
+                      >
+                        {composerNotice.text}
+                      </div>
+                    )}
                   <Composer
                     onSend={(text) => {
                       const route = resolveComposerTarget(
@@ -519,10 +603,13 @@ export function App() {
                         useSubagentComposerStore.getState(),
                       );
                       if (route.kind === "child") {
-                        void sendChildMessageOrReport(
-                          route,
-                          text,
-                          client.sendChildMessage.bind(client),
+                        setComposerNotice(null);
+                        void sendChildMessageOrReport(route, text, client.sendChildMessage.bind(client)).then(
+                          (outcome) => {
+                            if (!outcome.ok) {
+                              setComposerNotice({ key: composerNoticeKey, ...outcome.notice });
+                            }
+                          },
                         );
                         return;
                       }
@@ -531,7 +618,11 @@ export function App() {
                         activeTabId?.startsWith("subagent:") &&
                         (subState.terminal || !subState.targetCap)
                       ) {
-                        toast.info("该子代理已结束或不可寻址，无法继续对话。");
+                        setComposerNotice({
+                          key: composerNoticeKey,
+                          kind: "error",
+                          text: "该子代理已结束或不可寻址，无法继续对话。",
+                        });
                         return;
                       }
                       if (!activeId || !activeStore) return;
@@ -569,12 +660,18 @@ export function App() {
                       if (route.kind !== "child") return;
                       await client.removeChildMessage(route.sessionId, route.cap, oldId).catch(() => {});
                       useSubagentComposerStore.getState().removeChildMessage(route.agentId, oldId);
-                      await sendChildMessageOrReport(
+                      const outcome = await sendChildMessageOrReport(
                         route,
                         newText,
                         client.sendChildMessage.bind(client),
                       );
+                      if (!outcome.ok) {
+                        setComposerNotice({ key: composerNoticeKey, ...outcome.notice });
+                      }
                     }}
+                    onChildQueueNotice={(notice) =>
+                      setComposerNotice({ key: composerNoticeKey, ...notice })
+                    }
                     onCommand={handleCommand}
                   />
                 </>
@@ -589,7 +686,6 @@ export function App() {
             <ModelPanel client={client} />
           </CommandModal>
         )}
-        <Toaster theme={theme} position="bottom-right" />
       </div>
     </ConfirmProvider>
   );

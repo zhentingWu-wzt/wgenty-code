@@ -13,6 +13,7 @@ fn bg_result(task_id: &str, session_id: &str) -> BackgroundResult {
         task_id: task_id.to_string(),
         session_id: Some(session_id.to_string()),
         agent_id: None,
+        name: None,
         result_type: "command".to_string(),
         command: "echo hi".to_string(),
         stdout: "hi".to_string(),

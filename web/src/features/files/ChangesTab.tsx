@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { FileText, FolderGit2 } from "lucide-react";
 import type { DaemonClient } from "../../api/client";
 import type {
@@ -43,11 +43,13 @@ export function ChangesTab({
    *  set collapsed on first load; active groups default open). */
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
 
-  const load = useCallback(() => {
-    setError(null);
+  useEffect(() => {
+    let cancelled = false;
     client
       .listChangeArtifacts()
       .then((resp) => {
+        if (cancelled) return;
+        setError(null);
         setGroups(resp.groups);
         setCollapsed((prev) => {
           // First sight of an archived group: seed it collapsed. A name the
@@ -61,14 +63,14 @@ export function ChangesTab({
           return next;
         });
       })
-      .catch((e: unknown) =>
-        setError(e instanceof Error ? e.message : String(e)),
-      );
+      .catch((e: unknown) => {
+        if (cancelled) return;
+        setError(e instanceof Error ? e.message : String(e));
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [client]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
 
   const openArtifact = (entry: ChangeArtifactEntry) => {
     // Artifacts live under the MAIN project root (never the session

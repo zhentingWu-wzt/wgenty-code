@@ -67,7 +67,7 @@ impl Tool for StartShellSessionTool {
     }
 
     fn description(&self) -> &str {
-        "Start an interactive shell command session; returns a session ID for follow-up via write_stdin/kill_session. Yields incremental output after yield_time_ms and returns immediately even while the process is still running (finished=false). Use only for short or interactive commands; for long-running or blocking commands (sleep, builds, watches, tail -f), prefer run_shell_command with a timeout, which blocks until completion."
+        "Start an interactive shell command session; returns a session ID for follow-up via write_stdin/kill_session. Yields incremental output after yield_time_ms and returns immediately even while the process is still running (finished=false). Use only when you need to write to the command's stdin or read its output incrementally while it runs (REPLs, prompts, dev servers you must inspect live). For one-shot commands — including long-running ones such as builds, tests, sleep — use run_shell_command with a timeout (it blocks and returns the full output). For a long command whose result you do not need right away, use background (it notifies you on completion)."
     }
 
     fn input_schema(&self) -> serde_json::Value {

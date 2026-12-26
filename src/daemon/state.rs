@@ -684,6 +684,57 @@ struct SessionRules {
 /// root in [`DaemonState::project_checkpoints`].
 type ProjectCheckpointHandles = (Arc<CheckpointManager>, Arc<CheckpointStore>);
 
+/// MCP startup-ready 门闸：`AtomicBool` 就绪标志 + `Notify` 唤醒器。
+///
+/// 为什么不用裸 `Arc<Notify>`：`notify_waiters()` 只唤醒已注册的等待者且
+/// 不存储 permit，"就绪先于等待"的交错会让等待者永久阻塞（前手实现正是
+/// 因此挂起）。组合方案中 `wait_ready()` 先原子读标志——已就绪立即返回；
+/// 未就绪才 await `Notify`，且 `mark_ready` 保证"先置标志、再唤醒"，被
+/// 唤醒的等待者循环复查标志兜底，任意交错顺序下均能推进。
+pub(crate) struct StartupGate {
+    ready: std::sync::atomic::AtomicBool,
+    waker: tokio::sync::Notify,
+}
+
+impl StartupGate {
+    fn new() -> Self {
+        Self {
+            ready: std::sync::atomic::AtomicBool::new(false),
+            waker: tokio::sync::Notify::new(),
+        }
+    }
+
+    /// 置就绪并唤醒所有当前/后续等待者。多次调用幂等。
+    fn mark_ready(&self) {
+        self.ready.store(true, std::sync::atomic::Ordering::SeqCst);
+        // 先置标志再唤醒：保证任何看到标志未置位的等待者在进入 await
+        // 前后都能被这次（或下一次）notify_waiters 覆盖——即使本调用
+        // 发生在等待者注册之前，标志位也会让它的循环复查直接通过。
+        self.waker.notify_waiters();
+    }
+
+    /// 等待就绪；已就绪时立即返回（O(1)，不进异步等待）。
+    pub(crate) async fn wait_ready(&self) {
+        // I1 fix：**先构造 `notified()` future 再查标志**。`notified()` 在构造
+        // 时捕获 notify 计数；若先查标志（false）再构造，另一核上的
+        // `mark_ready`（store + notify_waiters，不存 permit）可能完整发生在
+        // 这两步之间——此后等待者才注册并永久睡眠，循环复查也救不了"从未
+        // 被唤醒"。构造先于标志检查则不存在该窗口：查到 false 时 store 必
+        // 在其后，notify 计数必增，已构造的 future 立即完成。
+        loop {
+            let fut = self.waker.notified();
+            if self.is_ready() {
+                return;
+            }
+            fut.await;
+        }
+    }
+
+    fn is_ready(&self) -> bool {
+        self.ready.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
 impl SessionRules {
     fn new() -> Self {
         Self {
@@ -888,6 +939,27 @@ pub struct DaemonState {
     /// request a graceful shutdown; the server's shutdown future listens on
     /// this alongside Ctrl-C and the thin-client idle timeout.
     pub shutdown_notify: Arc<tokio::sync::Notify>,
+    /// 串行化所有 MCP 热重载入口（watcher 派发、HTTP /mcp/reload）。
+    pub mcp_reload_mutex: Arc<tokio::sync::Mutex<()>>,
+    /// 启动后台 MCP 连接完成的信号（startup-ready gate）。
+    ///
+    /// 防的是 Task 4 审查发现的启动竞态：`connect_configured_tools` 完成
+    /// 时会无条件覆写 `last_effective_configs` 快照；若启动后台连接任务
+    /// 与 reload 并发执行，reload 已推进的快照会被覆写、server 也会被
+    /// 重复 spawn。`spawn_mcp_startup_connect`（生产启动点在 Arc 构造后
+    /// 调用）spawn 的后台连接任务在 `connect_configured_tools` 完成后调
+    /// 用 `mark_ready()`；`reload_mcp` 拿互斥锁后、调用
+    /// `mcp_manager.reload` 前等待它。
+    ///
+    /// 时序安全性（为什么不是裸 `Arc<Notify>`）：`Notify::notify_waiters()`
+    /// 只唤醒**当前已注册**的等待者、不存储 permit。若连接完成发生在
+    /// `notified().await` 之前（就绪先于等待），裸 Notify 的等待者会永久
+    /// 阻塞。因此门闸 = `AtomicBool` 就绪标志 + `Notify` 唤醒器的组合：
+    /// `wait_ready()` 先原子读标志（覆写/重排可见性由 SeqCst 保证），
+    /// 已就绪立即返回；未就绪才 `notified().await`，且 `notified()` 的
+    /// 构造先于标志检查（I1 fix——消除"store+notify 完整落入查标志与注
+    /// 册之间"的丢失唤醒窗口），闭环覆盖所有交错顺序。
+    pub(crate) mcp_startup_ready: Arc<StartupGate>,
     task_session_state: Arc<std::sync::RwLock<Option<std::sync::Weak<DaemonState>>>>,
 }
 
@@ -1059,6 +1131,11 @@ impl DaemonState {
         > = Arc::new(RwLock::new(HashMap::new()));
 
         let mcp_manager = Arc::new(crate::mcp::McpManager::new());
+        // MCP startup-ready 门闸在 `new()` 内创建一次：`Self.mcp_startup_ready`
+        // 字段直接持有该实例（C1 fix——绝不二次构造）；后台连接任务
+        // `spawn_mcp_startup_connect` 经 `Arc::clone` 拿到同一实例，连接完成
+        // 后由任务闭包置就绪。
+        let startup_ready_gate = Arc::new(StartupGate::new());
 
         // Single shared coordinator owning all agent spawning, concurrency,
         // and lifecycle for this daemon. Derived from trusted subagent
@@ -1396,7 +1473,8 @@ impl DaemonState {
                     coordinator.clone(),
                     progress_store.clone(),
                     transcript_store.clone(),
-                );
+                )
+                .with_session_settings_resolver(session_settings_resolver.clone());
                 registry.register(Box::new(rlm_tool));
             }
 
@@ -1463,47 +1541,18 @@ impl DaemonState {
             });
         }
 
-        // Extract reserved tool names from the real registry (no throwaway
-        // construction needed - avoids a second ToolRegistry::new() which
-        // re-creates all built-in tool instances).
-        let reserved_tool_names: HashSet<String> = tool_registry
-            .list()
-            .into_iter()
-            .map(|tool| tool.name().to_string())
-            .collect();
-
         // ── Background MCP tool connection (non-blocking) ────────────────
-        // Connect to configured MCP servers in the background so the daemon
-        // starts (and the TUI renders its first frame) without waiting for
-        // subprocess spawns + initialize/tools/list handshakes. External tools
-        // are registered into the live registry via register(&self) once each
-        // server handshake completes. If the user submits a prompt before MCP
-        // tools are ready, the request proceeds with built-in tools only - the
-        // model never sees MCP tools until they are registered.
-        {
-            let mcp_manager = Arc::clone(&mcp_manager);
-            let tool_registry = Arc::clone(&tool_registry);
-            let settings = app_state.settings.clone();
-            let mut reserved = reserved_tool_names;
-            tokio::spawn(async move {
-                let external_tools = mcp_manager
-                    .connect_configured_tools(&settings, &mut reserved)
-                    .await;
-                crate::utils::startup_timing::mark(
-                    "daemon state: mcp tools connected (background)",
-                );
-                let count = external_tools.len();
-                for tool in external_tools {
-                    tool_registry.register(tool);
-                }
-                crate::utils::startup_timing::mark("daemon state: mcp tools registered");
-                tracing::info!(
-                    registered = count,
-                    "background MCP tool connection complete"
-                );
-            });
-        }
-
+        // The spawn itself lives in `spawn_mcp_startup_connect` (extracted so
+        // tests can drive the exact production wiring without manual gate
+        // opening); the two production entrypoints (daemon::run and
+        // tui::spawn_embedded_daemon) call it right after wrapping the state
+        // in Arc. `new()` itself does NOT spawn — test-constructed states
+        // stay inert (hermetic: no background subprocess attempts).
+        // The agent registry must be bound before any connect attempt
+        // (startup or reload) so remote tools land in the live registry.
+        mcp_manager
+            .set_agent_registry(Arc::clone(&tool_registry))
+            .await;
         // Initialize HookManager from settings hooks configuration
         let hooks_config = app_state
             .settings
@@ -1562,18 +1611,11 @@ impl DaemonState {
             memory_router.set_review_llm(Some(review)).await;
         }
 
-        // Start the settings.json file watcher. On change the shared handle
-        // is reloaded and a ConfigChanged event is broadcast so web/TUI
-        // clients refresh their displayed model/limits. Construction is
-        // best-effort: failure to start the watcher never blocks daemon
-        // startup (subagent routing still works, just without hot reload).
-        crate::config::watcher::start_watching(settings_handle.clone(), move |new_settings| {
-            tracing::info!(
-                active_profile = ?new_settings.models.active_profile,
-                main_model = %new_settings.models.main.name,
-                "settings.json reloaded via file watcher"
-            );
-        });
+        // Settings watcher 的启动已移至 `DaemonState::start_settings_watcher`：
+        // watcher 回调需要 `Arc<DaemonState>`（Weak 升级）来派发 reload，
+        // 而 `new()` 返回裸 Self，无法在构造内拿到稳定的 Arc。两个生产
+        // 启动点（daemon::run、tui::spawn_embedded_daemon）在 Arc 构造后
+        // 调用；测试构造的 DaemonState 不启动 watcher，保持 hermetic。
 
         Self {
             app_state,
@@ -1630,6 +1672,10 @@ impl DaemonState {
             workflow_router: std::sync::OnceLock::new(),
             active_clients: Arc::new(ActiveClientTracker::new()),
             shutdown_notify: Arc::new(tokio::sync::Notify::new()),
+            mcp_reload_mutex: Arc::new(tokio::sync::Mutex::new(())),
+            // C1 fix：字段必须指向 new() 顶部创建并被后台任务闭包持有的**同一
+            // 实例**（`startup_ready_gate`），不能重新构造。见上方 spawn 处注释。
+            mcp_startup_ready: startup_ready_gate,
             catalog: crate::daemon::catalog::ModelCatalogService::new(http_client.as_ref().clone()),
             http_client,
             http_client_stream,
@@ -1651,6 +1697,140 @@ impl DaemonState {
             data,
         };
         let _ = self.global_event_hub.send(event);
+    }
+
+    /// MCP 热重载唯一执行入口（watcher 派发与未来的 HTTP /mcp/reload 都
+    /// 走这里）。拿互斥锁后用 settings_handle 当前值执行 diff；配置未变时
+    /// `McpManager::reload` 返回 changed:false（空跑去重）。有实际变更时
+    /// 广播 ConfigChanged，面板/会话工具集随之刷新。
+    ///
+    /// 等待 `mcp_startup_ready`：防止启动后台连接任务（其完成时无条件覆
+    /// 写 `last_effective_configs`）与 reload 并发竞争快照推进。已就绪时
+    /// 立即通过，不进异步等待——测试/CLI 场景（连接早已完成或从未发起）
+    /// 不会阻塞。
+    pub async fn reload_mcp(self: &Arc<Self>) -> anyhow::Result<crate::mcp::ReloadSummary> {
+        let _guard = self.mcp_reload_mutex.lock().await;
+        // 就绪标志先于等待者置位时这里立即返回（AtomicBool 语义），
+        // 不会出现裸 Notify 的"错过唤醒、永久阻塞"。
+        self.mcp_startup_ready.wait_ready().await;
+        let settings = self
+            .settings_handle
+            .read()
+            .expect("lock poisoned: settings")
+            .clone();
+        let summary = self.mcp_manager.reload(&settings).await;
+        if summary.changed {
+            self.broadcast_global(
+                crate::daemon::global_events::GlobalEventKind::ConfigChanged,
+                serde_json::json!({ "reason": "mcp_reload" }),
+            );
+        }
+        Ok(summary)
+    }
+
+    /// Spawn the startup MCP connection task. Called exactly once by each
+    /// production entrypoint (daemon::run, tui::spawn_embedded_daemon) right
+    /// after wrapping `DaemonState` in `Arc`; `new()` deliberately does NOT
+    /// spawn so test-constructed states stay inert (hermetic). Regression
+    /// coverage: `mcp_startup_ready_gate_opens_after_background_connect`
+    /// drives this method without any manual gate opening.
+    ///
+    /// Connects to configured MCP servers in the background so the daemon
+    /// starts (and the TUI renders its first frame) without waiting for
+    /// subprocess spawns + initialize/tools/list handshakes. External tools
+    /// are registered into the live agent registry via
+    /// register_external_pre_exposed (writing tool_sources) once each server
+    /// handshake completes, so hot-reload cleanup can remove them per server
+    /// later. If the user submits a prompt before MCP tools are ready, the
+    /// request proceeds with built-in tools only - the model never sees MCP
+    /// tools until they are registered.
+    ///
+    /// On completion (success or per-server failure) the task opens the
+    /// startup-ready gate: the closure marks **`self.mcp_startup_ready`**
+    /// directly, so the gate instance held by the field and the one the
+    /// background task opens are the same object by construction (C1 fix).
+    pub(crate) fn spawn_mcp_startup_connect(self: &Arc<Self>) {
+        let mcp_manager = Arc::clone(&self.mcp_manager);
+        let settings = self.app_state.settings.clone();
+        // C1 fix：闭包持有的门闸直接 `Arc::clone` 自 `self.mcp_startup_ready`
+        // 字段——两种持有方同源由构造保证（绝不能 new 一个新实例）。
+        let startup_ready = Arc::clone(&self.mcp_startup_ready);
+        tokio::spawn(async move {
+            let count = mcp_manager.connect_configured_tools(&settings).await;
+            // 连接完成（含末尾的快照写入）后打开门闸，此后 reload 不再与
+            // 启动连接任务竞争 last_effective_configs 覆写。
+            startup_ready.mark_ready();
+            crate::utils::startup_timing::mark("daemon state: mcp tools connected (background)");
+            crate::utils::startup_timing::mark("daemon state: mcp tools registered");
+            tracing::info!(
+                registered = count,
+                "background MCP tool connection complete"
+            );
+        });
+    }
+
+    /// 显式置 MCP startup-ready。测试构造的 `DaemonState` 不走真实启动
+    /// 流程（`new()` 不再 spawn 后台连接任务），需要时由测试 helper 调用
+    /// 本方法立即开门，否则 `reload_mcp` 会等待真实连接完成。幂等：生产
+    /// 路径中后台任务闭包已调用过时此调用无效果。
+    pub fn mark_mcp_startup_ready(&self) {
+        self.mcp_startup_ready.mark_ready();
+    }
+
+    /// 在持有 Arc<DaemonState> 的启动入口调用一次。watcher 的 baseline 取
+    /// 当前 effective-config 指纹；首个变化事件若只是 baseline 尚未对应的
+    /// 真实变化，只更新指纹，不重复连接。真实配置变化经 tokio::spawn 进入
+    /// reload_mcp。
+    pub fn start_settings_watcher(self: &Arc<Self>) {
+        // C2 fix：watcher 回调运行在 `start_watching` 的裸 std::thread 上
+        // （无 tokio runtime 上下文），直接 `tokio::spawn` 必然 panic
+        // "there is no reactor running"，且 panic 被 watcher 丢弃的
+        // JoinHandle 静默吞掉——watcher 线程死亡，热重载与既有 settings
+        // 监听一并失效。这里在调用线程（两个生产启动点 daemon::run /
+        // tui::spawn_embedded_daemon 均在 async 上下文）捕获 runtime
+        // Handle，回调内改用 `handle.spawn`。参照 run_script.rs:112、
+        // state.rs resolve_session_model 的先捕获再传递模式。
+        let runtime_handle = tokio::runtime::Handle::current();
+        let initial = self
+            .settings_handle
+            .read()
+            .expect("lock poisoned: settings")
+            .clone();
+        let last_fingerprint = std::sync::Arc::new(std::sync::Mutex::new(
+            crate::mcp::mcp_config_fingerprint(&initial),
+        ));
+        let fingerprint_for_callback = last_fingerprint.clone();
+        let weak_state = std::sync::Arc::downgrade(self);
+        let settings_handle = self.settings_handle.clone();
+
+        crate::config::watcher::start_watching(settings_handle, move |new_settings| {
+            tracing::info!(
+                active_profile = ?new_settings.models.active_profile,
+                main_model = %new_settings.models.main.name,
+                "settings.json reloaded via file watcher"
+            );
+
+            let fingerprint = crate::mcp::mcp_config_fingerprint(&new_settings);
+            {
+                let mut last = fingerprint_for_callback
+                    .lock()
+                    .expect("lock poisoned: MCP fingerprint");
+                if *last == fingerprint {
+                    return;
+                }
+                *last = fingerprint;
+            }
+
+            if let Some(state) = weak_state.upgrade() {
+                // on_change 位于 watcher 专用线程：这里只做内存比较和 spawn，
+                // 连接、shutdown、registry 清理全部在 tokio 任务中执行。
+                runtime_handle.spawn(async move {
+                    if let Err(error) = state.reload_mcp().await {
+                        tracing::warn!(error = %error, "MCP hot reload failed");
+                    }
+                });
+            }
+        });
     }
 
     /// Retain-then-broadcast: the result MUST be queryable before any client
@@ -2249,6 +2429,7 @@ mod background_inbox_lifecycle_tests {
             task_id: task_id.to_string(),
             session_id: Some(session_id.to_string()),
             agent_id: None,
+            name: None,
             result_type: "command".to_string(),
             command: "true".to_string(),
             stdout: String::new(),
@@ -2866,12 +3047,13 @@ impl DaemonState {
         &self,
         session_id: &str,
     ) -> anyhow::Result<crate::config::Settings> {
-        let global = {
+        let mut global = {
             self.settings_handle
                 .read()
                 .expect("settings lock poisoned")
                 .clone()
         };
+        global.models.session_model = Some(global.models.main.clone());
         let Some((_, session)) = self.resolve_session(session_id).await else {
             return Ok(global);
         };
@@ -2903,6 +3085,7 @@ impl DaemonState {
             .providers
             .retain(|provider, _| *provider == model_override.provider);
         resolved.models.active_model = Some(model_override);
+        resolved.models.session_model = Some(resolved.models.main.clone());
         Ok(resolved)
     }
 
@@ -3192,6 +3375,74 @@ mod tests {
         }
         root.cancellation.cancel();
         server.abort();
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn resolve_session_model_sets_session_model_on_all_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let fake_home = tempfile::tempdir().unwrap();
+        let previous_home = std::env::var_os("WGENTY_HOME");
+        std::env::set_var("WGENTY_HOME", fake_home.path());
+        let run = async {
+            let state = DaemonState::new(AppState::new(session_model_settings(temp.path()))).await;
+            let missing = state.resolve_session_model("missing").await.unwrap();
+            assert_eq!(
+                missing
+                    .models
+                    .session_model
+                    .as_ref()
+                    .map(|endpoint| endpoint.name.as_str()),
+                Some("global-model")
+            );
+
+            let plain = crate::context::memory_session::Session::with_id("plain-all-paths", None);
+            state.session_manager.save(&plain).await.unwrap();
+            let plain = state
+                .resolve_session_model("plain-all-paths")
+                .await
+                .unwrap();
+            assert_eq!(
+                plain
+                    .models
+                    .session_model
+                    .as_ref()
+                    .map(|endpoint| endpoint.name.as_str()),
+                Some("global-model")
+            );
+
+            let model_override = crate::config::models::ActiveModelRef {
+                provider: "zhipu".to_string(),
+                model: "glm-5.3-flash".to_string(),
+            };
+            let session =
+                crate::context::memory_session::Session::with_id("override-all-paths", None)
+                    .with_model_override(model_override);
+            state.session_manager.save(&session).await.unwrap();
+            let resolved = state
+                .resolve_session_model("override-all-paths")
+                .await
+                .unwrap();
+            assert_eq!(
+                resolved
+                    .models
+                    .session_model
+                    .as_ref()
+                    .map(|endpoint| endpoint.name.as_str()),
+                Some("glm-5.3-flash")
+            );
+            assert_eq!(resolved.models.main.name, "glm-5.3-flash");
+
+            let global = state.settings_handle.read().unwrap();
+            assert!(global.models.session_model.is_none());
+            assert_eq!(global.models.main.name, "global-model");
+        }
+        .await;
+        match previous_home {
+            Some(value) => std::env::set_var("WGENTY_HOME", value),
+            None => std::env::remove_var("WGENTY_HOME"),
+        }
+        run
     }
 
     #[tokio::test]

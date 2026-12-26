@@ -1336,6 +1336,7 @@ mod tests {
             task_id: "session-a-result".to_string(),
             session_id: Some("test-esc".to_string()),
             agent_id: None,
+            name: None,
             result_type: "command".to_string(),
             command: "true".to_string(),
             stdout: "done".to_string(),
@@ -1484,6 +1485,7 @@ mod tests {
     /// Seed a Running root node `node_id` and open the focus view on it.
     fn seed_running_node(app: &mut App, node_id: &str) {
         app.subagent_tree.upsert(crate::progress::SubagentProgress {
+            model_routing: None,
             node_id: node_id.to_string(),
             parent_id: None,
             label: "task: explore".to_string(),
@@ -1662,6 +1664,7 @@ mod tests {
     async fn i_is_noop_on_terminal_node() {
         let mut app = build_app();
         let mut p = crate::progress::SubagentProgress {
+            model_routing: None,
             node_id: "n1".into(),
             parent_id: None,
             label: String::new(),

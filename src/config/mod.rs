@@ -62,7 +62,7 @@ impl Default for DaemonConfig {
 }
 impl Settings {
     /// Resolve the path to ~/.wgenty-code/settings.json
-    fn config_path() -> PathBuf {
+    pub(crate) fn config_path() -> PathBuf {
         // `WGENTY_HOME` overrides the user home directory (same layout:
         // $WGENTY_HOME/.wgenty-code/settings.json). This is the canonical way
         // to point the config at a custom location — required for hermetic
@@ -275,7 +275,8 @@ impl Settings {
         let mut s = self.clone();
         s.models.main = self
             .models
-            .endpoint_for_tier(crate::config::models::ModelTier::Light);
+            .endpoint_for_tier_affine(crate::config::models::ModelTier::Light)
+            .endpoint;
         s
     }
 

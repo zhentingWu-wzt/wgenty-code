@@ -332,6 +332,7 @@ pub(super) fn trace_event_from_header(
         text_delta: None,
         reasoning_delta: None,
         llm_phase: None,
+        model_routing: None,
         kind: crate::teams::trace_sink::TraceEventKind::Progress,
         permission: None,
         question: None,

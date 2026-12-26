@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { toast } from "sonner";
+
 import {
   AlertCircle,
   ChevronDown,
@@ -13,9 +13,14 @@ import {
   Timer,
 } from "lucide-react";
 import type { DaemonClient } from "../../api/client";
-import type { ChatMessage, LocalAgentViewResponse } from "../../api/types";
+import type {
+  ChatMessage,
+  FallbackReason,
+  LocalAgentViewResponse,
+  RouteSource,
+} from "../../api/types";
 import { buildAncestorChain, useSubagentTraceStore } from "../../state/subagentTraceStore";
-import { useRateLimitStore } from "../../state/rateLimitStore";
+import { useRateLimitStore, type RateLimitEntry } from "../../state/rateLimitStore";
 import {
   directoryAncestorChain,
   useSubagentDirectoryStore,
@@ -26,6 +31,7 @@ import { stripSteeredUserMessage } from "../../agent/steering";
 import { cn } from "../../lib/utils";
 import { Button } from "../../components/ui/button";
 import { RunningToolCard, ToolCallCard } from "../chat/ToolCallCard";
+import { CrossProviderTag, ReturnedToSessionTag, TierBadge } from "./ModelRoutingBadge";
 
 /**
  * Subagent detail panel - the content of a `subagent:<nodeId>` tab.
@@ -55,6 +61,28 @@ interface Props {
 
 const REFRESH_MS = 3000;
 
+function RateLimitCountdown({ rateLimited }: { rateLimited: RateLimitEntry }) {
+  const measure = useCallback(
+    () =>
+      Math.max(
+        Math.ceil((rateLimited.since + rateLimited.retryAfterSecs * 1000 - Date.now()) / 1000),
+        0,
+      ),
+    [rateLimited],
+  );
+  const [remainSecs, setRemainSecs] = useState(measure);
+  useEffect(() => {
+    const tick = () => setRemainSecs(measure());
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, [measure]);
+  return (
+    <span className="inline-flex items-center gap-1 rounded-full bg-warning/10 px-2 py-0.5 text-[11px] font-medium text-warning">
+      <Timer size={11} /> 限流等待中 · 剩余 {remainSecs}s
+    </span>
+  );
+}
+
 function statusColor(status: string): string {
   const s = status.toLowerCase();
   if (s === "running" || s === "thinking") return "text-green-500";
@@ -67,6 +95,34 @@ function statusColor(status: string): string {
 function isTerminal(status: string): boolean {
   const s = status.toLowerCase();
   return s === "completed" || s === "done" || s === "failed" || s === "error" || s === "cancelled";
+}
+
+/** route_source → 中文来源文案（与树面板硬编码风格一致，不引 i18n）。 */
+const ROUTE_SOURCE_TEXT: Record<RouteSource, string> = {
+  explicit: "显式",
+  type_default: "类型默认",
+  scored: "打分",
+  classified: "分类器",
+  fallback: "回退",
+};
+
+/** fallback_reason → 中文原因文案；带参数的 TierUnavailable 展开为档位名。 */
+function fallbackReasonText(reason: FallbackReason): string {
+  if (typeof reason === "string") {
+    switch (reason) {
+      case "routing_disabled":
+        return "路由未启用";
+      case "no_tier_models":
+        return "档位无可用模型";
+      case "borderline":
+        return "打分处于边界";
+      case "classifier_failed":
+        return "分类器失败";
+      case "cross_provider_return":
+        return "跨厂商不可用回归";
+    }
+  }
+  return `${reason.tier_unavailable} 档位不可用`;
 }
 
 export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Props) {
@@ -83,6 +139,10 @@ export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Pr
   const [cancelling, setCancelling] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [retryNotice, setRetryNotice] = useState<string | null>(null);
+  // Terminal-with-leftovers: the shared queue is cleared and this inline
+  // notice replaces the toast the spec asked for (the app no longer uses
+  // sonner). Disappears with the next non-terminal load or tab switch.
+  const [undeliveredNotice, setUndeliveredNotice] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   // The scroll container is the <main> wrapper in App.tsx (overflow-y-auto);
   // discovered from the bottom sentinel via closest(). Unlike the main chat
@@ -134,8 +194,10 @@ export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Pr
       if (isTerminal(v.self_view.status) || isTerminal(traceStatus)) {
         const discarded = useSubagentComposerStore.getState().clearChildMessages(nodeId);
         if (discarded > 0) {
-          toast.info(`子代理已结束，${discarded} 条消息未送达`);
+          setUndeliveredNotice(`子代理已结束，${discarded} 条消息未送达`);
         }
+      } else {
+        setUndeliveredNotice(null);
       }
       setTargetCap(chain.length > 1 ? cap : null);
       setError(null);
@@ -219,22 +281,6 @@ export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Pr
   // Volatile rate-limit badge: driven by rate_limited / rate_limit_cleared
   // trace events keyed by nodeId; countdown ticks once a second.
   const rateLimited = useRateLimitStore((s) => s.limited.get(nodeId));
-  const [remainSecs, setRemainSecs] = useState<number | null>(null);
-  useEffect(() => {
-    if (!rateLimited) {
-      setRemainSecs(null);
-      return;
-    }
-    const tick = () => {
-      const left = Math.ceil(
-        (rateLimited.since + rateLimited.retryAfterSecs * 1000 - Date.now()) / 1000,
-      );
-      setRemainSecs(Math.max(left, 0));
-    };
-    tick();
-    const id = setInterval(tick, 1000);
-    return () => clearInterval(id);
-  }, [rateLimited]);
 
   // Lost `rate_limit_cleared` events (SSE Lagged) would pin the badge
   // forever; sweep stale entries periodically.
@@ -323,6 +369,14 @@ export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Pr
   const tokens = liveNode?.cumulativeTokens ?? self.cumulative_tokens;
   const terminal = isTerminal(curStatus);
   const failed = curStatus.toLowerCase() === "failed" || curStatus.toLowerCase() === "error";
+  // 路由依据数据源优先级（brief 契约，三级均保留）：self_view → children 中
+  // 同 agent_id 节点 → live trace。children 一级为防御性读取：按契约保留，但
+  // 实际 local view 的 children 是目标的子代、一般不含自身，通常由 trace 回落。
+  const routing =
+    self.model_routing ??
+    view.children.find((c) => c.agent_id === nodeId)?.model_routing ??
+    liveNode?.model_routing ??
+    null;
 
   return (
     <div className="mx-auto flex max-w-[1100px] flex-col gap-3 px-3 py-4 sm:px-6">
@@ -356,9 +410,30 @@ export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Pr
           {retryNotice}
         </div>
       )}
+      {undeliveredNotice && (
+        <div
+          role="status"
+          className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-[12px] text-warning"
+        >
+          {undeliveredNotice}
+        </div>
+      )}
 
       {/* Meta */}
       <div className="flex flex-wrap gap-3 text-[12px] text-muted-foreground">
+        {routing && (
+          <span className="inline-flex items-center gap-1">
+            <span>{`${routing.provider}/${routing.model}`}</span>
+            <TierBadge tier={routing.tier} />
+            <span>
+              {`来源：${ROUTE_SOURCE_TEXT[routing.route_source]}`}
+              {routing.fallback_reason != null &&
+                `（${fallbackReasonText(routing.fallback_reason)}）`}
+            </span>
+            {routing.cross_provider && <CrossProviderTag />}
+            {routing.returned_to_session && <ReturnedToSessionTag />}
+          </span>
+        )}
         <span>⏱ {(elapsed / 1000).toFixed(1)}s</span>
         {tokens > 0 && <span>{(tokens / 1000).toFixed(1)}k tokens</span>}
         {self.round != null && (
@@ -368,10 +443,11 @@ export function SubagentDetailPanel({ client, nodeId, rootSessionId, label }: Pr
           </span>
         )}
         {liveNode?.currentTool && <span className="text-primary">🔧 {liveNode.currentTool}</span>}
-        {rateLimited && remainSecs !== null && (
-          <span className="inline-flex items-center gap-1 rounded-full bg-warning/10 px-2 py-0.5 text-[11px] font-medium text-warning">
-            <Timer size={11} /> 限流等待中 · 剩余 {remainSecs}s
-          </span>
+        {rateLimited && (
+          <RateLimitCountdown
+            key={`${rateLimited.since}:${rateLimited.retryAfterSecs}`}
+            rateLimited={rateLimited}
+          />
         )}
       </div>
 

@@ -297,6 +297,29 @@ impl App {
             self.phase = AgentPhase::Idle;
             return;
         }
+        // /mcp          → list MCP servers (reads the daemon's server list)
+        // /mcp reload   → trigger the daemon's MCP hot reload and echo the
+        //                 per-server action summary. Unknown sub-args are not
+        //                 silently treated as a listing.
+        if slash == "/mcp" || slash.starts_with("/mcp ") {
+            let rest = slash.strip_prefix("/mcp").unwrap_or("").trim();
+            match rest {
+                "" => {
+                    let _ = self.event_tx.send(AppEvent::McpListRequested);
+                }
+                "reload" => {
+                    self.push_system_message("🔄 Reloading MCP configuration…");
+                    let _ = self.event_tx.send(AppEvent::McpReloadRequested);
+                }
+                other => {
+                    self.push_system_message(format!(
+                        "Unknown /mcp argument: {other}. Usage: /mcp [reload]"
+                    ));
+                }
+            }
+            self.phase = AgentPhase::Idle;
+            return;
+        }
         if slash == "/server-side" {
             self.server_side_loop = !self.server_side_loop;
             self.push_system_message(format!(

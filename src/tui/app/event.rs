@@ -1162,13 +1162,96 @@ impl App {
                 self.push_system_message(format!(
                     "✓ Skills reloaded ({count} available). New/removed skills are now active."
                 ));
-                self.phase = crate::state::agent_phase::AgentPhase::Idle;
+                // /reload-skills 提交时 Submit 已把 phase 置为 Thinking；结果
+                // 返回时仅在无真实 turn 运行时复位（同 /mcp 分支守卫）。
+                if !self.has_running_turn() {
+                    self.phase = crate::state::agent_phase::AgentPhase::Idle;
+                }
             }
             AppEvent::SkillsReloadFailed(msg) => {
                 self.push_system_message(format!(
                     "✗ Skills reload failed: {msg}\n  (local TUI inventory was still refreshed)"
                 ));
-                self.phase = crate::state::agent_phase::AgentPhase::Idle;
+                if !self.has_running_turn() {
+                    self.phase = crate::state::agent_phase::AgentPhase::Idle;
+                }
+            }
+            AppEvent::McpListRequested => {
+                let client = self.daemon_client.clone();
+                let event_tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = client
+                        .list_mcp_servers()
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = event_tx.send(AppEvent::McpServersLoaded(result));
+                });
+            }
+            AppEvent::McpReloadRequested => {
+                let client = self.daemon_client.clone();
+                let event_tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = client
+                        .reload_mcp()
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = event_tx.send(AppEvent::McpReloaded(result));
+                });
+            }
+            AppEvent::McpServersLoaded(Ok(servers)) => {
+                let mut text = String::from("MCP servers:\n");
+                for server in servers {
+                    text.push_str(&format!(
+                        "  {} — {} ({} tools, {} resources)\n",
+                        server.name, server.status, server.tools_count, server.resources_count
+                    ));
+                }
+                self.push_system_message(text);
+                // Guard against the /mcp race: `AppEvent::Submit` sets
+                // `phase = Thinking` before the slash command is recognized,
+                // and the user may submit a real prompt while the (up to 60s)
+                // daemon call is in flight. Only reset when no real turn is
+                // running — same idiom as `open_model_picker` /
+                // `open_undo_picker` (turn.rs).
+                if !self.has_running_turn() {
+                    self.phase = crate::state::agent_phase::AgentPhase::Idle;
+                }
+            }
+            AppEvent::McpServersLoaded(Err(error)) => {
+                self.push_system_message(format!("❌ /mcp failed: {error}"));
+                if !self.has_running_turn() {
+                    self.phase = crate::state::agent_phase::AgentPhase::Idle;
+                }
+            }
+            AppEvent::McpReloaded(Ok(summary)) => {
+                if !summary.changed {
+                    self.push_system_message("✅ MCP 配置无变化（no-op）".to_string());
+                } else {
+                    let mut text = String::from("🔄 MCP reload:\n");
+                    for action in summary.actions {
+                        text.push_str(&match action.error {
+                            Some(error) => {
+                                format!("  {} {} — ❌ {}\n", action.action, action.name, error)
+                            }
+                            // skipped：有意不执行（auto_start=false 等），不是成功
+                            // 也不是失败——单独标注，避免"connect ✅"的成功假象。
+                            None if action.skipped => {
+                                format!("  {} {} — ⏭ skipped\n", action.action, action.name)
+                            }
+                            None => format!("  {} {} — ✅\n", action.action, action.name),
+                        });
+                    }
+                    self.push_system_message(text);
+                }
+                if !self.has_running_turn() {
+                    self.phase = crate::state::agent_phase::AgentPhase::Idle;
+                }
+            }
+            AppEvent::McpReloaded(Err(error)) => {
+                self.push_system_message(format!("❌ /mcp reload failed: {error}"));
+                if !self.has_running_turn() {
+                    self.phase = crate::state::agent_phase::AgentPhase::Idle;
+                }
             }
             AppEvent::AgentLocalView { view, generation } => {
                 // P1: Discard stale views from a previous generation. After
@@ -1800,6 +1883,7 @@ mod tests {
             events: vec![],
             messages: vec![],
             consumed_message_ids: consumed.iter().map(|s| s.to_string()).collect(),
+            model_routing: None,
         }
     }
 
@@ -1821,6 +1905,7 @@ mod tests {
                 max_rounds: None,
                 messages: vec![],
                 consumed_message_ids: consumed.iter().map(|s| s.to_string()).collect(),
+                model_routing: None,
             },
             children: vec![],
         }
@@ -1845,6 +1930,7 @@ mod tests {
                 max_rounds: None,
                 messages: vec![],
                 consumed_message_ids: vec![],
+                model_routing: None,
             },
             children: children
                 .iter()
@@ -1862,6 +1948,7 @@ mod tests {
                     max_rounds: None,
                     messages: vec![],
                     consumed_message_ids: consumed.iter().map(|s| s.to_string()).collect(),
+                    model_routing: None,
                 })
                 .collect(),
         }
@@ -1948,6 +2035,7 @@ mod tests {
                     max_rounds: None,
                     messages: vec![],
                     consumed_message_ids: vec![],
+                    model_routing: None,
                 },
                 children: vec![DirectChildResponse {
                     agent_id: "n1".into(),
@@ -1963,6 +2051,7 @@ mod tests {
                     max_rounds: None,
                     messages: vec![],
                     consumed_message_ids: vec![],
+                    model_routing: None,
                 }],
             }),
             generation,
@@ -2635,6 +2724,218 @@ mod tests {
             queue_ids(&app, "n1"),
             vec!["m-1".to_string()],
             "the queue is intact on failure"
+        );
+    }
+
+    // ── From dev (mcp-hot-reload): MCP reload phase-regression tests ──────
+    use crate::state::agent_phase::AgentPhase;
+    use crate::tui::app::PendingInput;
+    use crate::tui::client::{McpServerInfoDto, ReloadMcpSummaryDto};
+
+    fn build_app() -> App {
+        let client = DaemonClient::new("http://localhost:0".to_string());
+        let settings: SettingsHandle = Arc::new(RwLock::new(Settings::default()));
+        App::new(client, "test-mcp".to_string(), settings)
+    }
+
+    fn mcp_servers_loaded_event() -> AppEvent {
+        AppEvent::McpServersLoaded(Ok(vec![McpServerInfoDto {
+            name: "context7".to_string(),
+            status: "connected".to_string(),
+            tools_count: 1,
+            resources_count: 0,
+        }]))
+    }
+
+    fn mcp_reloaded_event() -> AppEvent {
+        AppEvent::McpReloaded(Ok(ReloadMcpSummaryDto {
+            changed: false,
+            actions: vec![],
+        }))
+    }
+
+    /// 回归（final review I3）：skipped 的 action 必须渲染为"⏭ skipped"而
+    /// 非成功 ✅。经 serde 反序列化构造（带 `skipped: true`），旧 DTO 缺
+    /// 字段时 serde 会忽略未知字段 → 渲染退回 ✅ → 断言失败（RED）。
+    fn mcp_reloaded_event_with_skipped() -> AppEvent {
+        let dto: ReloadMcpSummaryDto = serde_json::from_value(serde_json::json!({
+            "changed": true,
+            "actions": [
+                { "name": "alpha", "action": "connect", "error": null, "skipped": true }
+            ]
+        }))
+        .expect("decode reload summary");
+        AppEvent::McpReloaded(Ok(dto))
+    }
+
+    /// Drain background skills-discovery events spawned by `App::new` so they
+    /// cannot race the phase assertions below (SkillsReady re-assembles the
+    /// prompt but never touches phase; TurnStarted from a pending queue could).
+    async fn drain_events(app: &mut App) {
+        while let Ok(event) = app.event_rx.try_recv() {
+            app.handle_event(event).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_result_does_not_reset_phase_while_turn_is_running() {
+        let mut app = build_app();
+        drain_events(&mut app).await;
+
+        // Scenario: /mcp reload issued while idle (phase -> Idle, request
+        // spawned), then the user submits a real prompt before the (up to 60s)
+        // daemon call returns. The turn is live: a JoinHandle exists.
+        app.pending_inputs
+            .push_back(PendingInput::new("real prompt".to_string()));
+        app.current_turn_handle = Some(tokio::spawn(async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        }));
+        app.phase = AgentPhase::Thinking;
+
+        for event in [mcp_servers_loaded_event(), mcp_reloaded_event()] {
+            app.handle_event(event).await;
+        }
+        // Also exercise the Err arms (daemon down / 500) with the turn live.
+        app.handle_event(AppEvent::McpServersLoaded(Err("daemon 500".to_string())))
+            .await;
+        app.handle_event(AppEvent::McpReloaded(Err("daemon 500".to_string())))
+            .await;
+
+        assert_eq!(
+            app.phase,
+            AgentPhase::Thinking,
+            "mcp result must not force Idle while a real turn is running"
+        );
+        assert!(app.current_turn_handle.is_some(), "turn keeps running");
+
+        app.current_turn_handle.take().unwrap().abort();
+    }
+
+    #[tokio::test]
+    async fn mcp_result_resets_phase_when_idle() {
+        let mut app = build_app();
+        drain_events(&mut app).await;
+
+        // Scenario: /mcp issued while idle. `AppEvent::Submit` sets
+        // `phase = Thinking` before the slash command is recognized, so the
+        // result handler must reset it to Idle so the status bar does not
+        // stay stuck on "Thinking…".
+        app.phase = AgentPhase::Thinking;
+        assert!(app.current_turn_handle.is_none());
+        assert!(!app.server_side_turn_active);
+
+        for event in [mcp_servers_loaded_event(), mcp_reloaded_event()] {
+            app.handle_event(event).await;
+        }
+        app.handle_event(AppEvent::McpServersLoaded(Err("daemon down".to_string())))
+            .await;
+        app.handle_event(AppEvent::McpReloaded(Err("daemon down".to_string())))
+            .await;
+
+        assert_eq!(
+            app.phase,
+            AgentPhase::Idle,
+            "mcp result must reset a stray Thinking phase when no turn runs"
+        );
+    }
+
+    /// 回归（final review I3）：skipped 的 action 渲染为"⏭ skipped"而非 ✅。
+    #[tokio::test]
+    async fn mcp_reload_renders_skipped_actions_distinctly() {
+        let mut app = build_app();
+        drain_events(&mut app).await;
+
+        app.handle_event(mcp_reloaded_event_with_skipped()).await;
+
+        let last = app.committed_messages.last().expect("system message");
+        assert!(
+            last.content.contains("⏭ skipped"),
+            "skipped action must render as skipped, got: {}",
+            last.content
+        );
+        assert!(
+            !last.content.contains('✅'),
+            "skipped action must not render as success, got: {}",
+            last.content
+        );
+        assert!(
+            last.content.contains("connect alpha"),
+            "action name/type still reported, got: {}",
+            last.content
+        );
+    }
+
+    #[tokio::test]
+    async fn mcp_result_does_not_reset_phase_while_server_side_turn_is_running() {
+        let mut app = build_app();
+        drain_events(&mut app).await;
+
+        // Server-side runs own the loop on the daemon: no local JoinHandle,
+        // only the `server_side_turn_active` gate. Same hazard applies.
+        app.server_side_turn_active = true;
+        app.phase = AgentPhase::Thinking;
+
+        app.handle_event(mcp_servers_loaded_event()).await;
+
+        assert_eq!(
+            app.phase,
+            AgentPhase::Thinking,
+            "mcp result must not force Idle during a server-side turn"
+        );
+        assert!(app.server_side_turn_active);
+    }
+
+    /// 回归（final review T7）：/reload-skills 的两个结果分支与 /mcp 分支
+    /// 同款缺陷——`SkillsReloadRequested` 先把 phase 设为 Thinking，结果
+    /// 返回时无条件 `phase = Idle` 会打断正在运行的 turn。守卫后必须与
+    /// /mcp 一致：仅在无运行中 turn 时复位。
+    #[tokio::test]
+    async fn skills_reload_result_does_not_reset_phase_while_turn_is_running() {
+        let mut app = build_app();
+        drain_events(&mut app).await;
+
+        app.pending_inputs
+            .push_back(PendingInput::new("real prompt".to_string()));
+        app.current_turn_handle = Some(tokio::spawn(async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        }));
+        app.phase = AgentPhase::Thinking;
+
+        app.handle_event(AppEvent::SkillsReloaded { count: 3 })
+            .await;
+        app.handle_event(AppEvent::SkillsReloadFailed("daemon 500".to_string()))
+            .await;
+
+        assert_eq!(
+            app.phase,
+            AgentPhase::Thinking,
+            "skills reload result must not force Idle while a real turn is running"
+        );
+        assert!(app.current_turn_handle.is_some(), "turn keeps running");
+
+        app.current_turn_handle.take().unwrap().abort();
+    }
+
+    /// 守卫的另一半：无运行中 turn 时，Skills 结果仍要把斜杠命令留下的
+    /// Thinking 复位为 Idle（状态条不卡死）。
+    #[tokio::test]
+    async fn skills_reload_result_resets_phase_when_idle() {
+        let mut app = build_app();
+        drain_events(&mut app).await;
+
+        app.phase = AgentPhase::Thinking;
+        assert!(app.current_turn_handle.is_none());
+        assert!(!app.server_side_turn_active);
+
+        app.handle_event(AppEvent::SkillsReloaded { count: 3 })
+            .await;
+        app.handle_event(AppEvent::SkillsReloadFailed("daemon down".to_string()))
+            .await;
+
+        assert_eq!(
+            app.phase,
+            AgentPhase::Idle,
+            "skills reload result must reset a stray Thinking phase when no turn runs"
         );
     }
 }

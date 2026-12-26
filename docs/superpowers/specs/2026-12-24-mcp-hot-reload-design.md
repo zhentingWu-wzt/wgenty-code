@@ -2,6 +2,8 @@
 comet_change: mcp-hot-reload
 role: technical-design
 canonical_spec: openspec
+archived-with: 2026-12-25-mcp-hot-reload
+status: final
 ---
 
 # Design Doc: mcp-hot-reload
@@ -61,7 +63,12 @@ settings.json 变更 ──▶ watcher(on_change, 专用线程)
 // mcp/mod.rs
 pub enum ReloadAction { Connect, Reconnect, Remove }
 pub struct ReloadPlan { pub actions: Vec<(ReloadAction, McpConfig)> } // unchanged 不入 plan
-pub struct ServerReloadOutcome { pub name: String, pub action: ReloadAction, pub error: Option<String> }
+pub struct ServerReloadOutcome {
+    pub name: String,
+    pub action: ReloadAction,
+    #[serde(default)] pub skipped: bool, // 有意不执行（auto_start=false 等）：成功空操作
+    pub error: Option<String>,
+}
 pub struct ReloadSummary { pub changed: bool, pub outcomes: Vec<ServerReloadOutcome> }
 ```
 
@@ -83,6 +90,8 @@ pub struct ReloadSummary { pub changed: bool, pub outcomes: Vec<ServerReloadOutc
 ## 4. 错误处理
 
 - 单 server 连接失败：`connect_server` 已把 Error 状态写进 `McpServerConnection.last_error`；reload 将 error 文本进 outcome，继续处理其余 server（spec 失败隔离）
+- **失败重试记账（`pending_retry`，final review I1 修正）**：仅靠"失败项保留旧快照使下一次 reload 能重试"的旧论断不完整——快照回滚只恢复**配置态**；Reconnect 失败时旧 session 已杀、旧工具已移除，若用户随后把配置改回旧值，`plan_reload(old == new)` 得出空 plan → `changed:false` → 工具静默永久丢失。因此 `McpManager` 另持 `pending_retry: std::sync::Mutex<HashSet<String>>`（同步段短持有、不跨 await）：action 失败记名、成功（含 skipped）清名；下一次 reload 在 diff plan 之外对未覆盖的记名强制补发 action——new 有该名字且 old 有 → Reconnect（取 new）；new 有 old 无 → Connect（取 new）；new 无 → Remove（取 old）；old/new 均无 → 陈旧记名直接清除。补发成功即重建运行态（session + 工具）并清名
+- 有意跳过的 action（auto_start=false / filesystem 内建 / codegraph skip）在 outcome 中标注 `skipped: true`（成功空操作，非 error），HTTP DTO / TUI / Web 三端透传并渲染为"⏭ skipped"，避免"connect ✅"的成功假象
 - `Settings::load` 失败：watcher 既有 warn + 不更新 handle；reload 端点 400 + 可读错误
 - 全部失败：summary.changed=true + outcomes 全 error，daemon 不崩
 

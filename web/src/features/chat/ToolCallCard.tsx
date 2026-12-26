@@ -3,7 +3,8 @@ import type { ToolExecution } from "../../agent/types";
 import { cn } from "../../lib/utils";
 import { DiffView } from "./DiffView";
 import { hasDiff } from "./diffUtils";
-import { QuestionToolSection, hasQuestionSection } from "./QuestionToolSection";
+import { QuestionToolSection } from "./QuestionToolSection";
+import { hasQuestionSection } from "./questionToolUtils";
 import { describeTool } from "./toolDescribe";
 
 /** Status → accent classes (left color bar + status text/icon color). */

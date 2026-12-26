@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { FileTree, guessFileKind, isMutedDir, joinPath, relativeTo } from "./FileTree";
+import { FileTree } from "./FileTree";
+import { guessFileKind, isMutedDir, joinPath, relativeTo } from "./fileTreeUtils";
 import { DaemonClient } from "../../api/client";
 import { useUiStore } from "../../state/uiStore";
 

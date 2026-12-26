@@ -103,6 +103,22 @@ pub async fn get_background_results(
     Json(serde_json::json!({ "results": results }))
 }
 
+/// `POST /api/v1/background/tasks/:task_id/cancel` — stop one running
+/// background command (the web tasks panel's stop button).
+///
+/// Returns `{"cancelled": true|false}`; `false` means the task already
+/// finished (or never existed), which the UI treats as a no-op rather than
+/// an error — a stale panel row racing a natural completion is normal.
+/// A cancelled task never delivers a `BackgroundResult`, so the panel must
+/// mark the row cancelled locally from this response.
+pub async fn cancel_background_task(
+    State(state): State<Arc<DaemonState>>,
+    Path(task_id): Path<String>,
+) -> Json<serde_json::Value> {
+    let cancelled = state.background_manager.cancel_task(&task_id);
+    Json(serde_json::json!({ "cancelled": cancelled }))
+}
+
 // ── Subagent Progress ────────────────────────────────────────────────────────
 
 // ── MCP ──────────────────────────────────────────────────────────────────────

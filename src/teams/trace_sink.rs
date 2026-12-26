@@ -117,6 +117,9 @@ pub struct TraceEvent {
     /// that don't track phases (older traces, scoped-view replays).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub llm_phase: Option<SubagentPhase>,
+    /// 本次派发的模型路由信息（厂商 / 模型 / 档位 / 来源 / 跨厂商 / 回归标记）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_routing: Option<crate::progress::ModelRoutingInfo>,
     /// Event discriminant. `"progress"` (default, the original subagent-progress
     /// event) or `"permission_pending"` / `"permission_resolved"` (subagent
     /// policy-Ask lifecycle, carried in `permission`). Defaults to `"progress"`
@@ -237,6 +240,7 @@ impl TraceEvent {
             } else {
                 p.llm_phase.clone()
             },
+            model_routing: p.model_routing.clone(),
             kind: if p.reasoning_delta.is_some() && !p.status.is_terminal() {
                 TraceEventKind::ReasoningDelta
             } else {
@@ -280,6 +284,7 @@ impl TraceEvent {
             text_delta: None,
             reasoning_delta: None,
             llm_phase: None,
+            model_routing: None,
             kind: if resolved {
                 TraceEventKind::PermissionResolved
             } else {
@@ -320,6 +325,7 @@ impl TraceEvent {
             text_delta: None,
             reasoning_delta: None,
             llm_phase: None,
+            model_routing: None,
             kind: if resolved {
                 TraceEventKind::QuestionResolved
             } else {
@@ -364,6 +370,7 @@ impl TraceEvent {
             text_delta: None,
             reasoning_delta: None,
             llm_phase: None,
+            model_routing: None,
             kind: if cleared {
                 TraceEventKind::RateLimitCleared
             } else {
@@ -710,6 +717,7 @@ mod tests {
             text_delta: None,
             reasoning_delta: None,
             llm_phase: None,
+            model_routing: None,
         }
     }
 
@@ -828,6 +836,62 @@ mod tests {
         };
         let ev = TraceEvent::from_progress(&p, "sess-1");
         assert_eq!(ev.llm_phase, None);
+    }
+
+    #[test]
+    fn from_progress_serializes_model_routing_in_json() {
+        use crate::progress::{ModelRoutingInfo, RouteSource};
+
+        let routing = ModelRoutingInfo {
+            provider: "zhipu".into(),
+            model: "glm-4.6".into(),
+            tier: None,
+            route_source: RouteSource::Fallback,
+            fallback_reason: None,
+            cross_provider: false,
+            score: None,
+            returned_to_session: false,
+        };
+        // terminal 与非 terminal 都透传路由信息。
+        for status in [SubagentStatus::Running, SubagentStatus::Completed] {
+            let p = SubagentProgress {
+                status: status.clone(),
+                model_routing: Some(routing.clone()),
+                ..make_progress()
+            };
+            let ev = TraceEvent::from_progress(&p, "sess-1");
+            let v = serde_json::to_value(&ev).expect("serialize event");
+            let mr = v.get("model_routing").unwrap_or_else(|| {
+                panic!("event JSON must contain model_routing (status {status:?}): {v}")
+            });
+            assert_eq!(mr["provider"], "zhipu");
+            assert_eq!(mr["model"], "glm-4.6");
+            assert_eq!(mr["route_source"], "fallback");
+            assert_eq!(mr["cross_provider"], false);
+            // 反向：JSON 反序列化回事件后路由信息不丢失。
+            let back: TraceEvent = serde_json::from_value(v).expect("round-trip");
+            assert_eq!(
+                back.model_routing.as_ref().map(|m| m.model.as_str()),
+                Some("glm-4.6")
+            );
+        }
+    }
+
+    #[test]
+    fn from_progress_omits_model_routing_when_none() {
+        let p = SubagentProgress {
+            model_routing: None,
+            ..make_progress()
+        };
+        let ev = TraceEvent::from_progress(&p, "sess-1");
+        let v = serde_json::to_value(&ev).expect("serialize event");
+        assert!(
+            v.get("model_routing").is_none(),
+            "model_routing must be skipped (not null) when None: {v}"
+        );
+        // 缺字段的旧 JSON 行仍可反序列化（serde default）。
+        let back: TraceEvent = serde_json::from_value(v).expect("replay compat");
+        assert_eq!(back.model_routing, None);
     }
 
     #[test]

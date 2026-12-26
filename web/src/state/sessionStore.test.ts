@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { createSessionStore, tasksFromReceipts } from "./sessionStore";
+import {
+  createSessionStore,
+  isBackgroundTaskLive,
+  taskLabel,
+  tasksFromReceipts,
+} from "./sessionStore";
 import type { BackgroundTaskResultEntry, DisplayMessage } from "./sessionStore";
 
 /** Wait one animation frame (rAF fallback: a macrotask). */
@@ -254,6 +259,99 @@ describe("createSessionStore", () => {
     expect(t.status).toBe("completed");
     expect(t.startedAt).toBeLessThanOrEqual(before);
     expect(t.startedAt).toBeGreaterThanOrEqual(before - 5000);
+  });
+
+  it("cancelBackgroundTaskLocally flips only the live target and freezes its elapsed", () => {
+    const s = createSessionStore();
+    s.getState().bindBackgroundTask("bg_1", { command: "sleep 30" });
+    s.getState().bindBackgroundTask("bg_2", { command: "sleep 30" });
+    s.getState().cancelBackgroundTaskLocally("bg_1");
+
+    const [a, b] = s.getState().backgroundTasks;
+    expect(a.status).toBe("cancelled");
+    expect(a.durationMs).toBeGreaterThanOrEqual(0);
+    expect(a.durationMs).toBeLessThanOrEqual(Date.now() - a.startedAt + 5);
+    expect(b.status).toBe("running");
+    expect(isBackgroundTaskLive(a)).toBe(false);
+    expect(isBackgroundTaskLive(b)).toBe(true);
+
+    // Terminal rows are never re-cancelled and unknown ids are a no-op.
+    s.getState().cancelBackgroundTaskLocally("bg_1");
+    s.getState().cancelBackgroundTaskLocally("bg_nope");
+    expect(s.getState().backgroundTasks[0].status).toBe("cancelled");
+    expect(s.getState().backgroundTasks).toHaveLength(2);
+  });
+
+  it("a late completion for a cancelled task still lands (the daemon won the race)", () => {
+    const s = createSessionStore();
+    s.getState().bindBackgroundTask("bg_1", { command: "sleep 1" });
+    s.getState().cancelBackgroundTaskLocally("bg_1");
+    // The cancel request raced a natural completion whose result was already
+    // in flight: the real result must win over the local cancel.
+    s.getState().completeBackgroundTask({
+      task_id: "bg_1",
+      command: "sleep 1",
+      exit_code: 0,
+      success: true,
+      duration_ms: 1000,
+    });
+    expect(s.getState().backgroundTasks[0].status).toBe("completed");
+  });
+
+  // ── name plumbing ─────────────────────────────────────────────────────────
+
+  it("pushToolStart captures the model-given name alongside the command", () => {
+    const s = createSessionStore();
+    s.getState().pushToolStart("background", { command: "cargo test", name: "run unit tests" });
+    const t = s.getState().backgroundTasks[0];
+    expect(t.name).toBe("run unit tests");
+    expect(taskLabel(t)).toBe("run unit tests");
+  });
+
+  it("bindBackgroundTask keeps the tool_start name and fills it when absent", () => {
+    const s = createSessionStore();
+    s.getState().pushToolStart("background", { command: "cargo test", name: "from start" });
+    s.getState().bindBackgroundTask("bg_1", { command: "cargo test", name: "from bind" });
+    expect(s.getState().backgroundTasks[0].name).toBe("from start");
+
+    // Placeholder with no name (older daemon) → bind's name fills in.
+    s.getState().pushToolStart("background", { command: "npm test" });
+    s.getState().bindBackgroundTask("bg_2", { command: "npm test", name: "web tests" });
+    expect(s.getState().backgroundTasks[1].name).toBe("web tests");
+  });
+
+  it("bindBackgroundTask normalizes a blank name to null", () => {
+    const s = createSessionStore();
+    s.getState().bindBackgroundTask("bg_1", { command: "ls", name: "   " });
+    expect(s.getState().backgroundTasks[0].name).toBeNull();
+  });
+
+  it("completeBackgroundTask takes the receipt's name, else keeps the tracked one", () => {
+    const s = createSessionStore();
+    s.getState().bindBackgroundTask("bg_1", { command: "cargo test", name: "seen at start" });
+    // Receipt without a name (older daemon) → keep what we saw at start.
+    s.getState().completeBackgroundTask({ task_id: "bg_1", command: "cargo test", exit_code: 0 });
+    expect(s.getState().backgroundTasks[0].name).toBe("seen at start");
+
+    // Receipt with a name → authoritative (that's what the daemon persisted).
+    s.getState().completeBackgroundTask({
+      task_id: "bg_2",
+      command: "npm test",
+      name: "from receipt",
+      exit_code: 0,
+    });
+    expect(s.getState().backgroundTasks[1].name).toBe("from receipt");
+  });
+
+  it("a placeholder with no name survives until bind derives one from the command", () => {
+    const s = createSessionStore();
+    s.getState().pushToolStart("background", { command: "cargo build --release" });
+    expect(taskLabel(s.getState().backgroundTasks[0])).toBe("cargo build");
+    s.getState().bindBackgroundTask("bg_9", { command: "cargo build --release" });
+    const t = s.getState().backgroundTasks[0];
+    expect(t.task_id).toBe("bg_9");
+    expect(t.name).toBeNull();
+    expect(taskLabel(t)).toBe("cargo build");
   });
 
   it("pushLoadedMessage completes tracked tasks from the receipt and appends unknown ones", () => {

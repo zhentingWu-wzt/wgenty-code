@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { DaemonClient } from "../../api/client";
 import type { ToolMetricsSummary, ToolCallTotals } from "../../api/types";
 
@@ -54,14 +54,21 @@ export function ToolMetricsView({
   const [until, setUntil] = useState("");
   const [tool, setTool] = useState("");
   const [failuresOnly, setFailuresOnly] = useState(false);
-  const [summary, setSummary] = useState<ToolMetricsSummary | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const request = useMemo(
+    () => ({ client, since, until, tool, failuresOnly }),
+    [client, since, until, tool, failuresOnly],
+  );
+  const [result, setResult] = useState<{
+    request: typeof request;
+    summary: ToolMetricsSummary | null;
+    error: string | null;
+  } | null>(null);
+  const loading = result?.request !== request;
+  const error = loading ? null : result.error;
+  const summary = loading ? null : result.summary;
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
-    setError(null);
     client
       .getToolMetricsSummary({
         ...(since ? { since } : {}),
@@ -71,18 +78,16 @@ export function ToolMetricsView({
       })
       .then((res) => {
         if (cancelled) return;
-        setSummary(res);
-        setLoading(false);
+        setResult({ request, summary: res, error: null });
       })
       .catch((e: unknown) => {
         if (cancelled) return;
-        setError(e instanceof Error ? e.message : String(e));
-        setLoading(false);
+        setResult({ request, summary: null, error: e instanceof Error ? e.message : String(e) });
       });
     return () => {
       cancelled = true;
     };
-  }, [client, since, until, tool, failuresOnly]);
+  }, [client, since, until, tool, failuresOnly, request]);
 
   return (
     <div className="flex h-full flex-col overflow-y-auto p-4">
@@ -144,7 +149,7 @@ export function ToolMetricsView({
 
       <div className="mt-4 flex flex-col gap-4">
         {error && <div className="text-[12px] text-danger">Failed to load tool metrics: {error}</div>}
-        {!error && loading && !summary && (
+        {!error && loading && (
           <div className="text-[12px] text-muted-foreground">Loading tool metrics…</div>
         )}
         {summary && (

@@ -208,6 +208,7 @@ pub(super) async fn assemble_local_view(
             consumed_message_ids: node
                 .map(|p| p.consumed_message_ids.clone())
                 .unwrap_or_default(),
+            model_routing: node.and_then(|p| p.model_routing.clone()),
         });
     }
     Ok(LocalAgentViewResponse {
@@ -229,6 +230,7 @@ pub(super) async fn assemble_local_view(
             consumed_message_ids: self_node
                 .map(|progress| progress.consumed_message_ids.clone())
                 .unwrap_or_default(),
+            model_routing: self_node.and_then(|progress| progress.model_routing.clone()),
         },
         children,
     })
@@ -327,6 +329,7 @@ pub(super) fn to_directory_entry(
         consumed_message_ids: node
             .map(|p| p.consumed_message_ids.clone())
             .unwrap_or_default(),
+        model_routing: node.and_then(|p| p.model_routing.clone()),
         children,
     }
 }

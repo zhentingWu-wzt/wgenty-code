@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
-import { toast } from "sonner";
 import type { DaemonClient } from "../../api/client";
 import type { SkillInfoDto } from "../../api/types";
 
@@ -8,6 +7,7 @@ import type { SkillInfoDto } from "../../api/types";
 export function SkillsPanel({ client }: { client: DaemonClient }) {
   const [items, setItems] = useState<SkillInfoDto[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [reloading, setReloading] = useState(false);
 
   const load = useCallback(() => {
@@ -26,17 +26,17 @@ export function SkillsPanel({ client }: { client: DaemonClient }) {
 
   const reload = useCallback(() => {
     setReloading(true);
+    setNotice(null);
     client
       .reloadSkills()
       .then((res) => {
         setItems(res.skills);
         setError(null);
-        toast.success(`Skills reloaded (${res.count})`);
+        setNotice(`技能已重载：${res.count} 个`);
       })
       .catch((e) => {
         const msg = e instanceof Error ? e.message : String(e);
         setError(msg);
-        toast.error(`Skills reload failed: ${msg.slice(0, 120)}`);
       })
       .finally(() => setReloading(false));
   }, [client]);
@@ -58,6 +58,14 @@ export function SkillsPanel({ client }: { client: DaemonClient }) {
           {reloading ? "Reloading…" : "Reload"}
         </button>
       </div>
+      {notice && (
+        <div
+          role="status"
+          className="mb-1 rounded-sm border border-border bg-muted/40 px-2 py-1 text-[11px] text-muted-foreground"
+        >
+          {notice}
+        </div>
+      )}
       {error && <div className="p-2 text-danger">{error}</div>}
       <ul className="flex flex-col gap-1">
         {(items ?? []).map((s) => (

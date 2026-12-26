@@ -1,7 +1,8 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { BackgroundTaskCard, formatMs } from "./BackgroundTaskCard";
+import { BackgroundTaskCard } from "./BackgroundTaskCard";
+import { formatMs } from "./backgroundTaskFormat";
 import type { BackgroundTask } from "../../state/sessionStore";
 
 const base = (over: Partial<BackgroundTask> = {}): BackgroundTask => ({
@@ -27,7 +28,9 @@ describe("BackgroundTaskCard", () => {
       expect(screen.getByText("bg_1")).toBeInTheDocument();
       expect(screen.getByText("running")).toBeInTheDocument();
       expect(screen.getByText("$")).toBeInTheDocument();
-      expect(screen.getByText("npm test")).toBeInTheDocument();
+      // Header label (derived from the command) and the prompt-form command
+      // line both read `npm test` — the latter is the <code> element.
+      expect(screen.getByText("npm test", { selector: "code" })).toBeInTheDocument();
       // Elapsed ticks from startedAt (5s ago); the clock primes on the first
       // macrotask, so wait for it.
       expect(await screen.findByText(ABOUT_5S)).toBeInTheDocument();
@@ -38,6 +41,16 @@ describe("BackgroundTaskCard", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("leads with the model-given name and keeps the id as a quiet tag", () => {
+    render(<BackgroundTaskCard task={base({ name: "run unit tests" })} />);
+    const header = screen.getByText("run unit tests");
+    expect(header).toBeInTheDocument();
+    expect(header).toHaveAttribute("title", "run unit tests");
+    expect(screen.getByText("bg_1")).toBeInTheDocument();
+    // The raw command is still visible in the body.
+    expect(screen.getByText("npm test", { selector: "code" })).toBeInTheDocument();
   });
 
   it("completed: shows daemon duration, exit code and a collapsible output", async () => {
@@ -113,11 +126,18 @@ describe("BackgroundTaskCard", () => {
     expect(screen.getByText("no sandbox")).toBeInTheDocument();
   });
 
-  it("starting placeholder (no task id yet) labels itself as background/starting", () => {
+  it("starting placeholder (no task id yet) labels itself by the command, else 'background'", () => {
+    // With a command, the derived label already tells the user the purpose.
     render(<BackgroundTaskCard task={base({ task_id: "", status: "starting" })} />);
     expect(screen.getByTestId("background-task-card")).toHaveAttribute("data-status", "starting");
-    expect(screen.getByText("background")).toBeInTheDocument();
+    expect(screen.getByText("npm test", { selector: "code" })).toBeInTheDocument();
     expect(screen.getByText("starting")).toBeInTheDocument();
+    expect(screen.queryByText("bg_1")).not.toBeInTheDocument();
+  });
+
+  it("a placeholder with neither id nor command falls back to 'background'", () => {
+    render(<BackgroundTaskCard task={base({ task_id: "", command: "", status: "starting" })} />);
+    expect(screen.getByText("background")).toBeInTheDocument();
   });
 
   it("elapsed advances once a second while running", async () => {

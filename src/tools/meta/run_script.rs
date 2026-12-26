@@ -198,6 +198,8 @@ impl Tool for RunScriptTool {
                                 transcript_store.clone(),
                                 None,
                                 None,
+                                None, // model_routing
+                                None, // progress_patcher
                             )
                             .await;
                             if let Some(ref store) = transcript_store {
@@ -245,6 +247,8 @@ impl Tool for RunScriptTool {
                         sub_system_prompt,
                         &prompt, &tools, settings.subagent_effective_max_rounds(), settings.agent.subagent.timeout_secs, None, None, workdir.clone(),
                         permission, Arc::new(settings.clone()), transcript_store.clone(), None, None,
+                        None, // model_routing
+                        None, // progress_patcher
                     ).await;
                     if let Some(ref store) = transcript_store {
                         let retention = if settings.storage.transcript.max_age_days > 0 {

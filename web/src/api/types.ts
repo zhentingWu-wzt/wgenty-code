@@ -124,6 +124,23 @@ export interface McpServerInfo {
   resources_count: number;
 }
 
+/** One per-server outcome from POST /mcp/reload. `action` is one of
+ *  "connect" | "reconnect" | "remove"; `error` is null unless that server
+ *  failed to apply; `skipped` is true for a deliberately not-applied action
+ *  (auto_start=false entry, codegraph skip, filesystem builtin) — a no-op,
+ *  not an error. Optional so older daemons (no field) still decode. */
+export interface McpReloadAction {
+  name: string;
+  action: string;
+  skipped?: boolean;
+  error: string | null;
+}
+
+export interface McpReloadResponse {
+  changed: boolean;
+  actions: McpReloadAction[];
+}
+
 export interface AddMcpServerRequest {
   name: string;
   command: string;
@@ -292,6 +309,9 @@ export interface TraceEvent {
   rate_limit?: RateLimitInfo | null;
   /** 本轮已消费的用户消息 id（非累计）。Rust 侧 `skip_serializing_if` 为空时不出现，故可选。 */
   consumed_message_ids?: string[];
+  /** Model routing decision for the subagent that emitted this progress
+   *  event (Task 5.1). */
+  model_routing?: ModelRoutingInfo | null;
 }
 
 /** Mirrors `RateLimitInfo` (src/teams/trace_sink.rs). Advisory badge payload. */
@@ -299,6 +319,32 @@ export interface RateLimitInfo {
   agent_id?: string | null;
   session_id: string;
   retry_after_secs: number;
+}
+
+// ── Model routing (mirrors crate::progress::ModelRoutingInfo) ───────
+
+/** Mirrors `ModelTier` — serde rename_all = lowercase. */
+export type ModelTier = "light" | "medium" | "heavy";
+/** Mirrors `RouteSource` — serde rename_all = snake_case. */
+export type RouteSource = "explicit" | "type_default" | "scored" | "classified" | "fallback";
+/** Mirrors `FallbackReason` — serde rename_all = snake_case;
+ *  `TierUnavailable(ModelTier)` 是带参数的 enum variant，serde 默认外部标签
+ *  形态为 `{"tier_unavailable":"heavy"}`。 */
+export type FallbackReason =
+  | "routing_disabled" | "no_tier_models" | "borderline" | "classifier_failed"
+  | "cross_provider_return"
+  | { tier_unavailable: ModelTier };
+
+/** Mirrors `ModelRoutingInfo`. */
+export interface ModelRoutingInfo {
+  provider: string;
+  model: string;
+  tier: ModelTier | null;
+  route_source: RouteSource;
+  fallback_reason: FallbackReason | null;
+  cross_provider: boolean;
+  score: number | null;
+  returned_to_session: boolean;
 }
 
 // ── Scoped agent views (subagent local view + transcript) ───────────────────
@@ -332,6 +378,8 @@ export interface SelfAgentResponse {
   messages: ChatMessage[];
   /** 本轮已消费的用户消息 id（非累计）。用于把待投递队列项移出。 */
   consumed_message_ids?: string[];
+  /** Model routing decision recorded for this agent. */
+  model_routing?: ModelRoutingInfo | null;
 }
 
 /** Direct-child projection with an opaque navigation capability. Mirrors
@@ -351,6 +399,8 @@ export interface DirectChildResponse {
   messages: ChatMessage[];
   /** 本轮已消费的用户消息 id（非累计）。用于把待投递队列项移出。 */
   consumed_message_ids?: string[];
+  /** Model routing decision recorded for this child agent. */
+  model_routing?: ModelRoutingInfo | null;
 }
 
 /** `POST /agents/children/:cap/message` 的响应。Mirrors `SendChildMessageResponse`.
@@ -360,6 +410,8 @@ export interface DirectChildResponse {
 export interface SendChildMessageResponse {
   queued: boolean;
   message_id: string | null;
+  /** Model routing decision recorded for this child agent. */
+  model_routing?: ModelRoutingInfo | null;
 }
 
 /** Local view: self plus direct children only. Mirrors
@@ -385,6 +437,8 @@ export interface AgentDirectoryEntry {
   consumed_message_ids?: string[];
   depth: number;
   children: AgentDirectoryEntry[];
+  /** Model routing decision recorded for this agent. */
+  model_routing?: ModelRoutingInfo | null;
 }
 
 /** Full subagent tree for a session. Mirrors `AgentDirectoryResponse`

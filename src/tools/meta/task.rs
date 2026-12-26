@@ -100,7 +100,8 @@ mod tests;
 
 use transcript::build_transcript;
 
-type SessionSettingsResolver = Arc<dyn Fn(&str) -> anyhow::Result<Settings> + Send + Sync>;
+pub(crate) type SessionSettingsResolver =
+    Arc<dyn Fn(&str) -> anyhow::Result<Settings> + Send + Sync>;
 type SessionPermissionResolver =
     Arc<dyn Fn(&str) -> crate::permissions::PermissionModeEntry + Send + Sync>;
 
@@ -353,6 +354,28 @@ impl TaskTool {
         })
     }
 
+    pub(crate) fn make_progress_patcher(
+        store: Arc<RwLock<HashMap<String, HashMap<String, SubagentProgress>>>>,
+        session_id: String,
+        node_id: String,
+    ) -> crate::progress::ProgressPatcher {
+        Arc::new(move |_child_id, info| {
+            let store = store.clone();
+            let session_id = session_id.clone();
+            let node_id = node_id.clone();
+            let info = info.clone();
+            tokio::spawn(async move {
+                let mut store = store.write().await;
+                if let Some(progress) = store
+                    .get_mut(&session_id)
+                    .and_then(|session| session.get_mut(&node_id))
+                {
+                    progress.model_routing = Some(info);
+                }
+            });
+        })
+    }
+
     /// Interception point 1: synchronous fallback execution inside TaskTool.
     ///
     /// Called when `reserve_child_in_group` fails with a structural
@@ -480,6 +503,8 @@ impl TaskTool {
             self.transcript_store.clone(),
             context.origin_turn_id.map(|s| s.to_string()),
             self.agent_background_results.clone(),
+            None, // model_routing
+            None, // progress_patcher
         )
         .await;
 
@@ -831,39 +856,6 @@ impl Tool for TaskTool {
                 .map_err(map_coordinator_error)?
         };
 
-        let reservation = match self
-            .coordinator
-            .reserve_child_in_group(
-                context.agent,
-                SpawnChildRequest::new(description).with_node_type(node_type.clone()),
-                group_id.clone(),
-            )
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                // Interception point 1: pre-dispatch structural failure.
-                use crate::agent::fallback::fallback_eligible_from_coordinator_error;
-                if fallback_eligible_from_coordinator_error(&e).is_some() {
-                    let fallback_key = format!("pending:{}", description);
-                    return self
-                        .execute_fallback_sync(
-                            context,
-                            description,
-                            &full_prompt,
-                            &system_prompt,
-                            &fallback_key,
-                            &node_type,
-                        )
-                        .await;
-                }
-                // Not eligible -> original error path.
-                return Err(map_coordinator_error(e));
-            }
-        };
-        let child_context = reservation.context.clone();
-        let child_id = child_context.agent_id.clone();
-
         // Resolve the model for this subagent (see `routing::decide`):
         //   explicit model_tier → type default → judgment score (+ classifier)
         //   → session's current model. `Fallback` never calls endpoint_for_tier.
@@ -946,9 +938,27 @@ impl Tool for TaskTool {
             ),
         };
 
-        let tier_endpoint = match tier {
-            Some(t) => models.endpoint_for_tier(t),
-            None => models.main.clone(),
+        let resolution = tier.map(|tier| models.endpoint_for_tier_affine(tier));
+        let tier_endpoint = resolution
+            .as_ref()
+            .map(|resolution| resolution.endpoint.clone())
+            .unwrap_or_else(|| models.main.clone());
+        let routing_info = crate::progress::ModelRoutingInfo {
+            provider: resolution
+                .as_ref()
+                .and_then(|resolution| resolution.matched_provider.clone())
+                .or_else(|| models.session_provider().map(str::to_string))
+                .unwrap_or_else(|| "legacy".to_string()),
+            model: tier_endpoint.name.clone(),
+            tier,
+            route_source: source,
+            fallback_reason,
+            cross_provider: resolution
+                .as_ref()
+                .map(|resolution| resolution.cross_provider)
+                .unwrap_or(false),
+            score,
+            returned_to_session: false,
         };
         tracing::debug!(
             target: "routing",
@@ -957,6 +967,8 @@ impl Tool for TaskTool {
             fallback_reason = ?fallback_reason,
             score = ?score,
             model = %tier_endpoint.name,
+            provider = %routing_info.provider,
+            cross_provider = %routing_info.cross_provider,
             subagent_type = _subagent_type,
             "subagent model routed"
         );
@@ -965,6 +977,40 @@ impl Tool for TaskTool {
         // endpoint, mirroring how `small_model_settings()` worked but for any
         // tier. This keeps every downstream path (subagent loop, fallback,
         // transcript) reading the correct model from `settings.models.main`.
+        let reservation = match self
+            .coordinator
+            .reserve_child_in_group(
+                context.agent,
+                SpawnChildRequest::new(description)
+                    .with_node_type(node_type.clone())
+                    .with_model_routing(routing_info.clone()),
+                group_id.clone(),
+            )
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                // Interception point 1: pre-dispatch structural failure.
+                use crate::agent::fallback::fallback_eligible_from_coordinator_error;
+                if fallback_eligible_from_coordinator_error(&e).is_some() {
+                    let fallback_key = format!("pending:{}", description);
+                    return self
+                        .execute_fallback_sync(
+                            context,
+                            description,
+                            &full_prompt,
+                            &system_prompt,
+                            &fallback_key,
+                            &node_type,
+                        )
+                        .await;
+                }
+                return Err(map_coordinator_error(e));
+            }
+        };
+        let child_context = reservation.context.clone();
+        let child_id = child_context.agent_id.clone();
+
         let mut child_settings = settings.clone();
         child_settings.models.main = tier_endpoint;
         let mut subagent_usage_ctx = crate::usage::UsageContext::main(session_id.clone());
@@ -1027,6 +1073,7 @@ impl Tool for TaskTool {
                     text_delta: None,
                     reasoning_delta: None,
                     llm_phase: None,
+                    model_routing: Some(routing_info.clone()),
                 },
             );
         }
@@ -1036,6 +1083,12 @@ impl Tool for TaskTool {
             subagent_node_id.clone(),
             None,
             format!("subagent: {}", description),
+        );
+
+        let progress_patcher = Self::make_progress_patcher(
+            self.progress_store.clone(),
+            session_id.clone(),
+            subagent_node_id.clone(),
         );
 
         let reg = tool_registry.clone();
@@ -1125,6 +1178,7 @@ impl Tool for TaskTool {
         let root_cause_session_bg = child_context.session_id.clone();
         let root_cause_child_id_bg = child_id.as_str().to_string();
         let agent_background_results_bg = self.agent_background_results.clone();
+        let routing_info_bg = routing_info.clone();
 
         let handle = tokio::spawn(async move {
             let _worktree_guard = worktree_guard_bg;
@@ -1152,6 +1206,8 @@ impl Tool for TaskTool {
                     transcript_store_bg.clone(),
                     origin_turn_id_bg,
                     agent_background_results_bg,
+                    Some(routing_info_bg.clone()), // model_routing
+                    Some(progress_patcher),        // progress_patcher
                 )
                 .await
             };
