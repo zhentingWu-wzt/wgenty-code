@@ -1402,6 +1402,8 @@ git commit -m "feat(daemon): add SessionShellManager with streaming reader, cwd 
 
 ### Task 4: HTTP 路由 `POST /sessions/:id/shell` + `/shell/cancel` + 契约测试（覆盖 3.1 / 3.2 / 3.3）
 
+- [x] Task 4 complete: HTTP 路由 + 契约测试（双审查通过，commit d7362b70）
+
 **Files:**
 - Modify: `src/daemon/shell.rs`（文件末尾追加 handler + DTO）
 - Modify: `src/daemon/routes.rs`（`/api/v1/sessions/:id/events` 路由 277 行之后）
@@ -1414,7 +1416,7 @@ git commit -m "feat(daemon): add SessionShellManager with streaming reader, cwd 
   - `POST /api/v1/sessions/:id/shell/cancel` body 可选 `{"generation": u64}` → `204`（无论是否命中运行中命令；幂等）
   - `pub(crate) struct ShellRunRequest { pub command: String }`、`pub(crate) struct ShellRunResponse { pub generation: u64 }`、`pub(crate) struct ShellCancelRequest { pub generation: Option<u64> }`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 `src/daemon/handlers/tests.rs` 末尾新增：
 
@@ -1602,12 +1604,12 @@ async fn shell_output_streams_over_sse_replays_and_keeps_generations_apart() {
 }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p wgenty-code --lib shell_ 2>&1 | tail -20`
 Expected: 4 个新测试失败：鉴权测试因路由不存在返回 `404`（非 `401`）；其余因 `404` 导致断言失败。
 
-- [ ] **Step 3: 实现 handler 与路由**
+- [x] **Step 3: 实现 handler 与路由**
 
 `src/daemon/shell.rs` 末尾追加：
 
@@ -1687,12 +1689,12 @@ pub(crate) async fn post_shell_cancel(
 
 （若 `routes.rs` 顶部已 `use crate::daemon::{...}` 形成统一导入，则把 `shell` 加入该列表并用 `shell::post_shell_command`。）
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cargo test -p wgenty-code --lib shell_ 2>&1 | tail -25 && cargo clippy -p wgenty-code --all-targets -- -D warnings 2>&1 | tail -5`
 Expected: 4 个新测试 PASS；clippy 零 warning。若 `next_session_event` 因 SSE 分块把 `data:` 行切断而 panic，改为累积缓冲直到出现 `\n\n` 再解析（与 `tests.rs` 中既有 SSE 测试的读取方式保持一致）。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/daemon/shell.rs src/daemon/routes.rs src/daemon/handlers/tests.rs

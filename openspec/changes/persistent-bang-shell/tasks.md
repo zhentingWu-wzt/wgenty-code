@@ -15,9 +15,9 @@
 
 ## 3. Daemon：HTTP 路由
 
-- [ ] 3.1 新增 `POST /api/v1/sessions/:id/shell`（body `{command}`）→ 校验非空、调用 `run_command`、返回 `{generation}`；空命令 400
-- [ ] 3.2 新增 `POST /api/v1/sessions/:id/shell/cancel`（body `{generation}` 可选，缺省取消最新）→ 调用 `cancel`
-- [ ] 3.3 集成测试：路由鉴权、空命令 400、SSE 可订阅 `shell_output`、`after=N` 重放包含 `shell_output`、两条并行命令的 generation 不串
+- [x] 3.1 新增 `POST /api/v1/sessions/:id/shell`（body `{command}`）→ 校验非空、调用 `run_command`、返回 `{generation}`；空命令 400
+- [x] 3.2 新增 `POST /api/v1/sessions/:id/shell/cancel`（body `{generation}` 可选，缺省取消最新）→ 调用 `cancel`
+- [x] 3.3 集成测试：路由鉴权、空命令 400、SSE 可订阅 `shell_output`、`after=N` 重放包含 `shell_output`、两条并行命令的 generation 不串
 
 ## 4. TUI 接入
 
