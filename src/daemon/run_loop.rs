@@ -6242,15 +6242,14 @@ mod publish_session_event_tests {
         );
 
         let buffer = state.session_buffer(sid);
-        let events: Vec<SessionEvent> = buffer
-            .read()
-            .expect("buffer lock")
+        let binding = buffer.read().expect("buffer lock");
+        let events: Vec<&SessionEvent> = binding
             .events_after(first.seq)
-            .cloned()
             .filter(|e| e.session_id == sid && e.kind == SessionEventKind::ShellOutput)
             .collect();
         assert_eq!(events.len(), 2, "after=first.seq replays the two later events");
         assert_eq!(events[0].data["generation"], 2);
         assert_eq!(events[1].data["generation"], 3);
+        drop(binding);
     }
 }
