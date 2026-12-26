@@ -960,6 +960,9 @@ impl App {
             } => {
                 self.committed_messages.clear();
                 self.tool_run_expanded.clear();
+                // `shell_blocks` 的 msg_index 指向旧会话的消息；历史重建后
+                // 必须一并清空，否则旧 bang 块索引指向新会话的消息。
+                self.clear_shell_blocks();
                 self.sandbox_bypassed_session = false;
 
                 if !ui_messages.is_empty() {
@@ -1427,9 +1430,9 @@ impl App {
                 // 终态：exit_code 有值（含 -1 启动失败）或被中断。信号死亡
                 // 的终态事件（exit_code=None、未取消、无剩余输出）在字段上
                 // 与空流式 chunk 同构，但 daemon 只在有增量时发布流式事件
-                // （shell.rs：`if !text.is_empty()`），且首个事件总是命令
-                // 回执建块事件——所以「块已存在且本事件无任何新内容」即
-                // 信号死亡终态；建块事件永远不因此终止。
+                // （shell.rs：`if !text.is_empty()`），且首个事件总是（空
+                // chunk 的）建块回执——此时块尚不存在——所以「块已存在且本
+                // 事件无任何新内容」即信号死亡终态；建块事件永远不因此终止。
                 let terminal = exit_code.is_some() || cancelled;
                 let signal_death = !terminal
                     && chunk.is_empty()
@@ -1438,12 +1441,29 @@ impl App {
                         .get(&generation)
                         .is_some_and(|block| !block.done);
                 let terminal = terminal || signal_death;
+                // spec 4.6「空输出」判定以块内容为准：头部 `$ command` 行
+                // （不含换行）之外没有任何输出。已有块看消息内容是否出现
+                // 过换行；新块只看本事件 chunk 是否带来输出。
+                let has_output = !chunk.is_empty()
+                    || self
+                        .shell_blocks
+                        .get(&generation)
+                        .and_then(|block| self.committed_messages.get(block.msg_index))
+                        .is_some_and(|msg| msg.content.contains('\n'));
                 let mut line = String::new();
                 if terminal {
                     if cancelled {
                         line.push_str("\n^C");
                     } else {
                         match exit_code {
+                            // 零退出码不显示（spec 4.6，避免噪音）；仅当块
+                            // 除头部外无任何输出时补「无输出」提示（文案沿
+                            // 用被删除的本地 `format_bang_output` 实现）。
+                            Some(0) => {
+                                if !has_output {
+                                    line.push_str("\n(no output)");
+                                }
+                            }
                             Some(code) => line.push_str(&format!("\n[exit code {code}]")),
                             None => line.push_str("\n[terminated by signal]"),
                         }
@@ -1456,6 +1476,13 @@ impl App {
                     Some(block) if block.done => {}
                     Some(block) => {
                         if let Some(msg) = self.committed_messages.get_mut(block.msg_index) {
+                            // 头部边界：空回执建块后内容只是 `$ command`
+                            // （无换行）。首个输出 chunk 需要一个分隔换行，
+                            // 否则命令行与输出挤在同一行（spec 4.5：首行
+                            // `$ echo hi`，随后 `hi`）。
+                            if !chunk.is_empty() && !msg.content.contains('\n') {
+                                msg.content.push('\n');
+                            }
                             msg.content.push_str(&chunk);
                             msg.content.push_str(&line);
                         }
@@ -3126,8 +3153,56 @@ mod tests {
         app.handle_event(shell_done(5, "cd /", Some(0), false, Some("/root"))).await;
         assert_eq!(
             app.committed_messages[base + 1].content,
-            "$ cd /\n[exit code 0]\nShell cwd was reset to /root"
+            "$ cd /\n(no output)\nShell cwd was reset to /root"
         );
+    }
+
+    /// F1 落地后的真实 daemon 事件流：首事件是空 chunk 建块回执，随后才
+    /// 是实际输出。spec 4.5「命令行与输出同块」：首行 `$ echo hi`、随后
+    /// `hi`；spec 4.6：零退出码不显示。头部与首个输出 chunk 之间必须有
+    /// 分隔换行（否则渲染成 `$ echo hihi`）。
+    #[tokio::test]
+    async fn shell_output_renders_empty_receipt_then_stream_without_double_command_line() {
+        let mut app = build_app();
+        let base = app.committed_messages.len();
+        app.handle_event(shell_ev(11, "echo hi", "")).await; // 空回执建块
+        app.handle_event(shell_ev(11, "echo hi", "hi\n")).await;
+        app.handle_event(shell_done(11, "echo hi", Some(0), false, None))
+            .await;
+
+        assert_eq!(app.committed_messages[base].content, "$ echo hi\nhi\n");
+    }
+
+    /// spec 4.6「空输出且成功」：`!true` 之类无输出且退出码 0 的命令必须
+    /// 显示「无输出」提示（沿用旧本地实现的 `(no output)` 文案）。
+    #[tokio::test]
+    async fn shell_output_success_with_no_output_renders_hint() {
+        let mut app = build_app();
+        let base = app.committed_messages.len();
+        app.handle_event(shell_ev(12, "true", "")).await;
+        app.handle_event(shell_done(12, "true", Some(0), false, None))
+            .await;
+        assert_eq!(app.committed_messages[base].content, "$ true\n(no output)");
+    }
+
+    /// F3：切换会话（HistoryLoaded 重建 committed_messages）后，旧会话的
+    /// bang 块索引不得指向新会话的消息——`shell_blocks` 必须一并清空。
+    #[tokio::test]
+    async fn history_loaded_clears_stale_shell_blocks() {
+        let mut app = build_app();
+        app.handle_event(shell_ev(13, "sleep 30", "")).await;
+        assert!(app.shell_blocks.contains_key(&13));
+
+        app.handle_event(AppEvent::HistoryLoaded {
+            messages: Vec::new(),
+            ui_messages: Vec::new(),
+        })
+        .await;
+        assert!(
+            app.shell_blocks.is_empty(),
+            "session switch must drop stale shell block bookkeeping"
+        );
+        assert!(app.committed_messages.is_empty());
     }
 
     #[tokio::test]

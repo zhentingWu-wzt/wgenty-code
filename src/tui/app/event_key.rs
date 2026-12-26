@@ -651,14 +651,6 @@ impl App {
             self.interrupt_running_turn();
             return;
         }
-        // ESC with no active turn but a running `!` command interrupts that
-        // command (newest generation) and marks the block `^C`.
-        if key.code == KeyCode::Esc {
-            if let Some(generation) = self.latest_running_shell_generation() {
-                self.cancel_shell_block(generation);
-                return;
-            }
-        }
         // Scroll handling: PageUp/PageDown only. ↑↓ reserved for
         // status bar navigation. Scroll by mouse wheel instead.
         match key.code {
@@ -690,11 +682,27 @@ impl App {
         // Inspector key handling (when visible and no subagent focus).
         // Must come BEFORE PageUp/PageDown/Enter/BackTab global handlers
         // so the inspector can intercept these keys for its own navigation.
-        if self.inspector.visible
-            && self.subagent_focus.is_none()
-            && self.inspector.handle_key(&key)
-        {
-            return; // Inspector consumed the key
+        // Esc closes the panel itself — the bang-ESC cancel below only gets
+        // the key when the inspector is closed (otherwise opening the
+        // inspector while a `!` command runs would make Esc cancel the
+        // command instead of dismissing the panel).
+        if self.inspector.visible && self.subagent_focus.is_none() {
+            if key.code == KeyCode::Esc {
+                self.inspector.visible = false;
+                return;
+            }
+            if self.inspector.handle_key(&key) {
+                return; // Inspector consumed the key
+            }
+        }
+        // ESC with no active turn but a running `!` command interrupts that
+        // command (newest generation) and marks the block `^C`. Kept after
+        // the inspector dispatch: the open panel claims Esc first.
+        if key.code == KeyCode::Esc {
+            if let Some(generation) = self.latest_running_shell_generation() {
+                self.cancel_shell_block(generation);
+                return;
+            }
         }
         // Ctrl+L: clear screen
         if key.code == KeyCode::Char('l') && key.modifiers.contains(KeyModifiers::CONTROL) {
@@ -856,6 +864,7 @@ mod tests {
     use crate::config::watcher::SettingsHandle;
     use crate::config::Settings;
     use crate::tools::execution::BackgroundResult;
+    use crate::tui::app::ShellBlock;
     use crate::tui::client::DaemonClient;
     use crate::tui::client::SessionInfo;
     use axum::extract::State;
@@ -904,6 +913,55 @@ mod tests {
         assert!(
             !app.should_quit,
             "ESC should not quit when idle (fallback removed)"
+        );
+    }
+
+    /// F4：inspector 打开时 ESC 优先关 inspector，而不是取消正在运行的
+    /// `!` 命令（bang-ESC 拦截必须位于 inspector 按键分发之后）。
+    #[tokio::test]
+    async fn esc_closes_inspector_without_cancelling_running_bang() {
+        let mut app = build_app();
+        // 一块未完成的 bang 块（无运行中的 turn）。
+        app.committed_messages.push(UIMessage {
+            role: MessageRole::System,
+            content: "$ sleep 30".to_string(),
+            tool_name: None,
+            tool_args: None,
+            content_collapsed: false,
+            tool_collapsed: false,
+            tool_running: false,
+            diff_data: None,
+            tool_metadata: None,
+        });
+        app.shell_blocks.insert(
+            21,
+            ShellBlock {
+                msg_index: app.committed_messages.len() - 1,
+                done: false,
+            },
+        );
+        app.inspector.visible = true;
+
+        app.handle_key_event(KeyCode::Esc.into());
+
+        assert!(!app.inspector.visible, "Esc closes the inspector panel");
+        assert_eq!(
+            app.latest_running_shell_generation(),
+            Some(21),
+            "the running bang command must NOT be cancelled by this Esc"
+        );
+        assert_eq!(
+            app.committed_messages.last().unwrap().content,
+            "$ sleep 30",
+            "no ^C marker may be appended while the inspector is open"
+        );
+
+        // Inspector 关闭后，下一次 Esc 恢复 bang 取消语义。
+        app.handle_key_event(KeyCode::Esc.into());
+        assert_eq!(app.latest_running_shell_generation(), None);
+        assert_eq!(
+            app.committed_messages.last().unwrap().content,
+            "$ sleep 30\n^C"
         );
     }
 

@@ -141,17 +141,12 @@ impl SessionShellManager {
             .expect("shell running lock")
             .insert(generation, proc);
 
-        // 首事件 = 命令回显（`! <command>\n`）：客户端据此立刻建块，无需等
-        // 子进程产出第一字节。发布先于 reader 启动，保证 seq 顺序。
+        // 首事件 = 空 chunk 回执（发布先于 reader 启动，保证 seq 顺序）：
+        // 客户端用事件携带的 command 字段立即建块，无需等子进程产出第一
+        // 字节。daemon 不回显命令文本——客户端自己渲染 `$ command` 块头，
+        // 回显会导致命令行双显（spec 4.5：块首行 `$ echo hi` 仅一次）。
         publish_shell_output(
-            state,
-            session_id,
-            generation,
-            command,
-            &format!("! {command}\n"),
-            None,
-            false,
-            None,
+            state, session_id, generation, command, "", None, false, None,
         );
 
         tokio::spawn(read_shell_output(
@@ -977,15 +972,18 @@ mod manager_tests {
             !out.contains('\u{1}'),
             "sentinel must never reach clients: {out:?}"
         );
-        // 事件契约：每个事件都带 command；首事件 chunk 为命令回显。
+        // 事件契约：每个事件都带 command；首事件是空 chunk 建块回执
+        // （exit_code null）——客户端据此建块并自行渲染 `$ command` 头，
+        // daemon 不回显命令文本以避免双显。
         assert!(
             evs.iter()
                 .all(|e| e.data["command"] == "mkdir -p sub && cd sub && pwd"),
             "command must be repeated on every event"
         );
+        assert_eq!(evs[0].data["chunk"], "");
+        assert!(evs[0].data["exit_code"].is_null());
         assert_eq!(terminal.data["cancelled"], false);
         assert!(terminal.data["cwd_reset"].is_null());
-        assert_eq!(evs[0].data["chunk"], "! mkdir -p sub && cd sub && pwd\n");
 
         let gen2 = state
             .shell
