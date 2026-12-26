@@ -2,6 +2,8 @@
 comet_change: subagent-message-pending-queue
 role: technical-design
 canonical_spec: openspec
+archived-with: 2026-12-26-subagent-message-pending-queue
+status: final
 ---
 
 # Design Doc: subagent-message-pending-queue

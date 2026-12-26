@@ -86,6 +86,8 @@
 - **THEN** 系统 SHALL 正常注入该消息，不报错
 - **AND** 该消息不产生消费回执
 
+## ADDED Requirements
+
 ### Requirement: 发送回执与消费回执的消息标识
 
 发送到 subagent inbox 的每条用户消息 SHALL 由服务端分配唯一消息标识，并在发送响应中返回。消息标识 SHALL 随 inbox 记录持久化，旧记录可缺省该字段。消费回执 SHALL 引用该消息标识，SHALL NOT 以消息文本或时间戳推断。

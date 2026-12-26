@@ -16,6 +16,6 @@ verification_report: docs/superpowers/reports/2026-12-25-subagent-message-pendin
 branch_status: handled
 created_at: 2026-12-25
 verified_at: 2026-12-26
-archived: false
+archived: true
 handoff_context: null
 handoff_hash: null

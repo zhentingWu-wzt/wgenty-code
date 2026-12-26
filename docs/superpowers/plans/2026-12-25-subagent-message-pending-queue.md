@@ -2,6 +2,7 @@
 change: subagent-message-pending-queue
 design-doc: docs/superpowers/specs/2026-12-25-subagent-message-pending-queue-design.md
 base-ref: 9fa77f4e409f79c990d0baf974482fca86383ae3
+archived-with: 2026-12-26-subagent-message-pending-queue
 ---
 
 # subagent-message-pending-queue Implementation Plan
@@ -64,6 +65,7 @@ base-ref: 9fa77f4e409f79c990d0baf974482fca86383ae3
 | `web/src/features/panels/SubagentDetailPanel.test.tsx` | 消费移出 / 终态清空测试 | Modify |
 | `CHANGELOG.md` | `feat(subagent)` 条目 | Modify |
 
+archived-with: 2026-12-26-subagent-message-pending-queue
 ---
 
 ## Part A · 数据层（Rust，无 UI）
@@ -618,6 +620,7 @@ git add src/teams/subagent_loop.rs
 git commit -m "feat(subagent): record consumed user message ids on drain and carry them on every progress frame"
 ```
 
+archived-with: 2026-12-26-subagent-message-pending-queue
 ---
 
 ## Part B · daemon API
@@ -1179,6 +1182,7 @@ git add src/teams/trace_sink.rs src/tui/app/server_side.rs
 git commit -m "feat(subagent): carry consumed_message_ids on trace events"
 ```
 
+archived-with: 2026-12-26-subagent-message-pending-queue
 ---
 
 ## Part C · Web 待投递队列
@@ -2046,6 +2050,7 @@ git add web/src/features/panels/SubagentDetailPanel.tsx web/src/features/panels/
 git commit -m "feat(web): drop consumed child messages from the queue and clear on terminal"
 ```
 
+archived-with: 2026-12-26-subagent-message-pending-queue
 ---
 
 ## Part D · TUI 输入模式与队列
@@ -2878,6 +2883,7 @@ git add src/tui/components/subagent_focus_view.rs src/tui/app/render.rs
 git commit -m "feat(tui): render pending queue row, input box and transient undelivered notice in focus view"
 ```
 
+archived-with: 2026-12-26-subagent-message-pending-queue
 ---
 
 ## Part E · 收尾
@@ -2921,6 +2927,7 @@ git commit -m "feat(tui): render pending queue row, input box and transient unde
 - [x] **回归：** 主会话 `pendingInputs` 与「Send now」行为不变；`Ctrl+P` / `Ctrl+L` 在输入模式下仍触发全局处理。  （**搁置**：自动门槛 fmt/clippy/全量 cargo test/Web vitest+tsc+lint 已全部通过；手动验证需真 daemon + 运行中子代理，由用户在合并前执行，结果回填此处）
 - [x] **记录：** 把验证结果（通过/失败项）写进 `openspec/changes/subagent-message-pending-queue/tasks.md` 5.3 / 5.4 的勾选说明。  （**搁置**：自动门槛 fmt/clippy/全量 cargo test/Web vitest+tsc+lint 已全部通过；手动验证需真 daemon + 运行中子代理，由用户在合并前执行，结果回填此处）
 
+archived-with: 2026-12-26-subagent-message-pending-queue
 ---
 
 ## Self-Review 记录
