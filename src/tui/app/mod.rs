@@ -86,6 +86,13 @@ impl PendingInput {
     }
 }
 
+/// Bookkeeping for one rendered bang shell block (see `App::shell_blocks`).
+#[derive(Debug, Clone)]
+pub struct ShellBlock {
+    pub msg_index: usize,
+    pub done: bool,
+}
+
 /// Application state for the TUI.
 pub struct App {
     pub daemon_client: DaemonClient,
@@ -94,6 +101,12 @@ pub struct App {
     /// Expanded tool-run groups: message index of each group's FIRST member.
     /// See `tui::components::tool_runs` for the grouping derivation.
     pub tool_run_expanded: std::collections::HashSet<usize>,
+    /// Live `!` bang shell blocks (daemon-owned persistent shell), keyed by
+    /// the daemon's generation: which `committed_messages` index renders the
+    /// block and whether it is finished (later events for a finished
+    /// generation are ignored). Cleared whenever `committed_messages` is
+    /// cleared (`/clear`, Ctrl+L) so indices never go stale.
+    pub shell_blocks: HashMap<u64, ShellBlock>,
     pub streaming_content: String,
     pub streaming_active: bool,
     pub token_counter: crate::api::token_counter::TokenCounter,
@@ -437,6 +450,7 @@ impl App {
             input_box: InputBox::new(),
             committed_messages: Vec::new(),
             tool_run_expanded: std::collections::HashSet::new(),
+            shell_blocks: HashMap::new(),
             streaming_content: String::new(),
             streaming_active: false,
             token_counter: crate::api::token_counter::TokenCounter::new(),

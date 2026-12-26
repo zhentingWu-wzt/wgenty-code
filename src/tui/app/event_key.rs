@@ -651,6 +651,14 @@ impl App {
             self.interrupt_running_turn();
             return;
         }
+        // ESC with no active turn but a running `!` command interrupts that
+        // command (newest generation) and marks the block `^C`.
+        if key.code == KeyCode::Esc {
+            if let Some(generation) = self.latest_running_shell_generation() {
+                self.cancel_shell_block(generation);
+                return;
+            }
+        }
         // Scroll handling: PageUp/PageDown only. ↑↓ reserved for
         // status bar navigation. Scroll by mouse wheel instead.
         match key.code {
@@ -691,6 +699,7 @@ impl App {
         // Ctrl+L: clear screen
         if key.code == KeyCode::Char('l') && key.modifiers.contains(KeyModifiers::CONTROL) {
             self.committed_messages.clear();
+            self.clear_shell_blocks();
             self.tool_run_expanded.clear();
             self.streaming_content.clear();
             self.scroll_offset = 0;

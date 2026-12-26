@@ -30,7 +30,7 @@ impl App {
         // a slash command or ordinary message.
         if is_bang_input(&text) {
             match parse_bang_command(&text) {
-                Some(command) => self.run_bang_command(command),
+                Some(command) => self.start_bang_command(command),
                 None => self.push_system_message(
                     "Usage: ! <command> - run a shell command directly and show its output.",
                 ),
@@ -59,6 +59,7 @@ impl App {
 
             // Clear visible state immediately so /clear returns a clean slate.
             self.committed_messages.clear();
+            self.clear_shell_blocks();
             self.tool_run_expanded.clear();
             self.streaming_content.clear();
             self.streaming_active = false;
@@ -444,44 +445,49 @@ impl App {
         }
     }
 
-    /// Spawn a bang command (`! <command>`) for direct local execution.
+    /// Run a bang command on the daemon (persistent shell: streaming output,
+    /// interruptible, cwd carried between commands). The block is created by
+    /// the first `AppEvent::ShellOutput`, nothing is pushed locally.
     ///
-    /// Shows an immediate "running" system message, then runs the command via
-    /// the platform shell (with captured stdio) in the current working
-    /// directory with a 120s timeout. The result is delivered back to the UI
-    /// as a `BackgroundTaskResult` system message (the existing channel for
-    /// background-task notifications), so no new event variant or render
-    /// branch is needed.
-    fn run_bang_command(&mut self, command: String) {
-        // Immediate feedback so the user sees the command was accepted. The
-        // command line is shown here once; the result message below carries
-        // only the output (stdout/stderr/exit) to avoid duplication.
-        self.push_system_message(format!("$ {}", command));
-
+    /// In client-side mode the session-event SSE reader is normally absent
+    /// (it only exists for server-side runs), so make sure it is running and
+    /// wait for its subscription to be live BEFORE posting — otherwise the
+    /// first events would have no receiver.
+    pub(super) fn start_bang_command(&mut self, command: String) {
+        if self.session_event_reader.is_none() {
+            let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+            self.respawn_session_event_reader(Some(ready_tx));
+            let client = self.daemon_client.clone();
+            let session_id = self.session_id.clone();
+            let tx = self.event_tx.clone();
+            tokio::spawn(async move {
+                let subscribed = tokio::time::timeout(std::time::Duration::from_secs(5), ready_rx)
+                    .await
+                    .map(|r| r.is_ok())
+                    .unwrap_or(false);
+                if !subscribed {
+                    tracing::warn!("session event reader not ready before bang command; posting anyway");
+                }
+                if let Err(e) = client.post_shell_command(&session_id, &command).await {
+                    let _ = tx.send(AppEvent::SystemNotice(format!(
+                        "! `{command}` failed to start: {e:#}"
+                    )));
+                }
+            });
+            return;
+        }
+        let client = self.daemon_client.clone();
+        let session_id = self.session_id.clone();
         let tx = self.event_tx.clone();
         tokio::spawn(async move {
-            let cwd = std::env::current_dir().unwrap_or_default();
-            let mut cmd = crate::sandbox::shell_command_captured(&command);
-            cmd.current_dir(&cwd);
-            let result = tokio::time::timeout(
-                std::time::Duration::from_secs(BANG_COMMAND_TIMEOUT_SECS),
-                cmd.output(),
-            )
-            .await;
-
-            let message = match result {
-                Ok(Ok(output)) => format_bang_output(&output),
-                Ok(Err(e)) => format!("Failed to execute command: {}", e),
-                Err(_) => format!("Command timed out ({}s)", BANG_COMMAND_TIMEOUT_SECS),
-            };
-            let _ = tx.send(AppEvent::BackgroundTaskResult(message));
+            if let Err(e) = client.post_shell_command(&session_id, &command).await {
+                let _ = tx.send(AppEvent::SystemNotice(format!(
+                    "! `{command}` failed to start: {e:#}"
+                )));
+            }
         });
     }
 }
-
-/// Default timeout for a bang command, in seconds. Matches the minimum
-/// enforced by the `run_shell_command` agent tool.
-const BANG_COMMAND_TIMEOUT_SECS: u64 = 120;
 
 /// Returns true if the (trimmed) first line starts with `!`, i.e. the user
 /// intends a bang command - even if the command body is empty (bare `!`).
@@ -507,37 +513,6 @@ fn parse_bang_command(text: &str) -> Option<String> {
         return None;
     }
     Some(command.to_string())
-}
-
-/// Format the output of a bang command into a single system message.
-///
-/// The command line itself is shown separately by `run_bang_command` as
-/// immediate feedback, so this carries only stdout/stderr/exit status.
-fn format_bang_output(output: &std::process::Output) -> String {
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let exit_code = output.status.code();
-
-    let mut parts: Vec<String> = Vec::new();
-    if !stdout.is_empty() {
-        parts.push(stdout.trim_end().to_string());
-    }
-    if !stderr.is_empty() {
-        parts.push(format!("[stderr]\n{}", stderr.trim_end()));
-    }
-    // Only surface the exit code when the command did not succeed; a trailing
-    // "exit code 0" on every successful command is noise. An empty result with
-    // a zero exit is reported explicitly so success is still visible.
-    if !output.status.success() {
-        if let Some(code) = exit_code {
-            parts.push(format!("[exit code {}]", code));
-        } else {
-            parts.push("[terminated by signal]".to_string());
-        }
-    } else if parts.is_empty() {
-        parts.push("(no output)".to_string());
-    }
-    parts.join("\n")
 }
 
 #[cfg(test)]
@@ -811,65 +786,31 @@ mod tests {
         );
     }
 
-    // ── format_bang_output ─────────────────────────────────────
+    // ── start_bang_command (daemon dispatch) ──────────────────
 
-    /// Run a trivial shell command and return its Output. Uses real
-    /// subprocesses so the tests work cross-platform without requiring
-    /// `ExitStatusExt` (which is Unix-only).
-    ///
-    /// Pins the subprocess cwd to the OS temp dir so a concurrent test that
-    /// briefly points the *process* cwd at a dropped TempDir cannot make the
-    /// child shell's getcwd() fail (which would pollute stderr and break the
-    /// "(no output)" assertion).
-    fn shell_output(command: &str) -> std::process::Output {
-        crate::sandbox::std_shell_command(command)
-            .current_dir(std::env::temp_dir())
-            .output()
-            .expect("test helper shell command should succeed")
+    fn build_app() -> App {
+        let client = DaemonClient::new("http://localhost:0".to_string());
+        let settings: SettingsHandle = Arc::new(RwLock::new(Settings::default()));
+        App::new(client, "test-bang".to_string(), settings)
     }
 
-    #[test]
-    fn format_bang_output_success_no_stderr_no_exit_line() {
-        let output = shell_output("echo hello");
-        let result = format_bang_output(&output);
-        assert!(result.contains("hello"));
-        // 0 exit → no "exit code" line
-        assert!(!result.contains("exit code"));
-    }
-
-    #[test]
-    fn format_bang_output_success_with_stderr() {
-        let output = shell_output("echo ok && echo warning >&2");
-        let result = format_bang_output(&output);
-        assert!(result.contains("ok"));
-        assert!(result.contains("[stderr]"));
-        assert!(result.contains("warning"));
-        assert!(!result.contains("exit code")); // 0 exit → no exit line
-    }
-
-    #[test]
-    fn format_bang_output_failure_shows_exit_code() {
-        // `false` exits with code 1, no stdout.
-        let output = shell_output("false");
-        let result = format_bang_output(&output);
-        assert!(result.contains("[exit code 1]"));
-    }
-
-    #[test]
-    fn format_bang_output_success_no_output() {
-        // `true` exits 0 with no stdout or stderr.
-        let output = shell_output("true");
-        let result = format_bang_output(&output);
-        assert_eq!(result, "(no output)");
-    }
-
-    #[test]
-    fn format_bang_output_failure_with_stderr() {
-        // Command that fails and writes to stderr.
-        let output = shell_output("echo error msg >&2 && false");
-        let result = format_bang_output(&output);
-        assert!(result.contains("[stderr]"));
-        assert!(result.contains("error msg"));
-        assert!(result.contains("[exit code 1]"));
+    /// bang 分发不再本地 push 消息：块由首个 ShellOutput 事件建立。
+    #[tokio::test]
+    async fn bang_command_does_not_push_a_local_message() {
+        let mut app = build_app();
+        let before = app.committed_messages.len();
+        app.start_bang_command("echo hi".to_string());
+        // 给 spawn 的任务一个调度机会；它只会发 HTTP（连不上会 SystemNotice），
+        // 绝不会 push `$ echo hi`。
+        tokio::task::yield_now().await;
+        assert!(
+            !app.committed_messages[before..]
+                .iter()
+                .any(|m| m.content.starts_with("$ echo hi")),
+            "no local `$ cmd` block"
+        );
+        if let Some(handle) = app.session_event_reader.take() {
+            handle.abort();
+        }
     }
 }
