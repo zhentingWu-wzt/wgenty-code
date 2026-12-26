@@ -1,5 +1,5 @@
 workflow: full
-phase: build
+phase: verify
 context_compression: off
 build_mode: subagent-driven-development
 build_pause: null
@@ -12,7 +12,7 @@ base_ref: 0242e4a7ad77658e66d986a2031f552d66e78b6f
 design_doc: docs/superpowers/specs/2026-12-25-subagent-message-pending-queue-design.md
 plan: docs/superpowers/plans/2026-12-25-subagent-message-pending-queue.md
 verify_result: pending
-verification_report: null
+verification_report: docs/superpowers/reports/2026-12-25-subagent-message-pending-queue-verify.md
 branch_status: pending
 created_at: 2026-12-25
 verified_at: null
