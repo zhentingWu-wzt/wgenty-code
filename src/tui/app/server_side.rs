@@ -269,6 +269,9 @@ pub(crate) fn session_event_to_app_events(ev: SessionEvent) -> Vec<AppEvent> {
                 _ => Vec::new(),
             }
         }
+        // Bang shell output: mapped in Task 5 of the persistent-bang-shell
+        // plan; placeholder keeps this exhaustive match compiling.
+        SessionEventKind::ShellOutput => Vec::new(),
     }
 }
 

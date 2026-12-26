@@ -75,6 +75,13 @@ pub enum SessionEventKind {
     /// session's current pending queue (incl. `status` per message), so
     /// clients reconcile their queue view in one event instead of polling.
     QueueUpdate,
+    /// `! <command>` bang shell output (daemon-owned persistent shell).
+    /// Published **outside** any agent run (`run_id` is empty) via
+    /// [`publish_session_event`]. Payload: `{generation, command, chunk,
+    /// exit_code, cancelled, cwd_reset}`; `command` is repeated on every
+    /// event so a client that missed the first one can still build its
+    /// block; `exit_code` is non-null only on the terminal event.
+    ShellOutput,
 }
 
 /// Broadcast channel over which one daemon run publishes [`SessionEvent`]s.
@@ -259,6 +266,40 @@ impl DaemonEventSink {
             .expect("session buffer lock poisoned")
             .push(event);
     }
+}
+
+/// Publish a run-independent [`SessionEvent`] for `session_id`: allocates the
+/// next seq from the shared per-session counter, broadcasts on the global
+/// hub, and dual-writes into the per-session replay buffer — the same
+/// contract as [`DaemonEventSink::publish`], minus the run context
+/// (`run_id` is empty). Synchronous: the two locks taken (buffer write,
+/// broadcast send) are never held across an `.await`. Used by the bang
+/// shell manager (see `daemon::shell`). Returns the published event.
+pub(crate) fn publish_session_event(
+    state: &crate::daemon::state::DaemonState,
+    session_id: &str,
+    kind: SessionEventKind,
+    data: serde_json::Value,
+) -> SessionEvent {
+    let seq = state
+        .session_seq_counter(session_id)
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let event = SessionEvent {
+        seq,
+        session_id: session_id.to_string(),
+        run_id: String::new(),
+        kind,
+        data,
+    };
+    // No subscribers is normal (no client attached); broadcast::Sender::send
+    // only errors in that case, so ignore it.
+    let _ = state.session_event_hub.send(event.clone());
+    state
+        .session_buffer(session_id)
+        .write()
+        .expect("session buffer lock poisoned")
+        .push(event.clone());
+    event
 }
 
 impl EventSink for DaemonEventSink {
@@ -6110,5 +6151,106 @@ mod tests {
         assert_eq!(a_summary.totals.total_tokens, 101);
         // Unused import guard for context helper API surface.
         let _ = UsageContext::main("x");
+    }
+}
+
+#[cfg(test)]
+mod publish_session_event_tests {
+    use super::*;
+    use crate::daemon::state::DaemonState;
+    use crate::state::AppState;
+
+    async fn test_state() -> (std::sync::Arc<DaemonState>, tempfile::TempDir) {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut settings = crate::config::Settings::default();
+        settings.storage.working_dir = temp.path().to_path_buf();
+        settings
+            .integrations
+            .codegraph
+            .dismissed_paths
+            .push(temp.path().to_path_buf());
+        let app = AppState::with_paths(
+            settings,
+            crate::utils::AppPaths {
+                config_dir: temp.path().join(".wgenty-code"),
+            },
+        );
+        (
+            std::sync::Arc::new(DaemonState::new(app).await),
+            temp,
+        )
+    }
+
+    /// run 外事件与 run 内事件共用同一 seq 空间：先发布两条 run 外事件，
+    /// 再用一个 DaemonEventSink 发布一条 run 内事件，三条 seq 必须严格单调。
+    #[tokio::test]
+    async fn publish_session_event_shares_seq_with_runs_and_is_monotonic() {
+        let (state, _temp) = test_state().await;
+        let sid = "sess-shell-1";
+
+        let a = publish_session_event(
+            &state,
+            sid,
+            SessionEventKind::ShellOutput,
+            serde_json::json!({ "generation": 1 }),
+        );
+        let b = publish_session_event(
+            &state,
+            sid,
+            SessionEventKind::ShellOutput,
+            serde_json::json!({ "generation": 2 }),
+        );
+        assert_eq!(a.run_id, "");
+        assert_eq!(b.run_id, "");
+        assert!(b.seq > a.seq, "seq must be monotonic: {} > {}", b.seq, a.seq);
+
+        let mut rx = state.session_event_hub.subscribe();
+        let c = publish_session_event(
+            &state,
+            sid,
+            SessionEventKind::ShellOutput,
+            serde_json::json!({ "generation": 3 }),
+        );
+        let got = rx.try_recv().expect("hub subscriber receives the event");
+        assert_eq!(got.seq, c.seq);
+        assert_eq!(got.kind, SessionEventKind::ShellOutput);
+        assert_eq!(got.data["generation"], 3);
+    }
+
+    /// `after=N` 重放包含 run 外事件：buffer 里能看到全部三条，seq 连续。
+    #[tokio::test]
+    async fn publish_session_event_is_replayable_after_n() {
+        let (state, _temp) = test_state().await;
+        let sid = "sess-shell-2";
+        let first = publish_session_event(
+            &state,
+            sid,
+            SessionEventKind::ShellOutput,
+            serde_json::json!({ "generation": 1 }),
+        );
+        publish_session_event(
+            &state,
+            sid,
+            SessionEventKind::ShellOutput,
+            serde_json::json!({ "generation": 2 }),
+        );
+        publish_session_event(
+            &state,
+            sid,
+            SessionEventKind::ShellOutput,
+            serde_json::json!({ "generation": 3 }),
+        );
+
+        let buffer = state.session_buffer(sid);
+        let events: Vec<SessionEvent> = buffer
+            .read()
+            .expect("buffer lock")
+            .events_after(first.seq)
+            .cloned()
+            .filter(|e| e.session_id == sid && e.kind == SessionEventKind::ShellOutput)
+            .collect();
+        assert_eq!(events.len(), 2, "after=first.seq replays the two later events");
+        assert_eq!(events[0].data["generation"], 2);
+        assert_eq!(events[1].data["generation"], 3);
     }
 }
