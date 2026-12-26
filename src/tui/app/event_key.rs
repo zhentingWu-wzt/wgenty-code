@@ -1521,6 +1521,20 @@ mod tests {
         while app.event_rx.try_recv().is_ok() {}
     }
 
+    /// Drain and report whether any drained event satisfies `pred`. Robust to
+    /// `App::new`'s background `SkillsReady` landing after a drain (a raw
+    /// `try_recv().is_err()` would misreport it as the key under test having
+    /// emitted something).
+    fn emitted_any(app: &mut App, pred: impl Fn(&AppEvent) -> bool) -> bool {
+        let mut hit = false;
+        while let Ok(ev) = app.event_rx.try_recv() {
+            if pred(&ev) {
+                hit = true;
+            }
+        }
+        hit
+    }
+
     #[tokio::test]
     async fn input_mode_arrows_do_not_move_selector_and_esc_keeps_focus_open() {
         let mut app = build_app();
@@ -1587,7 +1601,12 @@ mod tests {
             "Shift+Enter inserts a newline in the textarea"
         );
         assert!(
-            app.event_rx.try_recv().is_err(),
+            !emitted_any(&mut app, |ev| {
+                matches!(
+                    ev,
+                    AppEvent::SendChildMessageRequested { .. } | AppEvent::SystemNotice(_)
+                )
+            }),
             "Shift+Enter must not emit a send"
         );
     }
@@ -1722,7 +1741,9 @@ mod tests {
         app.pending_child_messages.clear();
         app.handle_key_event(KeyCode::Char('d').into());
         assert!(
-            app.event_rx.try_recv().is_err(),
+            !emitted_any(&mut app, |ev| {
+                matches!(ev, AppEvent::RemoveHeadChildMessageRequested)
+            }),
             "empty queue: d is a no-op"
         );
     }
@@ -1748,7 +1769,9 @@ mod tests {
             "d is typed into the textarea in input mode"
         );
         assert!(
-            app.event_rx.try_recv().is_err(),
+            !emitted_any(&mut app, |ev| {
+                matches!(ev, AppEvent::RemoveHeadChildMessageRequested)
+            }),
             "d in input mode must not request a head removal"
         );
         assert_eq!(
