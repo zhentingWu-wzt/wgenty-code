@@ -76,6 +76,8 @@ base-ref: 47b35a6b1cc18baafa69ccfa6af67863c1dbc32c
 
 ### Task 1: `SessionEventKind::ShellOutput` + `publish_session_event` 辅助函数（覆盖 1.1 / 1.2）
 
+- [x] Task 1 complete: `SessionEventKind::ShellOutput` + `publish_session_event` 辅助函数（双审查通过，commit f6116305）
+
 **Files:**
 - Modify: `src/daemon/run_loop.rs`（`SessionEventKind` 枚举 41-78 行；`DaemonEventSink::publish` 242 行之后新增自由函数；文件末尾测试模块追加）
 - Modify: `src/tui/app/server_side.rs`（`session_event_to_app_events` match 50-272 行末尾加占位 arm，让 TUI crate 编译通过；Task 5 替换为真实映射）
@@ -86,7 +88,7 @@ base-ref: 47b35a6b1cc18baafa69ccfa6af67863c1dbc32c
   - `SessionEventKind::ShellOutput`（`Copy` 枚举新变体，序列化为 `"shell_output"`）
   - `pub(crate) fn publish_session_event(state: &DaemonState, session_id: &str, kind: SessionEventKind, data: serde_json::Value) -> SessionEvent` — 同步；返回已发布事件（含分配的 `seq`），`run_id` 为 `String::new()`。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `src/daemon/run_loop.rs` 末尾（已有 `#[cfg(test)] mod ...` 之外新建一个测试模块）追加：
 
@@ -195,12 +197,12 @@ mod publish_session_event_tests {
 
 （`SessionEventBuffer::events_after(after)` 是既有重放 API（`run_loop.rs:129`），`after=seq` 返回 seq **之后**的事件，与 `get_session_events` 的 `after=` 语义一致。）
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p wgenty-code --lib publish_session_event 2>&1 | tail -20`
 Expected: 编译失败：`no variant named ShellOutput` 与 `cannot find function publish_session_event`。
 
-- [ ] **Step 3: 新增枚举变体与辅助函数**
+- [x] **Step 3: 新增枚举变体与辅助函数**
 
 `SessionEventKind` 枚举（在 `QueueUpdate` 之后、枚举闭合 `}` 之前）追加：
 
@@ -260,12 +262,12 @@ pub(crate) fn publish_session_event(
         SessionEventKind::ShellOutput => Vec::new(),
 ```
 
-- [ ] **Step 4: 运行测试确认通过 + 全 crate 编译**
+- [x] **Step 4: 运行测试确认通过 + 全 crate 编译**
 
 Run: `cargo test -p wgenty-code --lib publish_session_event 2>&1 | tail -20 && cargo check -p wgenty-code --all-targets 2>&1 | tail -5`
 Expected: 2 个新测试 PASS；`cargo check` 无错误（若其他地方出现 `non-exhaustive pattern` 错误，按编译器提示在该 match 加 `SessionEventKind::ShellOutput => Vec::new()` / 等价的无操作 arm，并在提交信息中列出位置——预期只有 `server_side.rs` 一处）。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/daemon/run_loop.rs src/tui/app/server_side.rs

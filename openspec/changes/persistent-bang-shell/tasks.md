@@ -1,7 +1,7 @@
 ## 1. Daemon：事件种类与发布
 
-- [ ] 1.1 在 `src/daemon/run_loop.rs` 新增 `SessionEventKind::ShellOutput` 变体，补齐所有 match 穷举点（含测试）
-- [ ] 1.2 在 `src/daemon/mod.rs` 或 `state.rs` 新增 `publish_session_event(state, session_id, kind, data)` 辅助函数：组合 `session_seq_counter` / `session_buffer` / `session_event_hub`（全局单实例，`run_id` 为空串）；单测：run 外事件与 run 内事件共用 seq 且单调、`after=N` 重放包含 run 外事件
+- [x] 1.1 在 `src/daemon/run_loop.rs` 新增 `SessionEventKind::ShellOutput` 变体，补齐所有 match 穷举点（含测试）
+- [x] 1.2 在 `src/daemon/mod.rs` 或 `state.rs` 新增 `publish_session_event(state, session_id, kind, data)` 辅助函数：组合 `session_seq_counter` / `session_buffer` / `session_event_hub`（全局单实例，`run_id` 为空串）；单测：run 外事件与 run 内事件共用 seq 且单调、`after=N` 重放包含 run 外事件
 
 ## 2. Daemon：Shell 命令管理器
 
