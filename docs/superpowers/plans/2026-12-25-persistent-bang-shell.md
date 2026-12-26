@@ -1705,6 +1705,8 @@ git commit -m "feat(daemon): add POST /sessions/:id/shell and /shell/cancel endp
 
 ### Task 5: TUI client + `AppEvent::ShellOutput` + `server_side` 映射（覆盖 4.1 / 4.2 / 4.3）
 
+- [x] Task 5 complete: TUI client + AppEvent::ShellOutput + server_side 映射（双审查通过，commit 4dd9d6f0）
+
 **Files:**
 - Modify: `src/tui/client.rs`（`cancel_run` 770 行附近追加两个方法；DTO 放在文件内既有 `pub struct *Dto` 区域）
 - Modify: `src/tui/app/types.rs`（`AppEvent` 枚举 `BackgroundTaskCompleted` 之后）
@@ -1720,7 +1722,7 @@ git commit -m "feat(daemon): add POST /sessions/:id/shell and /shell/cancel endp
   - `AppEvent::ShellOutput { generation: u64, command: String, chunk: String, exit_code: Option<i32>, cancelled: bool, cwd_reset: Option<String> }`
   - `server_side.rs`：`SessionEventKind::ShellOutput` → `vec![AppEvent::ShellOutput { .. }]`（载荷字段缺失时取默认：`chunk` 缺失为空串、`exit_code`/`cwd_reset` 为 None、`cancelled` 为 false；`generation` 缺失或非数字 → `Vec::new()`）
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 `src/tui/app/server_side.rs` 测试模块追加：
 
@@ -1823,12 +1825,12 @@ git commit -m "feat(daemon): add POST /sessions/:id/shell and /shell/cancel endp
     }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p wgenty-code --lib tui::app::server_side::tests::shell_output 2>&1 | tail -20`
 Expected: 编译失败：`no variant ShellOutput found for AppEvent`。
 
-- [ ] **Step 3: 实现 DTO / client 方法 / AppEvent / 映射 / phase 归组**
+- [x] **Step 3: 实现 DTO / client 方法 / AppEvent / 映射 / phase 归组**
 
 `src/tui/client.rs`（DTO 区）：
 
@@ -1947,12 +1949,12 @@ pub struct ShellRunResponseDto {
             .unwrap_or_default(),
 ```
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cargo test -p wgenty-code --lib tui::app::server_side 2>&1 | tail -15 && cargo clippy -p wgenty-code --all-targets -- -D warnings 2>&1 | tail -5`
 Expected: 3 个新测试 PASS，既有 server_side 测试不回归；clippy 零 warning。若其他 `match AppEvent` 处因穷举报错，按编译器提示补 `AppEvent::ShellOutput { .. }` 无操作 arm（Task 6 会在 `event.rs` 写真实处理；`util.rs` 已在 Step 3 处理）。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/tui/client.rs src/tui/app/types.rs src/tui/util.rs src/tui/app/server_side.rs

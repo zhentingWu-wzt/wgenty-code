@@ -21,9 +21,9 @@
 
 ## 4. TUI 接入
 
-- [ ] 4.1 `src/tui/client.rs` 新增 `post_shell_command(session_id, command)` 与 `post_shell_cancel(session_id, generation)`
-- [ ] 4.2 `src/tui/app/types.rs` 新增 `AppEvent::ShellOutput { generation, command, chunk, exit_code, cwd_reset }`；补齐 `util.rs` phase 映射穷举
-- [ ] 4.3 `src/tui/app/server_side.rs` 将 `SessionEventKind::ShellOutput` 映射为 `AppEvent::ShellOutput`；单测覆盖映射与载荷解析
+- [x] 4.1 `src/tui/client.rs` 新增 `post_shell_command(session_id, command)` 与 `post_shell_cancel(session_id, generation)`
+- [x] 4.2 `src/tui/app/types.rs` 新增 `AppEvent::ShellOutput { generation, command, chunk, exit_code, cwd_reset }`；补齐 `util.rs` phase 映射穷举
+- [x] 4.3 `src/tui/app/server_side.rs` 将 `SessionEventKind::ShellOutput` 映射为 `AppEvent::ShellOutput`；单测覆盖映射与载荷解析
 - [ ] 4.4 `src/tui/app/input.rs` bang 分支改为：调 `post_shell_command`（不本地 push 消息，块由首个 `ShellOutput` 事件建立）；移除 `run_bang_command` / `format_bang_output` / `BANG_COMMAND_TIMEOUT_SECS`；保留 `is_bang_input` / `parse_bang_command` / usage 提示
 - [ ] 4.5 `src/tui/app/event.rs` 处理 `ShellOutput`：维护 `shell_blocks: HashMap<u64, usize>`（gen → 消息索引），首次建块（`$ {command}`）、累加 chunk、完成时追加 `[exit code N]` / `Shell cwd was reset to …`、块完成后忽略同 gen、自动滚动
 - [ ] 4.6 `src/tui/app/event_key.rs` ESC：无活跃 turn 但有运行中 bang 命令时调用 cancel 并标记 `^C`
