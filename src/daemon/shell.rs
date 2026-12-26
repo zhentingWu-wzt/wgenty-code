@@ -1345,3 +1345,60 @@ mod manager_tests {
         assert_eq!(state.shell.running_generations(sid), Vec::<u64>::new());
     }
 }
+
+// ── HTTP handlers ──────────────────────────────────────────────────────────
+
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde::Deserialize;
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct ShellRunRequest {
+    #[serde(default)]
+    pub command: String,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct ShellRunResponse {
+    pub generation: u64,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct ShellCancelRequest {
+    #[serde(default)]
+    pub generation: Option<u64>,
+}
+
+/// `POST /api/v1/sessions/:id/shell` — run one `!` command. The session
+/// need not exist yet (the TUI mints ids locally and the daemon learns them
+/// on first save); an unknown session simply runs at the main working root.
+pub(crate) async fn post_shell_command(
+    State(state): State<Arc<DaemonState>>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(body): Json<ShellRunRequest>,
+) -> Response {
+    let command = body.command.trim();
+    if command.is_empty() {
+        return (StatusCode::BAD_REQUEST, "command must not be empty").into_response();
+    }
+    match state.shell.run_command(&state, &id, command).await {
+        Ok(generation) => Json(ShellRunResponse { generation }).into_response(),
+        // The failure reason was already published as a terminal
+        // `shell_output` so the user sees it in the chat; mirror it here.
+        Err(message) => (StatusCode::INTERNAL_SERVER_ERROR, message).into_response(),
+    }
+}
+
+/// `POST /api/v1/sessions/:id/shell/cancel` — interrupt one command (or the
+/// newest when `generation` is omitted). Idempotent: 204 either way.
+pub(crate) async fn post_shell_cancel(
+    State(state): State<Arc<DaemonState>>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    body: Option<Json<ShellCancelRequest>>,
+) -> StatusCode {
+    let generation = body.and_then(|Json(b)| b.generation);
+    state.shell.cancel(&id, generation);
+    StatusCode::NO_CONTENT
+}

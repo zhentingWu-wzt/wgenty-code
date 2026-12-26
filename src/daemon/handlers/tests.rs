@@ -5653,3 +5653,208 @@ async fn mcp_startup_ready_gate_opens_after_background_connect() {
          holds (C1: dual gate instances -> production reload_mcp deadlocks)"
     );
 }
+
+// ── Bang shell endpoints (persistent-bang-shell Task 4) ───────────────────
+
+/// 搭建带 token 鉴权的完整 router；返回 (base_url, client-with-auth)。
+async fn shell_test_server(
+) -> (String, reqwest::Client, Arc<DaemonState>, tempfile::TempDir) {
+    let (state, temp) = test_app_state_default().await;
+    let state = Arc::new(state);
+    let (health, protected) =
+        crate::daemon::routes::create_routers(state.clone(), "shell-token".to_string());
+    let app = health.merge(protected);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        "authorization",
+        reqwest::header::HeaderValue::from_str("Bearer shell-token").unwrap(),
+    );
+    let client = reqwest::Client::builder()
+        .default_headers(headers)
+        .build()
+        .unwrap();
+    (format!("http://{addr}"), client, state, temp)
+}
+
+/// 读取一行 SSE `data:` 载荷为 SessionEvent（跳过 keep-alive 空行）。
+async fn next_session_event(
+    body: &mut reqwest::Response,
+) -> crate::daemon::run_loop::SessionEvent {
+    let bytes = body.chunk().await.unwrap().unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    for line in text.lines() {
+        if let Some(json) = line.strip_prefix("data:") {
+            if let Ok(ev) = serde_json::from_str(json.trim()) {
+                return ev;
+            }
+        }
+    }
+    panic!("no session event in SSE chunk: {text:?}");
+}
+
+#[tokio::test]
+async fn shell_endpoints_require_bearer_auth() {
+    let (base, _authed, _state, _temp) = shell_test_server().await;
+    let anon = reqwest::Client::new();
+    let resp = anon
+        .post(format!("{base}/api/v1/sessions/s1/shell"))
+        .json(&serde_json::json!({ "command": "true" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    let resp = anon
+        .post(format!("{base}/api/v1/sessions/s1/shell/cancel"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn shell_endpoint_rejects_empty_command() {
+    let (base, client, _state, _temp) = shell_test_server().await;
+    let resp = client
+        .post(format!("{base}/api/v1/sessions/s1/shell"))
+        .json(&serde_json::json!({ "command": "   " }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let resp = client
+        .post(format!("{base}/api/v1/sessions/s1/shell"))
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+}
+
+/// SSE 可订阅 shell_output；`after=N` 重放包含它；两条并行命令 generation 不串。
+#[tokio::test]
+#[serial_test::serial]
+async fn shell_output_streams_over_sse_replays_and_keeps_generations_apart() {
+    let (base, client, state, _temp) = shell_test_server().await;
+    // brief 原稿用臆造 id "shell-sse"，但 GET /sessions/:id/events 对不存在
+    // 的 session 返回 404（resolve_session）——SSE 订阅需要真实 session，
+    // 这里先创建一个再订阅；shell POST 本身不要求 session 存在。
+    let session = state
+        .session_manager
+        .create(Some("shell-sse"))
+        .await
+        .expect("create session for SSE subscription");
+    let sid = session.id;
+
+    // 先订阅（live），再发起两条命令。
+    let mut sse = client
+        .get(format!("{base}/api/v1/sessions/{sid}/events"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sse.status(), StatusCode::OK);
+
+    let g1: serde_json::Value = client
+        .post(format!("{base}/api/v1/sessions/{sid}/shell"))
+        .json(&serde_json::json!({ "command": "sleep 20" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let g2: serde_json::Value = client
+        .post(format!("{base}/api/v1/sessions/{sid}/shell"))
+        .json(&serde_json::json!({ "command": "echo two" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let (g1, g2) = (g1["generation"].as_u64().unwrap(), g2["generation"].as_u64().unwrap());
+    assert_ne!(g1, g2, "each command gets its own generation");
+    assert_eq!(g2, g1 + 1, "generations are monotonic");
+
+    // 收集事件直到 g2 终态；校验 kind 与 generation 归属。
+    let mut seen_g2_terminal = false;
+    let mut first_g1_seq = None;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+    let mut by_gen: HashMap<u64, Vec<serde_json::Value>> = HashMap::new();
+    while !seen_g2_terminal {
+        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for g2 terminal");
+        let ev = tokio::time::timeout_at(deadline, next_session_event(&mut sse))
+            .await
+            .unwrap();
+        if ev.session_id != sid {
+            continue;
+        }
+        assert_eq!(ev.kind, crate::daemon::run_loop::SessionEventKind::ShellOutput);
+        assert_eq!(ev.run_id, "");
+        let generation = ev.data["generation"].as_u64().unwrap();
+        assert!(generation == g1 || generation == g2, "no cross-talk: {generation}");
+        assert!(ev.data["command"].is_string(), "command is repeated on every event");
+        if generation == g1 && first_g1_seq.is_none() {
+            first_g1_seq = Some(ev.seq);
+        }
+        if generation == g2 && !ev.data["exit_code"].is_null() {
+            seen_g2_terminal = true;
+            assert_eq!(ev.data["exit_code"], 0);
+        }
+        by_gen.entry(generation).or_default().push(ev.data);
+    }
+    let g2_text: String = by_gen[&g2]
+        .iter()
+        .map(|d| d["chunk"].as_str().unwrap_or(""))
+        .collect();
+    assert!(g2_text.contains("two"), "g2 output: {g2_text:?}");
+    assert!(!g2_text.contains('\u{1}'), "sentinel never reaches the client");
+
+    // after=N 重放：从 g1 首事件之前重放，必须包含 g1 的事件。
+    let after = first_g1_seq.unwrap() - 1;
+    let mut replay = client
+        .get(format!(
+            "{base}/api/v1/sessions/{sid}/events?after={after}"
+        ))
+        .send()
+        .await
+        .unwrap();
+    let ev = next_session_event(&mut replay).await;
+    assert_eq!(ev.session_id, sid);
+    assert_eq!(ev.kind, crate::daemon::run_loop::SessionEventKind::ShellOutput);
+    assert_eq!(ev.data["generation"].as_u64().unwrap(), g1);
+
+    // cancel 幂等：命中返回 204，再取消同 generation 仍 204。
+    let resp = client
+        .post(format!("{base}/api/v1/sessions/{sid}/shell/cancel"))
+        .json(&serde_json::json!({ "generation": g1 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    let resp = client
+        .post(format!("{base}/api/v1/sessions/{sid}/shell/cancel"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    // cancel 只投递 kill；reader 在下一轮 poll（≤150ms）才把 generation 摘出
+    // running 集合，这里轮询等待而非立即断言（异步摘除的竞态）。
+    let drain_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        if state.shell.running_generations(&sid).is_empty() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < drain_deadline,
+            "running generations never drained: {:?}",
+            state.shell.running_generations(&sid)
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(state.shell.running_generations(&sid).is_empty(), "g1 was cancelled, g2 finished");
+}

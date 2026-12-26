@@ -10,6 +10,7 @@ use crate::daemon::handlers;
 use crate::daemon::projects;
 use crate::daemon::run_loop;
 use crate::daemon::session_admin;
+use crate::daemon::shell;
 use crate::daemon::skills_api;
 use crate::daemon::state::DaemonState;
 use crate::daemon::web_ui;
@@ -280,6 +281,21 @@ pub fn create_routers(state: Arc<DaemonState>, api_token: String) -> (Router, Ro
         .route(
             "/api/v1/sessions/:id/events",
             get(run_loop::get_session_events),
+        )
+        // Daemon-owned `!` bang shell: run / cancel (streaming output and cwd
+        // carry-over arrive on the session events stream above).
+        //
+        // generation 语义（Task 4 验收注记）：`generation` 在单个 session 的
+        // 生命周期内单调递增；`/clear` 后复用 session 或 worktree 重绑导致
+        // working root 变化、state_for 重建 ShellState 时 **不归零**——计数
+        // 从旧值继续，保证 `(session_id, generation)` 始终唯一标识一条命令。
+        .route(
+            "/api/v1/sessions/:id/shell",
+            post(shell::post_shell_command),
+        )
+        .route(
+            "/api/v1/sessions/:id/shell/cancel",
+            post(shell::post_shell_cancel),
         )
         // Session worktree binding + archive (project v1)
         .route(
