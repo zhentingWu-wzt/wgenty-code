@@ -997,7 +997,11 @@ mod tests {
 
         app.handle_key_event(KeyCode::Enter.into());
 
-        tokio::time::timeout(Duration::from_secs(1), async {
+        // Real HTTP round-trips (cancel probe + usage fetch) plus three SSE
+        // reader spawns run inside this window; under the full parallel
+        // `--lib` suite 1s was too tight (~1/3 runs timed out with no defect).
+        // A genuine hang still fails loudly at 10s.
+        tokio::time::timeout(Duration::from_secs(10), async {
             while app.session_id != "loaded-session" || app.session_usage.is_none() {
                 let event = app
                     .event_rx
