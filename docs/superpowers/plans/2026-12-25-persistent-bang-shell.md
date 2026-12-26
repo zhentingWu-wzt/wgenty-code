@@ -1965,6 +1965,8 @@ git commit -m "feat(tui): add shell client calls, AppEvent::ShellOutput and serv
 
 ### Task 6: TUI 接入：`!` 分发 / 建块渲染 / ESC 中断 / 清理（覆盖 4.4 / 4.5 / 4.6 / 4.7 / 4.8）
 
+- [x] Task 6 complete: TUI 接入（! 分发 / 建块 / ESC / 清理）（round1 修复后双审通过，commits 54ea6bd4 + e1ae29ef）
+
 **Files:**
 - Modify: `src/tui/app/mod.rs`（`App` 结构体 `tool_run_expanded` 96 行之后新增字段；`new()` 构造处 `server_side_loop: false` 469 行附近新增初始化；`/clear` 清理点）
 - Modify: `src/tui/app/input.rs`（bang 分支 25-40 行；删除 446-482 行 `run_bang_command`、484 行常量、510-541 行 `format_bang_output`；删除测试 814-875 行 `shell_output` 辅助与 5 个 `format_bang_output_*` 测试；新增 `start_bang_command` 与测试）
@@ -1979,7 +1981,7 @@ git commit -m "feat(tui): add shell client calls, AppEvent::ShellOutput and serv
   - `pub(super) fn latest_running_shell_generation(&self) -> Option<u64>` 与 `pub(super) fn cancel_shell_block(&mut self, generation: u64)`（event.rs）
   - `pub(super) fn clear_shell_blocks(&mut self)`
 
-- [ ] **Step 1: 写失败测试（event.rs 建块逻辑）**
+- [x] **Step 1: 写失败测试（event.rs 建块逻辑）**
 
 `src/tui/app/event.rs` 测试模块追加：
 
@@ -2104,12 +2106,12 @@ git commit -m "feat(tui): add shell client calls, AppEvent::ShellOutput and serv
 
 （`MessageRole`、`KeyCode` 需在测试模块 `use` 中可见；`build_app()` 已存在于 `event.rs` 测试模块 1575 行。）
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p wgenty-code --lib tui::app::event::tests::shell_output tui::app::event::tests::esc_cancels tui::app::event::tests::clear_shell 2>&1 | tail -20`
 Expected: 编译失败：`no method shell_blocks` / `latest_running_shell_generation` / `clear_shell_blocks`。
 
-- [ ] **Step 3: 实现字段、建块、分发、ESC、清理**
+- [x] **Step 3: 实现字段、建块、分发、ESC、清理**
 
 `src/tui/app/mod.rs` `App` 结构体（`tool_run_expanded` 之后）：
 
@@ -2357,12 +2359,12 @@ Ctrl+L 清屏分支（`self.committed_messages.clear();` 之后）追加：
 
 （`build_app()` 已存在于 `input.rs` 测试模块，`App::new(client, "test-…", settings)` 形式；若该模块的 `build_app` 签名不同，沿用其现有写法。）
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cargo test -p wgenty-code --lib tui::app 2>&1 | tail -25 && cargo clippy -p wgenty-code --all-targets -- -D warnings 2>&1 | tail -5`
 Expected: 新增 7 个测试 PASS；`is_bang_input_*` / `parse_bang_*` 保留测试 PASS；`format_bang_output_*` 不再存在；clippy 零 warning（`start_bang_command` 两分支若被提示重复，可抽一个 `spawn_post_shell(client, session_id, command, tx)` 内部 async 块）。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/tui/app/mod.rs src/tui/app/types.rs src/tui/app/input.rs src/tui/app/event.rs src/tui/app/event_key.rs
