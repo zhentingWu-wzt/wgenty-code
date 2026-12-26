@@ -23,6 +23,7 @@ pub mod projects;
 pub(crate) mod restore;
 pub mod routes;
 pub mod run_loop;
+pub mod shell;
 pub(crate) mod session_admin;
 pub(crate) mod skills_api;
 pub mod state;
