@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   不关闭 focus view；终态节点 `i` 无效）。发送成功不再弹「消息已发送」toast，
   失败（含对终态子代理发送的 409）仍提示并保留草稿。
   - daemon：`POST /agents/children/:cap/message` 响应新增 `message_id`；新增
-    `DELETE /api/v1/agents/children/:capability/message/:message_id`（200 移除 /
+    `DELETE /api/v1/agents/children/:capability/message/:message_id`（204 移除 /
     404 已消费 / 409 终态）；`SubagentProgress`、`TraceEvent`、`SelfAgentResponse`、
     `DirectChildResponse`、`AgentDirectoryEntry` 新增 `consumed_message_ids`
     （本轮已消费的用户消息 id，非累计，空时不序列化）。

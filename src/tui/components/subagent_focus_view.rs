@@ -1923,4 +1923,109 @@ mod tests {
             "no half-rendered layout: {text}"
         );
     }
+
+    /// Collect the fg colour of every border glyph (`│`) drawn in the given
+    /// column, so a test can tell an active (highlighted) frame from a dimmed
+    /// one without depending on exact row positions.
+    fn border_fg_colours_in_column(
+        state: &FocusViewState,
+        tree: &SubagentTree,
+        input: Option<&mut crate::tui::components::input::InputBox>,
+        col: u16,
+    ) -> Vec<Color> {
+        let backend = TestBackend::new(120, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                FocusView::render(
+                    frame,
+                    frame.area(),
+                    state,
+                    tree,
+                    &HashMap::new(),
+                    Instant::now(),
+                    0,
+                    &[],
+                    input,
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        (0..buffer.area.height)
+            .filter_map(|y| {
+                let cell = &buffer[(col, y)];
+                (cell.symbol() == "│").then_some(cell.fg)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn selector_border_dims_while_in_input_mode() {
+        // Spec: in input mode the selector is no longer the interactive
+        // area, so its frame must not keep the active highlight.
+        let mut tree = SubagentTree::default();
+        tree.upsert(fixture_progress("n1", SubagentStatus::Running));
+        tree.root_id = Some("n1".into());
+        let state = FocusViewState::build("n1", &tree).unwrap();
+        let active = Color::Rgb(249, 226, 175);
+        let inactive = Color::Rgb(80, 80, 100);
+
+        let normal = border_fg_colours_in_column(&state, &tree, None, 0);
+        assert!(
+            normal.contains(&active),
+            "outside input mode the selector frame is highlighted: {normal:?}"
+        );
+
+        let mut input = crate::tui::components::input::InputBox::new();
+        let dimmed = border_fg_colours_in_column(&state, &tree, Some(&mut input), 0);
+        // The INPUT box keeps the accent frame (it is the interactive area
+        // now) — at most its 3 rows may be active; the selector's 8-row frame
+        // must have switched to the inactive colour.
+        let active_rows = dimmed.iter().filter(|c| **c == active).count();
+        assert!(
+            active_rows <= 3 && dimmed.iter().filter(|c| **c == inactive).count() >= 8,
+            "in input mode the selector frame is dimmed (only the ≤3-row input box stays active): {dimmed:?}"
+        );
+    }
+
+    #[test]
+    fn queue_row_is_keyed_per_focused_subagent() {
+        // Spec: the queue is keyed per subagent — switching the focused node
+        // must show that node's own queue (or none).
+        let mut tree = SubagentTree::default();
+        tree.upsert(fixture_progress("a", SubagentStatus::Running));
+        tree.upsert(fixture_progress("b", SubagentStatus::Running));
+        tree.root_id = Some("a".into());
+        let state_a = FocusViewState::build("a", &tree).unwrap();
+        let state_b = FocusViewState::build("b", &tree).unwrap();
+        let now = Instant::now();
+        // The render API takes the queue for the *focused* node; `render.rs`
+        // looks it up by `focus.node_id`. Model that lookup here.
+        let queues: HashMap<&str, Vec<PendingChildMessage>> = HashMap::from([(
+            "a",
+            vec![
+                PendingChildMessage {
+                    message_id: "m-1".into(),
+                    text: "first".into(),
+                },
+                PendingChildMessage {
+                    message_id: "m-2".into(),
+                    text: "second".into(),
+                },
+            ],
+        )]);
+        let qa = queues.get("a").cloned().unwrap_or_default();
+        let qb = queues.get("b").cloned().unwrap_or_default();
+
+        let text_a = render_focus_to_string(&state_a, &tree, &qa, None, now);
+        assert!(
+            text_a.contains("2 queued"),
+            "a shows its own queue:\n{text_a}"
+        );
+        let text_b = render_focus_to_string(&state_b, &tree, &qb, None, now);
+        assert!(
+            !text_b.contains("queued"),
+            "b has no queue, no row:\n{text_b}"
+        );
+    }
 }

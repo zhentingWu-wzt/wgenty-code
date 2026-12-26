@@ -54,12 +54,14 @@ Message {
 pub consumed_message_ids: Vec<String>,
 ```
 
-- `MailboxInbox` 新增 `consumed_user_ids: Arc<Mutex<Vec<String>>>`，`drain` 时对 `from == "user" && id.is_some()` 的消息 push id。
-- `SubagentObserver` 持有同一个 `Arc`；每次构造 `SubagentProgress` 时 `consumed_message_ids = consumed.lock().take()`（取走并清空）。
-  - 这意味着**只有紧随消费的那一次** progress 回调携带 id；后续回调字段为空。客户端收到非空即移出，不需要去重。
-  - 为什么不累计：`SubagentProgress` 每轮整条重建并随 trace 推给所有订阅者，累计会让长对话的 trace 帧无限增长。
+- `MailboxInbox` 新增 `consumed_user_ids: Arc<Mutex<Vec<String>>>`，`drain` **开头** `clear()`，再对本轮 `from == "user" && id.is_some()` 的消息 push id（用户确认决策 D-A）。
+- `SubagentObserver` 持有同一个 `Arc`；每次构造 `SubagentProgress` 时 `consumed_message_ids = consumed.lock().clone()`（**只读不清**）。
+  - 这意味着**本轮所有** progress 回调都携带同一组 id，直到下一次 `drain` 覆盖；客户端收到即按 id 移出，重复帧天然幂等（Risks 段「帧丢失」缓解的落地形态）。
+  - 为什么不跨轮累计：字段只装「本轮」的 id，下一次 `drain` 即重置；长对话的 trace 帧不会无限增长。
 - 为什么用 `Arc<Mutex<Vec>>` 而不是在 `MailboxInbox` 里直接调 progress 回调：`MailboxInbox` 是 `InboxPort` 的实现，不该知道 progress；observer 已经是 progress 的唯一写者。共享缓冲让两者解耦。
 - 透出：`trace_sink::SubagentProgressEvent` 加同名字段；`DirectChildResponse` / `SelfAgentResponse` / `AgentDirectoryEntry` 加同名字段（polling 兜底）；TUI `trace_event_to_progress` 透传。
+
+> **Implementation Divergence（verify 阶段补记）**：D2 正文原写 `take()`（一次性消费），实现采用 Risks 段记录的缓解方案——`drain` 清空 + observer 整轮只读携带——与 delta spec「整轮每帧携带、非累计」一致。上文已同步。
 
 **备选**：新增 `message_consumed` trace 事件类型 → 要改事件枚举、两端 dispatch 白名单、replay 格式；沿 progress 字段透出改动面小一个量级。**否决**。
 
