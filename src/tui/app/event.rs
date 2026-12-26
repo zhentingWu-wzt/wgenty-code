@@ -626,6 +626,7 @@ impl App {
                 // Old nodes' pending queues are meaningless once the tree is
                 // gone; drop them with it.
                 self.pending_child_messages.clear();
+                self.child_delete_in_flight = None;
                 self.completed_at.clear();
                 self.subagent_focus = None;
                 self.inspector.visible = self.inspector.was_visible_before_focus;
@@ -1406,6 +1407,7 @@ impl App {
                 // A new generation rejects the old one's deliveries; their
                 // queues must not survive the reset.
                 self.pending_child_messages.clear();
+                self.child_delete_in_flight = None;
                 self.completed_at.clear();
                 self.agent_navigation = crate::tui::app::types::AgentNavigationState::default();
                 // Obsolete generation's deliveries are now rejected by the
@@ -2013,6 +2015,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn terminal_trace_arms_focus_notice_only_for_the_focused_node() {
+        // Spec (D-D): the undelivered count becomes a transient row in the
+        // focus view when THAT node is displayed; another node's terminal
+        // frame must not arm the notice on the currently focused one.
+        let mut app = build_app_for_events();
+        app.server_side_loop = true;
+        seed_queue(&mut app, "n1", &[("m-1", "a"), ("m-2", "b")]);
+        seed_focus(&mut app, "n1", None);
+        app.handle_event(AppEvent::SubagentTraceProgress(Box::new(progress(
+            "n1",
+            &[],
+            SubagentStatus::Completed,
+        ))))
+        .await;
+        let armed = app
+            .subagent_focus
+            .as_ref()
+            .and_then(|f| f.undelivered_notice)
+            .map(|(count, _)| count);
+        assert_eq!(armed, Some(2), "focused node's terminal arms the notice");
+
+        let mut other = build_app_for_events();
+        other.server_side_loop = true;
+        seed_queue(&mut other, "n2", &[("m-9", "z")]);
+        seed_focus(&mut other, "n1", None);
+        other
+            .handle_event(AppEvent::SubagentTraceProgress(Box::new(progress(
+                "n2",
+                &[],
+                SubagentStatus::Completed,
+            ))))
+            .await;
+        assert!(
+            other
+                .subagent_focus
+                .as_ref()
+                .is_some_and(|f| f.undelivered_notice.is_none()),
+            "another node's terminal must not arm the notice on the focused node"
+        );
+    }
+
+    #[tokio::test]
     async fn terminal_trace_with_empty_queue_emits_nothing() {
         let mut app = build_app_for_events();
         app.server_side_loop = true;
@@ -2528,9 +2572,17 @@ mod tests {
             Some(("n1".to_string(), "m-1".to_string())),
             "second d is a no-op while the first delete is in flight"
         );
+        // The spawned localhost:0 call may already have failed and emitted
+        // `ChildMessageDeleteFailed` by the time we drain (the `.await` above
+        // yields to it). That is the FIRST request's outcome and is allowed;
+        // a SECOND failure would mean the deduped `d` also spawned a DELETE.
+        let failures = drain_all(&mut app)
+            .iter()
+            .filter(|ev| matches!(ev, AppEvent::ChildMessageDeleteFailed { .. }))
+            .count();
         assert!(
-            drain_all(&mut app).is_empty(),
-            "no new event from the deduped d"
+            failures <= 1,
+            "the deduped d must not spawn a second DELETE (saw {failures} failures)"
         );
 
         // The queue is untouched until the daemon confirms.

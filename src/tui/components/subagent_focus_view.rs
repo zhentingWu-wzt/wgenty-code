@@ -399,7 +399,7 @@ impl FocusView {
     /// Render the focus view full-screen.
     ///
     /// Six-block layout: `[header(5), queue_row(0|2), input(0|n),
-    /// timeline(Min), selector(8), help(1)]`. The queue row shows either the
+    /// timeline(Min), selector(8), help(1|2)]`. The queue row shows either the
     /// pending-message queue (`⏳ N queued — …`) or, for ≤5s after the node
     /// ended with undelivered messages, the transient `⚠ …未送达` notice —
     /// both in the same slot; the row collapses to height 0 when neither
@@ -419,6 +419,19 @@ impl FocusView {
         queue: &[PendingChildMessage],
         input: Option<&mut InputBox>,
     ) {
+        // Below ~13 rows the Cassowary solver squeezes the fixed-length blocks
+        // (header / queue row / INPUT) toward zero before it touches the
+        // timeline's Min(5). An input box that is 0 rows tall while the user is
+        // in input mode means invisible keystrokes — refuse to render and say
+        // so instead of silently eating input.
+        if area.height < 13 {
+            f.render_widget(
+                Paragraph::new(" ⚠ Terminal too small for the subagent focus view (need ≥13 rows)")
+                    .style(Style::default().fg(Color::Rgb(243, 139, 168))),
+                area,
+            );
+            return;
+        }
         let in_input = input.is_some();
         let notice = state.active_notice(now);
         // Help bar text. `i` / `d` only make sense while the subagent can
@@ -1747,8 +1760,8 @@ mod tests {
         render_focus_to_string_width(state, tree, queue, now, input, 120)
     }
 
-    /// The full non-terminal help line is 109 display cells (CJK hints are
-    /// double-width), so the help assertions need a ≥110-col terminal to
+    /// The full non-terminal help line is 106 display cells (CJK hints are
+    /// double-width), so the help assertions need a ≥107-col terminal to
     /// see `d 删除队首` un-split; the default width above leaves margin.
     fn render_focus_to_string_width(
         state: &FocusViewState,
@@ -1758,7 +1771,19 @@ mod tests {
         input: Option<&mut crate::tui::components::input::InputBox>,
         width: u16,
     ) -> String {
-        let backend = TestBackend::new(width, 30);
+        render_focus_to_string_sized(state, tree, queue, now, input, width, 30)
+    }
+
+    fn render_focus_to_string_sized(
+        state: &FocusViewState,
+        tree: &SubagentTree,
+        queue: &[PendingChildMessage],
+        now: Instant,
+        input: Option<&mut crate::tui::components::input::InputBox>,
+        width: u16,
+        height: u16,
+    ) -> String {
+        let backend = TestBackend::new(width, height);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal
             .draw(|frame| {
@@ -1867,5 +1892,35 @@ mod tests {
         input.textarea.insert_str("draft text");
         let text = render_focus_to_string(&state, &tree, &[], Some(&mut input), Instant::now());
         assert!(text.contains("draft text"), "{text}");
+    }
+
+    #[test]
+    fn too_short_terminal_shows_a_hint_instead_of_a_zero_height_input() {
+        // Below 13 rows the solver would squeeze the input box to 0 rows
+        // while the user is in input mode (invisible keystrokes). Refuse to
+        // render the layout and say so.
+        let mut tree = SubagentTree::default();
+        tree.upsert(fixture_progress("n1", SubagentStatus::Running));
+        tree.root_id = Some("n1".into());
+        let state = FocusViewState::build("n1", &tree).unwrap();
+        let mut input = crate::tui::components::input::InputBox::new();
+        input.textarea.insert_str("draft text");
+        let text = render_focus_to_string_sized(
+            &state,
+            &tree,
+            &[PendingChildMessage {
+                message_id: "m-1".into(),
+                text: "q".into(),
+            }],
+            Instant::now(),
+            Some(&mut input),
+            120,
+            8,
+        );
+        assert!(text.contains("Terminal too small"), "{text}");
+        assert!(
+            !text.contains("draft text"),
+            "no half-rendered layout: {text}"
+        );
     }
 }
