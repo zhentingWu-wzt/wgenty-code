@@ -4,7 +4,521 @@
 //! parsing, cwd decision) live here too so they are unit-testable without
 //! a process. HTTP handlers are at the bottom.
 
+use crate::daemon::run_loop::{publish_session_event, SessionEventKind};
+use crate::daemon::state::DaemonState;
+use crate::sandbox::{EffectiveMode, SandboxManager};
+use crate::tools::execution::session_manager::CommandSessionManager;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+
+/// Poll cadence of the per-command reader loop.
+const SHELL_READ_YIELD_MS: u64 = 150;
+
+/// Per-session bang shell state. Created lazily on the first `!` and removed
+/// by [`SessionShellManager::cleanup`]. Locks are std: every critical
+/// section is a single map/path op and is never held across an `.await`.
+struct ShellState {
+    /// Working root the state was created for; a different root on the next
+    /// `run_command` (session re-bound / reused after `/clear`) resets state.
+    root: PathBuf,
+    cwd: RwLock<PathBuf>,
+    /// Monotonic per command; `fetch_add` returns the generation to use.
+    generation: AtomicU64,
+    /// generation → CommandSessionManager proc id.
+    running: Mutex<HashMap<u64, u64>>,
+}
+
+/// Daemon-wide owner of per-session bang shell state. Holds no reference to
+/// `DaemonState` (which owns this manager) to avoid an `Arc` cycle; callers
+/// pass `&Arc<DaemonState>` per call and only the spawned reader keeps a
+/// clone for its lifetime.
+pub struct SessionShellManager {
+    states: RwLock<HashMap<String, Arc<ShellState>>>,
+    /// Mirrors `ToolRegistry::with_project_root` (`src/tools/mod.rs:223`):
+    /// sandboxed so `!` honours the session's permission mode like the agent
+    /// shell tools do. The policy's `workdir` is the spawn cwd.
+    sessions: Arc<CommandSessionManager>,
+    /// Generations for which `cancel` was requested; the reader marks the
+    /// terminal event `cancelled: true` so clients render `^C`.
+    cancelled: Mutex<HashSet<(String, u64)>>,
+}
+
+impl Default for SessionShellManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SessionShellManager {
+    pub fn new() -> Self {
+        Self {
+            states: RwLock::new(HashMap::new()),
+            sessions: Arc::new(
+                CommandSessionManager::new().with_sandbox(Arc::new(SandboxManager::new())),
+            ),
+            cancelled: Mutex::new(HashSet::new()),
+        }
+    }
+
+    /// Spawn `command` for `session_id` and return its generation. Streaming
+    /// output is published as `shell_output` events from a detached reader
+    /// task. Failures that happen before a process exists are published as a
+    /// terminal event (`exit_code: -1`) so the user sees why, then returned
+    /// as `Err` for the HTTP layer.
+    pub async fn run_command(
+        self: &Arc<Self>,
+        state: &Arc<DaemonState>,
+        session_id: &str,
+        command: &str,
+    ) -> Result<u64, String> {
+        let root = state.effective_session_root(session_id).await;
+        let shell_state = self.state_for(session_id, root.clone()).await;
+
+        // Design §4: `$SHELL` problems are surfaced, never silently ignored.
+        // The wrapper re-reads `$SHELL` inside `sh -c` (`exec "$SHELL"`), so
+        // this pre-check only decides whether to refuse early with a clean
+        // error; the value itself is not passed through.
+        if let Err(message) = resolve_login_shell() {
+            let generation = shell_state.generation.fetch_add(1, Ordering::Relaxed);
+            publish_shell_output(
+                state,
+                session_id,
+                generation,
+                command,
+                &format!("! shell unavailable: {message}"),
+                Some(-1),
+                false,
+                None,
+            );
+            return Err(message);
+        }
+
+        let mode: EffectiveMode = state.effective_permission(session_id).await.effective_mode;
+        let generation = shell_state.generation.fetch_add(1, Ordering::Relaxed);
+        let cwd = shell_state.cwd.read().expect("shell cwd lock").clone();
+        let wrapped = wrap_bang_command(command);
+
+        // spawn 失败（典型：cwd 已被删除）→ 以工作根重试一次。
+        let proc = match self.sessions.spawn(&wrapped, Some(cwd.clone()), mode).await {
+            Ok(proc) => proc,
+            Err(first_err) => {
+                tracing::warn!(
+                    session_id,
+                    cwd = %cwd.display(),
+                    error = %first_err.message,
+                    "bang shell spawn failed at cwd; retrying at the session root"
+                );
+                match self
+                    .sessions
+                    .spawn(&wrapped, Some(root.clone()), mode)
+                    .await
+                {
+                    Ok(proc) => {
+                        *shell_state.cwd.write().expect("shell cwd lock") = root.clone();
+                        proc
+                    }
+                    Err(second_err) => {
+                        publish_shell_output(
+                            state,
+                            session_id,
+                            generation,
+                            command,
+                            &format!("! failed to start: {}", second_err.message),
+                            Some(-1),
+                            false,
+                            None,
+                        );
+                        return Err(second_err.message);
+                    }
+                }
+            }
+        };
+        shell_state
+            .running
+            .lock()
+            .expect("shell running lock")
+            .insert(generation, proc);
+
+        // 首事件 = 命令回显（`! <command>\n`）：客户端据此立刻建块，无需等
+        // 子进程产出第一字节。发布先于 reader 启动，保证 seq 顺序。
+        publish_shell_output(
+            state,
+            session_id,
+            generation,
+            command,
+            &format!("! {command}\n"),
+            None,
+            false,
+            None,
+        );
+
+        tokio::spawn(read_shell_output(
+            self.clone(),
+            state.clone(),
+            session_id.to_string(),
+            shell_state,
+            generation,
+            command.to_string(),
+            proc,
+        ));
+        Ok(generation)
+    }
+
+    /// Get-or-create the session's state; lazily reset it when the session's
+    /// effective root changed (session reuse after `/clear`, worktree
+    /// re-bind), killing anything still running under the old root.
+    ///
+    /// 重置时 **generation 不归零**：事件载荷没有 run_id，客户端只靠
+    /// `(session_id, generation)` 区分命令——旧根下被取消的命令与新根下的
+    /// 新命令若共用 generation 会被混为一谈。新状态从旧计数器**继续**。
+    async fn state_for(&self, session_id: &str, root: PathBuf) -> Arc<ShellState> {
+        let existing = self
+            .states
+            .read()
+            .expect("shell states lock")
+            .get(session_id)
+            .cloned();
+        let mut next_generation = 1;
+        if let Some(existing) = existing {
+            if existing.root == root {
+                return existing;
+            }
+            // Different root: tear the stale state down, then fall through
+            // to create a fresh one below.
+            self.kill_running(session_id, &existing).await;
+            next_generation = existing.generation.load(Ordering::Relaxed);
+            self.states
+                .write()
+                .expect("shell states lock")
+                .remove(session_id);
+        }
+        let fresh = Arc::new(ShellState {
+            root: root.clone(),
+            cwd: RwLock::new(root),
+            generation: AtomicU64::new(next_generation),
+            running: Mutex::new(HashMap::new()),
+        });
+        let mut map = self.states.write().expect("shell states lock");
+        map.entry(session_id.to_string())
+            .or_insert_with(|| fresh.clone())
+            .clone()
+    }
+
+    /// Interrupt one command (`None` = the newest running generation).
+    /// Returns true when a kill was delivered; a proc that already finished
+    /// and was reaped by `read_incremental` yields false (nothing to do).
+    pub fn cancel(&self, session_id: &str, generation: Option<u64>) -> bool {
+        let Some(shell_state) = self
+            .states
+            .read()
+            .expect("shell states lock")
+            .get(session_id)
+            .cloned()
+        else {
+            return false;
+        };
+        let (generation, proc) = {
+            let running = shell_state.running.lock().expect("shell running lock");
+            let Some(generation) = generation.or_else(|| running.keys().copied().max()) else {
+                return false;
+            };
+            match running.get(&generation) {
+                Some(proc) => (generation, *proc),
+                None => return false,
+            }
+        };
+        self.cancelled
+            .lock()
+            .expect("cancelled lock")
+            .insert((session_id.to_string(), generation));
+        // `kill_session` is async; the kill is delivered from a detached
+        // task so `cancel` stays synchronous for the HTTP/WS layer. The
+        // `cancelled` flag inserted above is what the reader consults, so
+        // the terminal event is correct even if the proc is reaped first.
+        let sessions = Arc::clone(&self.sessions);
+        let session_id = session_id.to_string();
+        tokio::spawn(async move {
+            if let Err(e) = sessions.kill_session(proc).await {
+                // session_not_found: read_incremental already reaped it.
+                if e.code.as_deref() != Some("session_not_found") {
+                    tracing::warn!(session_id, generation, proc, error = %e.message, "bang shell kill failed");
+                }
+            }
+        });
+        true
+    }
+
+    /// Running generations (ascending) — used by tests and debugging.
+    pub fn running_generations(&self, session_id: &str) -> Vec<u64> {
+        let Some(shell_state) = self
+            .states
+            .read()
+            .expect("shell states lock")
+            .get(session_id)
+            .cloned()
+        else {
+            return Vec::new();
+        };
+        let mut gens: Vec<u64> = shell_state
+            .running
+            .lock()
+            .expect("shell running lock")
+            .keys()
+            .copied()
+            .collect();
+        gens.sort_unstable();
+        gens
+    }
+
+    /// Current carried-over cwd for diagnostics/tests.
+    pub fn current_cwd(&self, session_id: &str) -> Option<PathBuf> {
+        self.states
+            .read()
+            .expect("shell states lock")
+            .get(session_id)
+            .map(|s| s.cwd.read().expect("shell cwd lock").clone())
+    }
+
+    /// Session deleted / archived: kill every running command and drop state.
+    pub async fn cleanup(&self, session_id: &str) {
+        let existing = self
+            .states
+            .write()
+            .expect("shell states lock")
+            .remove(session_id);
+        if let Some(existing) = existing {
+            self.kill_running(session_id, &existing).await;
+        }
+    }
+
+    async fn kill_running(&self, session_id: &str, shell_state: &ShellState) {
+        let procs: Vec<(u64, u64)> = shell_state
+            .running
+            .lock()
+            .expect("shell running lock")
+            .iter()
+            .map(|(g, p)| (*g, *p))
+            .collect();
+        {
+            let mut cancelled = self.cancelled.lock().expect("cancelled lock");
+            for (generation, _) in &procs {
+                cancelled.insert((session_id.to_string(), *generation));
+            }
+        }
+        for (_, proc) in procs {
+            // Tolerate session_not_found: read_incremental may have reaped it.
+            if let Err(e) = self.sessions.kill_session(proc).await {
+                if e.code.as_deref() != Some("session_not_found") {
+                    tracing::warn!(session_id, proc, error = %e.message, "bang shell cleanup kill failed");
+                }
+            }
+        }
+    }
+}
+
+/// Build and publish one `shell_output` event. `command` is repeated on
+/// every event so a client that missed the first one can still build its
+/// block. `exit_code` is `Some` only on the terminal event; `cancelled` is
+/// set there when the user interrupted the command.
+#[allow(clippy::too_many_arguments)]
+fn publish_shell_output(
+    state: &DaemonState,
+    session_id: &str,
+    generation: u64,
+    command: &str,
+    chunk: &str,
+    exit_code: Option<i32>,
+    cancelled: bool,
+    cwd_reset: Option<&Path>,
+) {
+    publish_session_event(
+        state,
+        session_id,
+        SessionEventKind::ShellOutput,
+        serde_json::json!({
+            "generation": generation,
+            "command": command,
+            "chunk": chunk,
+            "exit_code": exit_code,
+            "cancelled": cancelled,
+            "cwd_reset": cwd_reset.map(|p| p.to_string_lossy().to_string()),
+        }),
+    );
+}
+
+/// Reader loop for one command. Streams stdout (minus any held-back
+/// sentinel tail) and stderr as they arrive; on finish strips the sentinel,
+/// applies the three cwd rules, and publishes the terminal event.
+///
+/// `read_incremental(…, max_output_chars = 0)`: a non-zero cap would inject
+/// a "truncated" notice into the stream. The sentinel is parsed from
+/// `chunk.stdout` only — `chunk.combined` joins stderr with `\n` and would
+/// corrupt it.
+///
+/// 终态只走 [`finish_shell_command`] 一条路径：它同时负责 cwd 决策、从
+/// `running` 摘除、以及发布带 `exit_code` / `cancelled` / `cwd_reset` 的
+/// 终态事件。被 cancel 的命令 `exit_code` 固定为 null（spec：按「被中断」
+/// 处理），不管子进程被 kill 后报告什么。
+async fn read_shell_output(
+    manager: Arc<SessionShellManager>,
+    state: Arc<DaemonState>,
+    session_id: String,
+    shell_state: Arc<ShellState>,
+    generation: u64,
+    command: String,
+    proc: u64,
+) {
+    let mut published_stdout_len: usize = 0;
+    let mut stdout_acc = String::new();
+
+    loop {
+        let chunk = match manager
+            .sessions
+            .read_incremental(proc, SHELL_READ_YIELD_MS, 0)
+            .await
+        {
+            Ok(chunk) => chunk,
+            Err(e) => {
+                // 进程从脚下消失：cancel / cleanup 先 `kill_session` 移除了
+                // 句柄（此时本 generation 已在 cancelled 集合里），或被 reap。
+                // 前者按「被中断」收尾；后者视为读取失败（exit_code -1），
+                // 两种情况下客户端的块都必须闭合而不是悬挂。
+                let cancelled = take_cancelled(&manager, &session_id, generation);
+                if !cancelled {
+                    tracing::warn!(session_id, generation, error = %e.message, "bang shell read failed");
+                }
+                finish_shell_command(
+                    &state,
+                    &session_id,
+                    &shell_state,
+                    generation,
+                    &command,
+                    "",
+                    (!cancelled).then_some(-1),
+                    cancelled,
+                    None,
+                );
+                return;
+            }
+        };
+
+        stdout_acc.push_str(&chunk.stdout);
+        // 本轮可发布的 stdout 全文（不含任何 sentinel）：
+        //   未结束 → 扣掉可能是未闭合 sentinel 的尾巴（holdback）；
+        //   已结束 → 先剥离 sentinel 再发布，否则最后一轮会把闭合的
+        //            sentinel 当普通输出推给客户端。
+        let (publishable, end_cwd) = if chunk.finished {
+            #[cfg(not(windows))]
+            {
+                split_cwd_sentinel(&stdout_acc)
+            }
+            #[cfg(windows)]
+            {
+                (stdout_acc.clone(), None)
+            }
+        } else {
+            let hold = sentinel_holdback_len(&stdout_acc);
+            (stdout_acc[..stdout_acc.len() - hold].to_string(), None)
+        };
+        let mut text: String = if publishable.len() > published_stdout_len {
+            let s = publishable[published_stdout_len..].to_string();
+            published_stdout_len = publishable.len();
+            s
+        } else {
+            String::new()
+        };
+        if !chunk.stderr.is_empty() {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&chunk.stderr);
+        }
+
+        if chunk.finished {
+            let cancelled = take_cancelled(&manager, &session_id, generation);
+            finish_shell_command(
+                &state,
+                &session_id,
+                &shell_state,
+                generation,
+                &command,
+                &text,
+                if cancelled { None } else { chunk.exit_code },
+                cancelled,
+                end_cwd,
+            );
+            return;
+        }
+
+        if !text.is_empty() {
+            publish_shell_output(
+                &state,
+                &session_id,
+                generation,
+                &command,
+                &text,
+                None,
+                false,
+                None,
+            );
+        }
+    }
+}
+
+/// 取出并清除本 generation 的 cancel 标记（reader 收尾时调用，恰一次）。
+fn take_cancelled(manager: &SessionShellManager, session_id: &str, generation: u64) -> bool {
+    manager
+        .cancelled
+        .lock()
+        .expect("cancelled lock")
+        .remove(&(session_id.to_string(), generation))
+}
+
+/// Publish the terminal event, apply the cwd decision and forget the proc.
+/// `tail` is the not-yet-published stdout/stderr of the final poll (sentinel
+/// already stripped). The cancel flag must already have been consumed by
+/// [`take_cancelled`].
+#[allow(clippy::too_many_arguments)]
+fn finish_shell_command(
+    state: &DaemonState,
+    session_id: &str,
+    shell_state: &ShellState,
+    generation: u64,
+    command: &str,
+    tail: &str,
+    exit_code: Option<i32>,
+    cancelled: bool,
+    end_cwd: Option<PathBuf>,
+) {
+    shell_state
+        .running
+        .lock()
+        .expect("shell running lock")
+        .remove(&generation);
+    let cwd_reset = match decide_cwd(exit_code, cancelled, end_cwd, &shell_state.root) {
+        CwdDecision::Keep => None,
+        CwdDecision::Adopt(path) => {
+            *shell_state.cwd.write().expect("shell cwd lock") = path;
+            None
+        }
+        CwdDecision::Reset(root) => {
+            *shell_state.cwd.write().expect("shell cwd lock") = root.clone();
+            Some(root)
+        }
+    };
+    publish_shell_output(
+        state,
+        session_id,
+        generation,
+        command,
+        tail,
+        exit_code,
+        cancelled,
+        cwd_reset.as_deref(),
+    );
+}
 
 /// Sentinel printed by the wrapped script after the user command so the
 /// daemon learns the shell's final `$PWD`. `\x01`/`\x03` are chosen because
@@ -20,9 +534,7 @@ pub(crate) const CWD_SENTINEL_SUFFIX: char = '\x03';
 pub(crate) fn bang_inner_script(command: &str) -> String {
     #[cfg(not(windows))]
     {
-        format!(
-            "{{ {command}\n}}\n__c=$?\nprintf '\\n\\x01CWD:%s\\x03\\n' \"$PWD\"\nexit $__c"
-        )
+        format!("{{ {command}\n}}\n__c=$?\nprintf '\\n\\x01CWD:%s\\x03\\n' \"$PWD\"\nexit $__c")
     }
     #[cfg(windows)]
     {
@@ -41,7 +553,10 @@ pub(crate) fn sh_single_quote(s: &str) -> String {
 pub(crate) fn wrap_bang_command(command: &str) -> String {
     #[cfg(not(windows))]
     {
-        format!("exec \"$SHELL\" -c {}", sh_single_quote(&bang_inner_script(command)))
+        format!(
+            "exec \"$SHELL\" -c {}",
+            sh_single_quote(&bang_inner_script(command))
+        )
     }
     #[cfg(windows)]
     {
@@ -64,7 +579,10 @@ pub(crate) fn resolve_login_shell() -> Result<PathBuf, String> {
             return Err("$SHELL is not set; set it to your login shell to use `!`".to_string());
         }
         if !shell.is_file() {
-            return Err(format!("$SHELL points to a missing file: {}", shell.display()));
+            return Err(format!(
+                "$SHELL points to a missing file: {}",
+                shell.display()
+            ));
         }
         // The Global Constraints require "not executable -> Err" here, not a
         // deferred failure: a `chmod -x` shell would otherwise surface as an
@@ -261,10 +779,18 @@ mod pure_tests {
     /// 字节数按 brief Step 4 公式：`CWD_SENTINEL_PREFIX.len() + <path>.len()`。
     #[test]
     fn holdback_keeps_unclosed_sentinel_and_partial_prefix() {
-        assert_eq!(sentinel_holdback_len("hello\n"), 1, "trailing '\\n' may start a sentinel");
+        assert_eq!(
+            sentinel_holdback_len("hello\n"),
+            1,
+            "trailing '\\n' may start a sentinel"
+        );
         assert_eq!(sentinel_holdback_len("hello\n\x01CW"), 4);
         assert_eq!(sentinel_holdback_len("hello\n\x01CWD:/tmp"), 10);
-        assert_eq!(sentinel_holdback_len("hello\n\x01CWD:/tmp\x03\n"), 0, "closed sentinel needs no holdback");
+        assert_eq!(
+            sentinel_holdback_len("hello\n\x01CWD:/tmp\x03\n"),
+            0,
+            "closed sentinel needs no holdback"
+        );
         assert_eq!(sentinel_holdback_len("hello"), 0);
     }
 
@@ -333,8 +859,489 @@ mod pure_tests {
             root.file_name().unwrap().to_string_lossy()
         ));
         std::fs::create_dir_all(&sibling).unwrap();
-        assert!(!is_within_root(&sibling, &root), "sibling with same prefix is outside");
+        assert!(
+            !is_within_root(&sibling, &root),
+            "sibling with same prefix is outside"
+        );
         // `..` 需经 canonicalize 解析：先建目录（canonicalize 只对存在的路径生效）。
         assert!(!is_within_root(&root.join(".."), &root));
+    }
+}
+
+#[cfg(test)]
+mod manager_tests {
+    use crate::agent::runtime::{EventSink, RuntimeEvent};
+    use crate::daemon::run_loop::{DaemonEventSink, SessionEvent, SessionEventKind};
+    use crate::daemon::state::DaemonState;
+    use crate::state::AppState;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    async fn test_state() -> (Arc<DaemonState>, tempfile::TempDir) {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut settings = crate::config::Settings::default();
+        settings.storage.working_dir = temp.path().to_path_buf();
+        settings
+            .integrations
+            .codegraph
+            .dismissed_paths
+            .push(temp.path().to_path_buf());
+        let app = AppState::with_paths(
+            settings,
+            crate::utils::AppPaths {
+                config_dir: temp.path().join(".wgenty-code"),
+            },
+        );
+        (Arc::new(DaemonState::new(app).await), temp)
+    }
+
+    /// 收集某个 session 的全部 shell_output 事件直到出现终态（exit_code 非空
+    /// 或 cancelled），最多等 15s。返回 (事件列表, 终态事件)。
+    ///
+    /// 并行命令的终态事件可能以任意顺序到达：不匹配的事件放进 `stash`
+    /// 留给后续 drain，而不是丢弃（brief 参考实现里 `continue` 会把先到的
+    /// 另一条命令的终态吞掉，导致后续 drain 超时）。
+    async fn drain_until_terminal(
+        rx: &mut tokio::sync::broadcast::Receiver<SessionEvent>,
+        stash: &mut Vec<SessionEvent>,
+        sid: &str,
+        generation: u64,
+    ) -> (Vec<SessionEvent>, SessionEvent) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        let mut events = Vec::new();
+        let is_terminal =
+            |e: &SessionEvent| !e.data["exit_code"].is_null() || e.data["cancelled"] == true;
+        loop {
+            // 先看 stash 里有没有属于本 generation 的（可能是上次 drain 时
+            // 先到的终态）。
+            if let Some(pos) = stash
+                .iter()
+                .position(|e| e.data["generation"].as_u64() == Some(generation))
+            {
+                let ev = stash.remove(pos);
+                events.push(ev.clone());
+                if is_terminal(&ev) {
+                    return (events, ev);
+                }
+                continue;
+            }
+            let ev = tokio::time::timeout_at(deadline, rx.recv())
+                .await
+                .expect("timed out waiting for terminal shell_output")
+                .expect("hub open");
+            if ev.session_id != sid {
+                continue;
+            }
+            if ev.data["generation"].as_u64() != Some(generation) {
+                stash.push(ev);
+                continue;
+            }
+            let terminal = is_terminal(&ev);
+            events.push(ev.clone());
+            if terminal {
+                return (events, ev);
+            }
+        }
+    }
+
+    fn joined_chunks(events: &[SessionEvent]) -> String {
+        events
+            .iter()
+            .map(|e| e.data["chunk"].as_str().unwrap_or(""))
+            .collect()
+    }
+
+    /// 起始 cwd = effective_session_root（= working_dir），成功后采纳子目录，
+    /// 下一条命令在子目录里执行；`cd ..` 回到根。覆盖 2.3 / 2.4 / 2.7「起始 cwd」。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn cwd_is_carried_over_between_successful_commands() {
+        let (state, temp) = test_state().await;
+        let sid = "sess-cwd-carry";
+        let mut rx = state.session_event_hub.subscribe();
+        let mut stash = Vec::new();
+
+        let gen = state
+            .shell
+            .run_command(&state, sid, "mkdir -p sub && cd sub && pwd")
+            .await
+            .expect("spawn");
+        let (evs, terminal) = drain_until_terminal(&mut rx, &mut stash, sid, gen).await;
+        assert_eq!(terminal.data["exit_code"], 0);
+        let out = joined_chunks(&evs);
+        assert!(
+            out.contains("sub"),
+            "first command must run at the session root and print the subdir: {out:?}"
+        );
+        assert!(
+            !out.contains('\u{1}'),
+            "sentinel must never reach clients: {out:?}"
+        );
+        // 事件契约：每个事件都带 command；首事件 chunk 为命令回显。
+        assert!(
+            evs.iter()
+                .all(|e| e.data["command"] == "mkdir -p sub && cd sub && pwd"),
+            "command must be repeated on every event"
+        );
+        assert_eq!(terminal.data["cancelled"], false);
+        assert!(terminal.data["cwd_reset"].is_null());
+        assert_eq!(evs[0].data["chunk"], "! mkdir -p sub && cd sub && pwd\n");
+
+        let gen2 = state
+            .shell
+            .run_command(&state, sid, "pwd")
+            .await
+            .expect("spawn 2");
+        let (evs2, terminal2) = drain_until_terminal(&mut rx, &mut stash, sid, gen2).await;
+        assert_eq!(terminal2.data["exit_code"], 0);
+        assert!(
+            joined_chunks(&evs2).contains("sub"),
+            "second command inherits the subdir"
+        );
+        assert_eq!(state.shell.running_generations(sid), Vec::<u64>::new());
+
+        let gen3 = state
+            .shell
+            .run_command(&state, sid, "cd .. && pwd")
+            .await
+            .expect("spawn 3");
+        let (_, terminal3) = drain_until_terminal(&mut rx, &mut stash, sid, gen3).await;
+        assert_eq!(terminal3.data["exit_code"], 0);
+        let cwd = state.shell.current_cwd(sid).expect("state exists");
+        assert_eq!(
+            cwd.canonicalize().unwrap(),
+            temp.path().canonicalize().unwrap()
+        );
+    }
+
+    /// 非 0 退出不采纳 cwd（即使命令 cd 到了子目录）。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn non_zero_exit_keeps_previous_cwd() {
+        let (state, temp) = test_state().await;
+        let sid = "sess-cwd-nonzero";
+        let mut rx = state.session_event_hub.subscribe();
+        let mut stash = Vec::new();
+        let gen = state
+            .shell
+            .run_command(&state, sid, "cd / && false")
+            .await
+            .expect("spawn");
+        let (_, terminal) = drain_until_terminal(&mut rx, &mut stash, sid, gen).await;
+        assert_eq!(terminal.data["exit_code"], 1);
+        assert!(terminal.data["cwd_reset"].is_null());
+        assert_eq!(
+            state
+                .shell
+                .current_cwd(sid)
+                .unwrap()
+                .canonicalize()
+                .unwrap(),
+            temp.path().canonicalize().unwrap()
+        );
+    }
+
+    /// 0 退出但越出工作根 → cwd 重置为工作根，终态事件带 cwd_reset。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn escaping_root_on_success_resets_cwd_with_notice() {
+        let (state, temp) = test_state().await;
+        let sid = "sess-cwd-escape";
+        let mut rx = state.session_event_hub.subscribe();
+        let mut stash = Vec::new();
+        let gen = state
+            .shell
+            .run_command(&state, sid, "cd / && pwd")
+            .await
+            .expect("spawn");
+        let (_, terminal) = drain_until_terminal(&mut rx, &mut stash, sid, gen).await;
+        assert_eq!(terminal.data["exit_code"], 0);
+        assert_eq!(
+            terminal.data["cwd_reset"],
+            temp.path()
+                .canonicalize()
+                .unwrap()
+                .to_string_lossy()
+                .as_ref()
+        );
+        assert_eq!(
+            state
+                .shell
+                .current_cwd(sid)
+                .unwrap()
+                .canonicalize()
+                .unwrap(),
+            temp.path().canonicalize().unwrap()
+        );
+    }
+
+    /// 两个 session 的 cwd 互不影响。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn sessions_are_isolated() {
+        let (state, temp) = test_state().await;
+        let mut rx = state.session_event_hub.subscribe();
+        let mut stash = Vec::new();
+        let a = state
+            .shell
+            .run_command(&state, "iso-a", "mkdir -p a && cd a")
+            .await
+            .unwrap();
+        drain_until_terminal(&mut rx, &mut stash, "iso-a", a).await;
+        let b = state
+            .shell
+            .run_command(&state, "iso-b", "true")
+            .await
+            .unwrap();
+        drain_until_terminal(&mut rx, &mut stash, "iso-b", b).await;
+        assert_eq!(
+            state
+                .shell
+                .current_cwd("iso-a")
+                .unwrap()
+                .canonicalize()
+                .unwrap(),
+            temp.path().join("a").canonicalize().unwrap()
+        );
+        assert_eq!(
+            state
+                .shell
+                .current_cwd("iso-b")
+                .unwrap()
+                .canonicalize()
+                .unwrap(),
+            temp.path().canonicalize().unwrap()
+        );
+    }
+
+    /// cancel 精确终止一条命令，按「被中断」处理：终态事件 cancelled=true，
+    /// exit_code 为 null，cwd 不变；另一条并行命令不受影响。覆盖 2.5。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn cancel_marks_terminal_event_cancelled_and_keeps_cwd() {
+        let (state, temp) = test_state().await;
+        let sid = "sess-cancel";
+        let mut rx = state.session_event_hub.subscribe();
+        let mut stash = Vec::new();
+        let long = state
+            .shell
+            .run_command(&state, sid, "cd / && sleep 30")
+            .await
+            .expect("spawn long");
+        let quick = state
+            .shell
+            .run_command(&state, sid, "true")
+            .await
+            .expect("spawn quick");
+        drain_until_terminal(&mut rx, &mut stash, sid, quick).await;
+
+        assert!(
+            state.shell.cancel(sid, Some(long)),
+            "cancel must find the running proc"
+        );
+        let (_, terminal) = drain_until_terminal(&mut rx, &mut stash, sid, long).await;
+        assert_eq!(terminal.data["cancelled"], true);
+        assert!(terminal.data["exit_code"].is_null());
+        assert_eq!(
+            state
+                .shell
+                .current_cwd(sid)
+                .unwrap()
+                .canonicalize()
+                .unwrap(),
+            temp.path().canonicalize().unwrap()
+        );
+        // 已结束/不存在的 generation：容错返回 false，不 panic
+        assert!(!state.shell.cancel(sid, Some(9999)));
+        // 已结束的 generation 不再出现在 running 集合里
+        assert_eq!(state.shell.running_generations(sid), Vec::<u64>::new());
+    }
+
+    /// cleanup 终止全部运行中命令并移除状态；对不存在的 session 是 no-op。覆盖 2.6。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn cleanup_kills_running_commands_and_drops_state() {
+        let (state, _temp) = test_state().await;
+        let sid = "sess-cleanup";
+        let mut rx = state.session_event_hub.subscribe();
+        let mut stash = Vec::new();
+        let g1 = state
+            .shell
+            .run_command(&state, sid, "sleep 30")
+            .await
+            .unwrap();
+        let g2 = state
+            .shell
+            .run_command(&state, sid, "sleep 30")
+            .await
+            .unwrap();
+        assert_eq!(state.shell.running_generations(sid).len(), 2);
+
+        state.shell.cleanup(sid).await;
+        assert!(state.shell.current_cwd(sid).is_none());
+        assert!(state.shell.running_generations(sid).is_empty());
+        let t1 = drain_until_terminal(&mut rx, &mut stash, sid, g1).await.1;
+        let t2 = drain_until_terminal(&mut rx, &mut stash, sid, g2).await.1;
+        assert_eq!(t1.data["cancelled"], true);
+        assert_eq!(t2.data["cancelled"], true);
+        state.shell.cleanup("never-seen").await; // no-op, no panic
+    }
+
+    /// 惰性清理（2.7 / 设计 §4）：同一 session id 被重新绑定到另一个工作根
+    /// （`/clear` 后复用或 worktree 重绑）时，下次 `!` 重置 cwd 到新根并
+    /// 终止旧根下仍在运行的命令。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn rebinding_session_to_new_root_resets_state_lazily() {
+        let (state, temp) = test_state().await;
+        let sid = "sess-rebind";
+        let mut rx = state.session_event_hub.subscribe();
+        let mut stash = Vec::new();
+        let stale = state
+            .shell
+            .run_command(&state, sid, "sleep 30")
+            .await
+            .unwrap();
+        let g = state
+            .shell
+            .run_command(&state, sid, "mkdir -p a && cd a")
+            .await
+            .unwrap();
+        drain_until_terminal(&mut rx, &mut stash, sid, g).await;
+
+        let other = temp.path().join("other-root");
+        std::fs::create_dir_all(&other).unwrap();
+        state.bind_session_worktree(sid, other.clone());
+        let g2 = state.shell.run_command(&state, sid, "pwd").await.unwrap();
+        // 惰性重置不得复用旧 generation：同一 session 内 generation 必须单调，
+        // 否则客户端无法区分旧根下被取消的命令与新根下的新命令。
+        assert!(
+            g2 > stale,
+            "generation must stay monotonic across a root reset: {g2} > {stale}"
+        );
+        let (_, terminal) = drain_until_terminal(&mut rx, &mut stash, sid, g2).await;
+        assert_eq!(terminal.data["exit_code"], 0);
+        assert!(state
+            .shell
+            .current_cwd(sid)
+            .unwrap()
+            .canonicalize()
+            .unwrap()
+            .starts_with(other.canonicalize().unwrap()));
+        // 旧根下运行中的命令被终止
+        let stale_terminal = drain_until_terminal(&mut rx, &mut stash, sid, stale)
+            .await
+            .1;
+        assert_eq!(stale_terminal.data["cancelled"], true);
+    }
+
+    /// 验收项：run 内 `DaemonEventSink` 发布的事件与 run 外 `publish_session_event`
+    /// （经 manager）发布的事件在**同一 seq 空间**交错严格单调——客户端按 seq
+    /// 排序时两条流不会互相覆盖。sink 构造方式同 `tests/integration/daemon_ws_push.rs`。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn shell_output_events_interleave_monotonically_with_run_sink_events() {
+        let (state, _temp) = test_state().await;
+        let sid = "sess-interleave";
+        let mut rx = state.session_event_hub.subscribe();
+        let mut stash = Vec::new();
+        let sink = DaemonEventSink::new(
+            sid.to_string(),
+            "run-1".to_string(),
+            state.session_event_hub.clone(),
+            state.session_seq_counter(sid),
+            state.session_buffer(sid),
+        );
+
+        sink.emit(RuntimeEvent::ContentDelta("before".to_string()));
+        let gen = state
+            .shell
+            .run_command(&state, sid, "echo mid")
+            .await
+            .expect("spawn");
+        let (shell_events, terminal) = drain_until_terminal(&mut rx, &mut stash, sid, gen).await;
+        sink.emit(RuntimeEvent::ContentDelta("after".to_string()));
+
+        // 订阅者视角：shell 事件已被 drain 消费（并行的 run 内事件进了 stash），
+        // 再从 hub 补收 drain 之后发布的 sink 事件；合并后按 seq 排序，模拟
+        // 客户端的排序逻辑。
+        let mut all: Vec<SessionEvent> = shell_events;
+        all.append(&mut stash);
+        while let Ok(ev) = rx.try_recv() {
+            if ev.session_id == sid {
+                all.push(ev);
+            }
+        }
+        all.sort_by_key(|e| e.seq);
+        let seqs: Vec<(u64, SessionEventKind, String)> = all
+            .iter()
+            .map(|e| (e.seq, e.kind, e.run_id.clone()))
+            .collect();
+        assert!(
+            seqs.iter()
+                .any(|(_, k, _)| *k == SessionEventKind::ContentDelta),
+            "run-internal events must be present: {seqs:?}"
+        );
+        assert!(
+            seqs.iter()
+                .any(|(_, k, _)| *k == SessionEventKind::ShellOutput),
+            "shell events must be present: {seqs:?}"
+        );
+        // run 内事件带 run_id，shell 事件 run_id 为空（run 外发布）。
+        assert!(seqs
+            .iter()
+            .any(|(_, k, r)| *k == SessionEventKind::ContentDelta && r == "run-1"));
+        assert!(seqs
+            .iter()
+            .any(|(_, k, r)| *k == SessionEventKind::ShellOutput && r.is_empty()));
+        // 两条发布路径共用同一 seq 空间：按到达序（已按 seq 排序）严格递增，
+        // 且**没有重复 seq**——重复意味着两条路径各自维护了计数器。
+        for w in seqs.windows(2) {
+            assert!(
+                w[1].0 > w[0].0,
+                "seq must be strictly increasing across both publishers: {seqs:?}"
+            );
+        }
+        // 真正的交错：shell 终态事件的 seq 夹在两条 run 内事件的 seq 之间。
+        let run_seqs: Vec<u64> = seqs
+            .iter()
+            .filter(|(_, k, _)| *k == SessionEventKind::ContentDelta)
+            .map(|(s, _, _)| *s)
+            .collect();
+        assert_eq!(
+            run_seqs.len(),
+            2,
+            "exactly two run-internal events: {seqs:?}"
+        );
+        assert!(
+            run_seqs[0] < terminal.seq && terminal.seq < run_seqs[1],
+            "shell terminal seq {} must sit between run events {:?}: {seqs:?}",
+            terminal.seq,
+            run_seqs
+        );
+    }
+
+    /// `$SHELL` 不可用时：已发布 `exit_code: -1` 的终态事件并返回 Err（设计 §4）。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn missing_shell_publishes_terminal_failure_and_returns_err() {
+        let (state, temp) = test_state().await;
+        let sid = "sess-noshell";
+        let mut rx = state.session_event_hub.subscribe();
+        let mut stash = Vec::new();
+        // 唯一修改 env 的测试；`set_var` 在 Rust 2024 是 unsafe。
+        let previous = std::env::var("SHELL").ok();
+        unsafe { std::env::set_var("SHELL", temp.path().join("no-such-shell")) };
+        let result = state.shell.run_command(&state, sid, "echo hi").await;
+        match previous {
+            Some(v) => unsafe { std::env::set_var("SHELL", v) },
+            None => unsafe { std::env::remove_var("SHELL") },
+        }
+        assert!(result.is_err(), "missing $SHELL must be surfaced as Err");
+        let (_, terminal) = drain_until_terminal(&mut rx, &mut stash, sid, 1).await;
+        assert_eq!(terminal.data["exit_code"], -1);
+        assert_eq!(terminal.data["command"], "echo hi");
+        assert!(terminal.data["chunk"].as_str().unwrap().contains("$SHELL"));
+        assert_eq!(state.shell.running_generations(sid), Vec::<u64>::new());
     }
 }

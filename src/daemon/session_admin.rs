@@ -130,6 +130,8 @@ pub async fn set_archived(
         .await
         .ok_or((StatusCode::NOT_FOUND, format!("no such session: {id}")))?;
     if body.archived {
+        // 归档即不再可见：终止运行中的 `!` 命令并释放 shell 状态。
+        state.shell.cleanup(&id).await;
         mgr.archive(&id)
             .await
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
