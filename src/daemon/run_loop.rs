@@ -803,6 +803,7 @@ impl RootToolPort {
         // reach hook subscribers without blocking the indefinite waiter.
         if let Some(state) = self.state.as_ref().and_then(std::sync::Weak::upgrade) {
             let mut nctx = HookManager::notification_context(None, Some(&self.session_id));
+            nctx.working_directory = self.root.to_string_lossy().to_string();
             nctx.tool_name = Some(perm.tool_name.clone());
             nctx.variables
                 .insert("permission".to_string(), perm.reason.clone());
@@ -1026,6 +1027,7 @@ impl InteractionPort for RootToolPort {
         // without blocking the interaction waiter.
         if let Some(state) = self.state.as_ref().and_then(std::sync::Weak::upgrade) {
             let mut nctx = HookManager::notification_context(None, Some(&self.session_id));
+            nctx.working_directory = self.root.to_string_lossy().to_string();
             nctx.tool_input = Some(serde_json::Value::String(payload.question.clone()));
             nctx.variables
                 .insert("subtype".to_string(), "idle_prompt".to_string());
@@ -4264,7 +4266,8 @@ mod tests {
 
     fn recorder_command_for(test_name: &str) -> String {
         format!(
-            "echo event=%event% subtype=%subtype% tool_name=%tool% stop_reason=%stop_reason% question=%input% permission=%permission% >> {}",
+            "echo event=%event% subtype=%subtype% tool_name=%tool% stop_reason=%stop_reason% question=%input% permission=%permission% >> {}; cat >> {}.stdin",
+            recorder_path(test_name).display(),
             recorder_path(test_name).display()
         )
     }
@@ -4323,7 +4326,32 @@ mod tests {
     }
 
     fn clear_notification_events(test_name: &str) {
-        let _ = std::fs::remove_file(recorder_path(test_name));
+        let path = recorder_path(test_name);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}.stdin", path.display()));
+    }
+
+    fn recorded_notification_working_directories(test_name: &str) -> Vec<String> {
+        let path = format!("{}.stdin", recorder_path(test_name).display());
+        let Ok(content) = std::fs::read_to_string(path) else {
+            return Vec::new();
+        };
+        content
+            .split("}{")
+            .map(|chunk| {
+                let object = match (chunk.starts_with('{'), chunk.ends_with('}')) {
+                    (true, true) => chunk.to_string(),
+                    (true, false) => format!("{chunk}}}"),
+                    (false, true) => format!("{{{chunk}"),
+                    (false, false) => format!("{{{chunk}}}"),
+                };
+                serde_json::from_str::<serde_json::Value>(&object)
+                    .expect("recorded HookContext JSON")["working_directory"]
+                    .as_str()
+                    .expect("working_directory string")
+                    .to_string()
+            })
+            .collect()
     }
 
     /// A state-callback tool that the permission policy cannot classify,
@@ -4390,7 +4418,7 @@ mod tests {
             &state,
             "hook-notify-sess",
             "run-1",
-            root,
+            root.clone(),
             AgentExecutionContext::root(SessionId::new("hook-notify-sess")),
         );
 
@@ -4459,6 +4487,11 @@ mod tests {
             notif[0].4.is_some(),
             "permission variable must carry the policy reason"
         );
+        assert_eq!(
+            recorded_notification_working_directories(test_name),
+            vec![root.to_string_lossy().to_string()],
+            "permission_prompt must run in the session effective root"
+        );
 
         // Resolve the waiter so the execute call completes.
         state.permission_bridge.resolve(&request_id, true).await;
@@ -4504,7 +4537,7 @@ mod tests {
             &state,
             "hook-ask-sess",
             "run-1",
-            root,
+            root.clone(),
             AgentExecutionContext::root(SessionId::new("hook-ask-sess")),
         );
 
@@ -4558,6 +4591,11 @@ mod tests {
             notif[0].1.as_deref(),
             Some("idle_prompt"),
             "subtype must be idle_prompt"
+        );
+        assert_eq!(
+            recorded_notification_working_directories(test_name),
+            vec![root.to_string_lossy().to_string()],
+            "idle_prompt must run in the session effective root"
         );
 
         // Resolve the interaction so ask_user_question returns.
