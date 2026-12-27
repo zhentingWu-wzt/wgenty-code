@@ -186,6 +186,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `context_tokens` 估算（并推送 `usage_update`），Web 收到后立即刷新状态栏
   上下文占用。后续 run 直接沿用已压缩视图。
 
+- **手动 compact 有界且可取消，卡住的摘要不再锁死会话**：此前
+  `POST /sessions/:id/compact` 的 run claim 只在摘要 future 返回后释放，daemon
+  侧没有上限；provider 慢或重试链叠加时摘要可达分钟级，Web watchdog 超时只
+  断开浏览器连接、daemon 继续跑，会话随后对所有 `POST /run` / `POST /compact`
+  持续返回 409 `already has an active run`，只能重启 daemon 解锁。现在摘要
+  阶段与取消令牌及 240s daemon 上限竞速（低于 Web 300s watchdog，让结构化结果
+  先到达）：超时或 Stop 都发布 `phase_changed(thinking)` + 带 `reason` 的
+  `turn_error`，返回 `compacted: false` 与 `reason: "timeout" | "cancelled"`，
+  history 保持不变，claim 必定释放。Web 端把 watchdog 的 `TimeoutError` 识别为
+  "daemon 可能仍在压缩，可等待重试或按 Stop 释放"，不再显示为传输错误
+  `signal timed out`；daemon 的 `cancelled` / `timeout` 原因也不再误落入"无需
+  压缩"提示。
+
 ### Fixed (MCP)
 
 - **`GET /api/v1/mcp/servers` 改读热更新 settings**：此前列表 handler 读取
