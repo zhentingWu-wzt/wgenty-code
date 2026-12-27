@@ -2265,6 +2265,25 @@ mod tests {
     use crate::teams::failure_diagnostics::RetryOutcome;
     use crate::tools::execution::background::BackgroundResult;
 
+    /// Test-scoped `WGENTY_HOME` override with panic-safe restoration. Keeps
+    /// `Settings::load()` (reached via `configured_max_concurrent_llm_requests`)
+    /// away from the developer's real `~/.wgenty-code/settings.json`: a live
+    /// config still carrying legacy `models.profiles` gets migrated and
+    /// rewritten on load, which would both mutate developer state and trip
+    /// the hermetic-test-isolation guard in `config::Settings::save`.
+    struct WgentyHomeGuard;
+    impl WgentyHomeGuard {
+        fn set(path: &std::path::Path) -> Self {
+            std::env::set_var("WGENTY_HOME", path);
+            Self
+        }
+    }
+    impl Drop for WgentyHomeGuard {
+        fn drop(&mut self) {
+            std::env::remove_var("WGENTY_HOME");
+        }
+    }
+
     struct RedispatchFixture {
         synthesis: SubagentSynthesis,
         requests: tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
@@ -2462,7 +2481,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn task_patcher_updates_routing_without_reviving_terminal_status() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let _wgenty_home = WgentyHomeGuard::set(home.path());
         let mut fixture = redispatch_fixture(Some("zhipu-m2"), &[], &[]).await;
         let progress_store: Arc<
             tokio::sync::RwLock<HashMap<String, HashMap<String, SubagentProgress>>>,
@@ -2516,8 +2538,8 @@ mod tests {
         loop {
             let store = progress_store.read().await;
             let progress = &store["redispatch-session"]["failed-child"];
-            if progress.model_routing.is_some() {
-                assert!(progress.model_routing.as_ref().unwrap().returned_to_session);
+            if let Some(routing) = &progress.model_routing {
+                assert!(routing.returned_to_session);
                 assert_eq!(progress.status, SubagentStatus::Failed);
                 break;
             }

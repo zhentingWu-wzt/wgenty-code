@@ -55,6 +55,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **legacy `models.profiles` 同名多 tier 人格迁移失败导致启动报错**：旧配置里同一
+  模型名声明多个 profile（不同 `tier`，如 scout=light / horizon=heavy /
+  vanguard=heavy）时，`migrate_providers` 把 `tier` / `profile_key` 差异当作
+  同名冲突直接 `bail!`，连 `--version` 都无法启动。现在迁移按 persona
+  （模型名 + 原 profile key）建条目：同名不同 persona 各留一条（tier 路由
+  `endpoint_for_tier` 与 legacy key 切换 `find_provider_model_by_key` 均保持
+  可用），端点字段（api_key/base_url/protocol/context_window/temperature）
+  冲突仍拒绝且不改写文件；未被认领的同名条目（profile_key 为空，如目录物化
+  产物）改为收养而非追加。新增 2 个迁移测试。附带：新增
+  `Settings::load_read_only()`（迁移仅在内存完成，不建备份、不写回、不创建
+  默认文件），API 并发上限与 sandbox 策解析这两处逐请求读取改为只读加载，
+  避免首个请求就把真机 settings.json 迁移改写；顺带以 `WGENTY_HOME`
+  临时目录隔离 `subagent_loop` 中一个非封闭测试。
 - **TUI `/model` / `/undo` 弹窗取消后状态栏卡 "Thinking…"**：`AppEvent::Submit`
   在 slash 命令被识别前统一把 phase 置为 `Thinking`，而弹窗命令不产生任何
   turn，取消后没有事件能翻回 `Idle`。现在 `open_model_picker` /

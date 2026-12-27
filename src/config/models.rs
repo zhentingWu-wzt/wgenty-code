@@ -946,13 +946,60 @@ impl ModelsConfig {
             })
     }
 
+    /// Fields that must agree between two provider entries sharing one
+    /// model name. Endpoint-identity fields (`api_key` / `base_url` /
+    /// `protocol` / `context_window` / `temperature`) always conflict — the
+    /// shared name would resolve to contradictory endpoints depending on
+    /// entry order. `tier` conflicts only when both entries represent the
+    /// same persona (same original profile key): distinct tiers of one
+    /// model are a legitimate legacy layout (light/heavy personas feed
+    /// tier routing). Pure function, unit-testable without a group.
+    fn provider_entry_conflicts(
+        existing: &ProviderModel,
+        group: &ProviderGroup,
+        ep: &ModelEndpoint,
+        same_persona: bool,
+    ) -> Vec<&'static str> {
+        let mut conflicts = Vec::new();
+        if existing.api_key.as_ref().or(group.api_key.as_ref())
+            != ep.api_key.as_ref().or(group.api_key.as_ref())
+        {
+            conflicts.push("api_key");
+        }
+        if existing.base_url.as_deref().unwrap_or(&group.base_url)
+            != ep.base_url.as_deref().unwrap_or(&group.base_url)
+        {
+            conflicts.push("base_url");
+        }
+        if ep.provider.is_some() && ep.provider != group.protocol {
+            conflicts.push("protocol");
+        }
+        if existing.context_window != ep.context_window {
+            conflicts.push("context_window");
+        }
+        if existing.temperature != ep.temperature {
+            conflicts.push("temperature");
+        }
+        if same_persona && existing.tier != ep.tier {
+            conflicts.push("tier");
+        }
+        conflicts
+    }
+
     /// Migrate legacy `models.profiles` into the vendor-grouped
     /// `models.providers` + `models.active_model` format. Idempotent:
     /// - `profiles` empty → only resync the runtime `main` from `active_model`;
     /// - `providers` already populated → profiles are merged into the
-    ///   existing groups under the same rules (same `(group, model)` pairs
-    ///   are skipped);
+    ///   existing groups under the same rules (an unclaimed same-named
+    ///   entry adopts the profile key; already-bound personas are skipped);
     /// - otherwise new groups are created.
+    ///
+    /// One model name may carry one entry per legacy profile ("persona"):
+    /// legacy layouts legitimately declare several tiers of one model, and
+    /// per-profile entries keep tier routing ([`Self::endpoint_for_tier`])
+    /// and legacy profile-key switching ([`Self::find_provider_model_by_key`])
+    /// working. Endpoint-identity fields must agree across personas of the
+    /// same name; only `tier` may differ, and only between distinct personas.
     ///
     /// Grouping: the profile's base_url host is mapped through
     /// [`vendor_for_host`] (unknown hosts use the host itself as the group
@@ -993,37 +1040,14 @@ impl ModelsConfig {
                     protocol: ep.provider.clone(),
                     models: Vec::new(),
                 });
-            if let Some(existing) = group.models.iter().find(|m| m.name == ep.name) {
-                let mut conflicts = Vec::new();
-                if existing.api_key.as_ref().or(group.api_key.as_ref())
-                    != ep.api_key.as_ref().or(group.api_key.as_ref())
-                {
-                    conflicts.push("api_key");
-                }
-                if existing.base_url.as_deref().unwrap_or(&group.base_url)
-                    != ep.base_url.as_deref().unwrap_or(&group.base_url)
-                {
-                    conflicts.push("base_url");
-                }
-                if existing.tier != ep.tier {
-                    conflicts.push("tier");
-                }
-                if ep.provider.is_some() && ep.provider != group.protocol {
-                    conflicts.push("protocol");
-                }
-                if existing.context_window != ep.context_window {
-                    conflicts.push("context_window");
-                }
-                if existing.temperature != ep.temperature {
-                    conflicts.push("temperature");
-                }
-                if existing
-                    .profile_key
-                    .as_deref()
-                    .is_some_and(|key| key != profile_key)
-                {
-                    conflicts.push("profile_key");
-                }
+            // Persona identity = (model name, original profile key). The
+            // same persona re-merging with divergent fields contradicts one
+            // logical profile → reject so the caller leaves the file as-is.
+            let same_persona = group.models.iter().find(|m| {
+                m.name == ep.name && m.profile_key.as_deref() == Some(profile_key.as_str())
+            });
+            if let Some(existing) = same_persona {
+                let conflicts = Self::provider_entry_conflicts(existing, group, ep, true);
                 if !conflicts.is_empty() {
                     anyhow::bail!(
                         "legacy profile '{profile_key}' conflicts with provider model '{group_name}/{}' in fields: {}",
@@ -1032,6 +1056,39 @@ impl ModelsConfig {
                     );
                 }
                 continue;
+            }
+            // A second persona of an already-present model name: legacy
+            // layouts legitimately declare several tiers of one model, so a
+            // distinct-profile-key entry is appended — but endpoint-identity
+            // fields must agree across personas. An unclaimed entry (no
+            // profile_key, e.g. catalog-materialized) is adopted instead of
+            // duplicated.
+            if let Some(existing) = group.models.iter().find(|m| m.name == ep.name) {
+                let conflicts = Self::provider_entry_conflicts(existing, group, ep, false);
+                let unclaimed = existing.profile_key.is_none();
+                if !conflicts.is_empty() {
+                    anyhow::bail!(
+                        "legacy profile '{profile_key}' conflicts with provider model '{group_name}/{}' in fields: {}",
+                        ep.name,
+                        conflicts.join(", ")
+                    );
+                }
+                if unclaimed {
+                    // `existing` is no longer used: the immutable borrow of
+                    // `group.models` has ended, so the mutable lookup below
+                    // is fine. The entry provably exists — `find` above
+                    // located it by the same predicate.
+                    let claimed = group
+                        .models
+                        .iter_mut()
+                        .find(|m| m.name == ep.name && m.profile_key.is_none())
+                        .expect("same-name unclaimed entry located above");
+                    claimed.profile_key = Some(profile_key.clone());
+                    if claimed.tier.is_none() {
+                        claimed.tier = ep.tier;
+                    }
+                    continue;
+                }
             }
             group.models.push(ProviderModel {
                 name: ep.name.clone(),

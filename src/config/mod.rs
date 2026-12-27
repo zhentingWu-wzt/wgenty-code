@@ -79,7 +79,9 @@ impl Settings {
     /// Load settings from file (disk form, no runtime path resolution).
     ///
     /// Prefer this for mutate-then-save paths so a runtime-resolved absolute
-    /// `working_dir` is not persisted. For process use, call [`Self::load`].
+    /// `working_dir` is not persisted. For process use, call [`Self::load`];
+    /// for incidental readers that must not touch the disk, call
+    /// [`Self::load_read_only`].
     ///
     /// No backward-compatibility migration: an old settings.json containing
     /// flat fields will fail to deserialize.
@@ -91,6 +93,27 @@ impl Settings {
     /// [`crate::config::models::ModelsConfig::migrate_providers`]). Migration
     /// writes a dated backup before saving the upgraded file.
     pub fn load_from_disk() -> anyhow::Result<Self> {
+        Self::load_from_disk_inner(true)
+    }
+
+    /// [`Self::load_from_disk`] semantics without any disk side effect: the
+    /// migrated form stays in memory only (no dated backup, no write-back,
+    /// no default-file creation on a fresh home). Intended for incidental
+    /// readers of settings values — API-layer knobs, metrics — that run on
+    /// every request and must never rewrite (or pre-migrate) the developer's
+    /// live config as a side effect. Startup paths keep using [`Self::load`].
+    pub fn load_read_only() -> anyhow::Result<Self> {
+        let mut settings = Self::load_from_disk_inner(false)?;
+        settings.resolve_working_dir();
+        settings.reconcile_routing();
+        Ok(settings)
+    }
+
+    /// Shared body of [`Self::load_from_disk`] / [`Self::load_read_only`].
+    /// `persist` controls the two disk writes: the dated backup + migrated
+    /// write-back on legacy profiles, and default-file creation on a fresh
+    /// home.
+    fn load_from_disk_inner(persist: bool) -> anyhow::Result<Self> {
         let path = Self::config_path();
         if path.exists() {
             let content = std::fs::read_to_string(&path)
@@ -144,7 +167,7 @@ impl Settings {
             // `settings.json.bak-<date>` (same-day backups are not
             // overwritten) before writing back the migrated form.
             let profiles_present = !settings.models.profiles.is_empty();
-            if profiles_present {
+            if persist && profiles_present {
                 let date = chrono::Local::now().format("%Y-%m-%d");
                 let bak = path.with_extension(format!("json.bak-{date}"));
                 if !bak.exists() {
@@ -158,13 +181,15 @@ impl Settings {
                 .models
                 .migrate_providers()
                 .context("Failed to migrate legacy model profiles into providers")?;
-            if profiles_present {
+            if persist && profiles_present {
                 settings.save()?;
             }
             Ok(settings)
         } else {
             let s = Settings::default();
-            s.save()?;
+            if persist {
+                s.save()?;
+            }
             Ok(s)
         }
     }

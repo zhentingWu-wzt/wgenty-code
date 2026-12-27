@@ -11,8 +11,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// Load `integrations.sandbox` from user settings (defaults if missing).
+///
+/// Read-only on purpose: this runs on every shell-command spawn (tests
+/// included) and must not persist the migrated config — or create a default
+/// file — as a side effect. App startup ([`crate::config::Settings::load`])
+/// remains the migration write-back point.
 pub fn load_sandbox_settings() -> SandboxSettings {
-    Settings::load()
+    Settings::load_read_only()
         .map(|s| s.integrations.sandbox)
         .unwrap_or_default()
 }

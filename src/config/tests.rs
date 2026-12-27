@@ -1599,6 +1599,116 @@ fn migrate_merges_into_existing_providers_without_duplicates() {
         "existing model kept, new one appended, no duplicate"
     );
     assert!(cfg.profiles.is_empty());
+    // The pre-existing unclaimed entry is adopted: it now carries the
+    // legacy profile key instead of a duplicate entry being appended.
+    assert!(cfg.find_provider_model_by_key("glm").is_some());
+}
+
+#[test]
+#[serial_test::serial]
+fn load_from_disk_migrates_same_name_profiles_differing_only_in_tier() {
+    // Legacy layouts legitimately declare several tiers of one model
+    // (light/heavy personas): same name + same endpoint, different tier.
+    // Migration must keep both personas (tier routing + legacy key
+    // switching) instead of rejecting the config.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cfg_dir = dir.path().join(".wgenty-code");
+    std::fs::create_dir_all(&cfg_dir).expect("create cfg dir");
+    let _home_guard = WgentyHomeGuard::set(dir.path());
+    let original = serde_json::to_string_pretty(&serde_json::json!({
+        "models": {
+            "profiles": {
+                "a-light": {
+                    "name": "shared-model",
+                    "base_url": "https://api.deepseek.com/v1",
+                    "api_key": "test-key",
+                    "tier": "light"
+                },
+                "b-heavy": {
+                    "name": "shared-model",
+                    "base_url": "https://api.deepseek.com/v1",
+                    "api_key": "test-key",
+                    "tier": "heavy"
+                }
+            }
+        }
+    }))
+    .unwrap();
+    let path = cfg_dir.join("settings.json");
+    std::fs::write(&path, &original).expect("seed same-name tier personas");
+
+    let settings = Settings::load_from_disk().expect("tier-only divergence must migrate");
+    let after = std::fs::read_to_string(&path).expect("read settings after migration");
+    assert!(
+        !after.contains("\"profiles\""),
+        "file must be rewritten to the providers form: {after}"
+    );
+
+    let group = settings
+        .models
+        .providers
+        .get("deepseek")
+        .expect("deepseek group");
+    let tier_of = |key: &str| {
+        group
+            .models
+            .iter()
+            .find(|m| m.profile_key.as_deref() == Some(key))
+            .map(|m| m.tier)
+            .expect("persona entry")
+    };
+    assert_eq!(tier_of("a-light"), Some(ModelTier::Light));
+    assert_eq!(tier_of("b-heavy"), Some(ModelTier::Heavy));
+    // Tier routing stays intact for both tiers.
+    assert!(settings.models.has_tier(ModelTier::Light));
+    assert!(settings.models.has_tier(ModelTier::Heavy));
+}
+
+#[test]
+fn migrate_preserves_same_name_multi_tier_profiles() {
+    // Mirrors a real user settings.json: three personas of one local model.
+    let mut cfg: ModelsConfig = serde_json::from_str(
+        r#"{
+            "profiles": {
+                "scout":    {"name": "glm-5.3", "base_url": "http://localhost:8317", "api_key": "ak-1", "tier": "light"},
+                "horizon":  {"name": "glm-5.3", "base_url": "http://localhost:8317", "api_key": "ak-1", "tier": "heavy"},
+                "vanguard": {"name": "glm-5.3", "base_url": "http://localhost:8317", "api_key": "ak-1", "tier": "heavy"}
+            },
+            "active_profile": "vanguard"
+        }"#,
+    )
+    .unwrap();
+    cfg.migrate_providers()
+        .expect("multi-tier personas must migrate");
+
+    let group = cfg.providers.get("localhost").expect("localhost group");
+    assert_eq!(group.models.len(), 3, "one entry per persona");
+    let tier_of = |key: &str| {
+        group
+            .models
+            .iter()
+            .find(|m| m.profile_key.as_deref() == Some(key))
+            .map(|m| m.tier)
+            .expect("persona entry")
+    };
+    assert_eq!(tier_of("scout"), Some(ModelTier::Light));
+    assert_eq!(tier_of("horizon"), Some(ModelTier::Heavy));
+    assert_eq!(tier_of("vanguard"), Some(ModelTier::Heavy));
+    // Tier routing and legacy key switching stay intact.
+    assert!(cfg.has_tier(ModelTier::Light));
+    assert!(cfg.has_tier(ModelTier::Heavy));
+    assert!(cfg.find_provider_model_by_key("scout").is_some());
+    assert!(cfg.find_provider_model_by_key("horizon").is_some());
+    assert!(cfg.find_provider_model_by_key("vanguard").is_some());
+    assert_eq!(
+        cfg.active_model,
+        Some(ActiveModelRef {
+            provider: "localhost".into(),
+            model: "glm-5.3".into()
+        })
+    );
+    assert_eq!(cfg.main.base_url.as_deref(), Some("http://localhost:8317"));
+    assert!(cfg.profiles.is_empty());
 }
 
 #[test]
@@ -1615,13 +1725,15 @@ fn load_from_disk_rejects_conflicting_same_name_profiles_without_rewriting() {
         "provider": "openai",
         "tier": "light"
     });
+    // `tier` divergence is deliberately absent: distinct tiers of one model
+    // are a legitimate legacy multi-persona layout, covered by
+    // `load_from_disk_migrates_same_name_profiles_differing_only_in_tier`.
     let changes = [
         ("api_key", serde_json::json!("test-second-key")),
         (
             "base_url",
             serde_json::json!("https://api.deepseek.com/other/v1"),
         ),
-        ("tier", serde_json::json!("heavy")),
         ("provider", serde_json::json!("anthropic")),
     ];
 

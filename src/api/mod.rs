@@ -105,7 +105,10 @@ fn rate_limit_retry_wait(
 fn configured_max_concurrent_llm_requests() -> usize {
     static CACHE: OnceLock<usize> = OnceLock::new();
     *CACHE.get_or_init(|| {
-        Settings::load()
+        // Read-only on purpose: this runs on the first LLM request of any
+        // process (tests included) and must not persist the migrated config
+        // — or create a default file — as a side effect.
+        Settings::load_read_only()
             .map(|s| s.models.transport.max_concurrent_llm_requests)
             .unwrap_or_else(|_| crate::config::models::default_max_concurrent_llm_requests())
     })
