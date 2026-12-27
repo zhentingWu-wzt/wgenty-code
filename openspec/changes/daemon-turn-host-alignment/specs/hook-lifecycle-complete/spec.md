@@ -76,11 +76,7 @@ The system SHALL fire the `Notification` hook event when comet phase guard detec
 
 ### Requirement: PreToolUse and PostToolUse hooks fire around every tool execution
 
-The system SHALL fire `PreToolUse` before and `PostToolUse` after every tool execution performed by an agent loop, on both the client-side loop and the daemon-hosted server-side loop. A `PreToolUse` hook that denies SHALL prevent the tool from running and SHALL return the hook's denial message to the model as the tool result; a `PreToolUse` hook that injects content SHALL have that content visible to the model.
-
-**Scope exceptions (intentional):**
-- The per-project `task_management` route on the server-side path is a project-level delegation, not a registry tool execution, and SHALL NOT fire `PreToolUse`/`PostToolUse`.
-- `ask_user_question`, `update_plan`, and `compact` are dispatched by the agent loop's special handling (not through the tool port) and SHALL NOT fire `PreToolUse`/`PostToolUse`. This holds identically on the client-side and server-side loops.
+The system SHALL fire `PreToolUse` before and `PostToolUse` after every tool execution performed by an agent loop, on both the client-side and daemon-hosted server-side loops. A denying `PreToolUse` hook SHALL prevent the tool from running and return its denial message to the model; an injecting `PreToolUse` hook SHALL make its content visible to the model. Intentional exceptions (project `task_management` route; loop-dispatched tools) appear in the scenarios below.
 
 #### Scenario: PreToolUse hook blocks a server-side tool call
 
