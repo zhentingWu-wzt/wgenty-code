@@ -65,6 +65,18 @@ pub async fn resolve_subagent_permission(
     }
 }
 
+/// `GET /api/v1/interactions/pending` — snapshot of ask_user_question prompts
+/// still blocking a server-side loop. Web reconnect recovery mirrors
+/// `list_pending_permissions`: without it a page refresh loses the only copy
+/// of the prompt (trace events are push-only, not persisted) and the loop
+/// waits forever with no modal to answer.
+pub async fn list_pending_interactions(
+    State(state): State<Arc<DaemonState>>,
+) -> Json<serde_json::Value> {
+    let pending = state.interaction_bridge.pending().await;
+    Json(serde_json::json!({ "pending": pending }))
+}
+
 /// `POST /api/v1/interactions/:id/resolve` — answer a pending ask_user_question
 /// prompt from the server-side loop. The answer string unblocks the waiting
 /// InteractionBridge waiter. Duplicate answers get 409 with the standing
