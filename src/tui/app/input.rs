@@ -453,13 +453,32 @@ impl App {
     /// (it only exists for server-side runs), so make sure it is running and
     /// wait for its subscription to be live BEFORE posting — otherwise the
     /// first events would have no receiver.
+    ///
+    /// I-1: on a brand-new client-side session the daemon does not know the
+    /// locally minted id yet, and `GET /sessions/:id/events` answers 404 for
+    /// unknown ids. Subscribing first therefore never becomes ready and the
+    /// shell events reach no receiver. When the one-time initial-upsert flag
+    /// is still set, do the same lightweight PUT the first server-side run
+    /// does so `resolve_session` can find the session, then subscribe. The
+    /// upsert happens at most once per session, so this adds no per-`!` disk
+    /// write and no repeated empty session records.
     pub(super) fn start_bang_command(&mut self, command: String) {
-        if self.session_event_reader.is_none() {
+        let upsert = self.initial_upsert_plan();
+        if self.session_event_reader.is_none() || upsert.is_some() {
             let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
-            self.respawn_session_event_reader(Some(ready_tx));
             let client = self.daemon_client.clone();
             let session_id = self.session_id.clone();
             let tx = self.event_tx.clone();
+            if upsert.is_some() {
+                // The reader must not start subscribing until the upsert has
+                // made the id resolvable, otherwise it burns its backoff on a
+                // guaranteed 404 and `ready` can never fire. This also
+                // replaces a reader left over from a just-started server-side
+                // run whose own upsert has not landed yet.
+                self.respawn_session_event_reader_after(upsert, Some(ready_tx));
+            } else {
+                self.respawn_session_event_reader(Some(ready_tx));
+            }
             tokio::spawn(async move {
                 let subscribed = tokio::time::timeout(std::time::Duration::from_secs(5), ready_rx)
                     .await
@@ -488,6 +507,82 @@ impl App {
                 )));
             }
         });
+    }
+
+    /// Snapshot of the state needed to perform the one-time initial upsert
+    /// for the current session, or `None` when the daemon already knows the
+    /// id (`session_needs_initial_upsert == false`).
+    ///
+    /// Mirrors `start_server_side_run`: only a locally minted startup id may
+    /// take this path. Loaded/created sessions are initialised with the flag
+    /// false, so an existing daemon session is never overwritten from here.
+    fn initial_upsert_plan(&self) -> Option<InitialUpsertPlan> {
+        if !self
+            .session_needs_initial_upsert
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return None;
+        }
+        Some(InitialUpsertPlan {
+            client: self.daemon_client.clone(),
+            session_id: self.session_id.clone(),
+            session_name: self.session_name.clone(),
+            history: self.conversation_history.clone(),
+            ui_messages: self
+                .committed_messages
+                .iter()
+                .map(UIMessage::to_session_ui_message)
+                .collect(),
+            needs_initial_upsert: self.session_needs_initial_upsert.clone(),
+            save_lock: self.session_save_lock.clone(),
+        })
+    }
+}
+
+/// Cloned state for the one-time initial session upsert performed before the
+/// first `!` on a fresh client-side session. Split out of `App` so the
+/// spawned task owns no borrow of the app.
+pub(super) struct InitialUpsertPlan {
+    client: crate::tui::client::DaemonClient,
+    session_id: String,
+    session_name: String,
+    history: std::sync::Arc<tokio::sync::Mutex<Vec<ChatMessage>>>,
+    ui_messages: Vec<crate::context::SessionUiMessage>,
+    needs_initial_upsert: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    save_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
+}
+
+impl InitialUpsertPlan {
+    /// Perform the upsert. `Ok` means the id is now resolvable (or another
+    /// writer already made it so); `Err` keeps the caller on the legacy
+    /// best-effort path.
+    pub(super) async fn run(&self) -> anyhow::Result<()> {
+        // Same lock as generic TUI saves and the server-side run claim, so an
+        // in-flight save finishes first and no concurrent writer can interleave.
+        let _save_guard = self.save_lock.lock().await;
+        if !self
+            .needs_initial_upsert
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Ok(());
+        }
+        if self.client.session_exists(&self.session_id).await? {
+            self.needs_initial_upsert
+                .store(false, std::sync::atomic::Ordering::Release);
+            return Ok(());
+        }
+        let history = self.history.lock().await.clone();
+        self.client
+            .save_session(
+                &self.session_id,
+                &self.session_name,
+                &history,
+                &self.ui_messages,
+            )
+            .await?;
+        self.needs_initial_upsert
+            .store(false, std::sync::atomic::Ordering::Release);
+        Ok(())
     }
 }
 
@@ -525,8 +620,11 @@ mod tests {
     use crate::tui::client::DaemonClient;
     use axum::extract::State;
     use axum::http::StatusCode;
+    use axum::response::sse::{Event, Sse};
+    use axum::routing::get;
     use axum::routing::{post, put};
     use axum::{Json, Router};
+    use std::convert::Infallible;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, RwLock};
     use std::time::Duration;
@@ -814,5 +912,249 @@ mod tests {
         if let Some(handle) = app.session_event_reader.take() {
             handle.abort();
         }
+    }
+
+    // ── I-1: client-side 全新会话首个 `!` 必须先 upsert 再订阅 ──────
+
+    #[derive(Clone, Default)]
+    struct BangCapture {
+        /// PUT /sessions/:id 次数（轻量 upsert）。
+        upserts: Arc<AtomicUsize>,
+        /// POST /sessions/:id/shell 次数。
+        shells: Arc<AtomicUsize>,
+        /// 收到 shell POST 时是否已有活跃 SSE 订阅者。
+        subscribed_at_post: Arc<std::sync::atomic::AtomicBool>,
+        /// 活跃 SSE 连接数。
+        live_subscribers: Arc<AtomicUsize>,
+        /// 拒绝 upsert（模拟 daemon 不可用），用于降级路径。
+        reject_upsert: bool,
+    }
+
+    async fn bang_upsert(State(capture): State<BangCapture>) -> StatusCode {
+        if capture.reject_upsert {
+            return StatusCode::INTERNAL_SERVER_ERROR;
+        }
+        capture.upserts.fetch_add(1, Ordering::SeqCst);
+        StatusCode::NO_CONTENT
+    }
+
+    /// GET /sessions/:id — 复刻 daemon 的存在性语义：upsert 过才 200。
+    async fn bang_session_exists(State(capture): State<BangCapture>) -> StatusCode {
+        if capture.upserts.load(Ordering::SeqCst) == 0 {
+            StatusCode::NOT_FOUND
+        } else {
+            StatusCode::OK
+        }
+    }
+
+    /// SSE 端点：只有 upsert 过（`upserts > 0`）才接受订阅；否则 404，
+    /// 复刻 daemon `get_session_events` 的 `resolve_session` 语义。
+    async fn bang_subscribe(
+        State(capture): State<BangCapture>,
+    ) -> Result<Sse<impl futures::Stream<Item = Result<Event, Infallible>>>, StatusCode> {
+        if capture.upserts.load(Ordering::SeqCst) == 0 {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        capture.live_subscribers.fetch_add(1, Ordering::SeqCst);
+        Ok(Sse::new(futures::stream::pending()))
+    }
+
+    async fn bang_shell(State(capture): State<BangCapture>) -> Json<serde_json::Value> {
+        capture.shells.fetch_add(1, Ordering::SeqCst);
+        capture.subscribed_at_post.store(
+            capture.live_subscribers.load(Ordering::SeqCst) > 0,
+            Ordering::SeqCst,
+        );
+        Json(serde_json::json!({ "generation": 1 }))
+    }
+
+    async fn bang_server(capture: BangCapture) -> (String, tokio::task::JoinHandle<()>) {
+        let router = Router::new()
+            .route(
+                "/api/v1/sessions/:id",
+                get(bang_session_exists).put(bang_upsert),
+            )
+            .route("/api/v1/sessions/:id/events", get(bang_subscribe))
+            .route("/api/v1/sessions/:id/shell", post(bang_shell))
+            .with_state(capture);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind bang upsert server");
+        let address = listener.local_addr().expect("bang server address");
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router)
+                .await
+                .expect("serve bang upsert server");
+        });
+        (format!("http://{address}"), server)
+    }
+
+    /// 全新会话（daemon 尚不知道该 id）首个 `!`：必须先轻量 upsert 让
+    /// SSE 订阅成功，再 POST shell —— 否则事件无订阅者、块永不渲染。
+    #[tokio::test]
+    async fn first_bang_on_fresh_session_upserts_before_posting() {
+        let capture = BangCapture::default();
+        let (base, server) = bang_server(capture.clone()).await;
+        let settings: SettingsHandle = Arc::new(RwLock::new(Settings::default()));
+        let mut app = App::new(
+            DaemonClient::new(base),
+            "fresh-local-session".to_string(),
+            settings,
+        );
+        assert!(
+            app.session_needs_initial_upsert
+                .load(std::sync::atomic::Ordering::Acquire),
+            "precondition: a locally minted startup id is unknown to the daemon"
+        );
+
+        app.start_bang_command("echo hi".to_string());
+
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while capture.shells.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("shell POST must be issued");
+
+        assert_eq!(
+            capture.upserts.load(Ordering::SeqCst),
+            1,
+            "the fresh session must be upserted exactly once before the shell POST"
+        );
+        assert!(
+            capture.subscribed_at_post.load(Ordering::SeqCst),
+            "the SSE subscription must be live before the shell POST"
+        );
+        assert!(
+            !app.session_needs_initial_upsert
+                .load(std::sync::atomic::Ordering::Acquire),
+            "a successful upsert closes the one-time creation path"
+        );
+
+        if let Some(handle) = app.session_event_reader.take() {
+            handle.abort();
+        }
+        server.abort();
+    }
+
+    /// 已被 daemon 已知的会话（`session_needs_initial_upsert == false`）
+    /// 不得在 `!` 前重复 upsert。
+    #[tokio::test]
+    async fn bang_on_known_session_does_not_upsert_again() {
+        let capture = BangCapture {
+            upserts: Arc::new(AtomicUsize::new(1)),
+            ..BangCapture::default()
+        };
+        let (base, server) = bang_server(capture.clone()).await;
+        let settings: SettingsHandle = Arc::new(RwLock::new(Settings::default()));
+        let mut app = App::new(
+            DaemonClient::new(base),
+            "known-session".to_string(),
+            settings,
+        );
+        app.session_needs_initial_upsert = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+        app.start_bang_command("echo hi".to_string());
+
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while capture.shells.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("shell POST must be issued");
+
+        assert_eq!(
+            capture.upserts.load(Ordering::SeqCst),
+            1,
+            "only the pre-existing upsert counts; no extra PUT before bang"
+        );
+        assert!(capture.subscribed_at_post.load(Ordering::SeqCst));
+
+        if let Some(handle) = app.session_event_reader.take() {
+            handle.abort();
+        }
+        server.abort();
+    }
+
+    /// upsert 失败时保留 5s 降级路径：仍发 POST，并提示用户。
+    #[tokio::test]
+    async fn bang_still_posts_when_upsert_fails() {
+        let capture = BangCapture {
+            reject_upsert: true,
+            ..BangCapture::default()
+        };
+        let (base, server) = bang_server(capture.clone()).await;
+        let settings: SettingsHandle = Arc::new(RwLock::new(Settings::default()));
+        let mut app = App::new(
+            DaemonClient::new(base),
+            "fresh-session-upsert-fails".to_string(),
+            settings,
+        );
+
+        app.start_bang_command("echo hi".to_string());
+
+        tokio::time::timeout(Duration::from_secs(9), async {
+            while capture.shells.load(Ordering::SeqCst) == 0 {
+                let event = match tokio::time::timeout(
+                    Duration::from_millis(50),
+                    app.event_rx.recv(),
+                )
+                .await
+                {
+                    Ok(Some(event)) => event,
+                    _ => continue,
+                };
+                app.handle_event(event).await;
+            }
+        })
+        .await
+        .expect("shell POST must still be issued after the upsert fallback");
+
+        assert_eq!(capture.shells.load(Ordering::SeqCst), 1);
+
+        if let Some(handle) = app.session_event_reader.take() {
+            handle.abort();
+        }
+        server.abort();
+    }
+
+    /// reader 已存在（如刚启动的 server-side run）但 session 尚未 upsert
+    /// 时，仍必须先 upsert 再订阅，而不是沿用会 404 的旧 reader。
+    #[tokio::test]
+    async fn bang_with_stale_reader_still_upserts_before_posting() {
+        let capture = BangCapture::default();
+        let (base, server) = bang_server(capture.clone()).await;
+        let settings: SettingsHandle = Arc::new(RwLock::new(Settings::default()));
+        let mut app = App::new(
+            DaemonClient::new(base),
+            "fresh-session-with-reader".to_string(),
+            settings,
+        );
+        // 模拟 server-side run 刚 respawn 了 reader、其 upsert 尚未落地。
+        app.respawn_session_event_reader(None);
+        assert!(app.session_event_reader.is_some());
+        assert!(app
+            .session_needs_initial_upsert
+            .load(std::sync::atomic::Ordering::Acquire));
+
+        app.start_bang_command("echo hi".to_string());
+
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while capture.shells.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("shell POST must be issued");
+
+        assert_eq!(capture.upserts.load(Ordering::SeqCst), 1);
+        assert!(capture.subscribed_at_post.load(Ordering::SeqCst));
+
+        if let Some(handle) = app.session_event_reader.take() {
+            handle.abort();
+        }
+        server.abort();
     }
 }

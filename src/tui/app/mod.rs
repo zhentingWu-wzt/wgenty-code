@@ -588,6 +588,51 @@ impl App {
         ));
     }
 
+    /// Variant of [`Self::respawn_session_event_reader`] that runs an
+    /// initial session upsert *before* the SSE reader starts subscribing.
+    ///
+    /// `GET /sessions/:id/events` answers 404 while the daemon does not know
+    /// the id, and the reader treats every non-2xx as a retryable error, so
+    /// subscribing first would spin in backoff and `ready` could never fire.
+    /// The reader is (re)created immediately so the handle reflects the new
+    /// subscription, but its connect is gated on the upsert finishing.
+    /// An upsert failure is not fatal: the reader still connects (and keeps
+    /// retrying), so the caller's timeout fallback stays reachable.
+    fn respawn_session_event_reader_after(
+        &mut self,
+        upsert: Option<input::InitialUpsertPlan>,
+        ready: Option<tokio::sync::oneshot::Sender<()>>,
+    ) {
+        if let Some(handle) = self.session_event_reader.take() {
+            handle.abort();
+        }
+        let client = self.daemon_client.clone();
+        let sid = self.session_id.clone();
+        let tx = self.event_tx.clone();
+        let shutdown = self.shutdown_flag.clone();
+        let last_seq = self.session_event_last_seq.clone();
+        self.session_event_reader = Some(tokio::spawn(async move {
+            if let Some(plan) = upsert {
+                if let Err(error) = plan.run().await {
+                    tracing::warn!(
+                        session_id = %sid,
+                        error = %error,
+                        "initial session upsert before bang command failed; \
+                         the event subscription may stay unavailable"
+                    );
+                    let _ = tx.send(AppEvent::SystemNotice(format!(
+                        "! 会话尚未在 daemon 注册（{error}），命令输出可能无法显示"
+                    )));
+                }
+            }
+            crate::tui::app::server_side::spawn_session_event_reader(
+                client, sid, tx, shutdown, ready, last_seq,
+            )
+            .await
+            .ok();
+        }));
+    }
+
     /// (Re)create the server-side subagent trace SSE reader for the current
     /// session id, aborting any previous reader.
     fn respawn_trace_event_reader(&mut self) {
