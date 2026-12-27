@@ -1,5 +1,5 @@
 workflow: hotfix
-phase: verify
+phase: archive
 context_compression: off
 build_mode: direct
 build_pause: null
@@ -11,9 +11,9 @@ auto_transition: true
 base_ref: 28147e794154888ae2b3cf46ca21ce370ce5e12c
 design_doc: null
 plan: null
-verify_result: pending
+verify_result: pass
 verification_report: docs/superpowers/reports/2026-12-27-fix-compact-run-stuck-claim-verify.md
 branch_status: handled
 created_at: 2026-12-27
-verified_at: null
+verified_at: 2026-12-27
 archived: false
