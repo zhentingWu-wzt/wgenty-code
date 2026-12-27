@@ -41,6 +41,6 @@
 
 ## 6. 收尾
 
-- [ ] 6.1 `cargo fmt` + `cargo clippy --all-targets -- -D warnings` 零 warning
-- [ ] 6.2 `cargo test --all` 与 `cd web && npx vitest run` 全绿
-- [ ] 6.3 更新 `CHANGELOG.md`（`feat(tui,web,daemon): streaming bang shell with cwd carry-over`）与 `WGENTY.md` 命令文档
+- [x] 6.1 `cargo fmt` + `cargo clippy --all-targets -- -D warnings` 零 warning
+- [x] 6.2 `cargo test --all` 与 `cd web && npx vitest run` 全绿
+- [x] 6.3 更新 `CHANGELOG.md`（`feat(tui,web,daemon): streaming bang shell with cwd carry-over`）与 `WGENTY.md` 命令文档

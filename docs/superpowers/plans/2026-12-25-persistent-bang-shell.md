@@ -2991,6 +2991,8 @@ git commit -m "feat(web): route ! commands to the daemon shell and render stream
 
 ### Task 9: 全量验证 + 文档 + tasks.md 勾选（覆盖 6.1 / 6.2 / 6.3）
 
+- [x] Task 9 complete: 全量验证 + CHANGELOG / WGENTY（coordinator 接管执行）
+
 **Files:**
 - Modify: `CHANGELOG.md`
 - Modify: `WGENTY.md`
@@ -3000,22 +3002,22 @@ git commit -m "feat(web): route ! commands to the daemon shell and render stream
 - Consumes: 全部前置任务。
 - Produces: 绿色验证门槛 + 文档 + tasks.md 勾选。
 
-- [ ] **Step 1: Rust 格式、clippy、测试**
+- [x] **Step 1: Rust 格式、clippy、测试**
 
 Run: `cargo fmt && cargo clippy --all-targets -- -D warnings 2>&1 | tail -10 && cargo test --all 2>&1 | tail -30`
 Expected: fmt 无残留 diff；clippy 零 warning；`cargo test --all` 无新增失败（若 base-ref 上已有失败项，`git stash` 后对比基线确认不回归，然后 `git stash pop`）。
 
-- [ ] **Step 2: Web 验证**
+- [x] **Step 2: Web 验证**
 
 Run: `cd web && npx vitest run 2>&1 | tail -10 && npx tsc --noEmit`
 Expected: 全绿；tsc 无输出。
 
-- [ ] **Step 3: openspec 校验**
+- [x] **Step 3: openspec 校验**
 
 Run: `openspec validate persistent-bang-shell --strict`
 Expected: 通过。
 
-- [ ] **Step 4: 更新 CHANGELOG.md 与 WGENTY.md**
+- [x] **Step 4: 更新 CHANGELOG.md 与 WGENTY.md**
 
 `CHANGELOG.md` 顶部新增条目（沿用文件既有格式，若无 `Unreleased` 节则新建）：
 
@@ -3037,7 +3039,7 @@ Expected: 通过。
 - 不保留环境变量；Windows 下执行但始终从工作根开始。
 ```
 
-- [ ] **Step 5: 勾选 tasks.md 并提交**
+- [x] **Step 5: 勾选 tasks.md 并提交**
 
 将 `openspec/changes/persistent-bang-shell/tasks.md` 中 1.1–6.3 各项 `- [ ]` 改为 `- [x]`（若有未完成子项，保持未勾选并在提交信息中说明）。
 
@@ -3046,7 +3048,7 @@ git add CHANGELOG.md WGENTY.md openspec/changes/persistent-bang-shell/tasks.md
 git commit -m "docs: document the daemon-owned bang shell and mark persistent-bang-shell tasks complete"
 ```
 
-- [ ] **Step 6: 最终核对工作树**
+- [x] **Step 6: 最终核对工作树**
 
 Run: `git status --short`
 Expected: 仅剩 3 处与本 change 无关的既有改动（`web/dist/.gitkeep` 删除、`UsageStatsView.tsx`、`UsageStatsView.test.tsx`）与本 plan / design doc / `openspec/changes/persistent-bang-shell/` 的未跟踪文件；没有误 add 其他文件。
