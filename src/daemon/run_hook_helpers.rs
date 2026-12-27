@@ -10,41 +10,17 @@ use std::sync::Arc;
 
 use crate::runtime::hooks::{HookContext, HookEvent, HookManager, FIRE_TIMEOUT_SECS};
 
-/// Cap for `error_summary` carried into the Stop hook variables.
-const ERROR_SUMMARY_MAX_CHARS: usize = 500;
-
 /// Build a CC-compatible `Stop` hook context for a finished server-side turn.
 ///
-/// `stop_reason` is one of `stop` / `cancelled` / `aborted` (max rounds) /
-/// `error`; `error_summary` is the truncated runtime error text, present only
-/// for `error`. Variables mirror the notification context common keys
-/// (`event`, `session_id`) plus `stop_reason` / `error_summary`.
+/// Kept as a daemon-facing alias so turn exit call sites stay descriptive;
+/// construction lives in `runtime::hooks` and is also used by the TUI.
 pub fn stop_hook_context(
     session_id: &str,
     cwd: &str,
     stop_reason: &str,
     error_summary: Option<&str>,
 ) -> HookContext {
-    let mut variables = std::collections::HashMap::new();
-    variables.insert("event".to_string(), "Stop".to_string());
-    variables.insert("session_id".to_string(), session_id.to_string());
-    variables.insert("stop_reason".to_string(), stop_reason.to_string());
-    if let Some(summary) = error_summary {
-        let truncated: String = summary.chars().take(ERROR_SUMMARY_MAX_CHARS).collect();
-        variables.insert("error_summary".to_string(), truncated);
-    }
-    HookContext {
-        event: "Stop".to_string(),
-        tool_name: None,
-        tool_input: None,
-        tool_result: None,
-        session_id: Some(session_id.to_string()),
-        working_directory: cwd.to_string(),
-        timestamp: chrono::Utc::now().to_rfc3339(),
-        comet_phase: None,
-        workflow_state: None,
-        variables,
-    }
+    HookManager::stop_context(session_id, cwd, stop_reason, error_summary)
 }
 
 /// Fire the `Stop` hook synchronously, bounded by [`FIRE_TIMEOUT_SECS`].

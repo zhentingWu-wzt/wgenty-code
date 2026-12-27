@@ -326,6 +326,38 @@ impl HookManager {
         variables
     }
 
+    /// Build a Stop context shared by daemon- and client-owned turns.
+    ///
+    /// `error_summary` is bounded so provider failures cannot create an
+    /// unbounded command line when hook variables are expanded.
+    pub fn stop_context(
+        session_id: &str,
+        cwd: &str,
+        stop_reason: &str,
+        error_summary: Option<&str>,
+    ) -> HookContext {
+        const ERROR_SUMMARY_MAX_CHARS: usize = 500;
+
+        let mut variables = Self::common_variables("Stop", Some(session_id));
+        variables.insert("stop_reason".into(), stop_reason.into());
+        if let Some(summary) = error_summary {
+            let truncated: String = summary.chars().take(ERROR_SUMMARY_MAX_CHARS).collect();
+            variables.insert("error_summary".into(), truncated);
+        }
+        HookContext {
+            event: "Stop".to_string(),
+            tool_name: None,
+            tool_input: None,
+            tool_result: None,
+            session_id: Some(session_id.to_string()),
+            working_directory: cwd.to_string(),
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            comet_phase: None,
+            workflow_state: None,
+            variables,
+        }
+    }
+
     /// Build a PreToolUse context
     pub fn pre_tool_context(
         tool_name: &str,

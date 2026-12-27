@@ -580,18 +580,12 @@ impl App {
                     let sid = self.session_id.clone();
                     tokio::spawn(async move {
                         let cwd = std::env::current_dir().unwrap_or_default();
-                        let ctx = crate::runtime::hooks::HookContext {
-                            event: "Stop".to_string(),
-                            tool_name: None,
-                            tool_input: None,
-                            tool_result: Some("stop".to_string()),
-                            session_id: Some(sid),
-                            working_directory: cwd.to_string_lossy().to_string(),
-                            timestamp: chrono::Utc::now().to_rfc3339(),
-                            comet_phase: None,
-                            workflow_state: None,
-                            variables: Default::default(),
-                        };
+                        let ctx = crate::runtime::hooks::HookManager::stop_context(
+                            &sid,
+                            &cwd.to_string_lossy(),
+                            "stop",
+                            None,
+                        );
                         hm.fire(&crate::runtime::hooks::HookEvent::Stop, &ctx, None, None)
                             .await;
                     });
@@ -641,18 +635,12 @@ impl App {
                     let reason_str = format!("aborted: {:?}", reason);
                     tokio::spawn(async move {
                         let cwd = std::env::current_dir().unwrap_or_default();
-                        let ctx = crate::runtime::hooks::HookContext {
-                            event: "Stop".to_string(),
-                            tool_name: None,
-                            tool_input: None,
-                            tool_result: Some(reason_str),
-                            session_id: Some(sid),
-                            working_directory: cwd.to_string_lossy().to_string(),
-                            timestamp: chrono::Utc::now().to_rfc3339(),
-                            comet_phase: None,
-                            workflow_state: None,
-                            variables: Default::default(),
-                        };
+                        let ctx = crate::runtime::hooks::HookManager::stop_context(
+                            &sid,
+                            &cwd.to_string_lossy(),
+                            &reason_str,
+                            None,
+                        );
                         hm.fire(&crate::runtime::hooks::HookEvent::Stop, &ctx, None, None)
                             .await;
                     });
@@ -3274,7 +3262,10 @@ mod tests {
             matcher: None,
             when_state: None,
             actions: vec![crate::runtime::hooks::HookAction::Command {
-                command: format!("echo fired >> {}", path.display()),
+                command: format!(
+                    "echo fired event=%event% session_id=%session_id% stop_reason=%stop_reason% >> {}",
+                    path.display()
+                ),
                 timeout_secs: 5,
             }],
         }]);
@@ -3285,7 +3276,12 @@ mod tests {
 
     fn recorded_stop_count(temp: &tempfile::TempDir, test_name: &str) -> usize {
         std::fs::read_to_string(temp.path().join(format!("{test_name}.log")))
-            .map(|content| content.lines().filter(|line| *line == "fired").count())
+            .map(|content| {
+                content
+                    .lines()
+                    .filter(|line| line.starts_with("fired "))
+                    .count()
+            })
             .unwrap_or(0)
     }
 
@@ -3352,5 +3348,27 @@ mod tests {
         })
         .await;
         assert_eq!(wait_for_stop_count(&temp, test_name, 2).await, 2);
+
+        let records = std::fs::read_to_string(temp.path().join(format!("{test_name}.log")))
+            .expect("client-owned Stop hooks recorded");
+        let lines: Vec<_> = records.lines().collect();
+        assert_eq!(lines.len(), 2);
+        for line in &lines {
+            assert!(line.contains("event=Stop"), "missing event: {line}");
+            assert!(
+                line.contains("session_id=test-queue"),
+                "missing session_id: {line}"
+            );
+        }
+        assert!(
+            lines[0].contains("stop_reason=stop"),
+            "completion must report stop: {}",
+            lines[0]
+        );
+        assert!(
+            lines[1].contains("stop_reason=aborted: Interrupted"),
+            "abort must report its reason: {}",
+            lines[1]
+        );
     }
 }
