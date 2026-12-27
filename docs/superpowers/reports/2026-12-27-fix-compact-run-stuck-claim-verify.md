@@ -103,3 +103,10 @@
 - **WARNING-1**：`"timeout"` 字面量分支无直接测试。原因：tokio 未启用 `test-util` feature，`pause()` 不可用；加 feature 超出 hotfix 范围。缓解：deadline 与 cancel 共用同一 `Err(reason)` 中止分支，结构由 `select!` 保证；240s 行为由手动验收覆盖（重启 daemon 后对一个长会话 `/compact`，观察 240s 内返回 `reason: "timeout"` 且会话可继续发消息）。
 - **WARNING-2**：design.md D1 实现位置偏差（见上）。接受原因：实现方案解决了 design 未预见的事件发布问题。
 - 新 daemon + 旧 Web：`reason: "timeout"` 会落入旧 Web 的 `else` → "无需压缩" 分支。影响范围：仅提示文案不准确，history 与 claim 均正确；Web 与 daemon 通常同版本部署。接受。
+
+## Branch Handling
+
+- 用户选择：本地合并到 `dev`（fast-forward），删除 hotfix 分支。
+- 合并前 `dev` = `28147e79`，合并后 `dev` = `4f654822`（5 commits）。
+- 合并结果上重跑：2 个回归测试 passed，clippy 0 issue。
+- 未推送到 `origin/dev`（用户未要求）。
