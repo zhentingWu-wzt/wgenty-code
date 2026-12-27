@@ -17,6 +17,12 @@ import { useSessionManager } from "../state/sessionManager";
  * type a `!` command — so the first event is never missed in practice. The
  * daemon repeats `command` on every event, so even a late subscriber builds a
  * correct block.
+ *
+ * Keyed by `entry.daemonId` (NOT the local tab id): every shell endpoint and
+ * the session event stream live on the daemon id. `postShellToDaemon` /
+ * `stopSessionShellCommands` (agent/sessionRunner) resolve the same id before
+ * posting, so the producer and this consumer always address one session —
+ * including a fresh tab whose daemon session is created on the first `!`.
  */
 export function useShellOutput(client: DaemonClient | null): void {
   const activeId = useSessionManager((s) => s.activeId);

@@ -4,9 +4,11 @@ import { wsChannel } from "./api/wsChannel";
 import { getPlatform } from "./platform";
 import {
   compactSessionTurn,
+  postShellToDaemon,
   pushSessionNotice,
   runSessionTurn,
   steerQueuedInput,
+  stopSessionShellCommands,
   stopSessionTurn,
 } from "./agent/sessionRunner";
 import { useContinuationObserver } from "./hooks/useContinuationObserver";
@@ -654,21 +656,16 @@ export function App() {
                       }
                       if (activeId) void stopSessionTurn(client, activeId);
                       // 同时中断该会话所有运行中的 `!` 命令（无 turn 时 Stop 亦可见）。
-                      if (activeId) {
-                        const store = useSessionManager.getState().entries[activeId]?.store;
-                        for (const b of Object.values(store?.getState().shellBlocks ?? {})) {
-                          if (b.running) void client.postShellCancel(activeId, b.generation);
-                        }
-                      }
+                      if (activeId) void stopSessionShellCommands(client, activeId);
                     }}
                     onShell={(command) => {
                       if (!activeId) return;
                       setComposerNotice(null);
-                      void client.postShellCommand(activeId, command).catch((e) => {
+                      void postShellToDaemon(client, activeId, command).catch((e) => {
                         setComposerNotice({
                           key: composerNoticeKey,
                           kind: "error",
-                          text: `Shell 启动失败：${e instanceof Error ? e.message : String(e)}`,
+                          text: `会话尚未就绪，未执行：${e instanceof Error ? e.message : String(e)}`,
                         });
                       });
                     }}

@@ -4,6 +4,7 @@ import {
   applyShellOutput,
   awaitTurnOverWs,
   compactSessionTurn,
+  ensureDaemonSessionId,
   runSessionTurn,
   stopSessionTurn,
 } from "./sessionRunner";
@@ -1261,5 +1262,80 @@ describe("applyShellOutput", () => {
     applyShellOutput(store, ev({ generation: 7, command: "sleep" }));
     store.getState().clearShellBlocks();
     expect(store.getState().shellBlocks).toEqual({});
+  });
+});
+
+// ── ensureDaemonSessionId (final review I-2) ────────────────────────────────
+// Regression: the `!` shell endpoints must be addressed by the DAEMON session
+// id, never the local tab id. `createLocalSession()` yields `daemonId: null`
+// and the local tab keeps a `web-*` id forever, so posting to `activeId`
+// either 404s or addresses a session whose events nobody subscribes to —
+// "command runs, zero feedback".
+
+function shellClient(): Pick<DaemonClient, "createSession"> & {
+  createSession: ReturnType<typeof vi.fn>;
+} {
+  return {
+    createSession: vi.fn().mockResolvedValue({ id: "daemon-shell", name: "s" }) as never,
+  };
+}
+
+describe("ensureDaemonSessionId", () => {
+  beforeEach(() => {
+    reset();
+    vi.clearAllMocks();
+  });
+
+  it("returns the bound daemon id without creating a session", async () => {
+    const client = shellClient();
+    const id = useSessionManager.getState().createLocalSession("s1");
+    useSessionManager.getState().setDaemonId(id, "daemon-bound");
+
+    const resolved = await ensureDaemonSessionId(client as unknown as DaemonClient, id);
+
+    expect(resolved).toBe("daemon-bound");
+    expect(client.createSession).not.toHaveBeenCalled();
+  });
+
+  it("creates the daemon session and binds it when daemonId is null", async () => {
+    // WelcomeView / NewSessionModal path: a fresh local tab has no daemon id.
+    const client = shellClient();
+    const id = useSessionManager.getState().createLocalSession("s1");
+    expect(useSessionManager.getState().entries[id].daemonId).toBeNull();
+
+    const resolved = await ensureDaemonSessionId(client as unknown as DaemonClient, id);
+
+    expect(resolved).toBe("daemon-shell");
+    expect(client.createSession).toHaveBeenCalledTimes(1);
+    expect(useSessionManager.getState().entries[id].daemonId).toBe("daemon-shell");
+  });
+
+  it("does not send a placeholder tab name when creating", async () => {
+    // Matches runSessionTurn: unnamed tabs let the daemon auto-title.
+    const client = shellClient();
+    const id = useSessionManager.getState().createLocalSession();
+
+    await ensureDaemonSessionId(client as unknown as DaemonClient, id);
+
+    expect(client.createSession).toHaveBeenCalledWith({ name: undefined });
+  });
+
+  it("surfaces a creation failure as a rejection (caller shows a notice)", async () => {
+    const client = shellClient();
+    client.createSession.mockRejectedValue(new Error("daemon down"));
+    const id = useSessionManager.getState().createLocalSession("s1");
+
+    await expect(
+      ensureDaemonSessionId(client as unknown as DaemonClient, id),
+    ).rejects.toThrow("daemon down");
+    expect(useSessionManager.getState().entries[id].daemonId).toBeNull();
+  });
+
+  it("rejects for an unknown local session id", async () => {
+    const client = shellClient();
+    await expect(
+      ensureDaemonSessionId(client as unknown as DaemonClient, "nope"),
+    ).rejects.toThrow();
+    expect(client.createSession).not.toHaveBeenCalled();
   });
 });
