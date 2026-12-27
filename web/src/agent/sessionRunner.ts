@@ -502,10 +502,6 @@ export async function stopSessionShellCommands(
   // rejection from the fire-and-forget caller (`void stopSessionShellCommands`
   // in App.tsx). The daemon's cancel is idempotent and the shell dies with the
   // session anyway, so a failed cancel is safe to swallow.
-  // Best-effort: a network error on cancel must not surface as an unhandled
-  // rejection from the fire-and-forget caller (`void stopSessionShellCommands`
-  // in App.tsx). The daemon's cancel is idempotent and the shell dies with the
-  // session anyway, so a failed cancel is safe to swallow.
   await Promise.all(
     running.map((b) => client.postShellCancel(daemonId, b.generation).catch(() => {})),
   );
