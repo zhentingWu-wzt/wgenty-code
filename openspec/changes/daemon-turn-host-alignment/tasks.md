@@ -21,10 +21,25 @@
 
 - [x] 4.1 `src/runtime/hooks/matching.rs`（或 `expand_hook_variables` 所在文件）扩展签名：`expand_hook_variables(cmd, tool, input, variables: &HashMap<String,String>)`——先展开 `%tool%`/`%input%`（不变），再对 `variables` 每个键展开 `%<key>%`（值经 `shell_escape`）；现有调用点传 `&ctx.variables`。`HookManager` 的 `pre_tool_context`/`post_tool_context`/`notification_context` 及新增 Stop 上下文构造时填充通用键（`event`、`session_id`、`tool_name`，Stop 额外 `stop_reason`/`error_summary`），**不得**写入 `tool`/`input` 键（doc comment 说明命名空间共用）。验证：单测——`"echo %stop_reason% %session_id%"` 展开含真实值且 shell-escaped；`%tool%`/`%input%` 行为不变；构造函数产出的 `variables` 不含 `tool`/`input` 键。
 - [x] 4.2 `src/tui/app/mod.rs:500` `server_side_loop` 默认值改为 `!settings.agent.client_side_loop`（新键 `agent.client_side_loop: bool`，默认 `false`，与 `agent.plan_mode` 同级）；`/server-side` 切换（`input.rs:325`）与 `event.rs` 现有按会话状态设置 `server_side_loop` 的分支不动（`event.rs:2338–2435` 的 `false` 均在测试函数内，无需改）。在 `settings.json.example` 与 `docs/API.md`（配置节）补该键说明。验证：新增配置单测——键缺省时 `App::new` 后 `server_side_loop == true`；键为 `true` 时为 `false`。
-- [ ] 4.3 逐项手动验证 TUI 默认 server-side 下的独有能力，并在 `docs/design/` 新文档或本 change 的验证记录中记录结果：`/undo` 列出并回滚本 turn 文件改动；plan mode 阻止写工具并展示计划；`task` 子代理运行时 subagent 面板显示进度与路由徽章；权限弹窗与 `ask_user_question` 弹窗正常弹出并可答；`/clear` 后新 turn 仍走 server-side；`/server-side` 切 OFF 后客户端 loop 正常。验证：每项有记录的观察结果；任何一项不通过则在 tasks 中新增修复任务，本项不勾选。
+<!-- 4.3 已显式移出 build 阶段：真实 TUI 交互的手动验收无法在 subagent/headless 环境执行，经用户确认（2026-12-27）转为 verify 阶段的正式手动验收项，见下方第 6 节。 -->
 - [x] 4.4 `CHANGELOG.md` 新增 `feat(tui): default to server-side loop with client-side fallback` 条目，说明默认值变化、回退开关 `agent.client_side_loop` 与 `/server-side`。
 
 ## 5. 集成验证
 
 - [x] 5.1 `cargo fmt` + `cargo clippy --all-targets -- -D warnings` 零 warning；`cargo test -p wgenty_code executor` / `run_loop` / `daemon` / `app::` 全绿；`cargo test --all` 全绿。验证：命令输出零 error。
 - [x] 5.2 `openspec validate daemon-turn-host-alignment --strict` 通过；对照 delta spec（含 Spec Patch 新增的 Stop 前置失败/aborted 场景、REQ-HEA-003 `%<key>%` 场景）的每个 Scenario 在 1–4 组的单测/集成测试中有对应覆盖（在 PR 描述中列出映射）。验证：validate 输出通过；PR 描述含映射表。
+
+## 6. verify 阶段手动验收（自 build 阶段移入）
+
+> 以下项需真实 TUI 交互，subagent/headless 环境无法执行。经用户确认（2026-12-27），
+> 这些手动验收项从 build 阶段（原 4.3）移出，作为 verify 阶段的正式验收内容。
+> 每项需有记录的观察结果；任何一项不通过则新增修复任务。
+
+- [ ] 6.1 默认 server-side 模式下逐项验证 TUI 独有能力：
+  - `/undo` 列出并回滚本 turn 文件改动
+  - plan mode 阻止写工具并展示计划
+  - `task` 子代理运行时 subagent 面板显示进度与路由徽章
+  - 权限弹窗与 `ask_user_question` 弹窗正常弹出并可答
+  - `/clear` 后新 turn 仍走 server-side
+  - `/server-side` 切 OFF 后客户端 loop 正常
+  - 全程观察 Stop hook 不再双触发（final review Fix 1 的修复点）
