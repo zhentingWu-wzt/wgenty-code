@@ -573,8 +573,9 @@ impl App {
             }
             AppEvent::TurnComplete => {
                 let was_server_side = self.server_side_turn_active;
-                // Fire Stop hook asynchronously
-                {
+                // The daemon already fired Stop before publishing TurnComplete.
+                // Only a locally-owned turn needs the TUI to fire it here.
+                if !was_server_side {
                     let hm = self.hook_manager.clone();
                     let sid = self.session_id.clone();
                     tokio::spawn(async move {
@@ -631,8 +632,10 @@ impl App {
             }
             AppEvent::ServerTurnTerminated => {}
             AppEvent::TurnAborted { ref reason } => {
-                // Fire Stop hook asynchronously
-                {
+                let was_server_side = self.server_side_turn_active;
+                // Server-side cancellation is finalized by the daemon, including
+                // its Stop hook; do not fire the same lifecycle event twice.
+                if !was_server_side {
                     let hm = self.hook_manager.clone();
                     let sid = self.session_id.clone();
                     let reason_str = format!("aborted: {:?}", reason);
@@ -3258,5 +3261,96 @@ mod tests {
             .committed_messages
             .iter()
             .any(|m| m.content == "$ sleep 30\nx\n"));
+    }
+
+    // ── Stop-hook ownership (daemon-turn-host-alignment final review) ─────
+
+    fn app_with_recording_stop_hook(test_name: &str) -> (App, tempfile::TempDir) {
+        let temp = tempfile::tempdir().expect("stop-hook recorder tempdir");
+        let path = temp.path().join(format!("{test_name}.log"));
+        let mut manager = crate::runtime::hooks::HookManager::default();
+        manager.register_workflow_hooks(vec![crate::runtime::hooks::HookDefinition {
+            event: crate::runtime::hooks::HookEvent::Stop,
+            matcher: None,
+            when_state: None,
+            actions: vec![crate::runtime::hooks::HookAction::Command {
+                command: format!("echo fired >> {}", path.display()),
+                timeout_secs: 5,
+            }],
+        }]);
+        let mut app = build_app_for_events();
+        app.hook_manager = Arc::new(manager);
+        (app, temp)
+    }
+
+    fn recorded_stop_count(temp: &tempfile::TempDir, test_name: &str) -> usize {
+        std::fs::read_to_string(temp.path().join(format!("{test_name}.log")))
+            .map(|content| content.lines().filter(|line| *line == "fired").count())
+            .unwrap_or(0)
+    }
+
+    async fn wait_for_stop_count(
+        temp: &tempfile::TempDir,
+        test_name: &str,
+        expected: usize,
+    ) -> usize {
+        for _ in 0..100 {
+            let count = recorded_stop_count(temp, test_name);
+            if count >= expected {
+                return count;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        recorded_stop_count(temp, test_name)
+    }
+
+    #[tokio::test]
+    async fn server_owned_turn_complete_does_not_fire_local_stop_hook() {
+        let test_name = "server_complete";
+        let (mut app, temp) = app_with_recording_stop_hook(test_name);
+        app.server_side_turn_active = true;
+
+        app.handle_event(AppEvent::TurnComplete).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        assert_eq!(
+            recorded_stop_count(&temp, test_name),
+            0,
+            "the daemon owns Stop for a server-side turn"
+        );
+    }
+
+    #[tokio::test]
+    async fn server_owned_turn_abort_does_not_fire_local_stop_hook() {
+        let test_name = "server_abort";
+        let (mut app, temp) = app_with_recording_stop_hook(test_name);
+        app.server_side_turn_active = true;
+
+        app.handle_event(AppEvent::TurnAborted {
+            reason: crate::state::agent_phase::TurnAbortReason::Interrupted,
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        assert_eq!(
+            recorded_stop_count(&temp, test_name),
+            0,
+            "the daemon owns Stop for a server-side abort"
+        );
+    }
+
+    #[tokio::test]
+    async fn client_owned_turn_completion_and_abort_still_fire_local_stop_hooks() {
+        let test_name = "client_turns";
+        let (mut app, temp) = app_with_recording_stop_hook(test_name);
+
+        app.handle_event(AppEvent::TurnComplete).await;
+        assert_eq!(wait_for_stop_count(&temp, test_name, 1).await, 1);
+
+        app.handle_event(AppEvent::TurnAborted {
+            reason: crate::state::agent_phase::TurnAbortReason::Interrupted,
+        })
+        .await;
+        assert_eq!(wait_for_stop_count(&temp, test_name, 2).await, 2);
     }
 }
