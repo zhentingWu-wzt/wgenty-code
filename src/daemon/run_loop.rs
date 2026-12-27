@@ -4397,21 +4397,13 @@ mod tests {
         state.tool_registry = Arc::clone(&registry);
         let rules = state.tool_executor.session_rules_handle();
         let policy = state.tool_executor.policy().clone();
+        let hm = notification_recording_manager(test_name, "permission_prompt");
+        state.hook_manager = Arc::clone(&hm);
         state.tool_executor =
             crate::tools::executor::ToolExecutor::new(Arc::clone(&registry), policy)
-                .with_shared_session_rules(rules);
+                .with_shared_session_rules(rules)
+                .with_hooks(hm);
         let state = Arc::new(state);
-
-        // Install the recording hook manager.
-        {
-            let hm = notification_recording_manager(test_name, "permission_prompt");
-            // We need to mutate hook_manager on the Arc<DaemonState>; use a
-            // raw pointer since these tests are single-threaded per case.
-            let ptr = Arc::as_ptr(&state) as *mut DaemonState;
-            unsafe {
-                (*ptr).hook_manager = hm;
-            }
-        }
 
         let root = temp.path().to_path_buf();
         let port = RootToolPort::new(
@@ -4519,18 +4511,13 @@ mod tests {
         state.tool_registry = Arc::clone(&registry);
         let rules = state.tool_executor.session_rules_handle();
         let policy = state.tool_executor.policy().clone();
+        let hm = notification_recording_manager(test_name, "idle_prompt");
+        state.hook_manager = Arc::clone(&hm);
         state.tool_executor =
             crate::tools::executor::ToolExecutor::new(Arc::clone(&registry), policy)
-                .with_shared_session_rules(rules);
+                .with_shared_session_rules(rules)
+                .with_hooks(hm);
         let state = Arc::new(state);
-
-        {
-            let hm = notification_recording_manager(test_name, "idle_prompt");
-            let ptr = Arc::as_ptr(&state) as *mut DaemonState;
-            unsafe {
-                (*ptr).hook_manager = hm;
-            }
-        }
 
         let root = temp.path().to_path_buf();
         let port = RootToolPort::new(
