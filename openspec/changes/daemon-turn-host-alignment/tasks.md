@@ -26,5 +26,5 @@
 
 ## 5. 集成验证
 
-- [ ] 5.1 `cargo fmt` + `cargo clippy --all-targets -- -D warnings` 零 warning；`cargo test -p wgenty_code executor` / `run_loop` / `daemon` / `app::` 全绿；`cargo test --all` 全绿。验证：命令输出零 error。
+- [x] 5.1 `cargo fmt` + `cargo clippy --all-targets -- -D warnings` 零 warning；`cargo test -p wgenty_code executor` / `run_loop` / `daemon` / `app::` 全绿；`cargo test --all` 全绿。验证：命令输出零 error。
 - [ ] 5.2 `openspec validate daemon-turn-host-alignment --strict` 通过；对照 delta spec（含 Spec Patch 新增的 Stop 前置失败/aborted 场景、REQ-HEA-003 `%<key>%` 场景）的每个 Scenario 在 1–4 组的单测/集成测试中有对应覆盖（在 PR 描述中列出映射）。验证：validate 输出通过；PR 描述含映射表。
