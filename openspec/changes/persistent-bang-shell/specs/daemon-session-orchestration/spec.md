@@ -21,7 +21,7 @@
 
 ### Requirement: shell 输出事件载荷
 
-`shell_output` 事件的数据载荷 SHALL 包含：`generation`（标识单条 `!` 命令的单调计数，每条命令入队时分配，用于将输出归属到对应命令）、`command`（仅在该命令的首个事件中携带，用于客户端建立输出块）、`chunk`（本次增量输出文本）、`exit_code`（命令结束时为整数，未结束时为 null）、`cwd_reset`（命令结束且目录被重置时为重置目标路径，否则为 null）。
+`shell_output` 事件的数据载荷 SHALL 包含：`generation`（标识单条 `!` 命令的单调计数，每条命令入队时分配，用于将输出归属到对应命令；同一会话内不归零）、`command`（**每个事件都携带**，用于客户端——包括晚于命令启动才订阅的客户端——建立输出块）、`chunk`（本次增量输出文本）、`exit_code`（命令结束时为整数，未结束时为 null）、`cancelled`（该命令被用户中断时为 true，缺省 false）、`cwd_reset`（命令结束且目录被重置时为重置目标路径，否则为 null）。
 
 客户端 MUST 按 `generation` 将事件归入对应的输出块：首次见到某 generation 时以 `command` 建立新块，其后同 generation 的事件追加到该块。同一会话内多条命令的输出块 MUST 相互独立，一条命令的输出不得追加到另一条命令的块中。
 

@@ -177,3 +177,12 @@ exit $__c
 - 输出进对话上下文 / 持久化到 transcript / usage 统计
 - REPL 式 stdin 交互
 - 修改 agent 侧 `start_shell_session` / `run_shell_command` 行为
+
+## 12. Implementation Divergence（verify 阶段记录，用户选项 A，2026-12-27）
+
+实现与 delta spec 的两处偏差，均为实现层改进，归档时同步主 spec 措辞：
+
+1. **`command` 字段携带频率**：设计 §2.2 与 delta spec 写「仅首事件携带」，实现为**每个事件都携带**——让晚于命令启动才订阅的客户端（Web 常驻 hook / TUI 重连）也能建立输出块。final review 确认为有意超集。
+2. **载荷新增 `cancelled: bool`**：设计未包含；实现新增以区分「用户中断 → `^C`」与「信号死亡 → `[terminated by signal]`」（后者经 `session_manager.rs` 的 `unwrap_or(-1)` 归一后实际不可达，字段为防御性契约）。
+
+delta spec `daemon-session-orchestration` 的载荷句已按上述更新；`generation` 补「同一会话内不归零」契约（final review I-1 修复时在 `routes.rs` 注释中固化的语义）。
