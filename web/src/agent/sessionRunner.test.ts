@@ -6,6 +6,7 @@ import {
   compactSessionTurn,
   ensureDaemonSessionId,
   runSessionTurn,
+  stopSessionShellCommands,
   stopSessionTurn,
 } from "./sessionRunner";
 import { createSessionStore } from "../state/sessionStore";
@@ -1336,6 +1337,64 @@ describe("ensureDaemonSessionId", () => {
     await expect(
       ensureDaemonSessionId(client as unknown as DaemonClient, "nope"),
     ).rejects.toThrow();
+    expect(client.createSession).not.toHaveBeenCalled();
+  });
+});
+
+// ── stopSessionShellCommands (final review N-7) ─────────────────────────────
+// `App.tsx` calls this fire-and-forget (`void stopSessionShellCommands(...)`),
+// so a rejected cancel promise became an unhandled rejection on every network
+// blip. Cancel is best-effort: swallow it.
+
+function cancelClient(cancel: ReturnType<typeof vi.fn>): DaemonClient {
+  return {
+    createSession: vi.fn().mockResolvedValue({ id: "daemon-shell", name: "s" }),
+    postShellCancel: cancel,
+  } as unknown as DaemonClient;
+}
+
+describe("stopSessionShellCommands", () => {
+  beforeEach(() => {
+    reset();
+    vi.clearAllMocks();
+  });
+
+  it("cancels every running block by generation, addressed by the daemon id", async () => {
+    const cancel = vi.fn().mockResolvedValue(undefined);
+    const client = cancelClient(cancel);
+    const id = useSessionManager.getState().createLocalSession("s1");
+    const entry = useSessionManager.getState().entries[id];
+    applyShellOutput(entry.store, { generation: 1, command: "sleep 1", chunk: "", exit_code: null, cwd_reset: null });
+    applyShellOutput(entry.store, { generation: 2, command: "sleep 2", chunk: "", exit_code: null, cwd_reset: null });
+    applyShellOutput(entry.store, { generation: 3, command: "true", chunk: "", exit_code: 0, cwd_reset: null });
+
+    await stopSessionShellCommands(client, id);
+
+    expect(cancel).toHaveBeenCalledTimes(2);
+    expect(cancel).toHaveBeenCalledWith("daemon-shell", 1);
+    expect(cancel).toHaveBeenCalledWith("daemon-shell", 2);
+  });
+
+  it("resolves instead of rejecting when a cancel request fails (N-7)", async () => {
+    const cancel = vi.fn().mockRejectedValue(new Error("network down"));
+    const client = cancelClient(cancel);
+    const id = useSessionManager.getState().createLocalSession("s1");
+    const entry = useSessionManager.getState().entries[id];
+    applyShellOutput(entry.store, { generation: 1, command: "sleep 1", chunk: "", exit_code: null, cwd_reset: null });
+
+    await expect(stopSessionShellCommands(client, id)).resolves.toBeUndefined();
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("does nothing when no block is running", async () => {
+    const cancel = vi.fn().mockResolvedValue(undefined);
+    const client = cancelClient(cancel);
+    const id = useSessionManager.getState().createLocalSession("s1");
+    const entry = useSessionManager.getState().entries[id];
+    applyShellOutput(entry.store, { generation: 1, command: "true", chunk: "", exit_code: 0, cwd_reset: null });
+
+    await stopSessionShellCommands(client, id);
+    expect(cancel).not.toHaveBeenCalled();
     expect(client.createSession).not.toHaveBeenCalled();
   });
 });
