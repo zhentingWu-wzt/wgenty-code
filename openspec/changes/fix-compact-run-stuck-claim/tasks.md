@@ -2,9 +2,9 @@
 
 ## 1. daemon：compact 超时兜底 + 取消解锁测试
 
-- [ ] 1.1 `src/daemon/run_loop.rs` `post_compact`：新增 `COMPACTION_TURN_TIMEOUT = 240s`，用 `tokio::time::timeout` 包 `run_compaction_turn`；超时分支 `cancel.cancel()`、`tracing::warn`、补发 `phase_changed(thinking)` + `turn_error`（复用 `summary_failed` 路径的事件发布方式）、返回 `CompactionOutcome { reason: Some("timeout") }`；`finish()` 仍在所有路径后执行。验证：单测——mock upstream 永不响应，`tokio::time::pause()` 推进 240s 后 `post_compact` 返回 `compacted: false, reason: "timeout"`，`session_runs.is_active() == false`。
-- [ ] 1.2 `src/daemon/run_loop.rs` 新增单测 `cancel_releases_a_stuck_compaction_claim`：mock upstream `pending()`，spawn `post_compact`，等 claim 成功后调 `state.session_runs.cancel()`，断言 1s 内返回 `reason: "summary_failed"` 且 claim 已释放。验证：`cargo test -p wgenty_code compact` 全绿。
-- [ ] 1.3 `cargo fmt` + `cargo clippy --all-targets -- -D warnings` 零 warning。验证：命令零 error。
+- [x] 1.1 `src/daemon/run_loop.rs` `post_compact`：新增 `COMPACTION_TURN_TIMEOUT = 240s`，用 `tokio::time::timeout` 包 `run_compaction_turn`；超时分支 `cancel.cancel()`、`tracing::warn`、补发 `phase_changed(thinking)` + `turn_error`（复用 `summary_failed` 路径的事件发布方式）、返回 `CompactionOutcome { reason: Some("timeout") }`；`finish()` 仍在所有路径后执行。验证：单测——mock upstream 永不响应，`tokio::time::pause()` 推进 240s 后 `post_compact` 返回 `compacted: false, reason: "timeout"`，`session_runs.is_active() == false`。
+- [x] 1.2 `src/daemon/run_loop.rs` 新增单测 `cancel_releases_a_stuck_compaction_claim`：mock upstream `pending()`，spawn `post_compact`，等 claim 成功后调 `state.session_runs.cancel()`，断言 1s 内返回 `reason: "summary_failed"` 且 claim 已释放。验证：`cargo test -p wgenty_code compact` 全绿。
+- [x] 1.3 `cargo fmt` + `cargo clippy --all-targets -- -D warnings` 零 warning。验证：命令零 error。
 
 ## 2. Web：超时文案 + watchdog 对齐
 

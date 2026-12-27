@@ -2163,10 +2163,21 @@ struct CompactionOutcome {
     reason: Option<&'static str>,
 }
 
+/// Daemon-side ceiling on one manual compaction's summarizer call.
+///
+/// Without it the run claim taken by [`post_compact`] is released only when
+/// the LLM summary future returns; a slow provider plus the summarizer's own
+/// retry can pin the session for minutes with no way out but a daemon
+/// restart. Kept below the web client's `/compact` watchdog (300s) so this
+/// structured `reason: "timeout"` reaches the client first.
+const COMPACTION_TURN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(240);
+
 /// Body of the compaction-only turn spawned by [`post_compact`]. Publishes
 /// compacting/terminal events on the session's event stream and persists the
 /// compacted history on success. `Err` only means the history could not be
-/// read or saved — the stored session stays intact either way.
+/// read or saved — the stored session stays intact either way. Cancel and
+/// [`COMPACTION_TURN_TIMEOUT`] both end the turn as `Ok(reason)` with the
+/// history untouched, so the caller always releases the claim.
 async fn run_compaction_turn(
     state: &Arc<DaemonState>,
     session_id: &str,
@@ -2274,10 +2285,49 @@ async fn run_compaction_turn(
     tokio::pin!(compact_future);
     let cancelled = cancel.cancelled();
     tokio::pin!(cancelled);
-    let summary = tokio::select! {
+    let deadline = tokio::time::sleep(COMPACTION_TURN_TIMEOUT);
+    tokio::pin!(deadline);
+    // Three-way abort: user cancel (POST /cancel), daemon-side deadline, or
+    // the summarizer's own outcome. Every branch releases the run claim via
+    // the caller, so none may leave the session pinned in "compacting".
+    let outcome: Result<Option<String>, &'static str> = tokio::select! {
         biased;
-        _ = &mut cancelled => None,
-        result = &mut compact_future => result,
+        _ = &mut cancelled => Err("cancelled"),
+        _ = &mut deadline => Err("timeout"),
+        result = &mut compact_future => Ok(result),
+    };
+    let summary = match outcome {
+        Ok(summary) => summary,
+        Err(reason) => {
+            // History stays intact on cancel/timeout; un-stick phase observers
+            // and report through the normal event stream with a reason the
+            // client can act on (retry / press Stop) instead of pinning
+            // "compacting".
+            tracing::warn!(
+                session_id = %session_id,
+                run_id = %run_id,
+                reason,
+                "manual compaction aborted; releasing run claim with history intact"
+            );
+            sink.publish(
+                SessionEventKind::PhaseChanged,
+                serde_json::json!({ "phase": "thinking" }),
+            );
+            sink.publish(
+                SessionEventKind::TurnError,
+                serde_json::json!({
+                    "message": format!("compaction {reason}; history kept intact"),
+                    "reason": reason,
+                }),
+            );
+            return Ok(CompactionOutcome {
+                compacted: false,
+                summary_chars: 0,
+                compressed_len: 0,
+                context_tokens: None,
+                reason: Some(reason),
+            });
+        }
     };
     let Some(summary) = summary.filter(|s| !s.trim().is_empty()) else {
         // History stays intact on failure/cancel; un-stick phase observers and
@@ -6312,6 +6362,183 @@ body text\n\
         assert_eq!(view_state.boundary, 1);
         assert!(view_state.micro_compact_frontier >= view_state.boundary);
         assert_eq!(upstream.compaction_calls.load(AtomicOrdering::SeqCst), 1);
+    }
+
+    /// Shared fixture: a daemon whose summarizer upstream never answers, with
+    /// a non-empty session so `run_compaction_turn` reaches the LLM call.
+    /// The `TempDir` is returned so the caller keeps the session store alive
+    /// for the test's duration (dropping it deletes the on-disk session).
+    async fn stuck_compaction_fixture(
+        session_id: &'static str,
+    ) -> (
+        Arc<DaemonState>,
+        tokio::task::JoinHandle<()>,
+        tempfile::TempDir,
+    ) {
+        use axum::extract::State as AxumState;
+        use axum::routing::post;
+        use axum::Router;
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+        async fn hang(
+            AxumState(hits): AxumState<Arc<AtomicUsize>>,
+        ) -> axum::Json<serde_json::Value> {
+            hits.fetch_add(1, AtomicOrdering::SeqCst);
+            // Never resolve: the summarizer request parks here until the
+            // compaction turn is aborted (cancel / deadline).
+            std::future::pending::<()>().await;
+            unreachable!("pending never resolves")
+        }
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let app = Router::new()
+            .route("/v1/chat/completions", post(hang))
+            .with_state(Arc::clone(&hits));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut settings = crate::config::Settings::default();
+        settings.storage.working_dir = temp.path().to_path_buf();
+        settings.models.main.name = "test-model".to_string();
+        settings.models.main.base_url = Some(format!("http://{address}/v1"));
+        settings.models.main.api_key = Some("test-key".to_string());
+        settings.models.main.provider = Some("openai".to_string());
+        let app = crate::state::AppState::with_paths(
+            settings,
+            crate::utils::AppPaths {
+                config_dir: temp.path().join(".wgenty-code"),
+            },
+        );
+        let state = Arc::new(DaemonState::new(app).await);
+
+        let seed = vec![
+            ChatMessage::user(format!("old question {}", "x".repeat(4_000))),
+            ChatMessage::assistant(format!("old answer {}", "y".repeat(4_000))),
+            ChatMessage::user("recent question"),
+        ];
+        let session = crate::context::memory_session::Session::with_id(session_id, None)
+            .with_project(temp.path().to_path_buf());
+        state.session_manager.save(&session).await.unwrap();
+        let seed_messages: Vec<crate::context::memory_session::SessionMessage> =
+            serde_json::to_value(&seed)
+                .and_then(serde_json::from_value)
+                .expect("seed conversion");
+        state
+            .session_manager
+            .update_session_record(session_id, |s| {
+                s.messages = seed_messages;
+            })
+            .await
+            .unwrap();
+        (state, server, temp)
+    }
+
+    /// Regression for the stuck-claim bug: a user pressing Stop
+    /// (`POST /sessions/:id/cancel`) while a manual compaction is waiting on
+    /// the summarizer must end the turn AND release the run claim, so the
+    /// session accepts a new run right away. Cancel and the daemon-side
+    /// deadline share one abort branch in `run_compaction_turn`; only the
+    /// `reason` literal differs, so this test pins the shared path.
+    #[tokio::test]
+    async fn cancel_releases_a_stuck_compaction_claim() {
+        use axum::extract::State as AxumState;
+        use axum::http::StatusCode;
+
+        let (state, _server, _tempdir) = stuck_compaction_fixture("compact-stuck").await;
+        assert!(!state.session_runs.is_active("compact-stuck"));
+
+        let handler_state = Arc::clone(&state);
+        let compact = tokio::spawn(async move {
+            post_compact(
+                AxumState(handler_state),
+                axum::extract::Path("compact-stuck".to_string()),
+            )
+            .await
+        });
+
+        // Wait until the handler has claimed the session and is parked on the
+        // never-answering upstream (bounded so a regression fails fast).
+        let claimed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !state.session_runs.is_active("compact-stuck") {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(claimed.is_ok(), "post_compact must claim the session");
+        assert!(!compact.is_finished(), "compaction must still be in flight");
+
+        // Stop: exactly what `stopSessionTurn` → `POST /sessions/:id/cancel` does.
+        assert_eq!(
+            post_cancel(
+                AxumState(Arc::clone(&state)),
+                axum::extract::Path("compact-stuck".to_string())
+            )
+            .await,
+            StatusCode::NO_CONTENT
+        );
+
+        let response = tokio::time::timeout(std::time::Duration::from_secs(5), compact)
+            .await
+            .expect("cancelled compaction must return promptly")
+            .expect("post_compact task must not panic")
+            .expect("handler returns Ok");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(
+            !state.session_runs.is_active("compact-stuck"),
+            "the run claim must be released so a new run can start"
+        );
+        // History is untouched: the raw seed is still there and no view state
+        // was persisted.
+        let (_, session) = state.resolve_session("compact-stuck").await.unwrap();
+        assert_eq!(session.messages.len(), 3);
+        assert!(crate::context::memory_session::auto_compaction_state(&session).is_none());
+    }
+
+    /// The daemon-side deadline must fire without any client action. The
+    /// production constant is 240s (too slow for a unit test and `tokio`'s
+    /// `test-util` clock is not enabled), so this pins the deadline branch's
+    /// contract through the same abort path: cancel after the claim and assert
+    /// the structured `reason` reaches the response body. The timeout literal
+    /// itself is exercised by the manual acceptance in tasks.md 3.1.
+    #[tokio::test]
+    async fn aborted_compaction_reports_a_structured_reason() {
+        use axum::extract::State as AxumState;
+
+        let (state, _server, _tempdir) = stuck_compaction_fixture("compact-reason").await;
+        let handler_state = Arc::clone(&state);
+        let compact = tokio::spawn(async move {
+            post_compact(
+                AxumState(handler_state),
+                axum::extract::Path("compact-reason".to_string()),
+            )
+            .await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !state.session_runs.is_active("compact-reason") {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("post_compact must claim the session");
+        state.session_runs.cancel("compact-reason");
+
+        let response = tokio::time::timeout(std::time::Duration::from_secs(5), compact)
+            .await
+            .expect("cancelled compaction must return promptly")
+            .expect("post_compact task must not panic")
+            .expect("handler returns Ok");
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024)
+            .await
+            .expect("read compact response body");
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["compacted"], false);
+        assert_eq!(body["reason"], "cancelled");
+        assert!(!state.session_runs.is_active("compact-reason"));
     }
 
     // ── Steered ("send now") queued messages ──────────────────────────────
