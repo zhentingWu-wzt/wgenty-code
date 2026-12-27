@@ -209,6 +209,7 @@ impl HookManager {
             command,
             ctx.tool_name.as_deref(),
             ctx.tool_input.as_ref().map(|v| v.to_string()).as_deref(),
+            &ctx.variables,
         );
 
         let ctx_json = serde_json::to_string(ctx).unwrap_or_default();
@@ -313,12 +314,26 @@ impl HookManager {
 
     // ── Context builders ─────────────────────────────────────────────────
 
+    /// Common variable keys populated by all context builders: `event` and
+    /// (when present) `session_id`. Never writes `tool`/`input` keys so they
+    /// don't shadow `%tool%`/`%input%` expansion.
+    fn common_variables(event: &str, session_id: Option<&str>) -> HashMap<String, String> {
+        let mut variables = HashMap::new();
+        variables.insert("event".into(), event.into());
+        if let Some(s) = session_id {
+            variables.insert("session_id".into(), s.into());
+        }
+        variables
+    }
+
     /// Build a PreToolUse context
     pub fn pre_tool_context(
         tool_name: &str,
         tool_input: &serde_json::Value,
         session_id: Option<&str>,
     ) -> HookContext {
+        let mut variables = Self::common_variables("PreToolUse", session_id);
+        variables.insert("tool_name".into(), tool_name.into());
         HookContext {
             event: "PreToolUse".to_string(),
             tool_name: Some(tool_name.to_string()),
@@ -331,7 +346,7 @@ impl HookManager {
             timestamp: chrono::Utc::now().to_rfc3339(),
             comet_phase: None,
             workflow_state: None,
-            variables: HashMap::new(),
+            variables,
         }
     }
 
@@ -342,6 +357,8 @@ impl HookManager {
         tool_result: &str,
         session_id: Option<&str>,
     ) -> HookContext {
+        let mut variables = Self::common_variables("PostToolUse", session_id);
+        variables.insert("tool_name".into(), tool_name.into());
         HookContext {
             event: "PostToolUse".to_string(),
             tool_name: Some(tool_name.to_string()),
@@ -354,7 +371,7 @@ impl HookManager {
             timestamp: chrono::Utc::now().to_rfc3339(),
             comet_phase: None,
             workflow_state: None,
-            variables: HashMap::new(),
+            variables,
         }
     }
 
@@ -409,7 +426,7 @@ impl HookManager {
             timestamp: chrono::Utc::now().to_rfc3339(),
             comet_phase: None,
             workflow_state: None,
-            variables: HashMap::new(),
+            variables: Self::common_variables("Notification", session_id),
         }
     }
 }

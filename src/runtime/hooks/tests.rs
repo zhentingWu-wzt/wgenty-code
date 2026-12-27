@@ -76,14 +76,14 @@ fn test_matches_matcher_notification() {
 
 #[test]
 fn test_expand_hook_variables_tool() {
-    let result = expand_hook_variables("echo %tool%", Some("TaskCreate"), None);
+    let result = expand_hook_variables("echo %tool%", Some("TaskCreate"), None, &HashMap::new());
     assert!(result.contains("TaskCreate"));
     assert!(!result.contains("%tool%"));
 }
 
 #[test]
 fn test_expand_hook_variables_input() {
-    let result = expand_hook_variables("echo %input%", None, Some(r#"{"key":"value"}"#));
+    let result = expand_hook_variables("echo %input%", None, Some(r#"{"key":"value"}"#), &HashMap::new());
     assert!(result.contains(r#"{"key":"value"}"#));
     assert!(!result.contains("%input%"));
 }
@@ -248,6 +248,39 @@ fn test_hook_context_workflow_state_and_variables() {
     let json = serde_json::to_value(&ctx).expect("serialize HookContext");
     assert_eq!(json["workflow_state"], "build");
     assert_eq!(json["variables"]["key"], "value");
+}
+
+#[test]
+fn test_context_variables_contain_common_keys() {
+    // Context builders should populate `event`/`session_id`/`tool_name`
+    // (pre/post) into `variables`.
+    let pre = HookManager::pre_tool_context("MyTool", &serde_json::json!({}), Some("sess-1"));
+    assert_eq!(pre.variables.get("event").map(String::as_str), Some("PreToolUse"));
+    assert_eq!(pre.variables.get("session_id").map(String::as_str), Some("sess-1"));
+    assert_eq!(pre.variables.get("tool_name").map(String::as_str), Some("MyTool"));
+
+    let post = HookManager::post_tool_context("MyTool", &serde_json::json!({}), "ok", None);
+    assert_eq!(post.variables.get("event").map(String::as_str), Some("PostToolUse"));
+    assert_eq!(post.variables.get("tool_name").map(String::as_str), Some("MyTool"));
+    assert!(!post.variables.contains_key("session_id"));
+
+    let notif = HookManager::notification_context(Some("hi"), Some("sess-2"));
+    assert_eq!(notif.variables.get("event").map(String::as_str), Some("Notification"));
+    assert_eq!(notif.variables.get("session_id").map(String::as_str), Some("sess-2"));
+    assert!(!notif.variables.contains_key("tool_name"));
+}
+
+#[test]
+fn test_context_variables_do_not_contain_tool_or_input() {
+    // `variables` must never shadow the special `%tool%`/`%input%` keys.
+    for ctx in [
+        HookManager::pre_tool_context("MyTool", &serde_json::json!({"a":1}), Some("s")),
+        HookManager::post_tool_context("MyTool", &serde_json::json!({"a":1}), "r", Some("s")),
+        HookManager::notification_context(Some("hi"), Some("s")),
+    ] {
+        assert!(!ctx.variables.contains_key("tool"));
+        assert!(!ctx.variables.contains_key("input"));
+    }
 }
 
 // ── Step 3: execute_action tests (via fire()) ──────────────────────
