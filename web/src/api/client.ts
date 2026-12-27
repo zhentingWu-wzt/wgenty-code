@@ -1092,13 +1092,16 @@ export class DaemonClient {
    *  answers once done with the shrunk context-token estimate. `compacted`
    *  is false when there was nothing to compact (or the summary failed) —
    *  check `reason` to tell the two apart. History stays intact either way.
-   *  409 while a turn is active. A 90s watchdog bounds the wait: a summarizer
-   *  that never answers must surface as an error, not pin "compacting". */
+   *  409 while a turn is active. A 300s watchdog bounds the wait: a summarizer
+   *  that never answers must surface as an error, not pin "compacting". Long
+   *  sessions (hundreds of messages) legitimately take minutes to summarize —
+   *  the daemon retries the summarizer once on transient errors — so the
+   *  previous 90s budget aborted requests the daemon was still processing. */
   async compactSession(sessionId: string): Promise<CompactResponse> {
     return jsonOrThrow(
       await this.authedFetch(`${this.base}/sessions/${encodeURIComponent(sessionId)}/compact`, {
         method: "POST",
-        signal: AbortSignal.timeout(90_000),
+        signal: AbortSignal.timeout(300_000),
       }),
     );
   }
