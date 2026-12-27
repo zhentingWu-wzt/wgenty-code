@@ -78,6 +78,10 @@ The system SHALL fire the `Notification` hook event when comet phase guard detec
 
 The system SHALL fire `PreToolUse` before and `PostToolUse` after every tool execution performed by an agent loop, on both the client-side loop and the daemon-hosted server-side loop. A `PreToolUse` hook that denies SHALL prevent the tool from running and SHALL return the hook's denial message to the model as the tool result; a `PreToolUse` hook that injects content SHALL have that content visible to the model.
 
+**Scope exceptions (intentional):**
+- The per-project `task_management` route on the server-side path is a project-level delegation, not a registry tool execution, and SHALL NOT fire `PreToolUse`/`PostToolUse`.
+- `ask_user_question`, `update_plan`, and `compact` are dispatched by the agent loop's special handling (not through the tool port) and SHALL NOT fire `PreToolUse`/`PostToolUse`. This holds identically on the client-side and server-side loops.
+
 #### Scenario: PreToolUse hook blocks a server-side tool call
 
 - **WHEN** a `PreToolUse` hook matching `file_write` is configured with a deny outcome
@@ -94,3 +98,13 @@ The system SHALL fire `PreToolUse` before and `PostToolUse` after every tool exe
 
 - **WHEN** a tool is executed through the legacy `POST /tools/execute` proxy path
 - **THEN** `PreToolUse`/`PostToolUse` SHALL fire exactly once (existing behavior unchanged)
+
+#### Scenario: task_management project route skips tool hooks
+
+- **WHEN** the server-side loop dispatches `task_management` (routed to the per-project task manager)
+- **THEN** no `PreToolUse`/`PostToolUse` hook SHALL fire for that call (intentional divergence: project-level delegation, not a registry tool)
+
+#### Scenario: loop-dispatched tools skip tool hooks
+
+- **WHEN** the agent loop dispatches `ask_user_question`, `update_plan`, or `compact` through its special handling
+- **THEN** no `PreToolUse`/`PostToolUse` hook SHALL fire for that call (these bypass the tool port on both loops)
