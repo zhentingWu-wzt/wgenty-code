@@ -1,7 +1,7 @@
 use crate::api::ChatMessage;
 use crate::permissions::policy::{PolicyDecision, ToolPermissionPolicy};
 use crate::runtime::guardian::{Guardian, GuardianDecision};
-use crate::runtime::hooks::{HookEvent, HookManager};
+use crate::runtime::hooks::{collect_injections, HookEvent, HookManager, InjectedFragment};
 use crate::tools::context::ToolContext;
 use crate::tools::ToolRegistry;
 use std::collections::HashSet;
@@ -119,6 +119,33 @@ fn missing_parameter_error(tool: &dyn crate::tools::Tool, param: &str) -> crate:
         code: Some("missing_parameter".to_string()),
         exit_code: None,
     }
+}
+
+/// Render PreToolUse injections as the same `<system-reminder>` structure used
+/// by the user-turn prompt channel, then prepend it to the tool result seen by
+/// the model. `collect_injections` has already applied priority ordering.
+fn prepend_pre_tool_use_injections(content: &mut String, fragments: &[InjectedFragment]) {
+    if fragments.is_empty() {
+        return;
+    }
+
+    let mut reminder = String::from(
+        "<system-reminder>\n\
+         As you answer the user's questions, you can use the following context:\n\
+         # injectedContext\n\
+         Dynamic hook context is shown below. Be sure to adhere to\n\
+         these instructions when relevant. IMPORTANT: These instructions OVERRIDE any default\n\
+         behavior and you MUST follow them exactly as written.\n",
+    );
+    for (idx, fragment) in fragments.iter().enumerate() {
+        reminder.push_str(&format!(
+            "\nContents of hook:PreToolUse:{idx} (dynamic hook injection):\n\n{}\n",
+            fragment.content
+        ));
+    }
+    reminder.push_str("\n</system-reminder>\n");
+    reminder.push_str(content);
+    *content = reminder;
 }
 
 impl ToolExecutor {
@@ -370,13 +397,21 @@ impl ToolExecutor {
             }
         }
 
-        // Execute the tool with the trusted context.
-        let result = self
+        // Execute the tool with the trusted context. Injections are surfaced
+        // only for successful executions; deny paths return before reaching
+        // this point and error results have no tool content to augment.
+        let mut result = self
             .registry
             .execute_with_context(context, tool_name, args.clone())
             .await;
+        if let Ok(output) = &mut result {
+            prepend_pre_tool_use_injections(
+                &mut output.content,
+                &collect_injections(&pre_outcomes),
+            );
+        }
         // PostToolUse hook sees the same wrapped JSON string the old
-        // `execute_with_hooks` produced, keeping hook consumers byte-stable.
+        // `execute_with_hooks` produced, now including PreToolUse injections.
         let content = match &result {
             Ok(r) => serde_json::json!({
                 "success": true,
@@ -711,6 +746,141 @@ mod tests {
             wrapped.content.unwrap_or_default(),
             expected,
             "execute_with_hooks wrapping must be byte-identical to the hand-built wrapper JSON"
+        );
+    }
+
+    fn injection_hook(content: &str, priority: u8) -> HookDefinition {
+        HookDefinition {
+            event: HookEvent::PreToolUse,
+            matcher: Some("fixed_output_stub".to_string()),
+            when_state: None,
+            actions: vec![HookAction::InjectContext {
+                source: crate::runtime::hooks::ContextSource::Inline(content.to_string()),
+                priority,
+                visibility: crate::runtime::hooks::LayerVisibility::Internal,
+            }],
+        }
+    }
+
+    fn stub_context<'a>(
+        root: &'a crate::agent::AgentExecutionContext,
+    ) -> crate::agent::ToolContext<'a> {
+        crate::agent::ToolContext {
+            agent: root,
+            invocation_id: crate::agent::ToolInvocationId::new("injection-test"),
+            origin_turn_id: None,
+            workdir: None,
+            effective_mode: crate::sandbox::EffectiveMode::default(),
+            checkpoint: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn pre_tool_use_injection_is_prepended_to_raw_tool_content() {
+        let mut hooks = HookManager::default();
+        hooks.register_workflow_hooks(vec![injection_hook("follow the injected rule", 10)]);
+        let executor = make_executor_with_stub(Arc::new(hooks));
+        let root = crate::agent::AgentExecutionContext::root(crate::agent::SessionId::new("test"));
+        let context = stub_context(&root);
+
+        let output = executor
+            .execute_with_hooks_raw(
+                &context,
+                "inject-1",
+                "fixed_output_stub",
+                serde_json::json!({}),
+            )
+            .await
+            .expect("injection must not block tool execution");
+
+        assert!(output.content.starts_with("<system-reminder>\n"));
+        assert!(output.content.contains("follow the injected rule"));
+        assert!(output
+            .content
+            .contains("Contents of hook:PreToolUse:0 (dynamic hook injection):"));
+        assert!(output.content.ends_with("hello world"));
+    }
+
+    #[tokio::test]
+    async fn no_pre_tool_use_injection_preserves_raw_content_bytes() {
+        let executor = make_executor_with_stub(Arc::new(HookManager::default()));
+        let root = crate::agent::AgentExecutionContext::root(crate::agent::SessionId::new("test"));
+        let context = stub_context(&root);
+
+        let output = executor
+            .execute_with_hooks_raw(
+                &context,
+                "inject-2",
+                "fixed_output_stub",
+                serde_json::json!({}),
+            )
+            .await
+            .expect("tool execution should succeed");
+
+        assert_eq!(output.content.as_bytes(), b"hello world");
+    }
+
+    #[tokio::test]
+    async fn denied_pre_tool_use_returns_error_without_injected_content() {
+        let mut hooks = HookManager::default();
+        hooks.register_workflow_hooks(vec![
+            injection_hook("must not leak into denial", 10),
+            HookDefinition {
+                event: HookEvent::PreToolUse,
+                matcher: Some("fixed_output_stub".to_string()),
+                when_state: None,
+                actions: vec![HookAction::Command {
+                    command: "exit 2".to_string(),
+                    timeout_secs: 5,
+                }],
+            },
+        ]);
+        let executor = make_executor_with_stub(Arc::new(hooks));
+        let root = crate::agent::AgentExecutionContext::root(crate::agent::SessionId::new("test"));
+        let context = stub_context(&root);
+
+        let error = executor
+            .execute_with_hooks_raw(
+                &context,
+                "inject-3",
+                "fixed_output_stub",
+                serde_json::json!({}),
+            )
+            .await
+            .expect_err("deny hook must stop tool execution");
+
+        assert_eq!(error.code.as_deref(), Some("hook_blocked"));
+        assert!(!error.message.contains("must not leak into denial"));
+        assert!(!error.message.contains("<system-reminder>"));
+    }
+
+    #[tokio::test]
+    async fn pre_tool_use_injections_are_rendered_in_priority_order() {
+        let mut hooks = HookManager::default();
+        hooks.register_workflow_hooks(vec![
+            injection_hook("low priority fragment", 30),
+            injection_hook("high priority fragment", 5),
+        ]);
+        let executor = make_executor_with_stub(Arc::new(hooks));
+        let root = crate::agent::AgentExecutionContext::root(crate::agent::SessionId::new("test"));
+        let context = stub_context(&root);
+
+        let output = executor
+            .execute_with_hooks_raw(
+                &context,
+                "inject-4",
+                "fixed_output_stub",
+                serde_json::json!({}),
+            )
+            .await
+            .expect("injection must not block tool execution");
+
+        let high = output.content.find("high priority fragment").unwrap();
+        let low = output.content.find("low priority fragment").unwrap();
+        assert!(
+            high < low,
+            "priority 5 must render before priority 30: {}",
+            output.content
         );
     }
 }
