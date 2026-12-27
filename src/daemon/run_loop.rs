@@ -607,6 +607,10 @@ pub struct RootToolPort {
     /// store > default). Weak so the port never keeps the daemon alive;
     /// `None` on the test constructor, which falls back to the project store.
     state: Option<std::sync::Weak<DaemonState>>,
+    /// Test-only executor override (e.g. carrying a hook manager). Production
+    /// execution borrows `DaemonState::tool_executor` via `state` instead.
+    #[cfg(test)]
+    test_executor: Option<Arc<crate::tools::executor::ToolExecutor>>,
 }
 
 impl RootToolPort {
@@ -639,6 +643,8 @@ impl RootToolPort {
             next_seq: state.session_seq_counter(session_id),
             buffer: state.session_buffer(session_id),
             state: Some(Arc::downgrade(state)),
+            #[cfg(test)]
+            test_executor: None,
         }
     }
 
@@ -688,7 +694,18 @@ impl RootToolPort {
             next_seq: Arc::new(AtomicU64::new(1)),
             buffer: Arc::new(std::sync::RwLock::new(SessionEventBuffer::new(16))),
             state: None,
+            #[cfg(test)]
+            test_executor: None,
         }
+    }
+
+    /// Test-only builder: inject an executor (e.g. one carrying a hook
+    /// manager) so `execute` routes through `ToolExecutor` instead of the
+    /// direct registry path. Production code never sets this.
+    #[cfg(test)]
+    fn with_executor_for_test(mut self, exec: Arc<crate::tools::executor::ToolExecutor>) -> Self {
+        self.test_executor = Some(exec);
+        self
     }
 
     fn fail(code: &str, message: impl Into<String>) -> ToolResponse {
@@ -878,7 +895,25 @@ impl ToolPort for RootToolPort {
             }
         }
 
-        // 4. Registry execution with the session's effective root as workdir.
+        // 4. Tool execution with the session's effective root as workdir.
+        //
+        // Execution order (REQ-HEA-005): policy → guardian → task_management
+        // routing → PreToolUse hooks → registry execution → PostToolUse hooks.
+        // Guardian runs BEFORE PreToolUse so critical-risk commands are
+        // rejected without paying hook overhead.
+        //
+        // Intentional divergence: the `task_management` branch above returns
+        // early and never fires Pre/PostToolUse hooks — task_management is
+        // delegated to the session's project task manager, not the registry,
+        // so there is no hook seam to fire.
+        //
+        // Routing: when a `ToolExecutor` is available (production: borrowed
+        // from `DaemonState` via the weak `state` handle; tests: injected via
+        // `with_executor_for_test`) the call goes through
+        // `ToolExecutor::execute_with_hooks_raw` so PreToolUse can block and
+        // PostToolUse observes the call. When `state` is `None` (the test
+        // constructor without an injected executor) we fall back to the
+        // direct registry call, preserving pre-hook behavior.
         let inv_id = req
             .invocation_id
             .clone()
@@ -886,27 +921,53 @@ impl ToolPort for RootToolPort {
         let effective_mode = permission.effective_mode;
         let tool_context = ToolContext {
             agent: &self.agent,
-            invocation_id: ToolInvocationId::new(inv_id),
+            invocation_id: ToolInvocationId::new(inv_id.clone()),
             origin_turn_id: req.turn_id.as_deref(),
             workdir: Some(self.root.as_path()),
             effective_mode,
             checkpoint: Some(self.checkpoint_store.as_ref()),
         };
-        match self
-            .registry
-            .execute_with_context(&tool_context, &req.name, req.arguments)
-            .await
-        {
+        // Hold the upgraded `Arc<DaemonState>` for the whole match so the
+        // borrow of its `tool_executor` stays valid across the await.
+        let upgraded_state = self.state.as_ref().and_then(std::sync::Weak::upgrade);
+        #[cfg(test)]
+        let exec_ref = self
+            .test_executor
+            .as_ref()
+            .map(Arc::as_ref)
+            .or(upgraded_state.as_ref().map(|s| &s.tool_executor));
+        #[cfg(not(test))]
+        let exec_ref = upgraded_state.as_ref().map(|s| &s.tool_executor);
+        let exec_result = match exec_ref {
+            Some(exec) => {
+                exec.execute_with_hooks_raw(
+                    &tool_context,
+                    &inv_id,
+                    &req.name,
+                    req.arguments.clone(),
+                )
+                .await
+            }
+            None => {
+                self.registry
+                    .execute_with_context(&tool_context, &req.name, req.arguments)
+                    .await
+            }
+        };
+        match exec_result {
             Ok(output) => ToolResponse {
                 content: output.content,
                 success: true,
                 metadata: Some(serde_json::to_value(output.metadata).unwrap_or_default()),
             },
-            Err(e) => ToolResponse {
-                content: format!("Error: {}", e.message),
-                success: false,
-                metadata: None,
-            },
+            Err(e) => Self::fail(
+                // `Self::fail` does NOT add an `Error:` prefix (it embeds the
+                // message verbatim in the JSON payload), so the prefix is
+                // added here to match the pre-change bare-string content
+                // (`format!("Error: {}", e.message)`).
+                e.code.as_deref().unwrap_or("tool_error"),
+                format!("Error: {}", e.message),
+            ),
         }
     }
 
@@ -3943,7 +4004,21 @@ mod tests {
         registry.register(Box::new(PermissionProbeTool {
             modes: modes.clone(),
         }));
-        state.tool_registry = registry;
+        // Step 4 routes through `state.tool_executor` (it owns Pre/PostToolUse
+        // hooks), so keep its registry in sync with the swapped-in probe
+        // registry — otherwise the executor still points at the registry
+        // snapshot from `DaemonState::new` and the probe tool is not found.
+        // The port consults `session_rules`/`policy` for its own checks, so
+        // rebuild the executor around the same shared handles.
+        let probe_registry = registry;
+        let probe_rules = state.tool_executor.session_rules_handle();
+        let probe_policy = state.tool_executor.policy().clone();
+        state.tool_registry = probe_registry;
+        state.tool_executor = crate::tools::executor::ToolExecutor::new(
+            Arc::clone(&state.tool_registry),
+            probe_policy,
+        )
+        .with_shared_session_rules(probe_rules);
         let root = state.effective_session_root("session-a").await;
         state.permission_modes.set(
             root.clone(),
@@ -4154,6 +4229,133 @@ body text\n\
         assert!(resp.success, "write should succeed: {}", resp.content);
         let written = std::fs::read_to_string(temp.path().join("a.txt")).expect("a.txt exists");
         assert_eq!(written, "x");
+    }
+
+    #[tokio::test]
+    async fn root_tool_port_pre_tool_use_blocks() {
+        // RED: a deny PreToolUse hook on `file_write` must surface through
+        // `RootToolPort::execute` as `success:false` with code `hook_blocked`,
+        // and the file must NOT be written. Pre-change, step 4 called
+        // `registry.execute_with_context` directly so hooks never fired and
+        // the write went through (success=true).
+        use crate::runtime::hooks::{HookAction, HookDefinition, HookEvent, HookManager};
+        use crate::tools::executor::ToolExecutor;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let registry = Arc::new(ToolRegistry::with_project_root(temp.path(), 5));
+        let rules = Arc::new(RwLock::new(HashSet::new()));
+        let rule_key = format!(
+            "path:{}",
+            temp.path()
+                .canonicalize()
+                .expect("canonical tempdir")
+                .join("hook.txt")
+                .display()
+        );
+        rules.write().await.insert(rule_key);
+        let bridge = Arc::new(PermissionBridge::new(Duration::from_secs(5)));
+
+        let mut hm = HookManager::default();
+        hm.register_workflow_hooks(vec![HookDefinition {
+            event: HookEvent::PreToolUse,
+            matcher: Some("file_write".to_string()),
+            when_state: None,
+            actions: vec![HookAction::Command {
+                command: "exit 2".to_string(),
+                timeout_secs: 5,
+            }],
+        }]);
+        let executor = Arc::new(
+            ToolExecutor::new(Arc::clone(&registry), ToolPermissionPolicy::new(temp.path().to_path_buf()))
+                .with_hooks(Arc::new(hm))
+                .with_shared_session_rules(Arc::clone(&rules)),
+        );
+
+        let port = RootToolPort::new_for_test(
+            registry,
+            rules,
+            bridge,
+            Some(temp.path().to_path_buf()),
+        )
+        .with_executor_for_test(executor);
+        port.permission_modes.set(
+            temp.path().to_path_buf(),
+            crate::config::RootPermissionMode::AcceptEdits,
+            crate::sandbox::EffectiveMode::AcceptEdits,
+        );
+
+        let resp = port.execute(write_req("hook.txt")).await;
+        assert!(
+            !resp.success,
+            "deny PreToolUse hook must block the write: {}",
+            resp.content
+        );
+        assert!(
+            resp.content.contains("hook_blocked"),
+            "expected code hook_blocked in content, got: {}",
+            resp.content
+        );
+        assert!(
+            !temp.path().join("hook.txt").exists(),
+            "hooked write must not touch the filesystem"
+        );
+    }
+
+    #[tokio::test]
+    async fn root_tool_port_no_hooks_behaves_like_direct_registry() {
+        // With no hooks registered, routing through ToolExecutor must be
+        // indistinguishable from the pre-change direct registry call: same
+        // content, success, and metadata shape.
+        use crate::tools::executor::ToolExecutor;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let registry = Arc::new(ToolRegistry::with_project_root(temp.path(), 5));
+        let rules = Arc::new(RwLock::new(HashSet::new()));
+        let rule_key = format!(
+            "path:{}",
+            temp.path()
+                .canonicalize()
+                .expect("canonical tempdir")
+                .join("plain.txt")
+                .display()
+        );
+        rules.write().await.insert(rule_key);
+        let bridge = Arc::new(PermissionBridge::new(Duration::from_secs(5)));
+
+        let executor = Arc::new(
+            ToolExecutor::new(Arc::clone(&registry), ToolPermissionPolicy::new(temp.path().to_path_buf()))
+                .with_shared_session_rules(Arc::clone(&rules)),
+        );
+
+        let port = RootToolPort::new_for_test(
+            registry,
+            rules,
+            bridge,
+            Some(temp.path().to_path_buf()),
+        )
+        .with_executor_for_test(executor);
+        port.permission_modes.set(
+            temp.path().to_path_buf(),
+            crate::config::RootPermissionMode::AcceptEdits,
+            crate::sandbox::EffectiveMode::AcceptEdits,
+        );
+
+        let resp = port.execute(write_req("plain.txt")).await;
+        assert!(resp.success, "unhooked write should succeed: {}", resp.content);
+        let metadata = resp.metadata.expect("metadata present (same as pre-change)");
+        assert_eq!(
+            metadata.get("new_content").and_then(|c| c.as_str()),
+            Some("x"),
+            "metadata must be preserved verbatim from the registry output"
+        );
+        assert!(
+            metadata.get("old_content").is_some(),
+            "file_write metadata carries old_content"
+        );
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("plain.txt")).expect("plain.txt written"),
+            "x"
+        );
     }
 
     #[tokio::test]
