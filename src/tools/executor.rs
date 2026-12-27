@@ -653,10 +653,8 @@ mod tests {
         ) -> Result<crate::tools::ToolOutput, crate::tools::ToolError> {
             let _ = _input;
             let mut out = crate::tools::ToolOutput::text("hello world");
-            out.metadata.insert(
-                "files_changed".to_string(),
-                serde_json::json!(["a.rs"]),
-            );
+            out.metadata
+                .insert("files_changed".to_string(), serde_json::json!(["a.rs"]));
             Ok(out)
         }
     }
@@ -685,7 +683,12 @@ mod tests {
         };
 
         let raw = executor
-            .execute_with_hooks_raw(&context, "wrap-1", "fixed_output_stub", serde_json::json!({}))
+            .execute_with_hooks_raw(
+                &context,
+                "wrap-1",
+                "fixed_output_stub",
+                serde_json::json!({}),
+            )
             .await
             .expect("raw execution should succeed");
         let expected = serde_json::json!({
@@ -697,7 +700,12 @@ mod tests {
         .to_string();
 
         let wrapped = executor
-            .execute_with_hooks(&context, "wrap-1", "fixed_output_stub", serde_json::json!({}))
+            .execute_with_hooks(
+                &context,
+                "wrap-1",
+                "fixed_output_stub",
+                serde_json::json!({}),
+            )
             .await;
         assert_eq!(
             wrapped.content.unwrap_or_default(),

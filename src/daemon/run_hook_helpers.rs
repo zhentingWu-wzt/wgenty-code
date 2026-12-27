@@ -112,12 +112,14 @@ mod tests {
         // Fire again with the same manager: hooks are registered under Stop,
         // so a second fire must produce an outcome (proves fire() dispatched).
         let outcomes = hm
-            .fire(&HookEvent::Stop, &stop_hook_context("s", "/", "stop", None), None, None)
+            .fire(
+                &HookEvent::Stop,
+                &stop_hook_context("s", "/", "stop", None),
+                None,
+                None,
+            )
             .await;
         assert_eq!(outcomes.len(), 1);
-        assert_eq!(
-            outcomes[0].injected_content.as_deref(),
-            Some("stop fired")
-        );
+        assert_eq!(outcomes[0].injected_content.as_deref(), Some("stop fired"));
     }
 }

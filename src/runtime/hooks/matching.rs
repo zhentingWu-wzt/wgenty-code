@@ -86,7 +86,12 @@ mod tests {
     #[test]
     fn tool_and_input_expansion_unchanged() {
         let vars = HashMap::new();
-        let out = expand_hook_variables("run %tool% %input%", Some("file_write"), Some("a\"b"), &vars);
+        let out = expand_hook_variables(
+            "run %tool% %input%",
+            Some("file_write"),
+            Some("a\"b"),
+            &vars,
+        );
         assert!(out.contains(&shell_escape("file_write")));
         assert!(out.contains(&shell_escape("a\"b")));
     }

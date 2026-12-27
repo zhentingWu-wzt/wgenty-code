@@ -3706,8 +3706,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stop_hook_fires_once_with_reason_stop_on_normal_turn() {
         clear_recorded_events("normal_turn");
-        let (ok, state, _temp) =
-            web_run_turn_with_recording_hooks(CancellationToken::new()).await;
+        let (ok, state, _temp) = web_run_turn_with_recording_hooks(CancellationToken::new()).await;
         assert!(ok, "ordinary web run must succeed");
         let stops: Vec<_> = recorded_events("normal_turn")
             .into_iter()
@@ -3782,8 +3781,10 @@ mod tests {
                 .expect("hanging sse response")
         }
 
-        let app = axum::Router::new()
-            .route("/v1/chat/completions", axum::routing::post(hanging_chat_handler));
+        let app = axum::Router::new().route(
+            "/v1/chat/completions",
+            axum::routing::post(hanging_chat_handler),
+        );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let _server = tokio::spawn(async move {
@@ -3962,8 +3963,10 @@ mod tests {
             ([("content-type", "text/event-stream")], sse).into_response()
         }
 
-        let app = axum::Router::new()
-            .route("/v1/chat/completions", axum::routing::post(tool_call_chat_handler));
+        let app = axum::Router::new().route(
+            "/v1/chat/completions",
+            axum::routing::post(tool_call_chat_handler),
+        );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let _server = tokio::spawn(async move {
@@ -3995,11 +3998,9 @@ mod tests {
         registry.register(Box::new(AlwaysAskRoundProbeTool));
         let rules = state.tool_executor.session_rules_handle();
         let policy = state.tool_executor.policy().clone();
-        state.tool_executor = crate::tools::executor::ToolExecutor::new(
-            Arc::clone(&registry),
-            policy,
-        )
-        .with_shared_session_rules(rules);
+        state.tool_executor =
+            crate::tools::executor::ToolExecutor::new(Arc::clone(&registry), policy)
+                .with_shared_session_rules(rules);
         let mut state = Arc::new(state);
         let hm = error_recording_hook_manager(test_name);
         Arc::get_mut(&mut state)
@@ -4011,13 +4012,12 @@ mod tests {
         state
             .session_manager
             .save(
-                &crate::context::memory_session::Session::with_id("hook-max-rounds", None).with_project(
-                    temp.path().to_path_buf(),
-                )
-                .with_permission_override(crate::permissions::PermissionModeEntry {
-                    root_mode: crate::config::RootPermissionMode::Yolo,
-                    effective_mode: crate::sandbox::EffectiveMode::Yolo,
-                }),
+                &crate::context::memory_session::Session::with_id("hook-max-rounds", None)
+                    .with_project(temp.path().to_path_buf())
+                    .with_permission_override(crate::permissions::PermissionModeEntry {
+                        root_mode: crate::config::RootPermissionMode::Yolo,
+                        effective_mode: crate::sandbox::EffectiveMode::Yolo,
+                    }),
             )
             .await
             .unwrap();
@@ -4058,10 +4058,7 @@ mod tests {
             Some("aborted"),
             "MaxRoundsExceeded must report stop_reason=aborted"
         );
-        assert!(
-            stops[0].2.is_none(),
-            "aborted carries no error_summary"
-        );
+        assert!(stops[0].2.is_none(), "aborted carries no error_summary");
     }
 
     /// A daemon turn against a mock upstream that emits a provider error
@@ -4106,8 +4103,10 @@ mod tests {
             ([("content-type", "text/event-stream")], sse.to_string()).into_response()
         }
 
-        let app = axum::Router::new()
-            .route("/v1/chat/completions", axum::routing::post(failing_chat_handler));
+        let app = axum::Router::new().route(
+            "/v1/chat/completions",
+            axum::routing::post(failing_chat_handler),
+        );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let _server = tokio::spawn(async move {
@@ -4173,10 +4172,7 @@ mod tests {
             .2
             .as_deref()
             .expect("error stop must carry error_summary");
-        assert!(
-            !summary.is_empty(),
-            "error_summary must not be empty"
-        );
+        assert!(!summary.is_empty(), "error_summary must not be empty");
         assert!(
             summary.chars().count() <= 500,
             "error_summary must be truncated to at most 500 chars, got {}",
@@ -4373,11 +4369,9 @@ mod tests {
         state.tool_registry = Arc::clone(&registry);
         let rules = state.tool_executor.session_rules_handle();
         let policy = state.tool_executor.policy().clone();
-        state.tool_executor = crate::tools::executor::ToolExecutor::new(
-            Arc::clone(&registry),
-            policy,
-        )
-        .with_shared_session_rules(rules);
+        state.tool_executor =
+            crate::tools::executor::ToolExecutor::new(Arc::clone(&registry), policy)
+                .with_shared_session_rules(rules);
         let state = Arc::new(state);
 
         // Install the recording hook manager.
@@ -4445,10 +4439,7 @@ mod tests {
 
         // The recording hook must have fired BEFORE we resolve the waiter.
         let events = recorded_notification_events(test_name);
-        let notif: Vec<_> = events
-            .iter()
-            .filter(|e| e.0 == "Notification")
-            .collect();
+        let notif: Vec<_> = events.iter().filter(|e| e.0 == "Notification").collect();
         assert_eq!(
             notif.len(),
             1,
@@ -4495,11 +4486,9 @@ mod tests {
         state.tool_registry = Arc::clone(&registry);
         let rules = state.tool_executor.session_rules_handle();
         let policy = state.tool_executor.policy().clone();
-        state.tool_executor = crate::tools::executor::ToolExecutor::new(
-            Arc::clone(&registry),
-            policy,
-        )
-        .with_shared_session_rules(rules);
+        state.tool_executor =
+            crate::tools::executor::ToolExecutor::new(Arc::clone(&registry), policy)
+                .with_shared_session_rules(rules);
         let state = Arc::new(state);
 
         {
@@ -4559,10 +4548,7 @@ mod tests {
 
         // The recording hook must have fired BEFORE we resolve the waiter.
         let events = recorded_notification_events(test_name);
-        let notif: Vec<_> = events
-            .iter()
-            .filter(|e| e.0 == "Notification")
-            .collect();
+        let notif: Vec<_> = events.iter().filter(|e| e.0 == "Notification").collect();
         assert_eq!(
             notif.len(),
             1,
@@ -4580,7 +4566,10 @@ mod tests {
             .resolve(&request_id, "A".to_string())
             .await;
         let answer = ask_handle.await.expect("ask task completes");
-        assert_eq!(answer, "A", "ask_user_question must return the resolved answer");
+        assert_eq!(
+            answer, "A",
+            "ask_user_question must return the resolved answer"
+        );
     }
 
     fn ev(seq: u64) -> SessionEvent {
@@ -5519,18 +5508,17 @@ body text\n\
             }],
         }]);
         let executor = Arc::new(
-            ToolExecutor::new(Arc::clone(&registry), ToolPermissionPolicy::new(temp.path().to_path_buf()))
-                .with_hooks(Arc::new(hm))
-                .with_shared_session_rules(Arc::clone(&rules)),
+            ToolExecutor::new(
+                Arc::clone(&registry),
+                ToolPermissionPolicy::new(temp.path().to_path_buf()),
+            )
+            .with_hooks(Arc::new(hm))
+            .with_shared_session_rules(Arc::clone(&rules)),
         );
 
-        let port = RootToolPort::new_for_test(
-            registry,
-            rules,
-            bridge,
-            Some(temp.path().to_path_buf()),
-        )
-        .with_executor_for_test(executor);
+        let port =
+            RootToolPort::new_for_test(registry, rules, bridge, Some(temp.path().to_path_buf()))
+                .with_executor_for_test(executor);
         port.permission_modes.set(
             temp.path().to_path_buf(),
             crate::config::RootPermissionMode::AcceptEdits,
@@ -5576,17 +5564,16 @@ body text\n\
         let bridge = Arc::new(PermissionBridge::new(Duration::from_secs(5)));
 
         let executor = Arc::new(
-            ToolExecutor::new(Arc::clone(&registry), ToolPermissionPolicy::new(temp.path().to_path_buf()))
-                .with_shared_session_rules(Arc::clone(&rules)),
+            ToolExecutor::new(
+                Arc::clone(&registry),
+                ToolPermissionPolicy::new(temp.path().to_path_buf()),
+            )
+            .with_shared_session_rules(Arc::clone(&rules)),
         );
 
-        let port = RootToolPort::new_for_test(
-            registry,
-            rules,
-            bridge,
-            Some(temp.path().to_path_buf()),
-        )
-        .with_executor_for_test(executor);
+        let port =
+            RootToolPort::new_for_test(registry, rules, bridge, Some(temp.path().to_path_buf()))
+                .with_executor_for_test(executor);
         port.permission_modes.set(
             temp.path().to_path_buf(),
             crate::config::RootPermissionMode::AcceptEdits,
@@ -5594,8 +5581,14 @@ body text\n\
         );
 
         let resp = port.execute(write_req("plain.txt")).await;
-        assert!(resp.success, "unhooked write should succeed: {}", resp.content);
-        let metadata = resp.metadata.expect("metadata present (same as pre-change)");
+        assert!(
+            resp.success,
+            "unhooked write should succeed: {}",
+            resp.content
+        );
+        let metadata = resp
+            .metadata
+            .expect("metadata present (same as pre-change)");
         assert_eq!(
             metadata.get("new_content").and_then(|c| c.as_str()),
             Some("x"),
