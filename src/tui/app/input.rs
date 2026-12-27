@@ -462,6 +462,13 @@ impl App {
     /// does so `resolve_session` can find the session, then subscribe. The
     /// upsert happens at most once per session, so this adds no per-`!` disk
     /// write and no repeated empty session records.
+    ///
+    /// N-1: the upsert runs as a prelude *inside* the reader task, and the
+    /// handle stored in `session_event_reader` is that task's — so a later
+    /// respawn aborts the real reader instead of detaching an inner one.
+    /// If the upsert fails, the flag stays set, so the next `!` retries the
+    /// upsert (and replaces the still-404-ing reader) rather than posting
+    /// into a session the daemon has never heard of.
     pub(super) fn start_bang_command(&mut self, command: String) {
         let upsert = self.initial_upsert_plan();
         if self.session_event_reader.is_none() || upsert.is_some() {
@@ -949,6 +956,8 @@ mod tests {
 
     /// SSE 端点：只有 upsert 过（`upserts > 0`）才接受订阅；否则 404，
     /// 复刻 daemon `get_session_events` 的 `resolve_session` 语义。
+    /// 连接断开（客户端 abort / drop body）时递减 `live_subscribers`，
+    /// 这样测试可以断言「活跃订阅恰好一个」而不是「曾经连上过」。
     async fn bang_subscribe(
         State(capture): State<BangCapture>,
     ) -> Result<Sse<impl futures::Stream<Item = Result<Event, Infallible>>>, StatusCode> {
@@ -956,7 +965,22 @@ mod tests {
             return Err(StatusCode::NOT_FOUND);
         }
         capture.live_subscribers.fetch_add(1, Ordering::SeqCst);
-        Ok(Sse::new(futures::stream::pending()))
+        // 递减 guard：无论是客户端断开还是 server 任务被 abort，body 被
+        // drop 时都会走这里。
+        struct Disconnect(Arc<AtomicUsize>);
+        impl Drop for Disconnect {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        let guard = Disconnect(capture.live_subscribers.clone());
+        // `once` 持有 future，future 持有 guard；future 永远 pending，直到
+        // 整个 Sse body 被 drop（连接关闭）才释放。
+        let stream = futures::stream::once(async move {
+            let _guard = guard;
+            std::future::pending::<Result<Event, Infallible>>().await
+        });
+        Ok(Sse::new(stream))
     }
 
     async fn bang_shell(State(capture): State<BangCapture>) -> Json<serde_json::Value> {
@@ -1155,6 +1179,166 @@ mod tests {
         if let Some(handle) = app.session_event_reader.take() {
             handle.abort();
         }
+        server.abort();
+    }
+
+    // ── N-1: 后续 respawn 必须杀掉「真」reader，不得泄漏内部订阅 ──────
+    //
+    // Round-1 把 upsert 包装任务的 JoinHandle 存进了 `session_event_reader`，
+    // 真正的 SSE reader 是包装任务内部另一个 `tokio::spawn`。后续任何
+    // respawn 对包装任务 `abort()` 只取消包装层，内部 reader 被 detach 继续
+    // 重连 —— 同一会话两个 reader 各持局部 cursor，所有事件双份投递
+    // （server-side 模式 ContentDelta 无去重直接 push_str）。
+
+    /// 等待 `live_subscribers` 到达 `count`，超时返回 false。
+    async fn wait_for_subscribers(capture: &BangCapture, count: usize) -> bool {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while capture.live_subscribers.load(Ordering::SeqCst) < count {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .is_ok()
+    }
+
+    /// bang 之后模拟后续 turn 的 respawn（`turn.rs` / `/clear` 路径）：
+    /// daemon 侧必须仍然只有 **一个** 活跃 SSE 订阅，且 upsert 恰好一次。
+    #[tokio::test]
+    async fn respawn_after_bang_keeps_exactly_one_live_subscription() {
+        let capture = BangCapture::default();
+        let (base, server) = bang_server(capture.clone()).await;
+        let settings: SettingsHandle = Arc::new(RwLock::new(Settings::default()));
+        let mut app = App::new(
+            DaemonClient::new(base),
+            "fresh-session-then-respawn".to_string(),
+            settings,
+        );
+
+        app.start_bang_command("echo hi".to_string());
+
+        // 首个 bang：upsert → 订阅 → POST shell。
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while capture.shells.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("shell POST must be issued");
+        assert!(
+            wait_for_subscribers(&capture, 1).await,
+            "the first bang must establish a live SSE subscription"
+        );
+
+        // 后续 server-side turn / `/clear` 的 respawn：abort 旧 reader，再 spawn。
+        app.respawn_session_event_reader(None);
+        // 新 reader 必须建立自己的订阅（若 abort 也误杀了新 reader，这里
+        // 会超时 —— 防止「修法变成谁都不连」）。
+        tokio::time::timeout(Duration::from_secs(3), async {
+            // 旧 reader 被 abort 后释放连接 → 新 reader 订阅。两者交错，
+            // 计数可能短暂为 0、1 或 2，所以等到「至少一次新连接」。
+            while capture.live_subscribers.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the respawn must establish a new live SSE subscription");
+        // 给被 abort 的旧 reader 一个调度窗口去关闭连接（axum 在 drop
+        // Sse body 时递减计数）。
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        assert_eq!(
+            capture.live_subscribers.load(Ordering::SeqCst),
+            1,
+            "aborting the stored handle must cancel the REAL reader; a detached \
+             inner reader keeps a second subscription alive and double-delivers"
+        );
+        assert_eq!(
+            capture.upserts.load(Ordering::SeqCst),
+            1,
+            "the upsert runs exactly once; the plain respawn must not re-upsert"
+        );
+
+        if let Some(handle) = app.session_event_reader.take() {
+            handle.abort();
+        }
+        server.abort();
+    }
+
+    /// 直接单测：对 `respawn_session_event_reader_after` 产出的 handle 调
+    /// `abort()` 后，内部 connect loop 不再重连。
+    ///
+    /// mock 的 SSE body 每次在短延迟后关闭，迫使 reader 不断重连（订阅
+    /// 计数持续增长）。abort 之后计数必须趋于平稳 —— 若 handle 只是包装
+    /// 层，被 detach 的内部 reader 会继续重连、计数继续增长。
+    #[tokio::test]
+    async fn aborting_the_stored_handle_stops_the_inner_connect_loop() {
+        /// SSE 立刻关闭，reader 会 backoff 后重连；统计订阅次数。
+        async fn subscribe_then_close(
+            State(capture): State<BangCapture>,
+        ) -> Result<Sse<impl futures::Stream<Item = Result<Event, Infallible>>>, StatusCode>
+        {
+            if capture.upserts.load(Ordering::SeqCst) == 0 {
+                return Err(StatusCode::NOT_FOUND);
+            }
+            capture.live_subscribers.fetch_add(1, Ordering::SeqCst);
+            Ok(Sse::new(futures::stream::empty()))
+        }
+        let capture = BangCapture::default();
+        let router = Router::new()
+            .route(
+                "/api/v1/sessions/:id",
+                get(bang_session_exists).put(bang_upsert),
+            )
+            .route("/api/v1/sessions/:id/events", get(subscribe_then_close))
+            .route("/api/v1/sessions/:id/shell", post(bang_shell))
+            .with_state(capture.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind reconnect server");
+        let address = listener.local_addr().expect("reconnect server address");
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router)
+                .await
+                .expect("serve reconnect server");
+        });
+        let settings: SettingsHandle = Arc::new(RwLock::new(Settings::default()));
+        let mut app = App::new(
+            DaemonClient::new(format!("http://{address}")),
+            "fresh-session-abort".to_string(),
+            settings,
+        );
+
+        let plan = app.initial_upsert_plan();
+        assert!(
+            plan.is_some(),
+            "precondition: fresh session needs an upsert"
+        );
+        app.respawn_session_event_reader_after(plan, None);
+
+        // 等 reader 至少连上 2 次（进入重连循环）。
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while capture.live_subscribers.load(Ordering::SeqCst) < 2 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("reader must reconnect at least twice");
+
+        let handle = app
+            .session_event_reader
+            .take()
+            .expect("a reader handle must be stored");
+        handle.abort();
+        let at_abort = capture.live_subscribers.load(Ordering::SeqCst);
+        // 给一个 backoff 周期（250ms 起）以上的窗口。
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        assert_eq!(
+            capture.live_subscribers.load(Ordering::SeqCst),
+            at_abort,
+            "after abort the connect loop must not reconnect"
+        );
+        assert_eq!(capture.upserts.load(Ordering::SeqCst), 1);
+
         server.abort();
     }
 }

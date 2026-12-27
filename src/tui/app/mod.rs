@@ -209,6 +209,10 @@ pub struct App {
     /// Join handle of the daemon session-event SSE reader (server-side mode).
     /// Recreated on each server-side run and on session switch so the
     /// subscription always follows the current session id (abort + respawn).
+    /// Always the **real** reader task (prelude included, see
+    /// `spawn_session_event_reader_with_prelude`) — never an outer wrapper —
+    /// so `abort()` on respawn cancels the SSE connection itself rather than
+    /// detaching it (N-1: a detached reader double-delivered every event).
     session_event_reader: Option<tokio::task::JoinHandle<()>>,
     session_event_last_seq: Arc<std::sync::atomic::AtomicU64>,
     /// Join handle of the daemon subagent trace SSE reader (server-side mode).
@@ -594,8 +598,10 @@ impl App {
     /// `GET /sessions/:id/events` answers 404 while the daemon does not know
     /// the id, and the reader treats every non-2xx as a retryable error, so
     /// subscribing first would spin in backoff and `ready` could never fire.
-    /// The reader is (re)created immediately so the handle reflects the new
-    /// subscription, but its connect is gated on the upsert finishing.
+    /// The upsert runs as a **prelude inside the reader task itself** (not in
+    /// an outer wrapper), so the stored handle is the real reader's: a later
+    /// respawn's `abort()` cancels prelude and connect loop together and no
+    /// inner task is left detached with its own subscription (N-1).
     /// An upsert failure is not fatal: the reader still connects (and keeps
     /// retrying), so the caller's timeout fallback stays reachable.
     fn respawn_session_event_reader_after(
@@ -611,26 +617,11 @@ impl App {
         let tx = self.event_tx.clone();
         let shutdown = self.shutdown_flag.clone();
         let last_seq = self.session_event_last_seq.clone();
-        self.session_event_reader = Some(tokio::spawn(async move {
-            if let Some(plan) = upsert {
-                if let Err(error) = plan.run().await {
-                    tracing::warn!(
-                        session_id = %sid,
-                        error = %error,
-                        "initial session upsert before bang command failed; \
-                         the event subscription may stay unavailable"
-                    );
-                    let _ = tx.send(AppEvent::SystemNotice(format!(
-                        "! 会话尚未在 daemon 注册（{error}），命令输出可能无法显示"
-                    )));
-                }
-            }
-            crate::tui::app::server_side::spawn_session_event_reader(
-                client, sid, tx, shutdown, ready, last_seq,
-            )
-            .await
-            .ok();
-        }));
+        self.session_event_reader = Some(
+            crate::tui::app::server_side::spawn_session_event_reader_with_prelude(
+                client, sid, tx, shutdown, ready, last_seq, upsert,
+            ),
+        );
     }
 
     /// (Re)create the server-side subagent trace SSE reader for the current

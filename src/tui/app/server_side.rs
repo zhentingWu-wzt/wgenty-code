@@ -330,10 +330,51 @@ pub(crate) fn spawn_session_event_reader(
     session_id: String,
     event_tx: mpsc::UnboundedSender<AppEvent>,
     shutdown: Arc<AtomicBool>,
-    mut ready: Option<oneshot::Sender<()>>,
+    ready: Option<oneshot::Sender<()>>,
     last_seq: Arc<std::sync::atomic::AtomicU64>,
 ) -> tokio::task::JoinHandle<()> {
+    spawn_session_event_reader_with_prelude(
+        client, session_id, event_tx, shutdown, ready, last_seq, None,
+    )
+}
+
+/// [`spawn_session_event_reader`] with an async *prelude* that runs inside the
+/// spawned task **before** the first connect attempt.
+///
+/// The prelude must live inside this task — not in an outer wrapper that
+/// awaits the returned handle — so the `JoinHandle` the caller stores is the
+/// handle of the task that owns the SSE connection. Aborting it then cancels
+/// the whole unit (prelude + connect loop). A wrapper-level handle only
+/// cancelled the wrapper and *detached* the inner reader (tokio: dropping a
+/// `JoinHandle` detaches the task), which left a second live subscription
+/// whose local cursor duplicated every event.
+///
+/// Prelude failure is non-fatal: it is surfaced as a `SystemNotice` and the
+/// reader still enters the connect loop (which keeps retrying), so the
+/// caller's timeout fallback remains reachable.
+pub(crate) fn spawn_session_event_reader_with_prelude(
+    client: DaemonClient,
+    session_id: String,
+    event_tx: mpsc::UnboundedSender<AppEvent>,
+    shutdown: Arc<AtomicBool>,
+    mut ready: Option<oneshot::Sender<()>>,
+    last_seq: Arc<std::sync::atomic::AtomicU64>,
+    prelude: Option<super::input::InitialUpsertPlan>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        if let Some(plan) = prelude {
+            if let Err(error) = plan.run().await {
+                tracing::warn!(
+                    session_id = %session_id,
+                    error = %error,
+                    "initial session upsert before bang command failed; \
+                     the event subscription may stay unavailable"
+                );
+                let _ = event_tx.send(AppEvent::SystemNotice(format!(
+                    "! 会话尚未在 daemon 注册（{error}），命令输出可能无法显示"
+                )));
+            }
+        }
         let initial_backoff = std::time::Duration::from_millis(250);
         let max_backoff = std::time::Duration::from_secs(2);
         let mut backoff = initial_backoff;
