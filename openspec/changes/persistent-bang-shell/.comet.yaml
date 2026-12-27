@@ -6,14 +6,14 @@ build_pause: null
 subagent_dispatch: confirmed
 tdd_mode: tdd
 isolation: branch
-verify_mode: null
+verify_mode: full
 auto_transition: true
 base_ref: 47b35a6b1cc18baafa69ccfa6af67863c1dbc32c
 design_doc: docs/superpowers/specs/2026-12-25-persistent-bang-shell-design.md
 plan: docs/superpowers/plans/2026-12-25-persistent-bang-shell.md
 verify_result: pending
-verification_report: null
-branch_status: pending
+verification_report: docs/superpowers/reports/2026-12-27-persistent-bang-shell-verify.md
+branch_status: handled
 created_at: 2026-12-25
 verified_at: null
 archived: false
