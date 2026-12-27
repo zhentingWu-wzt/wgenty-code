@@ -3280,9 +3280,7 @@ async fn run_session_turn(
         stop_reason,
         error_summary.as_deref(),
     );
-    if std::env::var("FIRE_STOP_DISABLED").is_err() {
-        crate::daemon::run_hook_helpers::fire_stop(&state.hook_manager, stop_ctx).await;
-    }
+    crate::daemon::run_hook_helpers::fire_stop(&state.hook_manager, stop_ctx).await;
 
     // 8a. Steering reconcile: any "send now" message this turn never consumed
     // goes back to the FIFO head (pending again). Runs AFTER the final save
