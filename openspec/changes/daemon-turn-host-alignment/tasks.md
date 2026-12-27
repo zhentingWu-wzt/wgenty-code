@@ -32,14 +32,16 @@
 ## 6. verify 阶段手动验收（自 build 阶段移入）
 
 > 以下项需真实 TUI 交互，subagent/headless 环境无法执行。经用户确认（2026-12-27），
-> 这些手动验收项从 build 阶段（原 4.3）移出，作为 verify 阶段的正式验收内容。
-> 每项需有记录的观察结果；任何一项不通过则新增修复任务。
+> 这些手动验收项从 build 阶段（原 4.3）移出，作为 verify 阶段的正式验收内容，
+> 不属 build 任务（故不以 build checkbox 形式列出）。verify 阶段逐项记录观察结果；
+> 任何一项不通过则新增修复任务。
 
-- [ ] 6.1 默认 server-side 模式下逐项验证 TUI 独有能力：
-  - `/undo` 列出并回滚本 turn 文件改动
-  - plan mode 阻止写工具并展示计划
-  - `task` 子代理运行时 subagent 面板显示进度与路由徽章
-  - 权限弹窗与 `ask_user_question` 弹窗正常弹出并可答
-  - `/clear` 后新 turn 仍走 server-side
-  - `/server-side` 切 OFF 后客户端 loop 正常
-  - 全程观察 Stop hook 不再双触发（final review Fix 1 的修复点）
+默认 server-side 模式下需逐项验证的 TUI 独有能力（详见 `docs/design/2026-12-27-daemon-turn-host-alignment-verification.md` 的 4.3 节清单）：
+
+1. `/undo` 列出并回滚本 turn 文件改动
+2. plan mode 阻止写工具并展示计划
+3. `task` 子代理运行时 subagent 面板显示进度与路由徽章
+4. 权限弹窗与 `ask_user_question` 弹窗正常弹出并可答
+5. `/clear` 后新 turn 仍走 server-side
+6. `/server-side` 切 OFF 后客户端 loop 正常
+7. 全程观察 Stop hook 不再双触发（final review Fix 1 的修复点）
