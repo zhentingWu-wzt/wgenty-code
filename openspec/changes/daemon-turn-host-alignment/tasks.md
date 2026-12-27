@@ -7,8 +7,8 @@
 
 ## 2. RootToolPort 接入 PreToolUse / PostToolUse
 
-- [ ] 2.1 `RootToolPort::execute` 步骤 4 由 `registry.execute_with_context` 改为 `ToolExecutor::execute_with_hooks_raw`。`ToolExecutor` **不新增字段**：经已有的 `state: Option<Weak<DaemonState>>` 升级后借用 `state.tool_executor`（与 `session_rules` 同源）；`state = None`（现有测试构造器）时回退到 `registry.execute_with_context`（即现状行为）。新增一个带 `hook_manager` 的测试构造路径，使 hook 分支可在不构造完整 `DaemonState` 的情况下单测。`Ok(output)` 沿用现有 `ToolResponse` 映射（content/metadata 无损），`Err(e)` 沿用 `Self::fail(code, message)` 路径。验证：`cargo check -p wgenty_code --all-targets` 通过；新增单测：配置 `PreToolUse` deny hook 时 `RootToolPort::execute(file_write)` 返回 `success:false` 且 `code == "hook_blocked"`、文件未写入；无 hook 配置时返回值与改动前逐字段一致。
-- [ ] 2.2 在 `RootToolPort::execute` 的 doc comment 中记录：policy → guardian → `task_management` 路由 → PreToolUse → registry → PostToolUse 的顺序，以及 `task_management` 分支不触发 hook 的有意差异（见 design D1）。验证：`cargo doc --no-deps -p wgenty_code` 无 warning。
+- [x] 2.1 `RootToolPort::execute` 步骤 4 由 `registry.execute_with_context` 改为 `ToolExecutor::execute_with_hooks_raw`。`ToolExecutor` **不新增字段**：经已有的 `state: Option<Weak<DaemonState>>` 升级后借用 `state.tool_executor`（与 `session_rules` 同源）；`state = None`（现有测试构造器）时回退到 `registry.execute_with_context`（即现状行为）。新增一个带 `hook_manager` 的测试构造路径，使 hook 分支可在不构造完整 `DaemonState` 的情况下单测。`Ok(output)` 沿用现有 `ToolResponse` 映射（content/metadata 无损），`Err(e)` 沿用 `Self::fail(code, message)` 路径。验证：`cargo check -p wgenty_code --all-targets` 通过；新增单测：配置 `PreToolUse` deny hook 时 `RootToolPort::execute(file_write)` 返回 `success:false` 且 `code == "hook_blocked"`、文件未写入；无 hook 配置时返回值与改动前逐字段一致。
+- [x] 2.2 在 `RootToolPort::execute` 的 doc comment 中记录：policy → guardian → `task_management` 路由 → PreToolUse → registry → PostToolUse 的顺序，以及 `task_management` 分支不触发 hook 的有意差异（见 design D1）。验证：`cargo doc --no-deps -p wgenty_code` 无 warning。
 
 ## 3. daemon 路径 Stop / Notification hook
 
