@@ -12,6 +12,7 @@ import {
   stopSessionTurn,
 } from "./agent/sessionRunner";
 import { useContinuationObserver } from "./hooks/useContinuationObserver";
+import { useRunReattach } from "./hooks/useRunReattach";
 import { useBackgroundResults } from "./hooks/useBackgroundResults";
 import { useShellOutput } from "./hooks/useShellOutput";
 import { useSessionManager } from "./state/sessionManager";
@@ -312,6 +313,10 @@ export function App() {
   // Observe daemon-initiated runs (subagent synthesis continuations) live —
   // otherwise web only renders turns it started itself.
   useContinuationObserver(client);
+
+  // Re-attach observers to runs that were started before a refresh/reconnect —
+  // without this, a surviving daemon-side run stops updating the chat.
+  useRunReattach(client);
 
   // Mirror background-task completions (global `background_result` events)
   // into the owning session's task list so cards flip to done with their real

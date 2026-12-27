@@ -1168,6 +1168,58 @@ describe("awaitTurnOverWs (run adoption / sync_lost reconcile)", () => {
     await settleGrace();
     await expect(p).resolves.toBe("finished");
   });
+
+  it("observer idle timeout probes the run slot before settling idle", async () => {
+    // Refresh-reattach regression: the run is mid-LLM-round (silent for the
+    // whole idle window). Silence alone must NOT settle "idle" — the probe
+    // sees an active run and the observer keeps waiting for the terminal.
+    const h = harness(() => {});
+    const probe = vi.fn(async () => ({ run_id: "r-live", queued: 0 }));
+    const p = awaitTurnOverWs({
+      ...h.opts,
+      idleTimeoutMs: 20_000,
+      fetchRunState: probe,
+    });
+    await flush();
+    await vi.advanceTimersByTimeAsync(20_000);
+    await flush();
+    expect(probe).toHaveBeenCalledTimes(1);
+    // Still pending (not "idle") — the run is alive server-side.
+    h.push(seamEvent(1, "r-live", "turn_done", { finish_reason: "stop" }));
+    await settleGrace();
+    await expect(p).resolves.toBe("finished");
+  });
+
+  it("observer idle timeout settles idle when the probe sees no activity", async () => {
+    // The run finished inside the attach gap: probe says idle → settle idle
+    // (history loads the persisted turn the normal way).
+    const h = harness(() => {});
+    const probe = vi.fn(async () => ({ run_id: null, queued: 0 }));
+    const p = awaitTurnOverWs({
+      ...h.opts,
+      idleTimeoutMs: 20_000,
+      fetchRunState: probe,
+    });
+    await flush();
+    await vi.advanceTimersByTimeAsync(20_000);
+    await flush();
+    await expect(p).resolves.toBe("idle");
+  });
+
+  it("observer idle timeout falls back to idle when the probe fails", async () => {
+    const h = harness(() => {});
+    const p = awaitTurnOverWs({
+      ...h.opts,
+      idleTimeoutMs: 20_000,
+      fetchRunState: async () => {
+        throw new Error("daemon down");
+      },
+    });
+    await flush();
+    await vi.advanceTimersByTimeAsync(20_000);
+    await flush();
+    await expect(p).resolves.toBe("idle");
+  });
 });
 
 describe("applyShellOutput", () => {

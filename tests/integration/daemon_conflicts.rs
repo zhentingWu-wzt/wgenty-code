@@ -75,6 +75,75 @@ async fn interaction_double_resolve_second_gets_409_with_standing_answer() {
     assert_eq!(unknown.status(), reqwest::StatusCode::NOT_FOUND);
 }
 
+/// Refresh-recovery contract: a pending ask_user_question (registered the way
+/// the server-side loop does) is visible via `GET /interactions/pending`, so a
+/// refreshed web client can re-surface the prompt and answer it — without this
+/// endpoint the blocked loop wedges the session forever (the fix for the
+/// "stuck thinking after refresh" bug). Resolving empties the snapshot.
+#[tokio::test]
+async fn pending_interactions_lists_blocked_question_for_refresh_recovery() {
+    let d = spawn_daemon().await;
+
+    let payload = QuestionPayload {
+        request_id: "req-refresh".to_string(),
+        session_id: "s-refresh".to_string(),
+        question: "which framework?".to_string(),
+        options: vec![],
+        multi_select: false,
+    };
+    let bridge = d.state.interaction_bridge.clone();
+    let waiter = tokio::spawn(async move { bridge.request(payload).await });
+    for _ in 0..100 {
+        if !d.state.interaction_bridge.pending().await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    let listed = d
+        .client
+        .get(format!("{}/interactions/pending", d.base))
+        .send()
+        .await
+        .expect("list pending interactions");
+    assert_eq!(listed.status(), reqwest::StatusCode::OK);
+    let body: serde_json::Value = listed.json().await.unwrap();
+    let pending = body["pending"].as_array().expect("pending array");
+    assert!(
+        pending.iter().any(|q| q["request_id"] == "req-refresh"
+            && q["session_id"] == "s-refresh"
+            && q["question"] == "which framework?"),
+        "the blocked question must be re-surfaceable after a refresh: {pending:?}"
+    );
+
+    // Answer it the way the web QuestionModal does; the snapshot empties and
+    // the loop unblocks — the queued user message proceeds.
+    let resolved = d
+        .client
+        .post(format!("{}/interactions/req-refresh/resolve", d.base))
+        .json(&serde_json::json!({ "answer": r#"{"selected":["A"]}"# }))
+        .send()
+        .await
+        .expect("resolve");
+    assert_eq!(resolved.status(), reqwest::StatusCode::OK);
+    assert_eq!(waiter.await.expect("waiter joins"), r#"{"selected":["A"]}"#);
+
+    let after = d
+        .client
+        .get(format!("{}/interactions/pending", d.base))
+        .send()
+        .await
+        .expect("list after resolve");
+    let body: serde_json::Value = after.json().await.unwrap();
+    assert!(
+        body["pending"]
+            .as_array()
+            .expect("pending array")
+            .is_empty(),
+        "resolved question must leave the pending snapshot"
+    );
+}
+
 /// Brief Step 3.2: subagent `resolve-permission` has the same 409 semantics.
 #[tokio::test]
 async fn subagent_permission_double_resolve_second_gets_409() {

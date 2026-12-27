@@ -27,6 +27,7 @@ import type {
   GetTodosResponse,
   HealthResponse,
   ProvidersResponse,
+  QuestionPayload,
   ResetSessionModelResponse,
   ListPendingPermissionsResponse,
   ListTasksResponse,
@@ -385,6 +386,14 @@ export class DaemonClient {
    *  trace-stream reconnect (pending state otherwise lives only in memory). */
   async listPendingPermissions(): Promise<ListPendingPermissionsResponse> {
     return jsonOrThrow(await this.authedFetch(`${this.base}/tools/pending-permissions`));
+  }
+
+  /** GET /interactions/pending — ask_user_question prompts still blocking a
+   *  server-side loop. Reconnect-recovery counterpart of
+   *  listPendingPermissions: `question_pending` is push-only (not persisted),
+   *  so a page refresh loses the prompt unless it is re-fetched here. */
+  async listPendingInteractions(): Promise<{ pending: QuestionPayload[] }> {
+    return jsonOrThrow(await this.authedFetch(`${this.base}/interactions/pending`));
   }
 
   // ── Models ─────────────────────────────────────────────────────────────────

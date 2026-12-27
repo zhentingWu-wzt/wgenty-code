@@ -229,10 +229,39 @@ export function awaitTurnOverWs(opts: {
     const onAbort = () => settle(received === 0 && opts.idleTimeoutMs ? "idle" : "aborted");
     abort.addEventListener("abort", onAbort, { once: true });
 
+    // Idle guard, upgraded: a quiet stretch is NOT proof that the run is over.
+    // A long LLM round (or a run blocked on a question) emits no events for
+    // minutes, so an observer that settles "idle" on silence alone would
+    // detach mid-run and the session would stop updating (the refresh
+    // reattach bug). When a reconcile probe is available, silence first
+    // triggers ONE probe: an actually-idle session settles "idle", a still
+    // active one keeps waiting under the reconcile cadence until the terminal
+    // event arrives or the probe sees the slot go quiet. Without a probe the
+    // old behavior stands (settle "idle" on first silence).
+    const handleIdleTimeout = async (): Promise<void> => {
+      if (received > 0 || settled || !opts.fetchRunState) {
+        if (received === 0 && !settled) settle("idle");
+        return;
+      }
+      let st: SessionRunStatus | null = null;
+      try {
+        st = await opts.fetchRunState();
+      } catch {
+        settle("idle"); // probe failed: don't hold a phantom "running"
+        return;
+      }
+      if (settled) return;
+      if (!st || (st.run_id === null && st.queued === 0)) {
+        settle("idle");
+        return;
+      }
+      armReconcile(); // keep waiting; the probe settles when the run ends
+    };
+
     const idleTimer =
       opts.idleTimeoutMs !== undefined
         ? setTimeout(() => {
-            if (received === 0) settle("idle");
+            void handleIdleTimeout();
           }, opts.idleTimeoutMs)
         : null;
 

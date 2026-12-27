@@ -121,14 +121,19 @@ export function usePermissionTrace(client: DaemonClient | null): void {
   useEffect(() => {
     if (!client) return;
 
-    // Re-surface still-blocked permission prompts after a (re)connect:
-    // pending state lives only in memory, so a page refresh or a reconnect
-    // gap would otherwise leave the daemon's bridge waiting forever with no
-    // modal to answer (the prompt simply never reappears).
-    const recoverPendingPermissions = async () => {
+    // Re-surface still-blocked prompts after a (re)connect: pending state
+    // lives only in memory, so a page refresh or a reconnect gap would
+    // otherwise leave the daemon's bridges waiting forever with no modal to
+    // answer (the prompt simply never reappears). Permissions come from
+    // /tools/pending-permissions; ask_user_question prompts come from
+    // /interactions/pending — question_pending trace events are push-only
+    // (never persisted, never in transcript replay), so without this fetch a
+    // refresh permanently hides the question and the blocked run wedges the
+    // session's queue (every later message sits "thinking" forever).
+    const recoverPendingPrompts = async () => {
+      const m = useSessionManager.getState();
       try {
         const { pending } = await client.listPendingPermissions();
-        const m = useSessionManager.getState();
         for (const p of pending) {
           const target = routeTarget(p.from);
           if (!target) continue;
@@ -138,11 +143,24 @@ export function usePermissionTrace(client: DaemonClient | null): void {
       } catch {
         // Best-effort; the next reconnect retries.
       }
+      try {
+        const { pending } = await client.listPendingInteractions();
+        for (const q of pending) {
+          const target = routeTarget(q.session_id);
+          if (!target) continue;
+          // Don't clobber a prompt already surfaced by a live race with the
+          // trace stream (pushQuestion dedupes by request_id).
+          target.store.getState().pushQuestion(q);
+          m.setStatus(target.id, "awaiting_approval");
+        }
+      } catch {
+        // Best-effort; the next reconnect retries.
+      }
     };
 
     const unsubTrace = wsChannel.subscribeTrace(handleEvent);
     const unsubReconnect = wsChannel.onReconnected(() => {
-      void recoverPendingPermissions();
+      void recoverPendingPrompts();
       replayActiveSession();
     });
     wsChannel.connect();
