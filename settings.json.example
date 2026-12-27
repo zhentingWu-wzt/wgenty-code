@@ -1,0 +1,255 @@
+{
+  "models": {
+    "transport": {
+      "max_tokens": 128000,
+      "timeout": 300,
+      "streaming": true,
+      "beta_headers": [],
+      "strip_reasoning_content": null,
+      "max_concurrent_llm_requests": 8
+    },
+    "providers": {
+      "Kimi": {
+        "display_name": null,
+        "base_url": "https://api.kimi.com/coding/v1",
+        "api_key": "sk-xxxx-REPLACE-WITH-YOUR-KIMI-KEY",
+        "protocol": "openai",
+        "models": [
+          { "name": "kimi-for-coding", "tier": "medium", "api_key": null, "base_url": null, "context_window": null, "temperature": null },
+          { "name": "kimi-for-coding-highspeed", "tier": null, "api_key": null, "base_url": null, "context_window": null, "temperature": null },
+          { "name": "k3.1-pro", "tier": "heavy", "api_key": null, "base_url": null, "context_window": null, "temperature": null },
+          { "name": "k3.2-flash", "tier": "light", "api_key": null, "base_url": null, "context_window": null, "temperature": null }
+        ]
+      },
+      "LiteLLM": {
+        "display_name": null,
+        "base_url": "http://localhost:4000",
+        "api_key": "sk-REPLACE-WITH-YOUR-LITELLM-KEY",
+        "protocol": "openai",
+        "models": [
+          { "name": "deepseek-v4.1-flash", "tier": "light", "api_key": null, "base_url": null, "context_window": null, "temperature": null },
+          { "name": "zai/glm-5.3-flash", "tier": "light", "api_key": null, "base_url": null, "context_window": null, "temperature": null },
+          { "name": "zai/glm-5.3", "tier": "medium", "api_key": null, "base_url": null, "context_window": null, "temperature": null },
+          { "name": "moonshot/kimi-k3", "tier": "medium", "api_key": null, "base_url": null, "context_window": null, "temperature": null },
+          { "name": "zai/glm-5.4", "tier": "heavy", "api_key": null, "base_url": null, "context_window": null, "temperature": null },
+          { "name": "moonshot/kimi-k3.1-pro", "tier": "heavy", "api_key": null, "base_url": null, "context_window": null, "temperature": null }
+        ]
+      },
+      "Zhipu": {
+        "display_name": null,
+        "base_url": "https://api.z.ai/api/coding/paas/v4",
+        "api_key": "REPLACE-WITH-YOUR-ZHIPU-KEY.id",
+        "protocol": "openai",
+        "models": [
+          { "name": "glm-5.3", "tier": "medium", "api_key": null, "base_url": null, "context_window": null, "temperature": null },
+          { "name": "glm-5.3-flash", "tier": "light", "api_key": null, "base_url": null, "context_window": null, "temperature": null },
+          { "name": "glm-5.4", "tier": "heavy", "api_key": null, "base_url": null, "context_window": null, "temperature": null }
+        ]
+      },
+      "Zhipu-Max": {
+        "display_name": null,
+        "base_url": "https://open.bigmodel.cn/api/coding/paas/v4",
+        "api_key": "REPLACE-WITH-YOUR-ZHIPU-MAX-KEY.id",
+        "protocol": "openai",
+        "models": [
+          { "name": "glm-5.3", "tier": "medium", "api_key": null, "base_url": null, "context_window": null, "temperature": null },
+          { "name": "glm-5.3-flash", "tier": "light", "api_key": null, "base_url": null, "context_window": null, "temperature": null },
+          { "name": "glm-5.4", "tier": "heavy", "api_key": null, "base_url": null, "context_window": null, "temperature": null }
+        ]
+      },
+      "OpenCode": {
+        "display_name": null,
+        "base_url": "https://opencode.ai/inference/go",
+        "api_key": "oc_sk_REPLACE-WITH-YOUR-OPENCODE-KEY",
+        "protocol": null,
+        "models": [
+          { "name": "deepseek-v4.1-flash", "tier": "light", "api_key": null, "base_url": null, "context_window": null, "temperature": null },
+          { "name": "glm-5.3", "tier": "medium", "api_key": null, "base_url": null, "context_window": null, "temperature": null },
+          { "name": "kimi-k3", "tier": "medium", "api_key": null, "base_url": null, "context_window": null, "temperature": null },
+          { "name": "qwen3.8-max", "tier": "medium", "api_key": null, "base_url": null, "context_window": null, "temperature": null },
+          { "name": "minimax-m3", "tier": "medium", "api_key": null, "base_url": null, "context_window": null, "temperature": null },
+          { "name": "deepseek-v4-pro", "tier": "heavy", "api_key": null, "base_url": null, "context_window": null, "temperature": null }
+        ]
+      }
+    },
+    "active_model": {
+      "provider": "Zhipu-Max",
+      "model": "glm-5.4"
+    },
+    "active_profile": null,
+    "roles": {},
+    "routing": {
+      "enabled": true,
+      "llm_fallback": true,
+      "boundary_low": 0.3,
+      "boundary_high": 0.7
+    },
+    "context_window": 1000000
+  },
+  "agent": {
+    "plan_mode": false,
+    "max_rounds": 1000,
+    "stream_max_retries": 3,
+    "stream_idle_timeout_secs": 300,
+    "token_budget": {
+      "main_k": 0,
+      "subagent_default_k": 0
+    },
+    "subagent": {
+      "max_depth": 2,
+      "max_concurrent": 5,
+      "timeout_secs": 10800,
+      "streaming": true,
+      "token_budget_k": null,
+      "max_rounds": 500,
+      "plan_mode": null,
+      "permission_mode": null,
+      "ask_strategy": "escalate_to_user",
+      "explore_readonly": true,
+      "approval_timeout_secs": 60,
+      "timeout_decision": "deny",
+      "fallback_models": [],
+      "trace": {
+        "sink": "both",
+        "dir": null,
+        "context_char_limit": 2000
+      },
+      "rlm": {
+        "enabled": null,
+        "delegate_tool": null,
+        "auto_routing": null,
+        "retry_enabled": null,
+        "max_replan_cycles": null,
+        "jaccard_threshold": null
+      },
+      "prompt": {
+        "include": {
+          "permissions": null,
+          "developer": null,
+          "collaboration": null,
+          "environment": null,
+          "skills": null
+        },
+        "developer_instructions": null,
+        "collaboration_mode": null,
+        "model_instructions_file": null
+      }
+    },
+    "rlm": {
+      "enabled": true,
+      "delegate_tool": true,
+      "auto_routing": true,
+      "retry_enabled": true,
+      "max_replan_cycles": 2,
+      "jaccard_threshold": 0.8
+    },
+    "autonomous": {
+      "enabled": false,
+      "poll_interval_secs": 2,
+      "max_idle_polls": 30
+    },
+    "checkpoint": {
+      "keep_n": 10
+    },
+    "exec_session": {
+      "enabled": true,
+      "auto_retry_max": 2
+    }
+  },
+  "prompt": {
+    "include": {
+      "permissions": true,
+      "developer": true,
+      "collaboration": true,
+      "environment": true,
+      "skills": true
+    },
+    "developer_instructions": null,
+    "collaboration_mode": null,
+    "model_instructions_file": null,
+    "debug_dump_reminder": false
+  },
+  "plugins": {
+    "enabled": true,
+    "dir": "~/.wgenty-code/plugins",
+    "auto_update": true,
+    "enabled_map": {},
+    "marketplaces": null
+  },
+  "storage": {
+    "working_dir": ".",
+    "memory": {
+      "enabled": true,
+      "consolidation_interval": 24,
+      "max_memories": 200,
+      "importance_threshold": 0.6,
+      "age_threshold_hours": 48,
+      "enable_auto_consolidation": true,
+      "recall_top_n": 3,
+      "recall_min_effective_importance": 0.3,
+      "write_importance_threshold": 0.6,
+      "max_extract_per_compaction": 3,
+      "exploration_epsilon": 0.0,
+      "staleness_check": true,
+      "staleness_penalty": 0.5
+    },
+    "transcript": {
+      "db_path": "~/.wgenty-code/subagent_transcripts.db",
+      "max_age_days": 30
+    }
+  },
+  "integrations": {
+    "mcp_servers": [
+      {
+        "name": "atlassian",
+        "filesystem_path": null,
+        "command": "npx",
+        "args": [
+          "-y",
+          "mcp-remote",
+          "https://mcp.atlassian.com/v1/mcp/authv2"
+        ],
+        "env": {},
+        "cwd": null,
+        "status": "unknown",
+        "capabilities": [],
+        "auto_start": true
+      }
+    ],
+    "hooks": {
+      "PreToolUse": [
+        [
+          {
+            "type": "command",
+            "matcher": "file_write|file_edit|apply_patch|Write|Edit|MultiEdit|NotebookEdit",
+            "command": "~/.wgenty-code/hooks/your-guard-script.sh",
+            "timeout": 15
+          }
+        ]
+      ]
+    },
+    "voice": {
+      "enabled": false,
+      "push_to_talk": false,
+      "silence_threshold": 0.01,
+      "sample_rate": 16000
+    },
+    "guardian": {
+      "enabled": true,
+      "llm_review": false,
+      "auto_deny_critical": true
+    },
+    "codegraph": {
+      "dismissed_paths": []
+    },
+    "sandbox": {
+      "enabled": true,
+      "defaults_by_mode": {},
+      "fail_mode_by_mode": {}
+    }
+  },
+  "daemon": {
+    "event_buffer_capacity": 1024
+  },
+  "verbose": false
+}
