@@ -285,6 +285,13 @@ Path: `~/.wgenty-code/settings.json` (JSON, auto-generated)
 
 Key sections: `models`, `agent`, `prompt`, `plugins`, `storage`, `integrations`.
 
+Notable `agent` keys:
+
+| Key | Type | Default | Description |
+|:----|:-----|:--------|:------------|
+| `agent.plan_mode` | bool | `false` | Start in plan mode. |
+| `agent.client_side_loop` | bool | `false` | When `true`, the TUI defaults to the legacy client-side agent loop. Default `false` = server-side loop (the daemon owns the turn). The `/server-side` command toggles this per session. |
+
 See [WGENTY.md](../WGENTY.md#配置) for the full configuration reference.
 
 ## Environment Variables

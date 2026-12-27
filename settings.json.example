@@ -88,6 +88,10 @@
   },
   "agent": {
     "plan_mode": false,
+    // When true, the TUI defaults to the legacy client-side agent loop.
+    // Default false = server-side loop (daemon owns the turn). The
+    // `/server-side` command toggles this per session.
+    "client_side_loop": false,
     "max_rounds": 1000,
     "stream_max_retries": 3,
     "stream_idle_timeout_secs": 300,

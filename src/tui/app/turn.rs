@@ -1591,6 +1591,10 @@ mod tests {
     #[tokio::test]
     async fn server_terminal_event_releases_gate_and_starts_queued_input() {
         let mut app = build_app();
+        // This test exercises the legacy client-side turn flow: the queued
+        // input must start a local turn (handle set, gate released). Pin the
+        // loop mode explicitly since server-side is now the default.
+        app.server_side_loop = false;
         app.server_side_turn_active = true;
         app.pending_inputs
             .push_back(PendingInput::new("queued".to_string()));

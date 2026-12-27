@@ -301,6 +301,13 @@ pub struct App {
 }
 
 impl App {
+    /// Resolve the initial `server_side_loop` flag from settings.
+    /// `agent.client_side_loop = true` opts back into the legacy client-side
+    /// loop; the default (false) runs the server-side loop.
+    pub(crate) fn server_side_loop_from_settings(settings: &crate::config::Settings) -> bool {
+        !settings.agent.client_side_loop
+    }
+
     pub fn new(
         daemon_client: DaemonClient,
         session_id: String,
@@ -497,7 +504,7 @@ impl App {
                 AgentMode::Normal
             },
             previous_mode: None,
-            server_side_loop: false,
+            server_side_loop: Self::server_side_loop_from_settings(&settings),
             server_side_turn_active: false,
             session_event_reader: None,
             session_event_last_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -1270,6 +1277,15 @@ mod tests {
     fn format_startup_memories_empty_input() {
         let lines: Vec<String> = format_startup_memories(&[]);
         assert!(lines.is_empty());
+    }
+
+    #[test]
+    fn server_side_loop_defaults_true_unless_client_side_loop_set() {
+        let mut settings = crate::config::Settings::default();
+        // `client_side_loop` defaults to false → server-side loop is the default.
+        assert!(App::server_side_loop_from_settings(&settings));
+        settings.agent.client_side_loop = true;
+        assert!(!App::server_side_loop_from_settings(&settings));
     }
 }
 

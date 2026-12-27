@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **feat(tui): default to server-side loop with client-side fallback**：TUI 现在默认使用
+  server-side agent loop（daemon 拥有 turn 生命周期）。如需回退到旧的客户端 loop，
+  可在 `settings.json` 中设置 `agent.client_side_loop: true`；`/server-side` 命令仍可
+  按会话临时切换。
+
 - **`!` bash 模式（daemon 化流式 shell）**：`! <command>` 现在在 daemon 侧执行（每条
   命令一个进程、输出实时流式显示、可随时中断、工作目录跨命令传递），TUI 与 Web 共享
   同一实现：`POST /api/v1/sessions/:id/shell` + `/shell/cancel` 端点与 `shell_output`

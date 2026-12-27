@@ -285,6 +285,10 @@ impl Default for SubagentLimits {
 pub struct AgentConfig {
     #[serde(default)]
     pub plan_mode: bool,
+    /// When true, the TUI defaults to the client-side loop (legacy). Default
+    /// false = server-side loop. The `/server-side` command toggles per session.
+    #[serde(default)]
+    pub client_side_loop: bool,
     /// LLM round cap for the main agent. `None` → [`DEFAULT_MAX_ROUNDS`];
     /// `Some(0)` = unlimited; `Some(n)` = `n` rounds.
     #[serde(default)]
@@ -331,6 +335,7 @@ impl Default for AgentConfig {
     fn default() -> Self {
         Self {
             plan_mode: false,
+            client_side_loop: false,
             max_rounds: None,
             stream_max_retries: default_stream_max_retries(),
             stream_idle_timeout_secs: default_stream_idle_timeout_secs(),
