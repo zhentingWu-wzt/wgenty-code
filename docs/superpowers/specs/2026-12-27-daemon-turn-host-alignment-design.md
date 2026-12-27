@@ -2,6 +2,8 @@
 comet_change: daemon-turn-host-alignment
 role: technical-design
 canonical_spec: openspec
+archived-with: 2026-12-27-daemon-turn-host-alignment
+status: final
 ---
 
 # Daemon Turn Host Alignment — Technical Design

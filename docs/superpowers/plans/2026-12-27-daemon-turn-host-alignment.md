@@ -2,6 +2,7 @@
 change: daemon-turn-host-alignment
 design-doc: docs/superpowers/specs/2026-12-27-daemon-turn-host-alignment-design.md
 base-ref: aa7d49f164c4d4e9db18103d7fc5e456e5e1c1c9
+archived-with: 2026-12-27-daemon-turn-host-alignment
 ---
 
 # Daemon Turn Host Alignment 实施计划
@@ -39,6 +40,7 @@ base-ref: aa7d49f164c4d4e9db18103d7fc5e456e5e1c1c9
 - TUI：`server_side_loop: false`（`src/tui/app/mod.rs:500`），同函数读 `settings.agent.plan_mode`（`:319/:494`）。`AgentConfig{ plan_mode:bool, ... }`（`src/config/agent.rs:283`）——新键加在这里。
 - `event.rs:2338–2435` 的 `server_side_loop=false` 均在测试内，不改。
 
+archived-with: 2026-12-27-daemon-turn-host-alignment
 ---
 
 ## 任务依赖
@@ -50,6 +52,7 @@ base-ref: aa7d49f164c4d4e9db18103d7fc5e456e5e1c1c9
 - Task 5 无依赖（TUI 独立）。
 - Task 6 依赖全部。
 
+archived-with: 2026-12-27-daemon-turn-host-alignment
 ---
 
 ### Task 1: `ToolExecutor::execute_with_hooks_raw`
@@ -132,6 +135,7 @@ git commit -m "refactor(tools): expose execute_with_hooks_raw returning raw Tool
 
 完成后勾选 `tasks.md` 1.1、1.2（`state_handle` 的 when_state 读取逻辑随 raw 搬迁，既有 `test_state_handle_setter`/when_state 测试已覆盖；若需补 `state_handle=None` 时不匹配 when_state 的显式断言，在此补一个单测）。
 
+archived-with: 2026-12-27-daemon-turn-host-alignment
 ---
 
 ### Task 2: `RootToolPort::execute` 接入 PreToolUse/PostToolUse
@@ -207,6 +211,7 @@ git commit -m "feat(daemon): route RootToolPort execution through Pre/PostToolUs
 
 完成后勾选 `tasks.md` 2.1、2.2。
 
+archived-with: 2026-12-27-daemon-turn-host-alignment
 ---
 
 ### Task 4: 变量展开 `%<variables-key>%`（提前，供 Task 3 依赖）
@@ -275,6 +280,7 @@ git commit -m "feat(hooks): expand %<variables-key>% and populate common context
 
 完成后勾选 `tasks.md` 4.1。
 
+archived-with: 2026-12-27-daemon-turn-host-alignment
 ---
 
 ### Task 3: daemon 路径 Stop / Notification hook
@@ -391,6 +397,7 @@ git commit -m "feat(daemon): fire Stop and Notification hooks on server-side tur
 
 完成后勾选 `tasks.md` 3.1、3.2、3.3、3.4。
 
+archived-with: 2026-12-27-daemon-turn-host-alignment
 ---
 
 ### Task 5: TUI 默认 server-side + 回退键
@@ -455,6 +462,7 @@ git commit -m "feat(tui): default to server-side loop with client-side fallback"
 
 完成后勾选 `tasks.md` 4.2、4.3、4.4。
 
+archived-with: 2026-12-27-daemon-turn-host-alignment
 ---
 
 ### Task 6: 集成验证
@@ -501,6 +509,7 @@ git commit -m "chore(daemon-turn-host-alignment): integration verification and s
 
 完成后勾选 `tasks.md` 5.1、5.2。
 
+archived-with: 2026-12-27-daemon-turn-host-alignment
 ---
 
 ## ⚠ 设计偏差（实施时注意）
