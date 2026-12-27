@@ -38,7 +38,7 @@ pub fn matches_matcher(
     false
 }
 
-/// Expand %tool%, %input%, and %<variables-key>% in a hook command string.
+/// Expand `%tool%`, `%input%`, and `%<variables-key>%` in a hook command string.
 ///
 /// Scan the original command exactly once. Replacement values are appended
 /// verbatim (after shell escaping) and are never scanned again, so a literal

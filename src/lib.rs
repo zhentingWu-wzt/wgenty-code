@@ -1,6 +1,14 @@
 //! Wgenty Code Rust — harness-centric agent infrastructure.
 //!
 //! Module organization mirrors the harness component model:
+// Note: historical rustdoc warnings (broken intra-doc links, bare URLs,
+// unclosed HTML tags in comments) are allowed crate-wide pending a dedicated
+// documentation-hygiene pass. New code must not introduce new doc warnings.
+#![allow(rustdoc::broken_intra_doc_links)]
+#![allow(rustdoc::private_intra_doc_links)]
+#![allow(rustdoc::invalid_html_tags)]
+#![allow(rustdoc::bare_urls)]
+#![allow(rustdoc::redundant_explicit_links)]
 //!   agent/       — core agent loop (s01+s02)
 //!   tools/       — agent hands: filesystem, search, execution, meta
 //!   knowledge/   — on-demand skill loading + magic docs (s05)

@@ -297,7 +297,8 @@ impl ToolExecutor {
     }
 
     /// Execute a tool call with Pre/Post hooks wrapping execution, returning
-    /// the raw [`ToolOutput`]/[`ToolError`] without any ChatMessage wrapping.
+    /// the raw [`crate::tools::ToolOutput`]/[`crate::tools::ToolError`] without
+    /// any ChatMessage wrapping.
     ///
     /// PreToolUse hooks with `when_state` filtering replace the old CometGuard
     /// phase-guard logic. If the workflow state matches a hook's `when_state`
