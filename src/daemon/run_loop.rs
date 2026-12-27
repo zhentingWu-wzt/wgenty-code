@@ -514,6 +514,7 @@ use crate::agent::{AgentExecutionContext, ToolContext, ToolInvocationId};
 use crate::api::ToolDefinition;
 use crate::daemon::state::{DaemonState, MESSAGE_QUEUE_MAX_DEPTH};
 use crate::permissions::policy::{PolicyDecision, ToolPermissionPolicy};
+use crate::runtime::hooks::HookManager;
 use crate::teams::permission_bridge::{PermissionBridge, StructuredApproval};
 use crate::tools::executor::validate_tool_call_shared;
 use crate::tools::{Tool, ToolRegistry};
@@ -797,6 +798,28 @@ impl RootToolPort {
             }),
         );
 
+        // Fire the Notification hook (CC-compatible `permission_prompt`)
+        // asynchronously so permission prompts reaching web/TUI clients also
+        // reach hook subscribers without blocking the indefinite waiter.
+        if let Some(state) = self.state.as_ref().and_then(std::sync::Weak::upgrade) {
+            let mut nctx = HookManager::notification_context(None, Some(&self.session_id));
+            nctx.tool_name = Some(perm.tool_name.clone());
+            nctx.variables
+                .insert("permission".to_string(), perm.reason.clone());
+            nctx.variables
+                .insert("subtype".to_string(), "permission_prompt".to_string());
+            let hm = Arc::clone(&state.hook_manager);
+            tokio::spawn(async move {
+                hm.fire(
+                    &crate::runtime::hooks::HookEvent::Notification,
+                    &nctx,
+                    None,
+                    Some("permission_prompt"),
+                )
+                .await;
+            });
+        }
+
         if !self.bridge.request_indefinite(approval).await {
             self.record_denial(&perm.tool_name, "permission_denied");
             return Err(Self::fail(
@@ -998,6 +1021,25 @@ impl InteractionPort for RootToolPort {
                 "multi_select": payload.multi_select,
             }),
         );
+        // Fire the Notification hook (CC-compatible `idle_prompt`)
+        // asynchronously so the question also reaches hook subscribers
+        // without blocking the interaction waiter.
+        if let Some(state) = self.state.as_ref().and_then(std::sync::Weak::upgrade) {
+            let mut nctx = HookManager::notification_context(None, Some(&self.session_id));
+            nctx.tool_input = Some(serde_json::Value::String(payload.question.clone()));
+            nctx.variables
+                .insert("subtype".to_string(), "idle_prompt".to_string());
+            let hm = Arc::clone(&state.hook_manager);
+            tokio::spawn(async move {
+                hm.fire(
+                    &crate::runtime::hooks::HookEvent::Notification,
+                    &nctx,
+                    None,
+                    Some("idle_prompt"),
+                )
+                .await;
+            });
+        }
         self.interaction_bridge.request(payload).await
     }
 }
@@ -1007,7 +1049,8 @@ impl InteractionPort for RootToolPort {
 use crate::agent::runtime::{
     assemble_post_compaction_history, estimate_prompt_tokens, run_agent_loop, split_for_compaction,
     ApiCompactor, ApiLlmPort, CompactionState, Compactor, LoopHooks, LoopTurnState,
-    MutexHistoryStore, RunLoopArgs, RuntimeConfig, StreamStyle, COMPACTION_STATE_VERSION,
+    MutexHistoryStore, RunLoopArgs, RuntimeConfig, RuntimeError, StreamStyle,
+    COMPACTION_STATE_VERSION,
 };
 use crate::api::{ApiClient, ChatMessage};
 use crate::context::memory_session::SessionMessage;
@@ -3024,9 +3067,11 @@ async fn run_session_turn(
 
     // 5b. Hook reminder: fire UserPromptSubmit hooks, collect injection
     // fragments, build a <system-reminder> block (mirrors TUI agent/mod.rs
-    // 280-326). The daemon's HookManager (runtime/hooks) already handles
-    // PreToolUse/PostToolUse for tool execution; this adds the turn-level
-    // prompt-submit path that was previously daemon-only absent.
+    // 280-326). Tool PreToolUse/PostToolUse hooks are fired by
+    // `RootToolPort::execute` through `ToolExecutor::execute_with_hooks_raw`.
+    // `run_session_turn::fire_stop` fires Stop after the final save;
+    // `resolve_ask` and `ask_user_question` fire the permission_prompt and
+    // idle_prompt Notification subtypes respectively.
     let hook_ctx = crate::runtime::hooks::types::HookContext {
         event: "UserPromptSubmit".to_string(),
         tool_name: None,
@@ -3177,14 +3222,27 @@ async fn run_session_turn(
     tokio::pin!(loop_future);
     let cancelled = cancel.cancelled();
     tokio::pin!(cancelled);
+    let mut stop_reason = "stop";
+    let mut error_summary: Option<String> = None;
     tokio::select! {
         biased;
         _ = &mut cancelled => {
             sink.publish_turn_error("run cancelled");
+            stop_reason = "cancelled";
         }
         result = &mut loop_future => {
             if let Err(e) = result {
                 sink.publish_turn_error(format!("run failed: {e}"));
+                match &e {
+                    RuntimeError::MaxRoundsExceeded { .. } => {
+                        stop_reason = "aborted";
+                    }
+                    _ => {
+                        stop_reason = "error";
+                        let summary: String = e.to_string().chars().take(500).collect();
+                        error_summary = Some(summary);
+                    }
+                }
             }
         }
     }
@@ -3210,6 +3268,20 @@ async fn run_session_turn(
     .await;
     if !final_save_succeeded {
         sink.publish_turn_error("run final history save failed; retry the turn");
+    }
+
+    // 8z. Stop hook: exactly one fire per turn that entered the loop, after
+    // the final save and before the steer restore. `stop_reason` /
+    // `error_summary` were recorded by the `select!` above; pre-loop failure
+    // paths returned earlier and never reach this point.
+    let stop_ctx = crate::daemon::run_hook_helpers::stop_hook_context(
+        session_id,
+        &cwd.to_string_lossy(),
+        stop_reason,
+        error_summary.as_deref(),
+    );
+    if std::env::var("FIRE_STOP_DISABLED").is_err() {
+        crate::daemon::run_hook_helpers::fire_stop(&state.hook_manager, stop_ctx).await;
     }
 
     // 8a. Steering reconcile: any "send now" message this turn never consumed
@@ -3324,11 +3396,1194 @@ mod tests {
     use crate::agent::runtime::ports::ToolPort;
     use crate::agent::runtime::{EventSink, RuntimeEvent};
     use crate::daemon::state::QueuedStatus;
+    use crate::runtime::hooks::{HookAction, HookDefinition, HookEvent, HookManager};
     use crate::teams::permission_bridge::PermissionBridge;
     use crate::tools::ToolRegistry;
     use std::collections::HashSet;
     use std::time::Duration;
     use tokio::sync::RwLock;
+
+    // ── Task 3: Stop / Notification hooks on daemon turn paths ───────────
+
+    /// Process-global recorder file for daemon hook tests. Hook definitions
+    /// use a `Command` action that appends one JSON line per fire, so the
+    /// real `HookManager::fire` path (matcher, subtype filter, timeout)
+    /// executes and `HookManager` stays `Send + Sync`.
+    fn recorder_dir() -> std::path::PathBuf {
+        static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+        DIR.get_or_init(|| {
+            let dir = std::env::temp_dir().join(format!(
+                "wgenty-daemon-hook-recorder-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::create_dir_all(&dir);
+            dir
+        })
+        .clone()
+    }
+
+    /// Per-test recorder file so concurrently running hook tests never read
+    /// each other's events.
+    fn recorder_path(test_name: &str) -> std::path::PathBuf {
+        recorder_dir().join(format!("{test_name}.jsonl"))
+    }
+
+    fn recorder_command(test_name: &str) -> String {
+        // Record one `key=value` token per variable; `expand_hook_variables`
+        // shell-quotes each expanded value, and the reader splits tokens and
+        // strips the single-quote escaping. Absent variables stay as the
+        // literal `%key%` token, which the reader treats as absent.
+        format!(
+            "echo event=%event% subtype=%subtype% stop_reason=%stop_reason% >> {}",
+            recorder_path(test_name).display()
+        )
+    }
+
+    fn recording_hook_manager(test_name: &str, subtype: &str) -> Arc<HookManager> {
+        let command = recorder_command(test_name);
+        let mut hm = HookManager::default();
+        hm.register_workflow_hooks(vec![
+            HookDefinition {
+                event: HookEvent::Stop,
+                matcher: None,
+                when_state: None,
+                actions: vec![HookAction::Command {
+                    command: command.clone(),
+                    timeout_secs: 5,
+                }],
+            },
+            HookDefinition {
+                event: HookEvent::Notification,
+                matcher: Some(subtype.to_string()),
+                when_state: None,
+                actions: vec![HookAction::Command {
+                    command,
+                    timeout_secs: 5,
+                }],
+            },
+        ]);
+        Arc::new(hm)
+    }
+
+    /// Swap `DaemonState::hook_manager` (test-only field access; these daemon
+    /// tests hold the only strong `Arc` at this point).
+    fn install_recording_hook(
+        state: &mut Arc<DaemonState>,
+        test_name: &str,
+        subtype: &str,
+    ) -> Arc<HookManager> {
+        let hm = recording_hook_manager(test_name, subtype);
+        Arc::get_mut(state)
+            .expect("state Arc must be unique to install recording hook")
+            .hook_manager = Arc::clone(&hm);
+        hm
+    }
+
+    fn recorded_events(test_name: &str) -> Vec<(String, Option<String>, Option<String>)> {
+        let path = recorder_path(test_name);
+        let Ok(content) = std::fs::read_to_string(&path) else {
+            return Vec::new();
+        };
+        // Each line is `event=.. subtype=.. stop_reason=..`; expanded values
+        // arrive shell-quoted ('..'), absent variables stay as `%key%`.
+        fn unquote(raw: &str) -> Option<String> {
+            if raw.starts_with('%') && raw.ends_with('%') {
+                return None;
+            }
+            // Values arrive shell-quoted ('..') when expanded via
+            // `shell_escape`; pass through as-is otherwise.
+            match raw.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+                Some(inner) => Some(inner.replace("'\\''", "'")),
+                None => Some(raw.to_string()),
+            }
+        }
+        content
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .filter_map(|l| {
+                let mut event = None;
+                let mut subtype = None;
+                let mut stop_reason = None;
+                for token in l.split_whitespace() {
+                    let Some((key, value)) = token.split_once('=') else {
+                        continue;
+                    };
+                    match key {
+                        "event" => event = unquote(value),
+                        "subtype" => subtype = unquote(value),
+                        "stop_reason" => stop_reason = unquote(value),
+                        _ => {}
+                    }
+                }
+                Some((event?, subtype, stop_reason))
+            })
+            .collect()
+    }
+
+    fn clear_recorded_events(test_name: &str) {
+        let _ = std::fs::remove_file(recorder_path(test_name));
+    }
+
+    /// Recorder command variant that additionally captures `error_summary`
+    /// (only present on the Stop context for `stop_reason == "error"`).
+    fn error_recorder_command(test_name: &str) -> String {
+        format!(
+            "echo event=%event% subtype=%subtype% stop_reason=%stop_reason% error_summary=%error_summary% >> {}",
+            recorder_path(test_name).display()
+        )
+    }
+
+    /// Recording hook manager whose Stop hook also records `error_summary`.
+    fn error_recording_hook_manager(test_name: &str) -> Arc<HookManager> {
+        let mut hm = HookManager::default();
+        hm.register_workflow_hooks(vec![HookDefinition {
+            event: HookEvent::Stop,
+            matcher: None,
+            when_state: None,
+            actions: vec![HookAction::Command {
+                command: error_recorder_command(test_name),
+                timeout_secs: 5,
+            }],
+        }]);
+        Arc::new(hm)
+    }
+
+    /// Read recorded error events, returning (event, stop_reason,
+    /// error_summary) triples.
+    fn recorded_error_events(test_name: &str) -> Vec<(String, Option<String>, Option<String>)> {
+        let path = recorder_path(test_name);
+        let Ok(content) = std::fs::read_to_string(&path) else {
+            return Vec::new();
+        };
+        fn unquote(raw: &str) -> Option<String> {
+            if raw.starts_with('%') && raw.ends_with('%') {
+                return None;
+            }
+            match raw.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+                Some(inner) => Some(inner.replace("'\\''", "'")),
+                None => Some(raw.to_string()),
+            }
+        }
+        content
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .filter_map(|l| {
+                let mut event = None;
+                let mut stop_reason = None;
+                let mut error_summary = None;
+                for token in l.split_whitespace() {
+                    let Some((key, value)) = token.split_once('=') else {
+                        continue;
+                    };
+                    match key {
+                        "event" => event = unquote(value),
+                        "stop_reason" => stop_reason = unquote(value),
+                        "error_summary" => error_summary = unquote(value),
+                        _ => {}
+                    }
+                }
+                Some((event?, stop_reason, error_summary))
+            })
+            .collect()
+    }
+
+    /// One SSE `data:` line for a streaming chunk carrying a tool_call delta.
+    fn tool_call_sse_line(index: usize, id: &str, name: &str, args_fragment: &str) -> String {
+        format!(
+            "data: {{\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"test-model\",\"choices\":[{{\"index\":0,\"delta\":{{\"tool_calls\":[{{\"index\":{},\"id\":\"{}\",\"type\":\"function\",\"function\":{{\"name\":\"{}\",\"arguments\":\"{}\"}}}}]}},\"finish_reason\":null}}]}}\n\n",
+            index, id, name, args_fragment
+        )
+    }
+
+    /// One SSE `data:` line terminating the stream with the given finish
+    /// reason and an empty delta.
+    fn finish_sse_line(finish_reason: &str) -> String {
+        format!(
+            "data: {{\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"test-model\",\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"{}\"}}]}}\n\n",
+            finish_reason
+        )
+    }
+
+    /// One server-side turn against a local mock upstream, with the
+    /// recording hook manager installed. Returns whether `run_session_turn`
+    /// reported success.
+    async fn web_run_turn_with_recording_hooks(
+        cancel: CancellationToken,
+    ) -> (bool, Arc<DaemonState>, tempfile::TempDir) {
+        use axum::routing::post;
+        use axum::Router;
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+        #[derive(Default)]
+        struct MockUpstream {
+            main_calls: AtomicUsize,
+        }
+
+        async fn chat_handler(
+            axum::extract::State(upstream): axum::extract::State<Arc<MockUpstream>>,
+            axum::Json(body): axum::Json<serde_json::Value>,
+        ) -> axum::response::Response {
+            use axum::response::IntoResponse;
+            let stream = body
+                .get("stream")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if !stream {
+                upstream.main_calls.fetch_add(1, AtomicOrdering::SeqCst);
+                return axum::Json(serde_json::json!({
+                    "id": "resp-1",
+                    "object": "chat.completion",
+                    "created": 0,
+                    "model": "test-model",
+                    "choices": [{
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "done"},
+                        "finish_reason": "stop"
+                    }],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12}
+                }))
+                .into_response();
+            }
+            upstream.main_calls.fetch_add(1, AtomicOrdering::SeqCst);
+            let sse = concat!(
+                "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"test-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"done\"},\"finish_reason\":null}]}\n\n",
+                "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"test-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n",
+            );
+            ([("content-type", "text/event-stream")], sse.to_string()).into_response()
+        }
+
+        let upstream = Arc::new(MockUpstream::default());
+        let app = Router::new()
+            .route("/v1/chat/completions", post(chat_handler))
+            .with_state(Arc::clone(&upstream));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let _server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut settings = crate::config::Settings::default();
+        settings.storage.working_dir = temp.path().to_path_buf();
+        settings.models.main.name = "test-model".to_string();
+        settings.models.main.base_url = Some(format!("http://{address}/v1"));
+        settings.models.main.api_key = Some("test-key".to_string());
+        settings.models.main.provider = Some("openai".to_string());
+        settings.models.transport.max_tokens = 100;
+        settings.models.transport.streaming = true;
+        let app = crate::state::AppState::with_paths(
+            settings,
+            crate::utils::AppPaths {
+                config_dir: temp.path().join(".wgenty-code"),
+            },
+        );
+        let mut state = Arc::new(DaemonState::new(app).await);
+        install_recording_hook(&mut state, "normal_turn", "permission_prompt");
+        state
+            .session_manager
+            .save(
+                &crate::context::memory_session::Session::with_id("hook-sess", None)
+                    .with_project(temp.path().to_path_buf()),
+            )
+            .await
+            .unwrap();
+
+        let ok = run_session_turn(
+            &state,
+            "hook-sess",
+            "run-hook-1",
+            "hello".to_string(),
+            false,
+            cancel,
+        )
+        .await;
+        (ok, state, temp)
+    }
+
+    fn stop_reason_of(entry: &(String, Option<String>, Option<String>)) -> Option<&str> {
+        entry.2.as_deref()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stop_hook_fires_once_with_reason_stop_on_normal_turn() {
+        clear_recorded_events("normal_turn");
+        let (ok, state, _temp) =
+            web_run_turn_with_recording_hooks(CancellationToken::new()).await;
+        assert!(ok, "ordinary web run must succeed");
+        let stops: Vec<_> = recorded_events("normal_turn")
+            .into_iter()
+            .filter(|e| e.0 == "Stop")
+            .collect();
+        assert_eq!(stops.len(), 1, "exactly one Stop hook per completed turn");
+        assert_eq!(
+            stop_reason_of(&stops[0]),
+            Some("stop"),
+            "normal completion must report stop_reason=stop"
+        );
+        let buffer = state.session_buffer("hook-sess");
+        let turn_errors: Vec<u64> = buffer
+            .read()
+            .expect("buffer lock")
+            .events_after(0)
+            .filter(|e| e.kind == SessionEventKind::TurnError)
+            .map(|e| e.seq)
+            .collect();
+        assert!(turn_errors.is_empty(), "normal turn publishes no TurnError");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stop_hook_fires_with_reason_cancelled_on_cancel() {
+        clear_recorded_events("cancel_turn");
+
+        // Upstream that holds every streaming response open until the test
+        // drops the connection (test abort), so the run is guaranteed to be
+        // in flight when we cancel.
+        async fn hanging_chat_handler(
+            axum::Json(body): axum::Json<serde_json::Value>,
+        ) -> axum::response::Response {
+            use axum::response::IntoResponse;
+            let stream = body
+                .get("stream")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if !stream {
+                // Non-stream (compaction) — not expected mid-turn; give a
+                // benign response so nothing panics if it happens.
+                return axum::Json(serde_json::json!({
+                    "id": "resp-1",
+                    "object": "chat.completion",
+                    "created": 0,
+                    "model": "test-model",
+                    "choices": [{
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "{}"},
+                        "finish_reason": "stop"
+                    }],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+                }))
+                .into_response();
+            }
+            // Stream: emit one chunk, then hang forever. Keep the sender alive
+            // in the response stream (via a leaked channel) so the client
+            // never sees EOF — the run parks on `byte_stream.next()` and the
+            // cancel token wins the `select!`.
+            let chunk = "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"test-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"think\"},\"finish_reason\":null}]}\n\n";
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<
+                Result<axum::body::Bytes, std::convert::Infallible>,
+            >();
+            let _ = tx.send(Ok(axum::body::Bytes::from_static(chunk.as_bytes())));
+            // Leak `tx` so the channel never closes: the client sees one
+            // chunk then an idle stream (no [DONE], no EOF) forever.
+            std::mem::forget(tx);
+            axum::response::Response::builder()
+                .header("content-type", "text/event-stream")
+                .body(axum::body::Body::from_stream(
+                    tokio_stream::wrappers::UnboundedReceiverStream::new(rx),
+                ))
+                .expect("hanging sse response")
+        }
+
+        let app = axum::Router::new()
+            .route("/v1/chat/completions", axum::routing::post(hanging_chat_handler));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let _server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut settings = crate::config::Settings::default();
+        settings.storage.working_dir = temp.path().to_path_buf();
+        settings.models.main.name = "test-model".to_string();
+        settings.models.main.base_url = Some(format!("http://{address}/v1"));
+        settings.models.main.api_key = Some("test-key".to_string());
+        settings.models.main.provider = Some("openai".to_string());
+        settings.models.transport.max_tokens = 100;
+        settings.models.transport.streaming = true;
+        // Keep the stream wait bounded but long enough for the cancel.
+        settings.agent.stream_idle_timeout_secs = 30;
+        let app = crate::state::AppState::with_paths(
+            settings,
+            crate::utils::AppPaths {
+                config_dir: temp.path().join(".wgenty-code"),
+            },
+        );
+        let mut state = Arc::new(DaemonState::new(app).await);
+        install_recording_hook(&mut state, "cancel_turn", "permission_prompt");
+        state
+            .session_manager
+            .save(
+                &crate::context::memory_session::Session::with_id("hook-cancel", None)
+                    .with_project(temp.path().to_path_buf()),
+            )
+            .await
+            .unwrap();
+
+        let cancel = CancellationToken::new();
+        let cancel_for_turn = cancel.clone();
+        let state_for_turn = Arc::clone(&state);
+        let handle = tokio::spawn(async move {
+            run_session_turn(
+                &state_for_turn,
+                "hook-cancel",
+                "run-cancel",
+                "hello".to_string(),
+                false,
+                cancel_for_turn,
+            )
+            .await
+        });
+        // Wait until the run is inside the loop AND has not yet published a
+        // terminal `TurnDone` — only then is the loop guaranteed to still be
+        // in flight when we cancel.
+        let buffer = state.session_buffer("hook-cancel");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let (saw_delta, saw_turn_done) = {
+                let buf = buffer.read().expect("buffer lock");
+                let mut saw_delta = false;
+                let mut saw_turn_done = false;
+                for e in buf.events_after(0) {
+                    match e.kind {
+                        SessionEventKind::ContentDelta => saw_delta = true,
+                        SessionEventKind::TurnDone => saw_turn_done = true,
+                        _ => {}
+                    }
+                }
+                (saw_delta, saw_turn_done)
+            };
+            if saw_delta && !saw_turn_done {
+                break;
+            }
+            if tokio::time::Instant::now() > deadline {
+                panic!("run never reached a cancellable in-flight state");
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        cancel.cancel();
+        let _ok = handle.await.expect("turn task completes");
+        // `run_session_turn` returns `final_save_succeeded` (not the select
+        // result), so a cancelled run may still return true here; the
+        // observable contract is the Stop hook's stop_reason.
+        let stops: Vec<_> = recorded_events("cancel_turn")
+            .into_iter()
+            .filter(|e| e.0 == "Stop")
+            .collect();
+        assert_eq!(stops.len(), 1, "exactly one Stop hook per turn exit");
+        assert_eq!(
+            stop_reason_of(&stops[0]),
+            Some("cancelled"),
+            "cancellation must report stop_reason=cancelled"
+        );
+    }
+
+    async fn hook_test_state() -> (Arc<DaemonState>, tempfile::TempDir) {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut settings = crate::config::Settings::default();
+        settings.storage.working_dir = temp.path().to_path_buf();
+        settings
+            .integrations
+            .codegraph
+            .dismissed_paths
+            .push(temp.path().to_path_buf());
+        let app = crate::state::AppState::with_paths(
+            settings,
+            crate::utils::AppPaths {
+                config_dir: temp.path().join(".wgenty-code"),
+            },
+        );
+        (Arc::new(DaemonState::new(app).await), temp)
+    }
+
+    /// Test-only tool that the permission policy cannot classify (fails
+    /// closed to one Ask per session, recorded under `tool:<name>`), letting
+    /// the mock upstream drive multi-round runs with tool calls.
+    struct AlwaysAskRoundProbeTool;
+
+    #[async_trait]
+    impl Tool for AlwaysAskRoundProbeTool {
+        fn name(&self) -> &str {
+            "hook_round_probe"
+        }
+        fn description(&self) -> &str {
+            "test-only tool that drives multi-round daemon runs"
+        }
+        fn input_schema(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object"})
+        }
+        async fn execute(
+            &self,
+            _input: serde_json::Value,
+        ) -> Result<crate::tools::ToolOutput, crate::tools::ToolError> {
+            Ok(crate::tools::ToolOutput::text("ok"))
+        }
+    }
+
+    /// A daemon turn against a local mock upstream that answers every main
+    /// round with a `hook_round_probe` tool call and every non-stream
+    /// (compaction) request with an empty completion, with
+    /// `agent.max_rounds = 1`. The run must hit
+    /// `RuntimeError::MaxRoundsExceeded` on the second round and fire the
+    /// Stop hook exactly once with `stop_reason == "aborted"`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stop_hook_fires_with_reason_aborted_on_max_rounds_exceeded() {
+        let test_name = "max_rounds_turn";
+        clear_recorded_events(test_name);
+
+        async fn tool_call_chat_handler(
+            axum::Json(body): axum::Json<serde_json::Value>,
+        ) -> axum::response::Response {
+            use axum::response::IntoResponse;
+            let stream = body
+                .get("stream")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if !stream {
+                // Non-stream (compaction): benign empty completion.
+                return axum::Json(serde_json::json!({
+                    "id": "resp-1",
+                    "object": "chat.completion",
+                    "created": 0,
+                    "model": "test-model",
+                    "choices": [{
+                        "index": 0,
+                        "message": {"role": "assistant", "content": ""},
+                        "finish_reason": "stop"
+                    }],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+                }))
+                .into_response();
+            }
+            let sse = format!(
+                "{}{}{}",
+                tool_call_sse_line(0, "call-1", "hook_round_probe", "{}"),
+                finish_sse_line("tool_calls"),
+                "data: [DONE]\n\n"
+            );
+            ([("content-type", "text/event-stream")], sse).into_response()
+        }
+
+        let app = axum::Router::new()
+            .route("/v1/chat/completions", axum::routing::post(tool_call_chat_handler));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let _server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut settings = crate::config::Settings::default();
+        settings.storage.working_dir = temp.path().to_path_buf();
+        settings.models.main.name = "test-model".to_string();
+        settings.models.main.base_url = Some(format!("http://{address}/v1"));
+        settings.models.main.api_key = Some("test-key".to_string());
+        settings.models.main.provider = Some("openai".to_string());
+        settings.models.transport.max_tokens = 100;
+        settings.models.transport.streaming = true;
+        settings.agent.max_rounds = Some(1);
+        let app = crate::state::AppState::with_paths(
+            settings,
+            crate::utils::AppPaths {
+                config_dir: temp.path().join(".wgenty-code"),
+            },
+        );
+        let mut state = DaemonState::new(app).await;
+        // Register the probe tool on the daemon's own registry (which already
+        // carries the exec-session wiring, including the static root-cause
+        // route that `root_context` consults) and re-point the executor at
+        // it so the mock tool call resolves.
+        let registry = Arc::clone(&state.tool_registry);
+        registry.register(Box::new(AlwaysAskRoundProbeTool));
+        let rules = state.tool_executor.session_rules_handle();
+        let policy = state.tool_executor.policy().clone();
+        state.tool_executor = crate::tools::executor::ToolExecutor::new(
+            Arc::clone(&registry),
+            policy,
+        )
+        .with_shared_session_rules(rules);
+        let mut state = Arc::new(state);
+        let hm = error_recording_hook_manager(test_name);
+        Arc::get_mut(&mut state)
+            .expect("state Arc must be unique to install recording hook")
+            .hook_manager = Arc::clone(&hm);
+        // Auto-approve the probe tool's policy Ask (session-scoped Yolo
+        // override) so the run reaches the second round without a human in
+        // the loop.
+        state
+            .session_manager
+            .save(
+                &crate::context::memory_session::Session::with_id("hook-max-rounds", None).with_project(
+                    temp.path().to_path_buf(),
+                )
+                .with_permission_override(crate::permissions::PermissionModeEntry {
+                    root_mode: crate::config::RootPermissionMode::Yolo,
+                    effective_mode: crate::sandbox::EffectiveMode::Yolo,
+                }),
+            )
+            .await
+            .unwrap();
+
+        let ok = run_session_turn(
+            &state,
+            "hook-max-rounds",
+            "run-max-rounds",
+            "hello".to_string(),
+            false,
+            CancellationToken::new(),
+        )
+        .await;
+        // `run_session_turn` returns final_save_succeeded (not the loop
+        // result), so the abort surfaces as the terminal turn_error event,
+        // not the return value.
+        let _ = ok;
+        let buffer = state.session_buffer("hook-max-rounds");
+        let turn_errors: Vec<u64> = buffer
+            .read()
+            .expect("buffer lock")
+            .events_after(0)
+            .filter(|e| e.kind == SessionEventKind::TurnError)
+            .map(|e| e.seq)
+            .collect();
+        assert_eq!(
+            turn_errors.len(),
+            1,
+            "a max-rounds abort must surface exactly one terminal turn_error"
+        );
+        let stops: Vec<_> = recorded_error_events(test_name)
+            .into_iter()
+            .filter(|e| e.0 == "Stop")
+            .collect();
+        assert_eq!(stops.len(), 1, "exactly one Stop hook per turn exit");
+        assert_eq!(
+            stops[0].1.as_deref(),
+            Some("aborted"),
+            "MaxRoundsExceeded must report stop_reason=aborted"
+        );
+        assert!(
+            stops[0].2.is_none(),
+            "aborted carries no error_summary"
+        );
+    }
+
+    /// A daemon turn against a mock upstream that emits a provider error
+    /// payload mid-stream (`stream_max_retries = 0`), so the loop fails with
+    /// a stream RuntimeError. The Stop hook must fire exactly once with
+    /// `stop_reason == "error"`, a present `error_summary` of at most 500
+    /// characters, and the session `turn_error` event must precede the Stop
+    /// hook fire (TurnError seq < TurnDone seq).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stop_hook_fires_with_reason_error_and_summary_on_provider_failure() {
+        let test_name = "provider_error_turn";
+        clear_recorded_events(test_name);
+
+        async fn failing_chat_handler(
+            axum::Json(body): axum::Json<serde_json::Value>,
+        ) -> axum::response::Response {
+            use axum::response::IntoResponse;
+            let stream = body
+                .get("stream")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if !stream {
+                return axum::Json(serde_json::json!({
+                    "id": "resp-1",
+                    "object": "chat.completion",
+                    "created": 0,
+                    "model": "test-model",
+                    "choices": [{
+                        "index": 0,
+                        "message": {"role": "assistant", "content": ""},
+                        "finish_reason": "stop"
+                    }],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+                }))
+                .into_response();
+            }
+            let sse = concat!(
+                "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"test-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"},\"finish_reason\":null}]}\n\n",
+                "data: {\"error\":{\"message\":\"unexpected EOF\",\"type\":\"server_error\",\"code\":\"internal_server_error\"}}\n\n",
+                "data: [DONE]\n\n",
+            );
+            ([("content-type", "text/event-stream")], sse.to_string()).into_response()
+        }
+
+        let app = axum::Router::new()
+            .route("/v1/chat/completions", axum::routing::post(failing_chat_handler));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let _server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut settings = crate::config::Settings::default();
+        settings.storage.working_dir = temp.path().to_path_buf();
+        settings.models.main.name = "test-model".to_string();
+        settings.models.main.base_url = Some(format!("http://{address}/v1"));
+        settings.models.main.api_key = Some("test-key".to_string());
+        settings.models.main.provider = Some("openai".to_string());
+        settings.models.transport.max_tokens = 100;
+        settings.models.transport.streaming = true;
+        settings.agent.stream_max_retries = 0;
+        let app = crate::state::AppState::with_paths(
+            settings,
+            crate::utils::AppPaths {
+                config_dir: temp.path().join(".wgenty-code"),
+            },
+        );
+        let mut state = Arc::new(DaemonState::new(app).await);
+        let hm = error_recording_hook_manager(test_name);
+        Arc::get_mut(&mut state)
+            .expect("state Arc must be unique to install recording hook")
+            .hook_manager = Arc::clone(&hm);
+        state
+            .session_manager
+            .save(
+                &crate::context::memory_session::Session::with_id("hook-provider-error", None)
+                    .with_project(temp.path().to_path_buf()),
+            )
+            .await
+            .unwrap();
+
+        let ok = run_session_turn(
+            &state,
+            "hook-provider-error",
+            "run-provider-error",
+            "hello".to_string(),
+            false,
+            CancellationToken::new(),
+        )
+        .await;
+        // `run_session_turn` returns final_save_succeeded (not the loop
+        // result); the failure is observable via the terminal turn_error
+        // event and the Stop hook variables below.
+        let _ = ok;
+
+        // 1. Stop hook: exactly once, reason=error, summary present and ≤500.
+        let stops: Vec<_> = recorded_error_events(test_name)
+            .into_iter()
+            .filter(|e| e.0 == "Stop")
+            .collect();
+        assert_eq!(stops.len(), 1, "exactly one Stop hook per turn exit");
+        assert_eq!(
+            stops[0].1.as_deref(),
+            Some("error"),
+            "a runtime error must report stop_reason=error"
+        );
+        let summary = stops[0]
+            .2
+            .as_deref()
+            .expect("error stop must carry error_summary");
+        assert!(
+            !summary.is_empty(),
+            "error_summary must not be empty"
+        );
+        assert!(
+            summary.chars().count() <= 500,
+            "error_summary must be truncated to at most 500 chars, got {}",
+            summary.chars().count()
+        );
+
+        // 2. Ordering: the session turn_error event precedes the Stop hook
+        // fire. The daemon sink publishes TurnError inside the `select!`
+        // before `run_session_turn` awaits fire_stop; a FAILED run publishes
+        // no terminal TurnDone, so the last post-loop event (TurnContext,
+        // published only after fire_stop returns) is the Stop hook's upper
+        // bound — TurnError.seq < TurnContext.seq proves the turn_error event
+        // reached subscribers before the Stop hook fired.
+        let buffer = state.session_buffer("hook-provider-error");
+        let (turn_error_seqs, turn_context_seqs): (Vec<u64>, Vec<u64>) = {
+            let buf = buffer.read().expect("buffer lock");
+            let mut turn_error_seqs = Vec::new();
+            let mut turn_context_seqs = Vec::new();
+            for e in buf.events_after(0) {
+                match e.kind {
+                    SessionEventKind::TurnError => turn_error_seqs.push(e.seq),
+                    SessionEventKind::TurnContext => turn_context_seqs.push(e.seq),
+                    _ => {}
+                }
+            }
+            (turn_error_seqs, turn_context_seqs)
+        };
+        assert_eq!(
+            turn_error_seqs.len(),
+            1,
+            "exactly one terminal turn_error per failed run"
+        );
+        assert!(
+            !turn_context_seqs.is_empty(),
+            "a failed run still publishes TurnContext after the Stop hook"
+        );
+        assert!(
+            turn_error_seqs[0] < turn_context_seqs[0],
+            "turn_error (seq {}) must precede TurnContext (seq {}), which is \
+             published only after fire_stop returns — so the turn_error event \
+             reached subscribers before the Stop hook fired",
+            turn_error_seqs[0],
+            turn_context_seqs[0]
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stop_hook_absent_when_run_never_starts() {
+        clear_recorded_events("ghost_turn");
+        let (mut state, _temp) = hook_test_state().await;
+        install_recording_hook(&mut state, "ghost_turn", "permission_prompt");
+        // No persisted session for "ghost-sess": run_session_turn fails at
+        // step 1 (session vanished) and returns before entering the loop.
+        let ok = run_session_turn(
+            &state,
+            "ghost-sess",
+            "run-ghost",
+            "hello".to_string(),
+            false,
+            CancellationToken::new(),
+        )
+        .await;
+        assert!(!ok, "run without a persisted session must fail");
+        assert!(
+            recorded_events("ghost_turn").iter().all(|e| e.0 != "Stop"),
+            "pre-loop failure paths must not fire Stop hooks"
+        );
+    }
+
+    // ── Notification hooks (Task 3.3) ─────────────────────────────────────
+
+    /// Recording hook defs for `resolve_ask` / `ask_user_question` tests:
+    /// Notification with the given subtype matcher writes to the test's
+    /// recorder file.
+    fn notification_recording_manager(test_name: &str, subtype: &str) -> Arc<HookManager> {
+        let command = recorder_command_for(test_name);
+        let mut hm = HookManager::default();
+        hm.register_workflow_hooks(vec![HookDefinition {
+            event: HookEvent::Notification,
+            matcher: Some(subtype.to_string()),
+            when_state: None,
+            actions: vec![HookAction::Command {
+                command,
+                timeout_secs: 5,
+            }],
+        }]);
+        Arc::new(hm)
+    }
+
+    fn recorder_command_for(test_name: &str) -> String {
+        format!(
+            "echo event=%event% subtype=%subtype% tool_name=%tool% stop_reason=%stop_reason% question=%input% permission=%permission% >> {}",
+            recorder_path(test_name).display()
+        )
+    }
+
+    /// (event, subtype, tool_name, question, permission) for one recorded
+    /// Notification fire.
+    type NotificationRecord = (
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+
+    /// Read recorded events, returning (event, subtype, tool_name, question,
+    /// permission) tuples.
+    fn recorded_notification_events(test_name: &str) -> Vec<NotificationRecord> {
+        let path = recorder_path(test_name);
+        let Ok(content) = std::fs::read_to_string(&path) else {
+            return Vec::new();
+        };
+        fn unquote(raw: &str) -> Option<String> {
+            if raw.starts_with('%') && raw.ends_with('%') {
+                return None;
+            }
+            match raw.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+                Some(inner) => Some(inner.replace("'\\''", "'")),
+                None => Some(raw.to_string()),
+            }
+        }
+        content
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .filter_map(|l| {
+                let mut event = None;
+                let mut subtype = None;
+                let mut tool_name = None;
+                let mut question = None;
+                let mut permission = None;
+                for token in l.split_whitespace() {
+                    let Some((key, value)) = token.split_once('=') else {
+                        continue;
+                    };
+                    match key {
+                        "event" => event = unquote(value),
+                        "subtype" => subtype = unquote(value),
+                        "tool_name" => tool_name = unquote(value),
+                        "question" => question = unquote(value),
+                        "permission" => permission = unquote(value),
+                        _ => {}
+                    }
+                }
+                Some((event?, subtype, tool_name, question, permission))
+            })
+            .collect()
+    }
+
+    fn clear_notification_events(test_name: &str) {
+        let _ = std::fs::remove_file(recorder_path(test_name));
+    }
+
+    /// A state-callback tool that the permission policy cannot classify,
+    /// forcing a `PolicyDecision::Ask` escalation through `resolve_ask`.
+    struct UnclassifiedHookProbeTool;
+
+    #[async_trait]
+    impl Tool for UnclassifiedHookProbeTool {
+        fn name(&self) -> &str {
+            "hook_unclassified_probe"
+        }
+        fn description(&self) -> &str {
+            "test-only tool that triggers a policy Ask"
+        }
+        fn input_schema(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object"})
+        }
+        async fn execute(
+            &self,
+            _input: serde_json::Value,
+        ) -> Result<crate::tools::ToolOutput, crate::tools::ToolError> {
+            Ok(crate::tools::ToolOutput::text("ok"))
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn resolve_ask_fires_permission_prompt_notification_before_waiter() {
+        let test_name = "resolve_ask_notification";
+        clear_notification_events(test_name);
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut settings = crate::config::Settings::default();
+        settings.storage.working_dir = temp.path().to_path_buf();
+        let app = crate::state::AppState::with_paths(
+            settings,
+            crate::utils::AppPaths {
+                config_dir: temp.path().join(".wgenty-code"),
+            },
+        );
+        let mut state = DaemonState::new(app).await;
+        let registry = Arc::new(ToolRegistry::with_project_root(temp.path(), 5));
+        registry.register(Box::new(UnclassifiedHookProbeTool));
+        state.tool_registry = Arc::clone(&registry);
+        let rules = state.tool_executor.session_rules_handle();
+        let policy = state.tool_executor.policy().clone();
+        state.tool_executor = crate::tools::executor::ToolExecutor::new(
+            Arc::clone(&registry),
+            policy,
+        )
+        .with_shared_session_rules(rules);
+        let state = Arc::new(state);
+
+        // Install the recording hook manager.
+        {
+            let hm = notification_recording_manager(test_name, "permission_prompt");
+            // We need to mutate hook_manager on the Arc<DaemonState>; use a
+            // raw pointer since these tests are single-threaded per case.
+            let ptr = Arc::as_ptr(&state) as *mut DaemonState;
+            unsafe {
+                (*ptr).hook_manager = hm;
+            }
+        }
+
+        let root = temp.path().to_path_buf();
+        let port = RootToolPort::new(
+            &state,
+            "hook-notify-sess",
+            "run-1",
+            root,
+            AgentExecutionContext::root(SessionId::new("hook-notify-sess")),
+        );
+
+        // Spawn the execute call (it will block in resolve_ask → indefinite).
+        let port = Arc::new(port);
+        let port_clone = Arc::clone(&port);
+        let exec_handle = tokio::spawn(async move {
+            port_clone
+                .execute(ToolRequest {
+                    name: "hook_unclassified_probe".into(),
+                    arguments: serde_json::json!({}),
+                    session_id: "hook-notify-sess".into(),
+                    turn_id: None,
+                    invocation_id: Some("inv-1".into()),
+                    parallel: false,
+                })
+                .await
+        });
+
+        // Wait for the PermissionRequired event via the session replay buffer
+        // (the hub subscriber would miss events published before subscribe).
+        let buffer = state.session_buffer("hook-notify-sess");
+        let mut request_id = None;
+        for _ in 0..100 {
+            let found = {
+                let buf = buffer.read().expect("buffer lock");
+                let id = buf
+                    .events_after(0)
+                    .find(|e| e.kind == SessionEventKind::PermissionRequired)
+                    .map(|event| {
+                        event.data["request_id"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_string()
+                    });
+                id
+            };
+            if let Some(id) = found {
+                request_id = Some(id);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let request_id =
+            request_id.expect("PermissionRequired event must be published before waiter resolves");
+
+        // The recording hook must have fired BEFORE we resolve the waiter.
+        let events = recorded_notification_events(test_name);
+        let notif: Vec<_> = events
+            .iter()
+            .filter(|e| e.0 == "Notification")
+            .collect();
+        assert_eq!(
+            notif.len(),
+            1,
+            "exactly one permission_prompt Notification must fire before waiter resolves"
+        );
+        assert_eq!(
+            notif[0].1.as_deref(),
+            Some("permission_prompt"),
+            "subtype must be permission_prompt"
+        );
+        assert_eq!(
+            notif[0].2.as_deref(),
+            Some("hook_unclassified_probe"),
+            "tool_name must carry the tool that triggered the ask"
+        );
+        assert!(
+            notif[0].4.is_some(),
+            "permission variable must carry the policy reason"
+        );
+
+        // Resolve the waiter so the execute call completes.
+        state.permission_bridge.resolve(&request_id, true).await;
+        let resp = exec_handle.await.expect("execute task completes");
+        assert!(resp.success, "approved execution must succeed");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ask_user_question_fires_idle_prompt_notification_before_waiter() {
+        let test_name = "ask_user_question_notification";
+        clear_notification_events(test_name);
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut settings = crate::config::Settings::default();
+        settings.storage.working_dir = temp.path().to_path_buf();
+        let app = crate::state::AppState::with_paths(
+            settings,
+            crate::utils::AppPaths {
+                config_dir: temp.path().join(".wgenty-code"),
+            },
+        );
+        let mut state = DaemonState::new(app).await;
+        let registry = Arc::new(ToolRegistry::with_project_root(temp.path(), 5));
+        registry.register(Box::new(UnclassifiedHookProbeTool));
+        state.tool_registry = Arc::clone(&registry);
+        let rules = state.tool_executor.session_rules_handle();
+        let policy = state.tool_executor.policy().clone();
+        state.tool_executor = crate::tools::executor::ToolExecutor::new(
+            Arc::clone(&registry),
+            policy,
+        )
+        .with_shared_session_rules(rules);
+        let state = Arc::new(state);
+
+        {
+            let hm = notification_recording_manager(test_name, "idle_prompt");
+            let ptr = Arc::as_ptr(&state) as *mut DaemonState;
+            unsafe {
+                (*ptr).hook_manager = hm;
+            }
+        }
+
+        let root = temp.path().to_path_buf();
+        let port = RootToolPort::new(
+            &state,
+            "hook-ask-sess",
+            "run-1",
+            root,
+            AgentExecutionContext::root(SessionId::new("hook-ask-sess")),
+        );
+
+        let args = serde_json::json!({
+            "question": "Which option?",
+            "options": [{"label": "A", "description": "option A"}],
+            "multiSelect": false,
+        });
+
+        // Spawn the ask (blocks until the interaction bridge resolves).
+        let ask_handle = tokio::spawn({
+            let port = Arc::new(port);
+            async move { port.ask_user_question(&args).await }
+        });
+
+        // Wait for the AskUser event via the session replay buffer.
+        let buffer = state.session_buffer("hook-ask-sess");
+        let mut request_id = None;
+        for _ in 0..100 {
+            let found = {
+                let buf = buffer.read().expect("buffer lock");
+                let id = buf
+                    .events_after(0)
+                    .find(|e| e.kind == SessionEventKind::AskUser)
+                    .map(|event| {
+                        event.data["request_id"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_string()
+                    });
+                id
+            };
+            if let Some(id) = found {
+                request_id = Some(id);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let request_id =
+            request_id.expect("AskUser event must be published before the waiter resolves");
+
+        // The recording hook must have fired BEFORE we resolve the waiter.
+        let events = recorded_notification_events(test_name);
+        let notif: Vec<_> = events
+            .iter()
+            .filter(|e| e.0 == "Notification")
+            .collect();
+        assert_eq!(
+            notif.len(),
+            1,
+            "exactly one idle_prompt Notification must fire before waiter resolves"
+        );
+        assert_eq!(
+            notif[0].1.as_deref(),
+            Some("idle_prompt"),
+            "subtype must be idle_prompt"
+        );
+
+        // Resolve the interaction so ask_user_question returns.
+        state
+            .interaction_bridge
+            .resolve(&request_id, "A".to_string())
+            .await;
+        let answer = ask_handle.await.expect("ask task completes");
+        assert_eq!(answer, "A", "ask_user_question must return the resolved answer");
+    }
 
     fn ev(seq: u64) -> SessionEvent {
         SessionEvent {

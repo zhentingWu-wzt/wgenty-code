@@ -22,6 +22,7 @@ pub mod models;
 pub mod projects;
 pub(crate) mod restore;
 pub mod routes;
+pub(crate) mod run_hook_helpers;
 pub mod run_loop;
 pub(crate) mod session_admin;
 pub mod shell;
