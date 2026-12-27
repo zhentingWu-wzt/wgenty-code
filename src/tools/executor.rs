@@ -269,25 +269,30 @@ impl ToolExecutor {
         ChatMessage::tool(tool_call_id, content)
     }
 
-    /// Execute a tool call with Pre/Post hooks wrapping execution.
+    /// Execute a tool call with Pre/Post hooks wrapping execution, returning
+    /// the raw [`ToolOutput`]/[`ToolError`] without any ChatMessage wrapping.
     ///
     /// PreToolUse hooks with `when_state` filtering replace the old CometGuard
     /// phase-guard logic. If the workflow state matches a hook's `when_state`
     /// and that hook returns `{ "continue_execution": false }`, the tool call
-    /// is blocked.
+    /// is blocked and an `Err(ToolError { code: Some("hook_blocked"), .. })`
+    /// is returned after recording the denial and firing the Notification
+    /// hook (asynchronously).
     ///
-    /// PostToolUse hooks run after execution and cannot block.
+    /// PostToolUse hooks run after execution and cannot block. They fire
+    /// exactly once, inside this raw entry point; callers that wrap the
+    /// result into a ChatMessage must not fire PostToolUse again.
     ///
     /// The trusted [`ToolContext`] supplies the agent identity and session;
     /// `session_id` is derived from `context.agent.session_id` and never read
     /// from model-supplied JSON.
-    pub async fn execute_with_hooks(
+    pub async fn execute_with_hooks_raw(
         &self,
         context: &ToolContext<'_>,
-        tool_call_id: &str,
+        #[allow(unused_variables)] tool_call_id: &str,
         tool_name: &str,
         args: serde_json::Value,
-    ) -> ChatMessage {
+    ) -> Result<crate::tools::ToolOutput, crate::tools::ToolError> {
         let session_id = context.agent.session_id.as_str();
         tracing::info!(
             tool = tool_name,
@@ -316,7 +321,7 @@ impl ToolExecutor {
         for outcome in &pre_outcomes {
             if !outcome.continue_execution {
                 let reason = outcome.reason.as_deref().unwrap_or("unknown reason");
-                // `execute_with_hooks` carries the trusted context, so the
+                // `execute_with_hooks_raw` carries the trusted context, so the
                 // denial can be attributed to the same workdir as executed
                 // calls.
                 crate::tool_metrics::record_denial(
@@ -327,20 +332,24 @@ impl ToolExecutor {
                     0,
                     context.workdir.and_then(|p| p.to_str()),
                 );
-                // Structured failure so daemon callers parse `success:false`
-                // instead of treating the hook message as tool output.
-                let msg = serde_json::json!({
+                // Structured failure so callers can match on `code` instead of
+                // parsing a wrapped ChatMessage.
+                let msg = format!("Tool '{}' blocked by hook: {}", tool_name, reason);
+                // Fire Notification hook asynchronously (do not await). The
+                // notification payload matches the old wrapped-JSON failure so
+                // hook consumers observe identical content.
+                let notif_payload = serde_json::json!({
                     "success": false,
                     "error": {
-                        "message": format!("Tool '{}' blocked by hook: {}", tool_name, reason),
+                        "message": msg,
                         "code": "hook_blocked"
                     }
                 })
                 .to_string();
-                // Fire Notification hook asynchronously (do not await)
                 let hook_manager = Arc::clone(&self.hook_manager);
-                let notif_ctx = HookManager::notification_context(Some(&msg), Some(session_id))
-                    .with_state(state_val.clone());
+                let notif_ctx =
+                    HookManager::notification_context(Some(&notif_payload), Some(session_id))
+                        .with_state(state_val.clone());
                 let tool_name_owned = tool_name.to_string();
                 let state_owned = state_val.clone();
                 tokio::spawn(async move {
@@ -353,7 +362,11 @@ impl ToolExecutor {
                         )
                         .await;
                 });
-                return ChatMessage::tool(tool_call_id, msg);
+                return Err(crate::tools::ToolError {
+                    message: msg,
+                    code: Some("hook_blocked".into()),
+                    exit_code: None,
+                });
             }
         }
 
@@ -362,6 +375,8 @@ impl ToolExecutor {
             .registry
             .execute_with_context(context, tool_name, args.clone())
             .await;
+        // PostToolUse hook sees the same wrapped JSON string the old
+        // `execute_with_hooks` produced, keeping hook consumers byte-stable.
         let content = match &result {
             Ok(r) => serde_json::json!({
                 "success": true,
@@ -377,7 +392,7 @@ impl ToolExecutor {
             .to_string(),
         };
 
-        // PostToolUse hook
+        // PostToolUse hook (fires exactly once, here)
         let post_ctx = HookManager::post_tool_context(tool_name, &args, &content, Some(session_id))
             .with_state(state_val.clone());
         let _post_outcomes = self
@@ -385,7 +400,58 @@ impl ToolExecutor {
             .fire(&HookEvent::PostToolUse, &post_ctx, state_str, None)
             .await;
 
-        ChatMessage::tool(tool_call_id, &content)
+        result
+    }
+
+    /// Execute a tool call with Pre/Post hooks wrapping execution.
+    ///
+    /// Thin wrapper around [`ToolExecutor::execute_with_hooks_raw`]: the raw
+    /// result is wrapped into the legacy ChatMessage JSON shape
+    /// (`{"success":true,"output_type":..,"content":..,"metadata":..}` on
+    /// success, `{"success":false,"error":{"message":..,"code":..}}` on
+    /// error). The wrapping is byte-identical to the previous implementation
+    /// so the old `/tools/execute` path is unaffected.
+    ///
+    /// PreToolUse hooks with `when_state` filtering replace the old CometGuard
+    /// phase-guard logic. If the workflow state matches a hook's `when_state`
+    /// and that hook returns `{ "continue_execution": false }`, the tool call
+    /// is blocked.
+    ///
+    /// PostToolUse hooks run after execution and cannot block; they are fired
+    /// inside `execute_with_hooks_raw`, never here.
+    ///
+    /// The trusted [`ToolContext`] supplies the agent identity and session;
+    /// `session_id` is derived from `context.agent.session_id` and never read
+    /// from model-supplied JSON.
+    pub async fn execute_with_hooks(
+        &self,
+        context: &ToolContext<'_>,
+        tool_call_id: &str,
+        tool_name: &str,
+        args: serde_json::Value,
+    ) -> ChatMessage {
+        let result = self
+            .execute_with_hooks_raw(context, tool_call_id, tool_name, args)
+            .await;
+        let content = match result {
+            Ok(r) => serde_json::json!({
+                "success": true,
+                "output_type": r.output_type,
+                "content": r.content,
+                "metadata": r.model_metadata()
+            })
+            .to_string(),
+            Err(e) => serde_json::json!({
+                "success": false,
+                "error": {
+                    "message": e.message,
+                    "code": e.code
+                }
+            })
+            .to_string(),
+        };
+
+        ChatMessage::tool(tool_call_id, content)
     }
 }
 
@@ -519,6 +585,124 @@ mod tests {
             !msg.contains("blocked"),
             "Expected start_shell_session to NOT be blocked in build phase (when_state mismatch), got: {}",
             msg
+        );
+    }
+
+    /// RED: The raw entry point must return the hook-blocked error directly
+    /// (code "hook_blocked") instead of a wrapped ChatMessage.
+    #[tokio::test]
+    async fn raw_entry_returns_hook_blocked_error() {
+        let mut hm = HookManager::default();
+        hm.register_workflow_hooks(vec![HookDefinition {
+            event: HookEvent::PreToolUse,
+            matcher: Some("start_shell_session".to_string()),
+            when_state: Some("open".to_string()),
+            actions: vec![HookAction::Command {
+                command: "exit 2".to_string(),
+                timeout_secs: 5,
+            }],
+        }]);
+        let hook_manager = Arc::new(hm);
+        let mut executor = make_executor(hook_manager);
+        executor.set_state_handle(Some(Arc::new(RwLock::new("open".to_string()))));
+
+        let root = crate::agent::AgentExecutionContext::root(crate::agent::SessionId::new("test"));
+        let context = crate::agent::ToolContext {
+            agent: &root,
+            invocation_id: crate::agent::ToolInvocationId::new("raw-1"),
+            origin_turn_id: None,
+            workdir: None,
+            effective_mode: crate::sandbox::EffectiveMode::default(),
+            checkpoint: None,
+        };
+        let err = executor
+            .execute_with_hooks_raw(
+                &context,
+                "raw-1",
+                "start_shell_session",
+                serde_json::json!({"command": "echo hello"}),
+            )
+            .await
+            .expect_err("hook should block the raw entry point");
+        assert_eq!(err.code.as_deref(), Some("hook_blocked"));
+        assert!(
+            err.message.contains("blocked by hook"),
+            "unexpected message: {}",
+            err.message
+        );
+    }
+
+    /// A stub tool returning a fixed ToolOutput so the wrapping test can
+    /// compare wrapped output against a hand-built JSON payload.
+    struct FixedOutputTool;
+
+    #[async_trait::async_trait]
+    impl crate::tools::Tool for FixedOutputTool {
+        fn name(&self) -> &str {
+            "fixed_output_stub"
+        }
+        fn description(&self) -> &str {
+            "returns a fixed ToolOutput"
+        }
+        fn input_schema(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object"})
+        }
+        async fn execute(
+            &self,
+            _input: serde_json::Value,
+        ) -> Result<crate::tools::ToolOutput, crate::tools::ToolError> {
+            let _ = _input;
+            let mut out = crate::tools::ToolOutput::text("hello world");
+            out.metadata.insert(
+                "files_changed".to_string(),
+                serde_json::json!(["a.rs"]),
+            );
+            Ok(out)
+        }
+    }
+
+    fn make_executor_with_stub(hook_manager: Arc<HookManager>) -> ToolExecutor {
+        let registry = Arc::new(ToolRegistry::new());
+        registry.register(Box::new(FixedOutputTool));
+        let policy = ToolPermissionPolicy::new(std::path::PathBuf::from("."));
+        ToolExecutor::new(registry, policy).with_hooks(hook_manager)
+    }
+
+    /// RED: execute_with_hooks wrapping output must be byte-identical to a
+    /// hand-constructed wrapper JSON built from the raw ToolOutput.
+    #[tokio::test]
+    async fn execute_with_hooks_wrapping_is_lossless() {
+        let executor = make_executor_with_stub(Arc::new(HookManager::default()));
+
+        let root = crate::agent::AgentExecutionContext::root(crate::agent::SessionId::new("test"));
+        let context = crate::agent::ToolContext {
+            agent: &root,
+            invocation_id: crate::agent::ToolInvocationId::new("wrap-1"),
+            origin_turn_id: None,
+            workdir: None,
+            effective_mode: crate::sandbox::EffectiveMode::default(),
+            checkpoint: None,
+        };
+
+        let raw = executor
+            .execute_with_hooks_raw(&context, "wrap-1", "fixed_output_stub", serde_json::json!({}))
+            .await
+            .expect("raw execution should succeed");
+        let expected = serde_json::json!({
+            "success": true,
+            "output_type": raw.output_type,
+            "content": raw.content,
+            "metadata": raw.model_metadata()
+        })
+        .to_string();
+
+        let wrapped = executor
+            .execute_with_hooks(&context, "wrap-1", "fixed_output_stub", serde_json::json!({}))
+            .await;
+        assert_eq!(
+            wrapped.content.unwrap_or_default(),
+            expected,
+            "execute_with_hooks wrapping must be byte-identical to the hand-built wrapper JSON"
         );
     }
 }
