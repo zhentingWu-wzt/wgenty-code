@@ -2170,6 +2170,12 @@ struct CompactionOutcome {
 /// retry can pin the session for minutes with no way out but a daemon
 /// restart. Kept below the web client's `/compact` watchdog (300s) so this
 /// structured `reason: "timeout"` reaches the client first.
+///
+/// Relationship to `transport.timeout` (the non-streaming reqwest total
+/// deadline, default 120s): when it is below this ceiling, reqwest times
+/// out first and `summarize_once` retries once, but the retry still cannot
+/// outlive this deadline; when it is above, this deadline fires directly.
+/// Either way the turn ends here within 240s.
 const COMPACTION_TURN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(240);
 
 /// Body of the compaction-only turn spawned by [`post_compact`]. Publishes
