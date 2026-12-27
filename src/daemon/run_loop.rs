@@ -2713,14 +2713,25 @@ async fn save_session_history(
 /// Derive a session title from the first user message: collapse whitespace,
 /// cap at 48 chars, ellipsis when truncated. `None` when the seed has no
 /// user message (or it is empty) — the session keeps its previous name.
+///
+/// A workflow slash command (`/comet …`) is rewritten by `post_run` into an
+/// internal `<slash_command_invocation>` prompt before it is appended to the
+/// seed history. Auto-titling from that prompt verbatim would name the session
+/// "<slash_command_invocation> Command: /comet …", so such messages are
+/// unwrapped: the title comes from the embedded `Raw input:` line (falling
+/// back to `Command:` when the line is missing).
 fn title_from_first_user_message(seed: &[ChatMessage]) -> Option<String> {
     let first = seed.iter().find(|m| m.role == "user")?;
-    let collapsed = first
-        .content
-        .as_deref()?
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let content = first.content.as_deref()?;
+    let source = if content
+        .trim_start()
+        .starts_with("<slash_command_invocation>")
+    {
+        slash_invocation_raw_input(content).unwrap_or_else(|| content.to_string())
+    } else {
+        content.to_string()
+    };
+    let collapsed = source.split_whitespace().collect::<Vec<_>>().join(" ");
     if collapsed.is_empty() {
         return None;
     }
@@ -2733,6 +2744,27 @@ fn title_from_first_user_message(seed: &[ChatMessage]) -> Option<String> {
     } else {
         Some(collapsed)
     }
+}
+
+/// Extract the user-facing input embedded in a `workflow_invocation_prompt`
+/// (see `crate::runtime::command`): the text after the `Raw input:` line.
+/// Prefers the `Raw input:` line; when absent falls back to the `Command:`
+/// line including its leading `/`. Returns `None` when neither line exists.
+fn slash_invocation_raw_input(content: &str) -> Option<String> {
+    let raw_input = content
+        .lines()
+        .find_map(|line| line.strip_prefix("Raw input: "))
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(raw) = raw_input {
+        return Some(raw.to_string());
+    }
+    content
+        .lines()
+        .find_map(|line| line.strip_prefix("Command: "))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 /// First sentence (or first 100 chars) of the user input — the checkpoint
@@ -4041,6 +4073,48 @@ mod tests {
             title_from_first_user_message(&[ChatMessage::user("   ")]),
             None
         );
+    }
+
+    #[test]
+    fn title_from_first_user_message_unwraps_slash_invocation() {
+        // Mirrors workflow_invocation_prompt output for `/comet fix routing`.
+        let invocation = "<slash_command_invocation>\n\
+Command: /comet\n\
+Workflow: comet\n\
+Arguments: fix routing\n\
+Raw input: /comet fix routing\n\n\
+This is an explicit slash command. Before any other response or action, use \
+`load_skill` to load `/comet`, then follow that skill's instructions with \
+the arguments above.\n\
+</slash_command_invocation>";
+        assert_eq!(
+            title_from_first_user_message(&[ChatMessage::user(invocation)]).as_deref(),
+            Some("/comet fix routing")
+        );
+    }
+
+    #[test]
+    fn title_from_first_user_message_slash_invocation_falls_back_to_command() {
+        let invocation = "<slash_command_invocation>\n\
+Command: /comet-build\n\
+Workflow: comet\n\n\
+body text\n\
+</slash_command_invocation>";
+        assert_eq!(
+            title_from_first_user_message(&[ChatMessage::user(invocation)]).as_deref(),
+            Some("/comet-build")
+        );
+    }
+
+    #[test]
+    fn title_from_first_user_message_slash_invocation_raw_input_truncates() {
+        let long_args = "y".repeat(80);
+        let invocation = format!(
+            "<slash_command_invocation>\nCommand: /comet\nWorkflow: comet\nRaw input: /comet {long_args}\n</slash_command_invocation>"
+        );
+        let title = title_from_first_user_message(&[ChatMessage::user(invocation)]).unwrap();
+        assert_eq!(title.chars().count(), 49); // 48 chars + ellipsis
+        assert!(title.ends_with('…'));
     }
 
     #[tokio::test]
