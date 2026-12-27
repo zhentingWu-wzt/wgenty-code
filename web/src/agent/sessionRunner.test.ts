@@ -961,6 +961,55 @@ describe("compactSessionTurn", () => {
     expect(useSessionManager.getState().entries[id].status).toBe("error");
   });
 
+  it("a watchdog TimeoutError explains the daemon may still be compacting instead of a bare transport error", async () => {
+    // `AbortSignal.timeout()` rejects with a DOMException named
+    // "TimeoutError". The daemon keeps summarizing and holds the run claim
+    // until its own deadline or a Stop, so the user must be told to wait or
+    // press Stop — not shown "signal timed out" as if the request died.
+    const timeout = new DOMException("signal timed out", "TimeoutError");
+    const client = compactClient({ compactRejects: timeout as unknown as Error });
+    const id = useSessionManager.getState().createLocalSession("s1");
+    const entry = useSessionManager.getState().entries[id];
+    entry.daemonId = "daemon-s1";
+
+    await compactSessionTurn(client as unknown as DaemonClient, id);
+
+    const store = entry.store.getState();
+    expect(store.lastError?.message).toContain("timed out");
+    expect(store.lastError?.message).toContain("Stop");
+    expect(store.lastError?.message).not.toContain("signal timed out");
+    expect(store.lastError?.kind).toBe("upstream");
+    expect(store.isRunning).toBe(false);
+  });
+
+  it("a daemon-side timeout reason is reported as an aborted compaction, not a benign no-op", async () => {
+    // The daemon races the summarizer against a 240s deadline and answers
+    // 200 with reason:"timeout" and history intact. That must not fall into
+    // the "无需压缩" branch.
+    const base = compactClient({ compacted: false });
+    const client = {
+      ...base,
+      compactSession: vi.fn().mockResolvedValue({
+        run_id: "cr1",
+        session_id: "daemon-s1",
+        compacted: false,
+        summary_chars: 0,
+        context_tokens: null,
+        reason: "timeout",
+      }) as never,
+    } as Pick<DaemonClient, "compactSession" | "loadSession">;
+    const id = useSessionManager.getState().createLocalSession("s1");
+    const entry = useSessionManager.getState().entries[id];
+    entry.daemonId = "daemon-s1";
+
+    await compactSessionTurn(client as unknown as DaemonClient, id);
+
+    const store = entry.store.getState();
+    expect(store.lastError?.message).toContain("timed out");
+    expect(store.lastError?.kind).toBe("upstream");
+    expect(store.messages.some((m) => m.content === "无需压缩")).toBe(false);
+  });
+
   it("subscribes to session events so compacting phase/context update live", async () => {
     // The daemon publishes phase_changed(compacting) → usage_update →
     // phase_changed(thinking, compacted:true) → turn_done on the session ws

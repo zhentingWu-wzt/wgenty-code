@@ -813,8 +813,17 @@ export interface CompactResponse {
   /** Why compaction did not happen (absent on success). `empty_history` /
    *  `no_summarizable_prefix` are benign no-ops; `summary_failed` means the
    *  summarizer produced no usable summary; `history_io_failed` accompanies
-   *  the `error` field on a 500. Older daemons omit the field. */
-  reason?: "empty_history" | "no_summarizable_prefix" | "summary_failed" | "history_io_failed" | null;
+   *  the `error` field on a 500; `cancelled` / `timeout` mean the turn was
+   *  aborted (Stop / daemon-side 240s deadline) with history intact. Older
+   *  daemons omit the field. */
+  reason?:
+    | "empty_history"
+    | "no_summarizable_prefix"
+    | "summary_failed"
+    | "history_io_failed"
+    | "cancelled"
+    | "timeout"
+    | null;
   /** Raw messages the summary replaced (only when `compacted` is true). */
   compressed_len?: number;
 }

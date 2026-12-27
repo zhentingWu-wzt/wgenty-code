@@ -631,9 +631,17 @@ export async function compactSessionTurn(client: DaemonClient, sessionId: string
         store.getState().setContextTokens(resp.context_tokens);
       }
       pushCompactionNotice(store, resp.summary_chars, resp.compressed_len);
-    } else if (resp.reason === "summary_failed") {
+    } else if (resp.reason === "summary_failed" || resp.reason === "cancelled" || resp.reason === "timeout") {
+      // The daemon ended the turn with history intact: the summarizer
+      // produced nothing, the user pressed Stop, or the daemon-side deadline
+      // fired. None of these are "nothing to compact" — say so.
       store.getState().setError({
-        message: "Compact failed — the summarizer produced no summary.",
+        message:
+          resp.reason === "cancelled"
+            ? "Compact cancelled — history kept intact."
+            : resp.reason === "timeout"
+              ? "Compact timed out on the daemon — history kept intact. Retry, or compact a shorter session."
+              : "Compact failed — the summarizer produced no summary.",
         kind: "upstream",
       });
       useSessionManager.getState().setStatus(sessionId, "error");
@@ -642,8 +650,23 @@ export async function compactSessionTurn(client: DaemonClient, sessionId: string
       pushSessionNotice(store, "无需压缩", "当前会话没有可压缩的历史。");
     }
   } catch (e) {
+    // `AbortSignal.timeout()` rejects with a DOMException named
+    // "TimeoutError" (browser and Node agree). DOMException is NOT an
+    // `instanceof Error`, so duck-type on `name` rather than the prototype.
+    // Unlike a transport failure, the daemon is still summarizing at that
+    // point and holds the run claim until its own 240s deadline or a Stop —
+    // tell the user what to do instead of a bare "signal timed out".
+    const isTimeout = typeof e === "object" && e !== null && "name" in e && e.name === "TimeoutError";
     const msg = e instanceof Error ? e.message : String(e);
-    store.getState().setError({ message: `compact failed: ${msg}`, kind: "transport" });
+    store.getState().setError(
+      isTimeout
+        ? {
+            message:
+              "Compact timed out — the daemon may still be summarizing. Wait a moment and retry, or press Stop to release the session.",
+            kind: "upstream",
+          }
+        : { message: `compact failed: ${msg}`, kind: "transport" },
+    );
     useSessionManager.getState().setStatus(sessionId, "error");
   } finally {
     sub.unsubscribe();
