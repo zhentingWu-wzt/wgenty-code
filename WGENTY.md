@@ -240,6 +240,18 @@ Prompt 分层（10+ 层）：base_instructions → context_assembler → permiss
 
 **环境变量优先级**: `DEEPSEEK_API_KEY` > `ANTHROPIC_API_KEY` > `DASHSCOPE_API_KEY`，`API_BASE_URL` 覆盖配置文件，`RUST_LOG` 控制日志级别
 
+### `! <command>` — 直接执行 shell 命令
+
+- 输入以 `!` 开头（首行）即分流到 daemon 执行：`!ls` 与 `! ls` 等价；裸 `!` 显示用法
+  提示；非首行的 `!` 视为普通文本。
+- 每条命令一个进程，输出**实时**显示在聊天区（TUI 与 Web 一致），命令不经过模型、
+  不计入上下文与用量。
+- 可随时中断：TUI 按 `ESC`，Web 点 `Stop`；中断显示 `^C`。
+- 工作目录在命令之间传递：成功（退出 0）且结束时仍在会话工作根内 → 下一条命令从该
+  目录开始；失败或被中断 → 目录不变；成功但离开工作根 → 重置为工作根并提示
+  `Shell cwd was reset to …`。
+- 不保留环境变量；Windows 下执行但始终从工作根开始。
+
 ### 多模型切换（`/model`）
 
 在 `models.profiles` 里声明多个命名 profile，即可在 TUI 内用 `/model` 即时切换，下一轮请求生效，重启后保持选择。推荐用**卫星序列**命名（用户可自定义，名字不参与路由逻辑——路由只认 `tier`）：

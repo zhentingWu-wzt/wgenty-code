@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`!` bash 模式（daemon 化流式 shell）**：`! <command>` 现在在 daemon 侧执行（每条
+  命令一个进程、输出实时流式显示、可随时中断、工作目录跨命令传递），TUI 与 Web 共享
+  同一实现：`POST /api/v1/sessions/:id/shell` + `/shell/cancel` 端点与 `shell_output`
+  会话事件流。命令不经过模型、不计入上下文与用量；旧的 120s 固定超时移除（流式 +
+  可中断 + 15 分钟 idle 回收兜底）。工作目录规则对齐 Claude Code：成功且结束时仍在
+  会话工作根内 → 下条命令从该目录开始；失败或被中断 → 目录不变；成功但越出工作根 →
+  重置为工作根并提示 `Shell cwd was reset to …`。环境变量不跨命令保留（有意为之）。
+  Windows 非目标：命令执行但始终从工作根开始。
+
 - **子代理消息待投递队列（Web + TUI）**：发给运行中子代理的消息现在立即进入
   Composer（Web）/ focus view 队列行（TUI）上方的队列，显示排队数量与最旧一条
   文本；子代理在下一轮边界消费后队列项自动移出。队列项可删除（Web `✕` /
