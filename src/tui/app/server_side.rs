@@ -269,6 +269,43 @@ pub(crate) fn session_event_to_app_events(ev: SessionEvent) -> Vec<AppEvent> {
                 _ => Vec::new(),
             }
         }
+        // Daemon-owned bang shell stream: keyed by generation so the client
+        // builds one block per command. Missing `generation` (malformed
+        // payload) is dropped rather than rendered as garbage.
+        SessionEventKind::ShellOutput => ev
+            .data
+            .get("generation")
+            .and_then(serde_json::Value::as_u64)
+            .map(|generation| {
+                let str_field = |key: &str| {
+                    ev.data
+                        .get(key)
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .to_string()
+                };
+                vec![AppEvent::ShellOutput {
+                    generation,
+                    command: str_field("command"),
+                    chunk: str_field("chunk"),
+                    exit_code: ev
+                        .data
+                        .get("exit_code")
+                        .and_then(serde_json::Value::as_i64)
+                        .map(|c| c as i32),
+                    cancelled: ev
+                        .data
+                        .get("cancelled")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false),
+                    cwd_reset: ev
+                        .data
+                        .get("cwd_reset")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_string),
+                }]
+            })
+            .unwrap_or_default(),
     }
 }
 
@@ -293,10 +330,51 @@ pub(crate) fn spawn_session_event_reader(
     session_id: String,
     event_tx: mpsc::UnboundedSender<AppEvent>,
     shutdown: Arc<AtomicBool>,
-    mut ready: Option<oneshot::Sender<()>>,
+    ready: Option<oneshot::Sender<()>>,
     last_seq: Arc<std::sync::atomic::AtomicU64>,
 ) -> tokio::task::JoinHandle<()> {
+    spawn_session_event_reader_with_prelude(
+        client, session_id, event_tx, shutdown, ready, last_seq, None,
+    )
+}
+
+/// [`spawn_session_event_reader`] with an async *prelude* that runs inside the
+/// spawned task **before** the first connect attempt.
+///
+/// The prelude must live inside this task — not in an outer wrapper that
+/// awaits the returned handle — so the `JoinHandle` the caller stores is the
+/// handle of the task that owns the SSE connection. Aborting it then cancels
+/// the whole unit (prelude + connect loop). A wrapper-level handle only
+/// cancelled the wrapper and *detached* the inner reader (tokio: dropping a
+/// `JoinHandle` detaches the task), which left a second live subscription
+/// whose local cursor duplicated every event.
+///
+/// Prelude failure is non-fatal: it is surfaced as a `SystemNotice` and the
+/// reader still enters the connect loop (which keeps retrying), so the
+/// caller's timeout fallback remains reachable.
+pub(crate) fn spawn_session_event_reader_with_prelude(
+    client: DaemonClient,
+    session_id: String,
+    event_tx: mpsc::UnboundedSender<AppEvent>,
+    shutdown: Arc<AtomicBool>,
+    mut ready: Option<oneshot::Sender<()>>,
+    last_seq: Arc<std::sync::atomic::AtomicU64>,
+    prelude: Option<super::input::InitialUpsertPlan>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        if let Some(plan) = prelude {
+            if let Err(error) = plan.run().await {
+                tracing::warn!(
+                    session_id = %session_id,
+                    error = %error,
+                    "initial session upsert before bang command failed; \
+                     the event subscription may stay unavailable"
+                );
+                let _ = event_tx.send(AppEvent::SystemNotice(format!(
+                    "! 会话尚未在 daemon 注册（{error}），命令输出可能无法显示"
+                )));
+            }
+        }
         let initial_backoff = std::time::Duration::from_millis(250);
         let max_backoff = std::time::Duration::from_secs(2);
         let mut backoff = initial_backoff;
@@ -1466,5 +1544,105 @@ mod tests {
             }
             other => panic!("expected SubagentTraceProgress, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn shell_output_maps_to_app_event_with_full_payload() {
+        let ev = ev(
+            11,
+            SessionEventKind::ShellOutput,
+            serde_json::json!({
+                "generation": 7,
+                "command": "ls -la",
+                "chunk": "total 0\n",
+                "exit_code": null,
+                "cancelled": false,
+                "cwd_reset": null
+            }),
+        );
+        let out = session_event_to_app_events(ev);
+        assert_eq!(out.len(), 1);
+        match &out[0] {
+            AppEvent::ShellOutput {
+                generation,
+                command,
+                chunk,
+                exit_code,
+                cancelled,
+                cwd_reset,
+            } => {
+                assert_eq!(*generation, 7);
+                assert_eq!(command, "ls -la");
+                assert_eq!(chunk, "total 0\n");
+                assert_eq!(*exit_code, None);
+                assert!(!*cancelled);
+                assert!(cwd_reset.is_none());
+            }
+            other => panic!("expected ShellOutput, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn shell_output_terminal_event_parses_exit_cancel_and_cwd_reset() {
+        // NOTE: unlike the brief, the first binding gets its own name — a plain
+        // `let ev = ev(..)` would shadow the `ev()` helper and break the second
+        // `ev(..)` call below (E0618). Semantics are unchanged.
+        let ev_exit = ev(
+            12,
+            SessionEventKind::ShellOutput,
+            serde_json::json!({
+                "generation": 8,
+                "command": "cd /",
+                "chunk": "",
+                "exit_code": 0,
+                "cancelled": false,
+                "cwd_reset": "/work/root"
+            }),
+        );
+        match session_event_to_app_events(ev_exit).pop().unwrap() {
+            AppEvent::ShellOutput {
+                exit_code,
+                cwd_reset,
+                ..
+            } => {
+                assert_eq!(exit_code, Some(0));
+                assert_eq!(cwd_reset.as_deref(), Some("/work/root"));
+            }
+            other => panic!("expected ShellOutput, got {other:?}"),
+        }
+
+        let ev_cancelled = ev(
+            13,
+            SessionEventKind::ShellOutput,
+            serde_json::json!({
+                "generation": 9,
+                "command": "sleep 30",
+                "chunk": "",
+                "exit_code": null,
+                "cancelled": true,
+                "cwd_reset": null
+            }),
+        );
+        match session_event_to_app_events(ev_cancelled).pop().unwrap() {
+            AppEvent::ShellOutput {
+                cancelled,
+                exit_code,
+                ..
+            } => {
+                assert!(cancelled);
+                assert_eq!(exit_code, None);
+            }
+            other => panic!("expected ShellOutput, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn shell_output_without_generation_is_dropped() {
+        let ev = ev(
+            14,
+            SessionEventKind::ShellOutput,
+            serde_json::json!({ "command": "x", "chunk": "y" }),
+        );
+        assert!(session_event_to_app_events(ev).is_empty());
     }
 }

@@ -18,6 +18,7 @@ import type {
   PermissionDecision,
   PermissionRequiredInfo,
   QuestionPayload,
+  ShellOutputData,
   StructuredApproval,
   UsageAggregate,
 } from "../api/types";
@@ -52,6 +53,10 @@ export interface DisplayMessage {
   streaming?: boolean;
   /** Round index within the current turn (assistant messages only). */
   round?: number;
+  /** Anchor for a daemon-owned `!` shell block (role "tool"): the block's
+   *  live state lives in `shellBlocks[generation]`; the card reads it from
+   *  the store so streaming updates do not rewrite the message list. */
+  shell?: { generation: number };
 }
 
 /**
@@ -86,6 +91,29 @@ export interface BackgroundTaskResultEntry {
   duration_ms?: number | null;
   /** Set when the daemon reports the command ran outside the OS sandbox. */
   sandbox_bypassed?: boolean;
+}
+
+/** One `!` bang shell command block (daemon-owned persistent shell),
+ *  mirrored from `shell_output` session events. Keyed by generation.
+ *  Rendering contract (aligned with the TUI, Task 6): the `$ cmd` header comes
+ *  from `command`; `[exit code N]` renders only for non-zero exits; a zero
+ *  exit with no output shows `(no output)`; `^C` for cancelled; the terminal
+ *  `cwd_reset` note mirrors the daemon's cwd-restore hint. */
+export interface ShellBlock {
+  generation: number;
+  /** Timeline anchor message id (DisplayMessage with `shell: { generation }`). */
+  msgId: string;
+  command: string;
+  content: string;
+  exitCode: number | null;
+  cancelled: boolean;
+  cwdReset: string | null;
+  running: boolean;
+  /** Highest SessionEvent seq applied to this block. Out-of-order or replayed
+   *  events (`seq <= lastSeq`) are no-ops; equal-text consecutive chunks stay
+   *  because the seq advanced. Initialized from the creating event, bumped on
+   *  every applied event while `running`. */
+  lastSeq: number;
 }
 
 /** Lifecycle state of one tracked background command. `running` entries are
@@ -261,6 +289,11 @@ export interface SessionState {
    *  background tasks panel. */
   backgroundTasks: BackgroundTask[];
 
+  /** Live `!` shell blocks keyed by String(generation). Fed by the always-on
+   *  `useShellOutput` subscription; the timeline holds only anchor messages
+   *  (`DisplayMessage.shell`), the cards read live state from here. */
+  shellBlocks: Record<string, ShellBlock>;
+
   /** FIFO queue of messages waiting to run after the current turn completes.
    *  Mirrors the TUI's `pending_inputs`: while a turn runs, new sends are
    *  queued here and drained by `runSessionTurn` on clean completion. */
@@ -327,6 +360,12 @@ export interface SessionState {
   /** Rebind a task's chat-timeline message id (the card re-renders through
    *  this store, so the panel can scroll to the latest card). */
   linkBackgroundTaskMessage: (taskId: string, msgId: string) => void;
+  /** Apply one `shell_output` event: build / append / finish the block.
+   *  Idempotent — replayed events (same generation, same chunk+terminal pair)
+   *  and late events after completion are no-ops. */
+  applyShellOutput: (data: ShellOutputData) => void;
+  /** Drop every `!` shell block (session reset / switch cleanup). */
+  clearShellBlocks: () => void;
   /** Append a message to the per-session queue (sent while a turn runs). */
   enqueueInput: (text: string) => void;
   /** Pop the next queued message (FIFO). Returns undefined when empty. */
@@ -432,6 +471,7 @@ export function createSessionStore() {
       agentPhase: null,
       turnStartedAt: null,
       backgroundTasks: [],
+      shellBlocks: {},
 
       pendingInputs: [],
       setConnection: (s) => set({ connection: s }),
@@ -673,6 +713,62 @@ export function createSessionStore() {
           ),
         })),
 
+      applyShellOutput: (data) => {
+        // 先同步落掉未提交的流式增量，保证锚点插在当前流式位置之后。必须像
+        // 兄弟 action（pushUserMessage 等）一样在 set(...) **之前**调用：
+        // zustand 先完整求值 updater，再以其返回值对旧快照做浅合并——嵌套在
+        // updater 内部的 flush 刚写入的文本会被外层返回的旧 s.messages 整体
+        // 回滚。缓冲为空时 flushDeltas 本身是 no-op。
+        flushDeltas();
+        set((s) => {
+          const key = String(data.generation);
+          const terminal = data.exit_code !== null || data.cancelled === true;
+          const seq = data.seq ?? 0;
+          const existing = s.shellBlocks[key];
+          if (existing) {
+            if (!existing.running) return {}; // block finished: ignore late events
+            // 幂等：同一事件被 WS 重放或乱序到达（seq 不大于已应用值）时
+            // 不重复追加——文本相同但 seq 递增的合法连续 chunk 不受影响。
+            if (seq <= existing.lastSeq) return {};
+            const next: ShellBlock = {
+              ...existing,
+              content: existing.content + data.chunk,
+              exitCode: data.exit_code,
+              cancelled: data.cancelled === true,
+              cwdReset: data.cwd_reset ?? null,
+              running: !terminal,
+              lastSeq: seq,
+            };
+            return { shellBlocks: { ...s.shellBlocks, [key]: next } };
+          }
+          // F1 契约：daemon 首事件是空 chunk 回执（无回显文本），`command`
+          // 字段随每个事件携带——建块只依赖事件里的 command，不依赖首 chunk。
+          const msgId = `shell-${key}-${Date.now()}`;
+          const block: ShellBlock = {
+            generation: data.generation,
+            msgId,
+            command: data.command,
+            content: data.chunk,
+            exitCode: data.exit_code,
+            cancelled: data.cancelled === true,
+            cwdReset: data.cwd_reset ?? null,
+            running: !terminal,
+            lastSeq: seq,
+          };
+          const anchor: DisplayMessage = {
+            id: msgId,
+            role: "tool",
+            content: "",
+            shell: { generation: data.generation },
+          };
+          return {
+            messages: [...s.messages, anchor],
+            shellBlocks: { ...s.shellBlocks, [key]: block },
+          };
+        });
+      },
+      clearShellBlocks: () => set({ shellBlocks: {} }),
+
       enqueueInput: (text) => set((s) => ({ pendingInputs: [...s.pendingInputs, text] })),
       shiftPendingInput: () => {
         const list = [...get().pendingInputs];
@@ -774,6 +870,7 @@ export function createSessionStore() {
           turnStartedAt: null,
           sessionUsage: null,
           backgroundTasks: [],
+          shellBlocks: {},
         });
       },
     };

@@ -875,6 +875,10 @@ pub struct DaemonState {
     /// Broadcast hub for daemon-run session events (`SessionEvent` envelope).
     /// One hub per daemon; events carry session_id/run_id for filtering.
     pub session_event_hub: crate::daemon::run_loop::SessionEventHub,
+    /// Daemon-owned `! <command>` bang shell state (per-session cwd /
+    /// generation / running procs). Owns its own sandboxed
+    /// `CommandSessionManager`; holds no back-reference to `self`.
+    pub shell: Arc<crate::daemon::shell::SessionShellManager>,
     /// Current bearer token as seen by in-handler auth (the WebSocket push
     /// endpoint authenticates from a query param because browser WebSocket
     /// APIs cannot set headers; design §3.1). Empty until `set_api_token`
@@ -1666,6 +1670,7 @@ impl DaemonState {
             session_runs: crate::daemon::run_loop::RunRegistry::new(),
             session_seq_counters: Arc::new(std::sync::RwLock::new(HashMap::new())),
             session_buffers: Arc::new(std::sync::RwLock::new(HashMap::new())),
+            shell: Arc::new(crate::daemon::shell::SessionShellManager::new()),
             session_update_lock: Arc::new(tokio::sync::Mutex::new(())),
             api_token: std::sync::RwLock::new(String::new()),
             bind: std::sync::RwLock::new(None),

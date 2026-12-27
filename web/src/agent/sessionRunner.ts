@@ -18,7 +18,13 @@ import { wsChannel } from "../api/wsChannel";
 import { sessionMessagesToDisplay } from "./sessionLoad";
 import { sessionTitleFromMessage, useSessionManager } from "../state/sessionManager";
 import type { SessionStore, RuntimeNotice } from "../state/sessionStore";
-import type { SessionEvent, SessionEventKind, SessionRunStatus } from "../api/types";
+import type {
+  SessionEvent,
+  SessionEventKind,
+  SessionRunStatus,
+  ShellOutputData,
+  ShellRunResponse,
+} from "../api/types";
 import type { SessionCacheTotals } from "../state/sessionStore";
 import type { ToolExecution } from "./types";
 
@@ -268,6 +274,45 @@ export function awaitTurnOverWs(opts: {
   });
 }
 
+/**
+  * Resolve the DAEMON-side session id for a local tab, creating the daemon
+  * session (and binding it to the tab) when the tab is not bound yet.
+  *
+  * Every daemon endpoint (`POST /run`, `POST /shell`, `POST /shell/cancel`,
+  * the WS session stream) is keyed by the daemon id, never by the local tab
+  * id (`web-*`). A fresh tab from WelcomeView / NewSessionModal has
+  * `daemonId: null`, and a tab that has already run a turn has a daemon id
+  * that differs from its tab id — so callers that pass the tab id either 404
+  * or address a session whose events nobody subscribes to.
+  *
+  * Placeholder names ("Session N") are not sent: an unnamed daemon session
+  * gets auto-titled from its first user message instead of keeping a
+  * placeholder (or UUID) forever.
+  *
+  * Rejects when the local session is unknown or the daemon cannot create the
+  * session, so the caller can surface an actionable notice.
+  */
+export async function ensureDaemonSessionId(
+  client: DaemonClient,
+  sessionId: string,
+): Promise<string> {
+  const m = useSessionManager.getState();
+  const entry = m.entries[sessionId];
+  if (!entry) throw new Error(`unknown local session: ${sessionId}`);
+  if (entry.daemonId) return entry.daemonId;
+  const created = await client.createSession({
+    name: entry.named ? entry.name : undefined,
+  });
+  // Re-read: another caller may have bound the tab while the POST was in
+  // flight; never overwrite a freshly bound id with a stale one.
+  const current = useSessionManager.getState().entries[sessionId];
+  if (current?.daemonId && current.daemonId !== created.id) {
+    return current.daemonId;
+  }
+  useSessionManager.getState().setDaemonId(sessionId, created.id);
+  return created.id;
+}
+
 export async function runSessionTurn(
   client: DaemonClient,
   sessionId: string,
@@ -279,25 +324,16 @@ export async function runSessionTurn(
   const store = entry.store;
 
   // 1. Ensure we have a daemon-side session id (POST /run needs one).
-  let daemonId = entry.daemonId;
-  if (!daemonId) {
-    try {
-      // Placeholder names ("Session N") are not sent: an unnamed daemon
-      // session gets auto-titled from its first user message instead of
-      // keeping a placeholder (or UUID) forever.
-      const created = await client.createSession({
-        name: entry.named ? entry.name : undefined,
-      });
-      daemonId = created.id;
-      m.setDaemonId(sessionId, daemonId);
-    } catch (e) {
-      store.getState().setError({
-        message: e instanceof Error ? e.message : String(e),
-        kind: "transport",
-      });
-      m.setStatus(sessionId, "error");
-      return;
-    }
+  let daemonId: string;
+  try {
+    daemonId = await ensureDaemonSessionId(client, sessionId);
+  } catch (e) {
+    store.getState().setError({
+      message: e instanceof Error ? e.message : String(e),
+      kind: "transport",
+    });
+    m.setStatus(sessionId, "error");
+    return;
   }
 
   // 2. Optimistic local render of the user message + running state.
@@ -420,6 +456,55 @@ export async function stopSessionTurn(client: DaemonClient, sessionId: string): 
     // Best-effort; the daemon may have already finished.
   }
   m.setStatus(sessionId, "idle");
+}
+
+/**
+ * Run one `!` command for a local tab, addressed by the DAEMON session id.
+ *
+ * `useShellOutput` subscribes to `entry.daemonId` (and subscribes to nothing
+ * while it is null), so posting to the local tab id would run the command on
+ * a session whose `shell_output` events reach no subscriber — the user sees
+ * no block at all. Resolves the daemon id first (creating the daemon session
+ * when the tab is still unbound), then posts.
+ *
+ * Rejects when the daemon session cannot be created; the caller turns that
+ * into an actionable composer notice.
+ */
+export async function postShellToDaemon(
+  client: DaemonClient,
+  sessionId: string,
+  command: string,
+): Promise<ShellRunResponse> {
+  const daemonId = await ensureDaemonSessionId(client, sessionId);
+  return client.postShellCommand(daemonId, command);
+}
+
+/**
+ * Cancel every running `!` command of a local tab, addressed by the DAEMON
+ * session id (see `postShellToDaemon`). Best-effort: an unbound tab has no
+ * daemon shell state to cancel, and cancel is idempotent on the daemon.
+ */
+export async function stopSessionShellCommands(
+  client: DaemonClient,
+  sessionId: string,
+): Promise<void> {
+  const entry = useSessionManager.getState().entries[sessionId];
+  if (!entry) return;
+  const running = Object.values(entry.store.getState().shellBlocks).filter((b) => b.running);
+  if (running.length === 0) return;
+  let daemonId: string;
+  try {
+    daemonId = await ensureDaemonSessionId(client, sessionId);
+  } catch {
+    return;
+  }
+  // Best-effort: a network error on cancel must not surface as an unhandled
+  // rejection from the fire-and-forget caller (`void stopSessionShellCommands`
+  // in App.tsx). The daemon's cancel is idempotent and the shell dies with the
+  // session anyway, so a failed cancel is safe to swallow.
+  await Promise.all(
+    running.map((b) => client.postShellCancel(daemonId, b.generation).catch(() => {})),
+  );
 }
 
 /**
@@ -643,6 +728,13 @@ export async function steerQueuedInput(
 
 /** Local session ids with an observer already attached (dedup). */
 const observingRuns = new Set<string>();
+
+/** Apply one `shell_output` session event to the owning session's store.
+ *  Thin wrapper so the live subscription (`useShellOutput`) and tests share
+ *  one entry point. */
+export function applyShellOutput(store: SessionStore, data: ShellOutputData): void {
+  store.getState().applyShellOutput(data);
+}
 
 /**
  * Attach to a DAEMON-INITIATED run (e.g. the task-group synthesis continuation
@@ -912,6 +1004,12 @@ function handleEvent(
     }
     case "save":
       break; // daemon persisted; nothing to do client-side
+    case "shell_output":
+      // Bang shell blocks are owned by the always-on `useShellOutput`
+      // subscription (they must render while no turn is running). Doing it
+      // here as well would double-apply during a turn; the hook is the single
+      // consumer and `applyShellOutput` is replay-idempotent anyway.
+      break;
     case "queue_update": {
       // Queue steering reconcile (send-now): daemon-side truth about the
       // session queue. Web's local pendingInputs is the source of truth for

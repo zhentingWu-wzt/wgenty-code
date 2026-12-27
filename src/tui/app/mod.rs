@@ -86,6 +86,13 @@ impl PendingInput {
     }
 }
 
+/// Bookkeeping for one rendered bang shell block (see `App::shell_blocks`).
+#[derive(Debug, Clone)]
+pub struct ShellBlock {
+    pub msg_index: usize,
+    pub done: bool,
+}
+
 /// Application state for the TUI.
 pub struct App {
     pub daemon_client: DaemonClient,
@@ -94,6 +101,12 @@ pub struct App {
     /// Expanded tool-run groups: message index of each group's FIRST member.
     /// See `tui::components::tool_runs` for the grouping derivation.
     pub tool_run_expanded: std::collections::HashSet<usize>,
+    /// Live `!` bang shell blocks (daemon-owned persistent shell), keyed by
+    /// the daemon's generation: which `committed_messages` index renders the
+    /// block and whether it is finished (later events for a finished
+    /// generation are ignored). Cleared whenever `committed_messages` is
+    /// cleared (`/clear`, Ctrl+L) so indices never go stale.
+    pub shell_blocks: HashMap<u64, ShellBlock>,
     pub streaming_content: String,
     pub streaming_active: bool,
     pub token_counter: crate::api::token_counter::TokenCounter,
@@ -196,6 +209,10 @@ pub struct App {
     /// Join handle of the daemon session-event SSE reader (server-side mode).
     /// Recreated on each server-side run and on session switch so the
     /// subscription always follows the current session id (abort + respawn).
+    /// Always the **real** reader task (prelude included, see
+    /// `spawn_session_event_reader_with_prelude`) — never an outer wrapper —
+    /// so `abort()` on respawn cancels the SSE connection itself rather than
+    /// detaching it (N-1: a detached reader double-delivered every event).
     session_event_reader: Option<tokio::task::JoinHandle<()>>,
     session_event_last_seq: Arc<std::sync::atomic::AtomicU64>,
     /// Join handle of the daemon subagent trace SSE reader (server-side mode).
@@ -437,6 +454,7 @@ impl App {
             input_box: InputBox::new(),
             committed_messages: Vec::new(),
             tool_run_expanded: std::collections::HashSet::new(),
+            shell_blocks: HashMap::new(),
             streaming_content: String::new(),
             streaming_active: false,
             token_counter: crate::api::token_counter::TokenCounter::new(),
@@ -572,6 +590,38 @@ impl App {
             ready,
             self.session_event_last_seq.clone(),
         ));
+    }
+
+    /// Variant of [`Self::respawn_session_event_reader`] that runs an
+    /// initial session upsert *before* the SSE reader starts subscribing.
+    ///
+    /// `GET /sessions/:id/events` answers 404 while the daemon does not know
+    /// the id, and the reader treats every non-2xx as a retryable error, so
+    /// subscribing first would spin in backoff and `ready` could never fire.
+    /// The upsert runs as a **prelude inside the reader task itself** (not in
+    /// an outer wrapper), so the stored handle is the real reader's: a later
+    /// respawn's `abort()` cancels prelude and connect loop together and no
+    /// inner task is left detached with its own subscription (N-1).
+    /// An upsert failure is not fatal: the reader still connects (and keeps
+    /// retrying), so the caller's timeout fallback stays reachable.
+    fn respawn_session_event_reader_after(
+        &mut self,
+        upsert: Option<input::InitialUpsertPlan>,
+        ready: Option<tokio::sync::oneshot::Sender<()>>,
+    ) {
+        if let Some(handle) = self.session_event_reader.take() {
+            handle.abort();
+        }
+        let client = self.daemon_client.clone();
+        let sid = self.session_id.clone();
+        let tx = self.event_tx.clone();
+        let shutdown = self.shutdown_flag.clone();
+        let last_seq = self.session_event_last_seq.clone();
+        self.session_event_reader = Some(
+            crate::tui::app::server_side::spawn_session_event_reader_with_prelude(
+                client, sid, tx, shutdown, ready, last_seq, upsert,
+            ),
+        );
     }
 
     /// (Re)create the server-side subagent trace SSE reader for the current

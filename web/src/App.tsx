@@ -4,13 +4,16 @@ import { wsChannel } from "./api/wsChannel";
 import { getPlatform } from "./platform";
 import {
   compactSessionTurn,
+  postShellToDaemon,
   pushSessionNotice,
   runSessionTurn,
   steerQueuedInput,
+  stopSessionShellCommands,
   stopSessionTurn,
 } from "./agent/sessionRunner";
 import { useContinuationObserver } from "./hooks/useContinuationObserver";
 import { useBackgroundResults } from "./hooks/useBackgroundResults";
+import { useShellOutput } from "./hooks/useShellOutput";
 import { useSessionManager } from "./state/sessionManager";
 import { SessionStoreContext } from "./state/sessionContext";
 import { ConfirmProvider } from "./components/ui/ConfirmModal";
@@ -314,6 +317,12 @@ export function App() {
   // into the owning session's task list so cards flip to done with their real
   // exit code / duration, and the Background Tasks panel stays current.
   useBackgroundResults(client);
+
+  // Always-on `shell_output` consumer for the active session: `!` bang shell
+  // blocks must stream while the session is idle (handleEvent only runs
+  // inside a turn), so this hook owns the session-subscription side of the
+  // bang shell pipeline (Composer/ChatView wiring lands in Task 8).
+  useShellOutput(client);
 
   // Model events update only their routed entry. A global switch can also
   // change the context window, so refresh that app-level config value.
@@ -646,7 +655,27 @@ export function App() {
                         return;
                       }
                       if (activeId) void stopSessionTurn(client, activeId);
+                      // 同时中断该会话所有运行中的 `!` 命令（无 turn 时 Stop 亦可见）。
+                      if (activeId) void stopSessionShellCommands(client, activeId);
                     }}
+                    onShell={(command) => {
+                      if (!activeId) return;
+                      setComposerNotice(null);
+                      void postShellToDaemon(client, activeId, command).catch((e) => {
+                        setComposerNotice({
+                          key: composerNoticeKey,
+                          kind: "error",
+                          text: `会话尚未就绪，未执行：${e instanceof Error ? e.message : String(e)}`,
+                        });
+                      });
+                    }}
+                    onShellUsage={() =>
+                      setComposerNotice({
+                        key: composerNoticeKey,
+                        kind: "info",
+                        text: "用法：! <command> —— 直接在会话工作目录执行 shell 命令，输出实时显示，ESC/Stop 可中断。",
+                      })
+                    }
                     onSteer={(index) => {
                       if (activeId) void steerQueuedInput(client, activeId, index);
                     }}

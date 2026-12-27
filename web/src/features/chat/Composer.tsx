@@ -16,10 +16,11 @@ import {
   matchSlashCommand,
   type SlashCommand,
 } from "../../components/slashCommands";
+import { parseBangCommand } from "./bangCommand";
 
 interface ComposerProps {
   onSend: (text: string) => void;
-  /** Stop the active server-side run (POST /cancel). */
+  /** Stop the active server-side run (POST /cancel) or running `!` shell blocks. */
   onStop: () => void;
   /** Fired when the input is an exact slash command (e.g. /model) — the App
    *  opens the corresponding modal instead of sending a message. */
@@ -28,6 +29,10 @@ interface ComposerProps {
    *  user message at the next round boundary instead of waiting for the turn
    *  to finish. Index refers to the store's pendingInputs order. */
   onSteer: (index: number) => void;
+  /** Run a `!` bang command on the daemon (streaming shell block). */
+  onShell: (command: string) => void;
+  /** Bare `!` with no command: show the usage hint. */
+  onShellUsage: () => void;
   /** Delete a queued child message on the daemon. `not_found` = already consumed. */
   onRemoveChildMessage?: (messageId: string) => Promise<"removed" | "not_found">;
   /** Edit = delete the old message and re-send `newText` (spec D-C: 不做原地修改). */
@@ -50,6 +55,8 @@ export function Composer({
   onStop,
   onCommand,
   onSteer,
+  onShell,
+  onShellUsage,
   onRemoveChildMessage,
   onResendChildMessage,
   onChildQueueNotice,
@@ -63,6 +70,12 @@ export function Composer({
   const childQueue =
     route.kind === "child" ? (composerTarget.pendingChildMessages[route.agentId] ?? []) : [];
   const isRunning = useSessionStore((s) => s.isRunning);
+  // Stop 必须在只有 `!` 命令在跑（无 turn）时也可见——ESC/Stop 取消由 daemon
+  // 托管的持久 shell 块。派生值 showStop 接管按钮可见性；isRunning 其余用途不变。
+  const hasRunningShell = useSessionStore((s) =>
+    Object.values(s.shellBlocks).some((b) => b.running),
+  );
+  const showStop = isRunning || hasRunningShell;
   const pendingInputs = useSessionStore((s) => s.pendingInputs);
   const editPendingInput = useSessionStore((s) => s.editPendingInput);
   const removePendingInput = useSessionStore((s) => s.removePendingInput);
@@ -95,6 +108,15 @@ export function Composer({
   const send = () => {
     const trimmed = text.trim();
     if (!trimmed) return;
+    // `!` 前缀 → shell 命令分流：与 TUI 规则一致（仅首行判定、`!ls` ≡
+    // `! ls`、裸 `!` 只显示用法提示不调 API）。
+    const bang = parseBangCommand(trimmed);
+    if (bang !== null) {
+      if (bang === "") onShellUsage();
+      else onShell(bang);
+      setText("");
+      return;
+    }
     // Exact slash command → open its modal, don't send.
     const cmd = matchSlashCommand(trimmed);
     if (cmd) {
@@ -241,7 +263,7 @@ export function Composer({
           onKeyDown={onKeyDown}
           rows={3}
         />
-        {isRunning ? (
+        {showStop ? (
           <Button variant="destructive" className="shrink-0" onClick={onStop}>
             <Square size={13} /> Stop
           </Button>

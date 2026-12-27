@@ -223,6 +223,8 @@ pub async fn delete_session(
     State(state): State<Arc<DaemonState>>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
+    // 终止该 session 下所有运行中的 `!` 命令并释放 shell 状态（cwd/generation）。
+    state.shell.cleanup(&id).await;
     let mgr = match state.resolve_session(&id).await {
         Some((mgr, _)) => mgr,
         // Unknown id: keep the legacy error semantics of the main store.

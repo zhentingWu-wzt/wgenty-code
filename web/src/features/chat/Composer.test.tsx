@@ -20,10 +20,19 @@ function renderComposer(
   onCommand: (cmd: SlashCommand) => void = () => {},
   onStop: () => void = () => {},
   onSteer: (index: number) => void = () => {},
+  onShell: (command: string) => void = () => {},
+  onShellUsage: () => void = () => {},
 ) {
   return render(
     <SessionStoreContext.Provider value={store}>
-      <Composer onSend={onSend} onCommand={onCommand} onStop={onStop} onSteer={onSteer} />
+      <Composer
+        onSend={onSend}
+        onCommand={onCommand}
+        onStop={onStop}
+        onSteer={onSteer}
+        onShell={onShell}
+        onShellUsage={onShellUsage}
+      />
     </SessionStoreContext.Provider>,
   );
 }
@@ -173,6 +182,56 @@ describe("Composer", () => {
       expect(frame()).toContain("focus-within:ring-danger");
     });
   });
+
+  it("routes !ls and ! ls to onShell (not onSend) and clears the input", async () => {
+    const onSend = vi.fn();
+    const onShell = vi.fn();
+    const user = userEvent.setup();
+    renderComposer(onSend, undefined, undefined, undefined, undefined, onShell);
+    const input = screen.getByRole("textbox");
+    await user.type(input, "!ls -la{Enter}");
+    expect(onShell).toHaveBeenCalledWith("ls -la");
+    await user.type(input, "! pwd{Enter}");
+    expect(onShell).toHaveBeenLastCalledWith("pwd");
+    expect(onSend).not.toHaveBeenCalled();
+    expect(input).toHaveValue("");
+  });
+
+  it("shows the usage hint for a bare ! without calling onShell", async () => {
+    const onSend = vi.fn();
+    const onShell = vi.fn();
+    const onShellUsage = vi.fn();
+    const user = userEvent.setup();
+    renderComposer(onSend, undefined, undefined, undefined, undefined, onShell, onShellUsage);
+    await user.type(screen.getByRole("textbox"), "!{Enter}");
+    expect(onShell).not.toHaveBeenCalled();
+    expect(onShellUsage).toHaveBeenCalledTimes(1);
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it("treats ! on a non-first line as a normal message", async () => {
+    const onSend = vi.fn();
+    const onShell = vi.fn();
+    const user = userEvent.setup();
+    renderComposer(onSend, undefined, undefined, undefined, undefined, onShell);
+    await user.type(screen.getByRole("textbox"), "hello{Shift>}{Enter}{/Shift}!ls{Enter}");
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(onShell).not.toHaveBeenCalled();
+  });
+
+  it("shows Stop while a shell block is running even when no turn is active", () => {
+    const store = createSessionStore();
+    store.getState().applyShellOutput({
+      generation: 1,
+      command: "sleep 30",
+      chunk: "",
+      exit_code: null,
+      cancelled: false,
+      cwd_reset: null,
+    });
+    renderComposer(vi.fn(), store);
+    expect(screen.getByRole("button", { name: /stop/i })).toBeInTheDocument();
+  });
 });
 
 describe("Composer pending queue", () => {
@@ -239,7 +298,15 @@ function renderComposerWithChildQueue(
   setChildMessagesForTest("n1", queue);
   return render(
     <SessionStoreContext.Provider value={createSessionStore()}>
-      <Composer onSend={onSend} onCommand={() => {}} onStop={() => {}} onSteer={() => {}} {...overrides} />
+      <Composer
+        onSend={onSend}
+        onCommand={() => {}}
+        onStop={() => {}}
+        onSteer={() => {}}
+        onShell={() => {}}
+        onShellUsage={() => {}}
+        {...overrides}
+      />
     </SessionStoreContext.Provider>,
   );
 }

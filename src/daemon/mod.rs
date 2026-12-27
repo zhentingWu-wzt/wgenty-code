@@ -24,6 +24,7 @@ pub(crate) mod restore;
 pub mod routes;
 pub mod run_loop;
 pub(crate) mod session_admin;
+pub mod shell;
 pub(crate) mod skills_api;
 pub mod state;
 pub mod web_ui;

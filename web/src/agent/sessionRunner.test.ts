@@ -1,13 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSessionManager } from "../state/sessionManager";
 import {
+  applyShellOutput,
   awaitTurnOverWs,
   compactSessionTurn,
+  ensureDaemonSessionId,
   runSessionTurn,
+  stopSessionShellCommands,
   stopSessionTurn,
 } from "./sessionRunner";
+import { createSessionStore } from "../state/sessionStore";
 import type { DaemonClient } from "../api/client";
-import type { SessionEvent } from "../api/types";
+import type { SessionEvent, ShellOutputData } from "../api/types";
 
 // ── Fake ws push channel ─────────────────────────────────────────────────────
 // sessionRunner consumes the wsChannel singleton; tests swap it for a local
@@ -1163,5 +1167,234 @@ describe("awaitTurnOverWs (run adoption / sync_lost reconcile)", () => {
     h.push(seamEvent(4, "rq", "turn_done", { finish_reason: "stop" }));
     await settleGrace();
     await expect(p).resolves.toBe("finished");
+  });
+});
+
+describe("applyShellOutput", () => {
+  // `seq` is the SessionEvent envelope field passed through by the WS consumer
+  // (useShellOutput); the daemon payload itself has no seq. The helper
+  // auto-increments it so well-ordered events are the default; tests construct
+  // replays by reusing one event object (same seq).
+  let seqCounter = 0;
+  const ev = (
+    p: Partial<ShellOutputData> & { generation: number; command: string; seq?: number },
+  ): ShellOutputData => ({
+    chunk: "",
+    exit_code: null,
+    cancelled: false,
+    cwd_reset: null,
+    seq: ++seqCounter,
+    ...p,
+  });
+
+  it("builds one block per generation and appends chunks in order", () => {
+    const store = createSessionStore();
+    applyShellOutput(store, ev({ generation: 1, command: "ls", chunk: "a\n" }));
+    applyShellOutput(store, ev({ generation: 2, command: "pwd", chunk: "/x\n" }));
+    applyShellOutput(store, ev({ generation: 1, command: "ls", chunk: "b\n" }));
+    const s = store.getState();
+    expect(s.shellBlocks["1"].content).toBe("a\nb\n");
+    expect(s.shellBlocks["1"].running).toBe(true);
+    expect(s.shellBlocks["2"].content).toBe("/x\n");
+    // 时间线里有两个锚点消息，顺序 = 首次出现顺序
+    const anchors = s.messages.filter((m) => m.shell);
+    expect(anchors.map((m) => m.shell!.generation)).toEqual([1, 2]);
+    expect(anchors.every((m) => m.role === "tool")).toBe(true);
+  });
+
+  it("closes the block with exit code / ^C / cwd reset and ignores later events", () => {
+    const store = createSessionStore();
+    applyShellOutput(store, ev({ generation: 3, command: "false" }));
+    applyShellOutput(store, ev({ generation: 3, command: "false", exit_code: 1 }));
+    expect(store.getState().shellBlocks["3"]).toMatchObject({ running: false, exitCode: 1, cancelled: false });
+    applyShellOutput(store, ev({ generation: 3, command: "false", chunk: "late" }));
+    expect(store.getState().shellBlocks["3"].content).toBe("");
+
+    applyShellOutput(store, ev({ generation: 4, command: "sleep 9", cancelled: true }));
+    expect(store.getState().shellBlocks["4"]).toMatchObject({ running: false, cancelled: true, exitCode: null });
+
+    applyShellOutput(store, ev({ generation: 5, command: "cd /", exit_code: 0, cwd_reset: "/root" }));
+    expect(store.getState().shellBlocks["5"]).toMatchObject({ running: false, exitCode: 0, cwdReset: "/root" });
+  });
+
+  it("is idempotent for a replayed event (same generation, same seq)", () => {
+    const store = createSessionStore();
+    const first = ev({ generation: 6, command: "echo", chunk: "x" });
+    applyShellOutput(store, first);
+    applyShellOutput(store, { ...first }); // WS 重放：seq 相同 → 丢弃
+    expect(store.getState().shellBlocks["6"].content).toBe("x");
+  });
+
+  it("keeps consecutive identical-text chunks when seq advances (F2: no (lastChunk, lastTerminal) tuple dedup)", () => {
+    const store = createSessionStore();
+    // `printf 'a\n'; sleep 0.3; printf 'a\n'` — two legitimate chunks with the
+    // exact same text; the old (lastChunk, lastTerminal) heuristic swallowed
+    // the second one (deterministic output loss, diverging from the TUI).
+    applyShellOutput(store, ev({ generation: 8, command: "printf 'a'", chunk: "a\n" }));
+    applyShellOutput(store, ev({ generation: 8, command: "printf 'a'", chunk: "a\n" }));
+    expect(store.getState().shellBlocks["8"].content).toBe("a\na\n");
+  });
+
+  it("drops an out-of-order / replayed event whose seq regresses", () => {
+    const store = createSessionStore();
+    const first = ev({ generation: 9, command: "tail", chunk: "one" });
+    applyShellOutput(store, first);
+    applyShellOutput(store, ev({ generation: 9, command: "tail", chunk: "two" }));
+    // Stale replay of the FIRST event (seq below the block's lastSeq) — must
+    // be dropped even though its text no longer matches the last chunk.
+    applyShellOutput(store, { ...first });
+    expect(store.getState().shellBlocks["9"].content).toBe("onetwo");
+  });
+
+  it("a late subscriber receiving only the terminal event builds an already-closed block (Minor #4 half)", () => {
+    const store = createSessionStore();
+    applyShellOutput(
+      store,
+      ev({ generation: 10, command: "echo done", chunk: "", exit_code: 0, cwd_reset: null }),
+    );
+    const block = store.getState().shellBlocks["10"];
+    expect(block).toBeDefined();
+    expect(block.running).toBe(false);
+    expect(block.exitCode).toBe(0);
+  });
+
+  it("clearShellBlocks drops every block", () => {
+    const store = createSessionStore();
+    applyShellOutput(store, ev({ generation: 7, command: "sleep" }));
+    store.getState().clearShellBlocks();
+    expect(store.getState().shellBlocks).toEqual({});
+  });
+});
+
+// ── ensureDaemonSessionId (final review I-2) ────────────────────────────────
+// Regression: the `!` shell endpoints must be addressed by the DAEMON session
+// id, never the local tab id. `createLocalSession()` yields `daemonId: null`
+// and the local tab keeps a `web-*` id forever, so posting to `activeId`
+// either 404s or addresses a session whose events nobody subscribes to —
+// "command runs, zero feedback".
+
+function shellClient(): Pick<DaemonClient, "createSession"> & {
+  createSession: ReturnType<typeof vi.fn>;
+} {
+  return {
+    createSession: vi.fn().mockResolvedValue({ id: "daemon-shell", name: "s" }) as never,
+  };
+}
+
+describe("ensureDaemonSessionId", () => {
+  beforeEach(() => {
+    reset();
+    vi.clearAllMocks();
+  });
+
+  it("returns the bound daemon id without creating a session", async () => {
+    const client = shellClient();
+    const id = useSessionManager.getState().createLocalSession("s1");
+    useSessionManager.getState().setDaemonId(id, "daemon-bound");
+
+    const resolved = await ensureDaemonSessionId(client as unknown as DaemonClient, id);
+
+    expect(resolved).toBe("daemon-bound");
+    expect(client.createSession).not.toHaveBeenCalled();
+  });
+
+  it("creates the daemon session and binds it when daemonId is null", async () => {
+    // WelcomeView / NewSessionModal path: a fresh local tab has no daemon id.
+    const client = shellClient();
+    const id = useSessionManager.getState().createLocalSession("s1");
+    expect(useSessionManager.getState().entries[id].daemonId).toBeNull();
+
+    const resolved = await ensureDaemonSessionId(client as unknown as DaemonClient, id);
+
+    expect(resolved).toBe("daemon-shell");
+    expect(client.createSession).toHaveBeenCalledTimes(1);
+    expect(useSessionManager.getState().entries[id].daemonId).toBe("daemon-shell");
+  });
+
+  it("does not send a placeholder tab name when creating", async () => {
+    // Matches runSessionTurn: unnamed tabs let the daemon auto-title.
+    const client = shellClient();
+    const id = useSessionManager.getState().createLocalSession();
+
+    await ensureDaemonSessionId(client as unknown as DaemonClient, id);
+
+    expect(client.createSession).toHaveBeenCalledWith({ name: undefined });
+  });
+
+  it("surfaces a creation failure as a rejection (caller shows a notice)", async () => {
+    const client = shellClient();
+    client.createSession.mockRejectedValue(new Error("daemon down"));
+    const id = useSessionManager.getState().createLocalSession("s1");
+
+    await expect(
+      ensureDaemonSessionId(client as unknown as DaemonClient, id),
+    ).rejects.toThrow("daemon down");
+    expect(useSessionManager.getState().entries[id].daemonId).toBeNull();
+  });
+
+  it("rejects for an unknown local session id", async () => {
+    const client = shellClient();
+    await expect(
+      ensureDaemonSessionId(client as unknown as DaemonClient, "nope"),
+    ).rejects.toThrow();
+    expect(client.createSession).not.toHaveBeenCalled();
+  });
+});
+
+// ── stopSessionShellCommands (final review N-7) ─────────────────────────────
+// `App.tsx` calls this fire-and-forget (`void stopSessionShellCommands(...)`),
+// so a rejected cancel promise became an unhandled rejection on every network
+// blip. Cancel is best-effort: swallow it.
+
+function cancelClient(cancel: ReturnType<typeof vi.fn>): DaemonClient {
+  return {
+    createSession: vi.fn().mockResolvedValue({ id: "daemon-shell", name: "s" }),
+    postShellCancel: cancel,
+  } as unknown as DaemonClient;
+}
+
+describe("stopSessionShellCommands", () => {
+  beforeEach(() => {
+    reset();
+    vi.clearAllMocks();
+  });
+
+  it("cancels every running block by generation, addressed by the daemon id", async () => {
+    const cancel = vi.fn().mockResolvedValue(undefined);
+    const client = cancelClient(cancel);
+    const id = useSessionManager.getState().createLocalSession("s1");
+    const entry = useSessionManager.getState().entries[id];
+    applyShellOutput(entry.store, { generation: 1, command: "sleep 1", chunk: "", exit_code: null, cwd_reset: null });
+    applyShellOutput(entry.store, { generation: 2, command: "sleep 2", chunk: "", exit_code: null, cwd_reset: null });
+    applyShellOutput(entry.store, { generation: 3, command: "true", chunk: "", exit_code: 0, cwd_reset: null });
+
+    await stopSessionShellCommands(client, id);
+
+    expect(cancel).toHaveBeenCalledTimes(2);
+    expect(cancel).toHaveBeenCalledWith("daemon-shell", 1);
+    expect(cancel).toHaveBeenCalledWith("daemon-shell", 2);
+  });
+
+  it("resolves instead of rejecting when a cancel request fails (N-7)", async () => {
+    const cancel = vi.fn().mockRejectedValue(new Error("network down"));
+    const client = cancelClient(cancel);
+    const id = useSessionManager.getState().createLocalSession("s1");
+    const entry = useSessionManager.getState().entries[id];
+    applyShellOutput(entry.store, { generation: 1, command: "sleep 1", chunk: "", exit_code: null, cwd_reset: null });
+
+    await expect(stopSessionShellCommands(client, id)).resolves.toBeUndefined();
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("does nothing when no block is running", async () => {
+    const cancel = vi.fn().mockResolvedValue(undefined);
+    const client = cancelClient(cancel);
+    const id = useSessionManager.getState().createLocalSession("s1");
+    const entry = useSessionManager.getState().entries[id];
+    applyShellOutput(entry.store, { generation: 1, command: "true", chunk: "", exit_code: 0, cwd_reset: null });
+
+    await stopSessionShellCommands(client, id);
+    expect(cancel).not.toHaveBeenCalled();
+    expect(client.createSession).not.toHaveBeenCalled();
   });
 });

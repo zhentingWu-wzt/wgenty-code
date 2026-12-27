@@ -1,7 +1,7 @@
 //! Event handling for the TUI application.
 
 use super::types::*;
-use super::App;
+use super::{App, ShellBlock};
 use crate::prompts::{self, PromptContext};
 use crate::tui::components::subagent_focus_view::FocusViewState;
 use crate::tui::traits::EventHandler;
@@ -12,6 +12,45 @@ use crate::tui::util::{
 use std::collections::HashMap;
 
 impl App {
+    /// Newest generation of a still-running bang shell block, if any.
+    pub(super) fn latest_running_shell_generation(&self) -> Option<u64> {
+        self.shell_blocks
+            .iter()
+            .filter(|(_, b)| !b.done)
+            .map(|(g, _)| *g)
+            .max()
+    }
+
+    /// User pressed ESC on a running bang command: mark the block `^C`
+    /// immediately (the daemon's terminal event is then ignored as the
+    /// block is done) and ask the daemon to kill the process.
+    pub(super) fn cancel_shell_block(&mut self, generation: u64) {
+        if let Some(block) = self.shell_blocks.get_mut(&generation) {
+            if !block.done {
+                if let Some(msg) = self.committed_messages.get_mut(block.msg_index) {
+                    msg.content.push_str("\n^C");
+                }
+                block.done = true;
+            }
+        }
+        let client = self.daemon_client.clone();
+        let session_id = self.session_id.clone();
+        tokio::spawn(async move {
+            if let Err(e) = client
+                .post_shell_cancel(&session_id, Some(generation))
+                .await
+            {
+                tracing::debug!(error = %e, generation, "bang shell cancel request failed");
+            }
+        });
+    }
+
+    /// Drop every block bookkeeping entry (call whenever `committed_messages`
+    /// is cleared so stored indices cannot point at unrelated messages).
+    pub(super) fn clear_shell_blocks(&mut self) {
+        self.shell_blocks.clear();
+    }
+
     /// Drop queued messages the subagent reports as consumed this round, and
     /// clear whatever is left once it reaches a terminal state.
     ///
@@ -924,6 +963,9 @@ impl App {
             } => {
                 self.committed_messages.clear();
                 self.tool_run_expanded.clear();
+                // `shell_blocks` 的 msg_index 指向旧会话的消息；历史重建后
+                // 必须一并清空，否则旧 bang 块索引指向新会话的消息。
+                self.clear_shell_blocks();
                 self.sandbox_bypassed_session = false;
 
                 if !ui_messages.is_empty() {
@@ -1379,6 +1421,108 @@ impl App {
                     diff_data: None,
                     tool_metadata: None,
                 });
+            }
+            AppEvent::ShellOutput {
+                generation,
+                command,
+                chunk,
+                exit_code,
+                cancelled,
+                cwd_reset,
+            } => {
+                // 终态：exit_code 有值（含 -1 启动失败）或被中断。信号死亡
+                // 的终态事件（exit_code=None、未取消、无剩余输出）在字段上
+                // 与空流式 chunk 同构，但 daemon 只在有增量时发布流式事件
+                // （shell.rs：`if !text.is_empty()`），且首个事件总是（空
+                // chunk 的）建块回执——此时块尚不存在——所以「块已存在且本
+                // 事件无任何新内容」即信号死亡终态；建块事件永远不因此终止。
+                let terminal = exit_code.is_some() || cancelled;
+                let signal_death = !terminal
+                    && chunk.is_empty()
+                    && self
+                        .shell_blocks
+                        .get(&generation)
+                        .is_some_and(|block| !block.done);
+                let terminal = terminal || signal_death;
+                // spec 4.6「空输出」判定以块内容为准：头部 `$ command` 行
+                // （不含换行）之外没有任何输出。已有块看消息内容是否出现
+                // 过换行；新块只看本事件 chunk 是否带来输出。
+                let has_output = !chunk.is_empty()
+                    || self
+                        .shell_blocks
+                        .get(&generation)
+                        .and_then(|block| self.committed_messages.get(block.msg_index))
+                        .is_some_and(|msg| msg.content.contains('\n'));
+                let mut line = String::new();
+                if terminal {
+                    if cancelled {
+                        line.push_str("\n^C");
+                    } else {
+                        match exit_code {
+                            // 零退出码不显示（spec 4.6，避免噪音）；仅当块
+                            // 除头部外无任何输出时补「无输出」提示（文案沿
+                            // 用被删除的本地 `format_bang_output` 实现）。
+                            Some(0) => {
+                                if !has_output {
+                                    line.push_str("\n(no output)");
+                                }
+                            }
+                            Some(code) => line.push_str(&format!("\n[exit code {code}]")),
+                            None => line.push_str("\n[terminated by signal]"),
+                        }
+                    }
+                    if let Some(root) = cwd_reset {
+                        line.push_str(&format!("\nShell cwd was reset to {root}"));
+                    }
+                }
+                match self.shell_blocks.get_mut(&generation) {
+                    Some(block) if block.done => {}
+                    Some(block) => {
+                        if let Some(msg) = self.committed_messages.get_mut(block.msg_index) {
+                            // 头部边界：空回执建块后内容只是 `$ command`
+                            // （无换行）。首个输出 chunk 需要一个分隔换行，
+                            // 否则命令行与输出挤在同一行（spec 4.5：首行
+                            // `$ echo hi`，随后 `hi`）。
+                            if !chunk.is_empty() && !msg.content.contains('\n') {
+                                msg.content.push('\n');
+                            }
+                            msg.content.push_str(&chunk);
+                            msg.content.push_str(&line);
+                        }
+                        block.done = terminal;
+                    }
+                    None => {
+                        // 首个事件：以 `$ command` 建块（System 消息）。
+                        let mut content = format!("$ {command}");
+                        if !chunk.is_empty() {
+                            content.push('\n');
+                            content.push_str(&chunk);
+                        }
+                        content.push_str(&line);
+                        self.committed_messages.push(UIMessage {
+                            role: MessageRole::System,
+                            content,
+                            tool_name: None,
+                            tool_args: None,
+                            content_collapsed: false,
+                            tool_collapsed: false,
+                            tool_running: false,
+                            diff_data: None,
+                            tool_metadata: None,
+                        });
+                        self.shell_blocks.insert(
+                            generation,
+                            ShellBlock {
+                                msg_index: self.committed_messages.len() - 1,
+                                done: terminal,
+                            },
+                        );
+                    }
+                }
+                // 与 ContentDelta 一致：用户未手动上滚时自动跟随到底部。
+                if !self.user_scrolled {
+                    self.scroll_offset = 0;
+                }
             }
             AppEvent::SessionSwitched { from_id, id, name } => {
                 // A newer switch request supersedes any in-flight completion.
@@ -1849,6 +1993,7 @@ mod tests {
     use crate::daemon::models::{DirectChildResponse, LocalAgentViewResponse, SelfAgentResponse};
     use crate::progress::{SubagentProgress, SubagentStatus};
     use crate::tui::client::DaemonClient;
+    use crossterm::event::KeyCode;
     use std::sync::{Arc, RwLock};
     use std::time::Duration;
 
@@ -2937,5 +3082,181 @@ mod tests {
             AgentPhase::Idle,
             "skills reload result must reset a stray Thinking phase when no turn runs"
         );
+    }
+
+    // ── bang shell blocks (Task 6: daemon-owned persistent shell) ─────────
+
+    fn shell_ev(gen: u64, command: &str, chunk: &str) -> AppEvent {
+        AppEvent::ShellOutput {
+            generation: gen,
+            command: command.to_string(),
+            chunk: chunk.to_string(),
+            exit_code: None,
+            cancelled: false,
+            cwd_reset: None,
+        }
+    }
+
+    fn shell_done(
+        gen: u64,
+        command: &str,
+        exit_code: Option<i32>,
+        cancelled: bool,
+        cwd_reset: Option<&str>,
+    ) -> AppEvent {
+        AppEvent::ShellOutput {
+            generation: gen,
+            command: command.to_string(),
+            chunk: String::new(),
+            exit_code,
+            cancelled,
+            cwd_reset: cwd_reset.map(str::to_string),
+        }
+    }
+
+    #[tokio::test]
+    async fn shell_output_builds_one_block_per_generation_and_appends_chunks() {
+        let mut app = build_app();
+        let base = app.committed_messages.len();
+        app.handle_event(shell_ev(1, "ls", "a\n")).await;
+        app.handle_event(shell_ev(1, "ls", "b\n")).await;
+        app.handle_event(shell_ev(2, "pwd", "/x\n")).await; // 并行命令，独立块
+        app.handle_event(shell_ev(1, "ls", "c\n")).await;
+
+        let msgs = &app.committed_messages[base..];
+        assert_eq!(msgs.len(), 2, "one block per generation");
+        assert_eq!(msgs[0].role, MessageRole::System);
+        assert_eq!(msgs[0].content, "$ ls\na\nb\nc\n");
+        assert_eq!(msgs[1].content, "$ pwd\n/x\n");
+        assert!(
+            !app.has_running_turn(),
+            "bang output never marks a turn running"
+        );
+    }
+
+    #[tokio::test]
+    async fn shell_output_terminal_appends_exit_line_and_ignores_later_events() {
+        let mut app = build_app();
+        let base = app.committed_messages.len();
+        app.handle_event(shell_ev(3, "false", "")).await;
+        app.handle_event(shell_done(3, "false", Some(1), false, None))
+            .await;
+        app.handle_event(shell_ev(3, "false", "late\n")).await; // 完成后忽略
+        app.handle_event(shell_done(3, "false", Some(1), false, None))
+            .await;
+
+        assert_eq!(
+            app.committed_messages[base].content,
+            "$ false\n[exit code 1]"
+        );
+        assert_eq!(app.committed_messages.len(), base + 1);
+    }
+
+    #[tokio::test]
+    async fn shell_output_cancelled_renders_ctrl_c_and_cwd_reset_notice() {
+        let mut app = build_app();
+        let base = app.committed_messages.len();
+        app.handle_event(shell_ev(4, "sleep 9", "")).await;
+        app.handle_event(shell_done(4, "sleep 9", None, true, None))
+            .await;
+        assert_eq!(app.committed_messages[base].content, "$ sleep 9\n^C");
+
+        app.handle_event(shell_ev(5, "cd /", "")).await;
+        app.handle_event(shell_done(5, "cd /", Some(0), false, Some("/root")))
+            .await;
+        assert_eq!(
+            app.committed_messages[base + 1].content,
+            "$ cd /\n(no output)\nShell cwd was reset to /root"
+        );
+    }
+
+    /// F1 落地后的真实 daemon 事件流：首事件是空 chunk 建块回执，随后才
+    /// 是实际输出。spec 4.5「命令行与输出同块」：首行 `$ echo hi`、随后
+    /// `hi`；spec 4.6：零退出码不显示。头部与首个输出 chunk 之间必须有
+    /// 分隔换行（否则渲染成 `$ echo hihi`）。
+    #[tokio::test]
+    async fn shell_output_renders_empty_receipt_then_stream_without_double_command_line() {
+        let mut app = build_app();
+        let base = app.committed_messages.len();
+        app.handle_event(shell_ev(11, "echo hi", "")).await; // 空回执建块
+        app.handle_event(shell_ev(11, "echo hi", "hi\n")).await;
+        app.handle_event(shell_done(11, "echo hi", Some(0), false, None))
+            .await;
+
+        assert_eq!(app.committed_messages[base].content, "$ echo hi\nhi\n");
+    }
+
+    /// spec 4.6「空输出且成功」：`!true` 之类无输出且退出码 0 的命令必须
+    /// 显示「无输出」提示（沿用旧本地实现的 `(no output)` 文案）。
+    #[tokio::test]
+    async fn shell_output_success_with_no_output_renders_hint() {
+        let mut app = build_app();
+        let base = app.committed_messages.len();
+        app.handle_event(shell_ev(12, "true", "")).await;
+        app.handle_event(shell_done(12, "true", Some(0), false, None))
+            .await;
+        assert_eq!(app.committed_messages[base].content, "$ true\n(no output)");
+    }
+
+    /// F3：切换会话（HistoryLoaded 重建 committed_messages）后，旧会话的
+    /// bang 块索引不得指向新会话的消息——`shell_blocks` 必须一并清空。
+    #[tokio::test]
+    async fn history_loaded_clears_stale_shell_blocks() {
+        let mut app = build_app();
+        app.handle_event(shell_ev(13, "sleep 30", "")).await;
+        assert!(app.shell_blocks.contains_key(&13));
+
+        app.handle_event(AppEvent::HistoryLoaded {
+            messages: Vec::new(),
+            ui_messages: Vec::new(),
+        })
+        .await;
+        assert!(
+            app.shell_blocks.is_empty(),
+            "session switch must drop stale shell block bookkeeping"
+        );
+        assert!(app.committed_messages.is_empty());
+    }
+
+    #[tokio::test]
+    async fn shell_output_signal_death_renders_terminated_line() {
+        let mut app = build_app();
+        let base = app.committed_messages.len();
+        app.handle_event(shell_ev(6, "kill -9 $$", "")).await;
+        app.handle_event(shell_done(6, "kill -9 $$", None, false, None))
+            .await;
+        assert_eq!(
+            app.committed_messages[base].content,
+            "$ kill -9 $$\n[terminated by signal]"
+        );
+    }
+
+    #[tokio::test]
+    async fn esc_cancels_running_shell_block_without_active_turn() {
+        let mut app = build_app();
+        app.handle_event(shell_ev(7, "sleep 30", "")).await;
+        assert_eq!(app.latest_running_shell_generation(), Some(7));
+        assert!(!app.has_running_turn());
+
+        app.handle_key_event(KeyCode::Esc.into());
+        assert_eq!(app.latest_running_shell_generation(), None);
+        assert_eq!(
+            app.committed_messages.last().unwrap().content,
+            "$ sleep 30\n^C"
+        );
+    }
+
+    #[tokio::test]
+    async fn clear_shell_blocks_drops_blocks_without_touching_messages() {
+        let mut app = build_app();
+        app.handle_event(shell_ev(8, "sleep 30", "")).await;
+        app.clear_shell_blocks();
+        assert!(app.latest_running_shell_generation().is_none());
+        // 清理后再来同 gen 事件：建新块（索引已失效，不能写坏旧消息）
+        app.handle_event(shell_ev(8, "sleep 30", "x\n")).await;
+        assert!(app
+            .committed_messages
+            .iter()
+            .any(|m| m.content == "$ sleep 30\nx\n"));
     }
 }
