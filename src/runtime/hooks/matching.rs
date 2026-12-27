@@ -40,24 +40,40 @@ pub fn matches_matcher(
 
 /// Expand %tool%, %input%, and %<variables-key>% in a hook command string.
 ///
-/// `%tool%` and `%input%` are expanded first (unchanged behavior), then each
-/// entry of `variables` replaces `%<key>%` with its shell-escaped value.
+/// Scan the original command exactly once. Replacement values are appended
+/// verbatim (after shell escaping) and are never scanned again, so a literal
+/// `%key%` inside tool input or a variable cannot trigger recursive expansion.
 pub fn expand_hook_variables(
     command: &str,
     tool_name: Option<&str>,
     tool_input: Option<&str>,
     variables: &std::collections::HashMap<String, String>,
 ) -> String {
-    let mut result = command.to_string();
-    if let Some(name) = tool_name {
-        result = result.replace("%tool%", &shell_escape(name));
+    let mut result = String::with_capacity(command.len());
+    let mut rest = command;
+    while let Some(open) = rest.find('%') {
+        result.push_str(&rest[..open]);
+        let after_open = &rest[open + 1..];
+        let Some(close) = after_open.find('%') else {
+            result.push_str(&rest[open..]);
+            return result;
+        };
+        let key = &after_open[..close];
+        let replacement = match key {
+            "tool" => tool_name.map(shell_escape),
+            "input" => tool_input.map(shell_escape),
+            _ => variables.get(key).map(|value| shell_escape(value)),
+        };
+        if let Some(replacement) = replacement {
+            result.push_str(&replacement);
+        } else {
+            // Missing optional values and unknown keys retain their original
+            // token, matching the pre-existing placeholder behavior.
+            result.push_str(&rest[..open + close + 2]);
+        }
+        rest = &after_open[close + 1..];
     }
-    if let Some(input) = tool_input {
-        result = result.replace("%input%", &shell_escape(input));
-    }
-    for (k, v) in variables {
-        result = result.replace(&format!("%{}%", k), &shell_escape(v));
-    }
+    result.push_str(rest);
     result
 }
 
@@ -94,5 +110,48 @@ mod tests {
         );
         assert!(out.contains(&shell_escape("file_write")));
         assert!(out.contains(&shell_escape("a\"b")));
+    }
+
+    #[test]
+    fn replacement_values_are_not_expanded_recursively() {
+        let mut vars = HashMap::new();
+        vars.insert("event".into(), "Stop".into());
+        vars.insert("session_id".into(), "sess-secret".into());
+        vars.insert("note".into(), "literal %session_id%".into());
+
+        let out = expand_hook_variables("run %input% %note%", None, Some("literal %event%"), &vars);
+
+        assert_eq!(
+            out,
+            format!(
+                "run {} {}",
+                shell_escape("literal %event%"),
+                shell_escape("literal %session_id%")
+            )
+        );
+    }
+
+    #[test]
+    fn expansion_is_independent_of_variable_insertion_order() {
+        let mut first = HashMap::new();
+        first.insert("first".into(), "%second%".into());
+        first.insert("second".into(), "%first%".into());
+        let mut second = HashMap::new();
+        second.insert("second".into(), "%first%".into());
+        second.insert("first".into(), "%second%".into());
+
+        let expected = format!(
+            "echo {} {}",
+            shell_escape("%second%"),
+            shell_escape("%first%")
+        );
+        assert_eq!(
+            expand_hook_variables("echo %first% %second%", None, None, &first),
+            expected
+        );
+        assert_eq!(
+            expand_hook_variables("echo %first% %second%", None, None, &second),
+            expected
+        );
     }
 }
