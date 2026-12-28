@@ -1479,7 +1479,7 @@ git commit -m "feat(permissions): resolve handler ignores always for propose: as
 - Consumes: Task 1 枚举。
 - Produces: 无。
 
-- [ ] **Step 1: 写测试**
+- [x] **Step 1: 写测试**
 
 `mode_store.rs` tests：
 
@@ -1519,12 +1519,12 @@ git commit -m "feat(permissions): resolve handler ignores always for propose: as
     }
 ```
 
-- [ ] **Step 2: 运行测试**
+- [x] **Step 2: 运行测试**
 
 Run: `cargo test -p wgenty_code mode_store && cargo test -p wgenty_code memory_session`
 Expected: PASS（设计断言"无需改代码"；若 FAIL，说明持久化路径有未预见的枚举分支——按 Debug Gate 处理，不要硬改测试）。
 
-- [ ] **Step 3: 提交**
+- [x] **Step 3: 提交**
 
 ```bash
 git add src/permissions/mode_store.rs src/context/memory_session.rs
