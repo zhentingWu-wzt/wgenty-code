@@ -152,7 +152,12 @@ export interface AddMcpServerRequest {
 // ── Permission mode ──────────────────────────────────────────────────────────
 
 /** Mirrors `RootPermissionMode` (src/config/agent.rs:110). serde rename_all = snake_case. */
-export type PermissionMode = "normal" | "accept_edits" | "yolo";
+export type PermissionMode = "normal" | "accept_edits" | "yolo" | "propose";
+
+/** Propose asks carry a synthetic `propose:<tool>:<digest>` rule; "always" is never honored for them. */
+export function isProposeRule(rule: string | undefined | null): boolean {
+  return !!rule && rule.startsWith("propose:");
+}
 
 /** Response from GET/POST /api/v1/permission-mode. */
 export interface PermissionModeResponse {

@@ -7,8 +7,9 @@ const MODE_LABELS: Record<PermissionMode, string> = {
   normal: "normal",
   accept_edits: "accept edits",
   yolo: "yolo",
+  propose: "propose",
 };
-const MODE_ORDER: PermissionMode[] = ["normal", "accept_edits", "yolo"];
+const MODE_ORDER: PermissionMode[] = ["normal", "accept_edits", "propose", "yolo"];
 
 export function ModelModeChips({ client }: { client: DaemonClient }) {
   const entry = useSessionManager((state) =>

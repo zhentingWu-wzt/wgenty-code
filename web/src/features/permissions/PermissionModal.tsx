@@ -1,6 +1,6 @@
 import { DaemonClient } from "../../api/client";
 import { useSessionStore } from "../../state/sessionContext";
-import type { PermissionDecision } from "../../api/types";
+import { isProposeRule, type PermissionDecision } from "../../api/types";
 import { Button } from "../../components/ui/button";
 
 interface PermissionModalProps {
@@ -104,9 +104,11 @@ function ModalShell({
         </span>
         <div className="flex flex-wrap gap-2">
           <Button onClick={() => onChoose("allowOnce")}>Allow once</Button>
-          <Button variant="outline" onClick={() => onChoose("alwaysAllow")}>
-            Always allow
-          </Button>
+          {!isProposeRule(rule) && (
+            <Button variant="outline" onClick={() => onChoose("alwaysAllow")}>
+              Always allow
+            </Button>
+          )}
           <Button variant="destructive" onClick={() => onChoose("deny")}>
             Deny
           </Button>
