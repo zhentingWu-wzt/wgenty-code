@@ -1699,7 +1699,7 @@ git commit -m "feat(tui): add Propose to the Shift+Tab mode cycle; permission pa
 - Consumes: 后端 `"propose"` 字符串、`session_rule` 的 `propose:` 前缀。
 - Produces: `PermissionMode` 含 `"propose"`；`export function isProposeRule(rule: string): boolean`。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 `web/src/features/permissions/PermissionModal.test.tsx`：
 
@@ -1753,12 +1753,12 @@ describe("isPermissionMode", () => {
 
 （`isPermissionMode` 当前不是 `export`——本 task 导出它以便测试。）
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cd web && npx vitest run src/features/permissions src/state`
 Expected: FAIL（`propose` 不是合法 mode / Always 按钮仍渲染）。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 `types.ts`：
 
@@ -1810,12 +1810,12 @@ const MODE_ORDER: PermissionMode[] = ["normal", "accept_edits", "propose", "yolo
 
 并把 `import type { PermissionDecision } from "../../api/types";` 改为同时导入 `isProposeRule`。
 
-- [ ] **Step 4: 运行测试 + lint + 类型检查**
+- [x] **Step 4: 运行测试 + lint + 类型检查**
 
 Run: `cd web && npx vitest run && npx tsc --noEmit -p tsconfig.json`
 Expected: PASS（若项目无 `tsc` 脚本，用 `npm run build` 或 `npm run lint` 中实际存在的命令）。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add web/src/api/types.ts web/src/state/sessionManager.ts web/src/features/chat/ModelModeChips.tsx web/src/features/permissions/PermissionModal.tsx web/src/features/permissions/PermissionModal.test.tsx
