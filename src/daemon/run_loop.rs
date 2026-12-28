@@ -3521,6 +3521,35 @@ mod tests {
         Arc::new(hm)
     }
 
+    /// Poll the recorder files until at least `count` Notification records are
+    /// present AND the stdin-side JSON for them is completely written (or the
+    /// deadline passes, returning whatever exists so the caller's assertion
+    /// reports the real count).
+    ///
+    /// The Notification hook is fired from a detached `tokio::spawn` and runs
+    /// an external shell command (`echo … >> FILE; cat >> FILE.stdin`), so
+    /// (a) the record line can land some time after the synchronous
+    /// `PermissionRequired` / `AskUser` event the tests wait on first, and
+    /// (b) the stdin JSON is appended AFTER the record line — a reader that
+    /// stops at the first condition can observe a truncated JSON object.
+    /// Both raced and failed intermittently under `cargo test --all`.
+    async fn wait_for_notification_events(
+        test_name: &str,
+        count: usize,
+    ) -> Vec<NotificationRecord> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let events = recorded_notification_events(test_name);
+            let notifications = events.iter().filter(|e| e.0 == "Notification").count();
+            let stdin_complete =
+                recorded_notification_working_directories(test_name).len() >= count;
+            if (notifications >= count && stdin_complete) || std::time::Instant::now() >= deadline {
+                return events;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     /// Swap `DaemonState::hook_manager` (test-only field access; these daemon
     /// tests hold the only strong `Arc` at this point).
     fn install_recording_hook(
@@ -4401,12 +4430,15 @@ mod tests {
                     (false, true) => format!("{{{chunk}"),
                     (false, false) => format!("{{{chunk}}}"),
                 };
-                serde_json::from_str::<serde_json::Value>(&object)
-                    .expect("recorded HookContext JSON")["working_directory"]
-                    .as_str()
-                    .expect("working_directory string")
-                    .to_string()
+                let parsed = serde_json::from_str::<serde_json::Value>(&object).ok();
+                // A partially-flushed trailing chunk parses as None;
+                // `wait_for_notification_events` treats a short result as
+                // "not yet complete" and polls again instead of panicking.
+                parsed.and_then(|v| v["working_directory"].as_str().map(str::to_string))
             })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .flatten()
             .collect()
     }
 
@@ -4514,7 +4546,7 @@ mod tests {
             request_id.expect("PermissionRequired event must be published before waiter resolves");
 
         // The recording hook must have fired BEFORE we resolve the waiter.
-        let events = recorded_notification_events(test_name);
+        let events = wait_for_notification_events(test_name, 1).await;
         let notif: Vec<_> = events.iter().filter(|e| e.0 == "Notification").collect();
         assert_eq!(
             notif.len(),
@@ -4623,7 +4655,7 @@ mod tests {
             request_id.expect("AskUser event must be published before the waiter resolves");
 
         // The recording hook must have fired BEFORE we resolve the waiter.
-        let events = recorded_notification_events(test_name);
+        let events = wait_for_notification_events(test_name, 1).await;
         let notif: Vec<_> = events.iter().filter(|e| e.0 == "Notification").collect();
         assert_eq!(
             notif.len(),
