@@ -1034,7 +1034,7 @@ rule into session_rules."
 - Consumes: `DaemonState.propose_cache`（Task 3）、Task 2 导出。
 - Produces: `SubagentPermissionContext.propose_cache: Arc<ProposeApprovalCache>`；`TaskTool::with_propose_cache(self, Arc<ProposeApprovalCache>) -> Self`。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `guarding_tool_port.rs` 的 `mod tests` 中追加（先读 `:470-560`，复用 `make_port`/`registry`/bridge 的现有构造方式；下面 `make_port_with(perm)` 代表现有 helper）：
 
@@ -1098,12 +1098,12 @@ rule into session_rules."
 
 （`port.clone()`：`GuardingToolPort<'_>` 若未实现 `Clone`，用 `Arc` 包装或按现有测试用 `tokio::spawn` + 生命周期方案——先看 `:470-535` 现有测试如何跨 await 持有 port。）
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p wgenty_code propose_subagent`
 Expected: 编译错误（`propose_cache` 字段不存在）。
 
-- [ ] **Step 3: `SubagentPermissionContext` 加字段**
+- [x] **Step 3: `SubagentPermissionContext` 加字段**
 
 ```rust
     /// Propose-mode approvals shared with the root port (design D6).
@@ -1113,7 +1113,7 @@ Expected: 编译错误（`propose_cache` 字段不存在）。
 `headless()` 初始化：`propose_cache: Arc::new(crate::permissions::ProposeApprovalCache::new()),`。
 **编译器会列出所有其他 `SubagentPermissionContext { ... }` 字面量构造点**（`tools/meta/task.rs:303`、`teams/subagent_loop.rs:1113` 若为字面量、以及各测试）——逐一补字段，测试里用 `Arc::new(ProposeApprovalCache::new())`。
 
-- [ ] **Step 4: `TaskTool` builder + 注入**
+- [x] **Step 4: `TaskTool` builder + 注入**
 
 `TaskTool` 字段（`session_rules` 之后）：
 
@@ -1145,7 +1145,7 @@ Expected: 编译错误（`propose_cache` 字段不存在）。
 
 `daemon/state.rs:1481-1482` 构造链追加：`.with_propose_cache(Arc::clone(&propose_cache))`（`propose_cache` 变量在 Task 3 Step 3 的 `DaemonState::new` 内是内联 `Arc::new(...)`——改为先 `let propose_cache = Arc::new(crate::permissions::ProposeApprovalCache::new());` 再在两处使用）。
 
-- [ ] **Step 5: `GuardingToolPort::execute` 接入 gate**
+- [x] **Step 5: `GuardingToolPort::execute` 接入 gate**
 
 把 `let decision = { let rules = ...; validate_tool_call_shared(...) }` 替换为：
 
@@ -1187,7 +1187,7 @@ Expected: 编译错误（`propose_cache` 字段不存在）。
 
 （若原代码的 `Err` 分支已经 `return`，则保持原结构，只在 `Ok` 分支前加 gate——以最小 diff 为准。）
 
-- [ ] **Step 6: `GuardingToolPort::resolve_ask` 签名 + 短路 + 登记**
+- [x] **Step 6: `GuardingToolPort::resolve_ask` 签名 + 短路 + 登记**
 
 签名改为 `async fn resolve_ask(&self, perm: &PermissionRequest, args: &serde_json::Value) -> Result<(), ToolResponse>`；`execute` 调用处传 `&req.arguments`。
 
@@ -1224,12 +1224,12 @@ Expected: 编译错误（`propose_cache` 字段不存在）。
 
 `bridge.request_with_timeout(...)` 之后、`if approved` 判断前：`self.permission.propose_cache.take_request(&request_id);`（无论结果，子代理超时路径由 `WaiterGuard` 收尾，这里显式清侧表）。
 
-- [ ] **Step 7: 运行测试确认通过**
+- [x] **Step 7: 运行测试确认通过**
 
 Run: `cargo test -p wgenty_code propose_subagent && cargo test -p wgenty_code guarding_tool_port && cargo test -p wgenty_code task::`
 Expected: PASS。
 
-- [ ] **Step 8: 格式化 + 提交**
+- [x] **Step 8: 格式化 + 提交**
 
 ```bash
 cargo fmt --all
