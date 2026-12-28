@@ -346,6 +346,26 @@ mod tests {
     }
 
     #[test]
+    fn propose_round_trips_through_persist_unlike_plan() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("permission-modes.json");
+        let store = PermissionModeStore::with_persist_path(path.clone());
+        let ws = dir.path().join("ws");
+        store.set(
+            ws.clone(),
+            RootPermissionMode::Propose,
+            EffectiveMode::Propose,
+        );
+        store.persist().expect("persist");
+
+        let reloaded = PermissionModeStore::with_persist_path(path);
+        reloaded.load_persisted();
+        let entry = reloaded.get(&ws);
+        assert_eq!(entry.root_mode, RootPermissionMode::Propose);
+        assert_eq!(entry.effective_mode, EffectiveMode::Propose);
+    }
+
+    #[test]
     fn persist_normalizes_plan_to_derived_mode() {
         let (_guard, path) = temp_persist_path();
         let workdir = PathBuf::from("/projects/plan-mode");
