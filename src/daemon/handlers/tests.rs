@@ -6203,8 +6203,9 @@ async fn resolve_permission_forgets_propose_key_on_deny_and_tolerates_missing_ke
 
 /// `POST /api/v1/tools/execute` is the third policy caller: a Propose write
 /// must return `permission_required` carrying the synthetic `propose:` rule
-/// even when `tool:file_write` is approved, and the ask must appear on the
-/// bridge so the resolve handler can answer it.
+/// even when `tool:file_write` is approved. The response itself is the ask
+/// (purely reactive — no bridge waiter is registered for `/tools/execute`);
+/// the HTTP caller answers by retrying once approval is cached.
 #[tokio::test]
 async fn execute_tool_endpoint_returns_permission_required_for_propose_write() {
     let (state, _temp) = test_app_state_default().await;

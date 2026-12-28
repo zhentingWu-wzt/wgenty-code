@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `feat(permissions)`: add `Propose` mode — read-only tools run directly, every
+  non-read-only call waits for a human; approvals cover byte-identical retries
+  within the daemon process and are never persisted as rules. Rollback note: a
+  `permission-modes.json` containing `"propose"` is treated as corrupt by older
+  binaries (all projects fall back to Normal).
+
 - **feat(daemon): persistent Needs you inbox for questions and permission approvals**：
   `ask_user_question` 提问与子代理策略 `Ask` 审批现在写入持久化收件箱
   `~/.wgenty-code/needs-you.json`（0600，临时文件 + rename 原子写），daemon
