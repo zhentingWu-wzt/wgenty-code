@@ -322,12 +322,12 @@ integrations.sandbox.defaults_by_mode.propose. auto_approves(Propose) is false."
   - `pub fn cache_key(tool_name: &str, args: &serde_json::Value) -> String`
   - `pub struct ProposeApprovalCache` with `new()`, `contains(&self, key:&str)->bool`, `insert(&self, key:String, session_id:String)`, `remove(&self, key:&str)`, `register_request(&self, request_id:String, key:String)`, `take_request(&self, request_id:&str)->Option<String>`, `retain_session(&self, session_id:&str)->usize`, `len(&self)->usize`.
 
-- [ ] **Step 1: 核实 sha2 依赖**
+- [x] **Step 1: 核实 sha2 依赖**
 
 Run: `grep -n '^sha2' Cargo.toml || echo MISSING`
 Expected: 有 `sha2 = "0.10"`（crate 已被 sandbox/tool_metrics 使用）；若 MISSING，在 `[dependencies]` 加 `sha2 = "0.10"`。
 
-- [ ] **Step 2: 写失败测试**
+- [x] **Step 2: 写失败测试**
 
 创建 `src/permissions/propose.rs`，先写测试（实现部分留空让编译失败）：
 
@@ -455,12 +455,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 3: 运行测试确认失败**
+- [x] **Step 3: 运行测试确认失败**
 
 Run: `cargo test -p wgenty_code permissions::propose`
 Expected: 编译错误（`propose_gate` 等未定义）。
 
-- [ ] **Step 4: 实现**
+- [x] **Step 4: 实现**
 
 在 `src/permissions/propose.rs` 顶部（`mod tests` 之前）写入：
 
@@ -664,12 +664,12 @@ pub use propose::{
 };
 ```
 
-- [ ] **Step 5: 运行测试确认通过**
+- [x] **Step 5: 运行测试确认通过**
 
 Run: `cargo test -p wgenty_code permissions::propose`
 Expected: PASS（8 个测试）。
 
-- [ ] **Step 6: 格式化 + 提交**
+- [x] **Step 6: 格式化 + 提交**
 
 ```bash
 cargo fmt --all
