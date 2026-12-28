@@ -1440,7 +1440,7 @@ mod tests {
     #[tokio::test]
     async fn mode_cycle_rebuilds_prompt_permissions() {
         let mut app = build_app();
-        // Cycle: Normal → Plan → AcceptEdits → Yolo → Normal
+        // Cycle: Normal → Plan → Propose → AcceptEdits → Yolo → Normal
         assert_eq!(app.mode, AgentMode::Normal);
         assert_eq!(
             app.prompt_context.sandbox_mode.as_deref(),
@@ -1460,6 +1460,22 @@ mod tests {
         assert_eq!(
             app.prompt_context.sandbox_mode.as_deref(),
             Some("read-only")
+        );
+        assert_eq!(
+            app.prompt_context.approval_policy.as_deref(),
+            Some("on-request")
+        );
+
+        // → Propose: workspace-write / on-request (stricter approval is in the
+        // permissions layer, not the prompt sandbox mode)
+        app.handle_key_event(crossterm::event::KeyEvent::new(
+            KeyCode::BackTab,
+            KeyModifiers::SHIFT,
+        ));
+        assert_eq!(app.mode, AgentMode::Propose);
+        assert_eq!(
+            app.prompt_context.sandbox_mode.as_deref(),
+            Some("workspace-write")
         );
         assert_eq!(
             app.prompt_context.approval_policy.as_deref(),

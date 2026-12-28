@@ -13,6 +13,8 @@ use ratatui::style::Color;
 pub enum AgentMode {
     Normal,
     PlanMode,
+    /// Unattended profile: read-only tools run, every write asks (Shift+Tab cycle).
+    Propose,
     AcceptEdits,
     Yolo,
 }
@@ -22,6 +24,7 @@ impl AgentMode {
         match self {
             AgentMode::Normal => "NORMAL",
             AgentMode::PlanMode => "PLAN",
+            AgentMode::Propose => "PROPOSE",
             AgentMode::AcceptEdits => "ACCEPT EDIT",
             AgentMode::Yolo => "YOLO",
         }
@@ -31,6 +34,7 @@ impl AgentMode {
         match self {
             AgentMode::Normal => Color::Rgb(147, 112, 219),
             AgentMode::PlanMode => Color::Rgb(255, 200, 80),
+            AgentMode::Propose => Color::Rgb(80, 200, 230),
             AgentMode::AcceptEdits => Color::Rgb(80, 220, 120),
             AgentMode::Yolo => Color::Rgb(255, 90, 90),
         }
@@ -39,7 +43,8 @@ impl AgentMode {
     pub fn next(&self) -> Self {
         match self {
             AgentMode::Normal => AgentMode::PlanMode,
-            AgentMode::PlanMode => AgentMode::AcceptEdits,
+            AgentMode::PlanMode => AgentMode::Propose,
+            AgentMode::Propose => AgentMode::AcceptEdits,
             AgentMode::AcceptEdits => AgentMode::Yolo,
             AgentMode::Yolo => AgentMode::Normal,
         }
@@ -52,6 +57,7 @@ impl AgentMode {
             AgentMode::Normal | AgentMode::PlanMode => {
                 crate::config::agent::RootPermissionMode::Normal
             }
+            AgentMode::Propose => crate::config::agent::RootPermissionMode::Propose,
             AgentMode::AcceptEdits => crate::config::agent::RootPermissionMode::AcceptEdits,
             AgentMode::Yolo => crate::config::agent::RootPermissionMode::Yolo,
         }
@@ -62,6 +68,7 @@ impl AgentMode {
         match self {
             AgentMode::PlanMode => crate::sandbox::EffectiveMode::Plan,
             AgentMode::Normal => crate::sandbox::EffectiveMode::Normal,
+            AgentMode::Propose => crate::sandbox::EffectiveMode::Propose,
             AgentMode::AcceptEdits => crate::sandbox::EffectiveMode::AcceptEdits,
             AgentMode::Yolo => crate::sandbox::EffectiveMode::Yolo,
         }
@@ -70,12 +77,14 @@ impl AgentMode {
     /// Prompt `sandbox_mode` string (permissions layer / Codex-aligned labels).
     ///
     /// - Plan → `read-only` (full-disk read; write tools policy-gated; net off)
-    /// - Normal / AcceptEdits → `workspace-write` (full-disk read; workspace write)
+    /// - Normal / AcceptEdits / Propose → `workspace-write` (full-disk read;
+    ///   workspace write — Propose's stricter approval lives in the
+    ///   permissions layer, not the OS sandbox)
     /// - Yolo → `disabled` (no OS sandbox; Full Access)
     pub fn prompt_sandbox_mode(&self) -> &'static str {
         match self {
             AgentMode::PlanMode => "read-only",
-            AgentMode::Normal | AgentMode::AcceptEdits => "workspace-write",
+            AgentMode::Normal | AgentMode::AcceptEdits | AgentMode::Propose => "workspace-write",
             AgentMode::Yolo => "disabled",
         }
     }
@@ -83,11 +92,15 @@ impl AgentMode {
     /// Prompt `approval_policy` string.
     ///
     /// - Yolo → `never` (auto-approve all policy Asks)
-    /// - others → `on-request` (AcceptEdits still auto-approves edit tools in UI)
+    /// - others → `on-request` (AcceptEdits still auto-approves edit tools in
+    ///   UI; Propose asks for every write per call)
     pub fn prompt_approval_policy(&self) -> &'static str {
         match self {
             AgentMode::Yolo => "never",
-            AgentMode::Normal | AgentMode::PlanMode | AgentMode::AcceptEdits => "on-request",
+            AgentMode::Normal
+            | AgentMode::PlanMode
+            | AgentMode::AcceptEdits
+            | AgentMode::Propose => "on-request",
         }
     }
 }
@@ -117,6 +130,28 @@ mod agent_mode_effective_tests {
             AgentMode::PlanMode.to_root_permission_mode(),
             RootPermissionMode::Normal
         );
+    }
+
+    #[test]
+    fn propose_mode_maps_to_propose_enums() {
+        assert_eq!(
+            AgentMode::Propose.to_root_permission_mode(),
+            RootPermissionMode::Propose
+        );
+        assert_eq!(
+            AgentMode::Propose.to_effective_mode(),
+            EffectiveMode::Propose
+        );
+        assert_eq!(AgentMode::Propose.label(), "PROPOSE");
+    }
+
+    #[test]
+    fn mode_cycle_includes_propose() {
+        assert_eq!(AgentMode::Normal.next(), AgentMode::PlanMode);
+        assert_eq!(AgentMode::PlanMode.next(), AgentMode::Propose);
+        assert_eq!(AgentMode::Propose.next(), AgentMode::AcceptEdits);
+        assert_eq!(AgentMode::AcceptEdits.next(), AgentMode::Yolo);
+        assert_eq!(AgentMode::Yolo.next(), AgentMode::Normal);
     }
 
     #[test]
@@ -156,6 +191,7 @@ mod agent_mode_effective_tests {
         for mode in [
             AgentMode::Normal,
             AgentMode::PlanMode,
+            AgentMode::Propose,
             AgentMode::AcceptEdits,
             AgentMode::Yolo,
         ] {
@@ -180,7 +216,7 @@ mod agent_mode_effective_tests {
                     assert!(perm.contains("read-only"), "{mode:?}: {perm}");
                     assert!(perm.contains("on-request"), "{mode:?}: {perm}");
                 }
-                AgentMode::Normal | AgentMode::AcceptEdits => {
+                AgentMode::Normal | AgentMode::AcceptEdits | AgentMode::Propose => {
                     assert!(perm.contains("workspace-write"), "{mode:?}: {perm}");
                     assert!(perm.contains("on-request"), "{mode:?}: {perm}");
                 }
