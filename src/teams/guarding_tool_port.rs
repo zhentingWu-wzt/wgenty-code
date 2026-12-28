@@ -45,6 +45,11 @@ pub struct SubagentPermissionContext {
     /// Each entry is `(kind, detail)` where kind is one of
     /// `permission_denied`, `approval_requested`, `approval_resolved`.
     pub event_log: Arc<Mutex<Vec<(String, String)>>>,
+    /// Propose-mode approvals shared with the root port (design D6): the same
+    /// `Arc<ProposeApprovalCache>` the daemon holds, threaded through
+    /// `TaskTool` so a root-approved identical call is not re-asked by
+    /// subagents of the same daemon. Headless callers get a private cache.
+    pub propose_cache: Arc<crate::permissions::ProposeApprovalCache>,
 }
 
 impl SubagentPermissionContext {
@@ -63,6 +68,7 @@ impl SubagentPermissionContext {
             effective_mode: crate::sandbox::EffectiveMode::Normal,
             denial_log: Arc::new(Mutex::new(Vec::new())),
             event_log: Arc::new(Mutex::new(Vec::new())),
+            propose_cache: Arc::new(crate::permissions::ProposeApprovalCache::new()),
         }
     }
 }
@@ -151,10 +157,36 @@ impl<'a> GuardingToolPort<'a> {
         }
     }
 
-    async fn resolve_ask(&self, perm: &PermissionRequest) -> Result<(), ToolResponse> {
+    /// Resolve a policy `Ask`: approved rule / auto-approving root mode
+    /// short-circuit; otherwise escalate to the bridge and wait. `args` are
+    /// the tool arguments of the asking call: Propose asks key their cache
+    /// entry off them (design D2/D6). A Propose approval is NEVER inserted
+    /// into the shared session rules — the cache (not a rule) remembers it.
+    async fn resolve_ask(
+        &self,
+        perm: &PermissionRequest,
+        args: &serde_json::Value,
+    ) -> Result<(), ToolResponse> {
+        let propose_ask = crate::permissions::is_propose_rule(&perm.session_rule);
+        // Propose (design D2/D6): a cached (identical-call) approval answers
+        // the ask without the bridge, at the same short-circuit position as
+        // the rule check. Mode-gated, not rule-gated: the gate in `execute`
+        // downgrades ForceAsk to Bypass on a cache hit, so the ask reaching
+        // here is the ordinary policy Ask (e.g. `path:` for a write); the
+        // cache answers it, never a `propose:` rule (same correction as
+        // `RootToolPort::resolve_ask`).
+        let propose_mode = self.permission.effective_mode == crate::sandbox::EffectiveMode::Propose;
+        let propose_cached = propose_mode
+            && self
+                .permission
+                .propose_cache
+                .contains(&crate::permissions::propose_cache_key(
+                    &perm.tool_name,
+                    args,
+                ));
         {
             let rules = self.permission.session_rules.read().await;
-            if rules.contains(&perm.session_rule) {
+            if rules.contains(&perm.session_rule) || propose_cached {
                 return Ok(());
             }
         }
@@ -162,7 +194,9 @@ impl<'a> GuardingToolPort<'a> {
         // Root agent runtime mode bypass: when the root agent is in Yolo or
         // AcceptEdits mode, auto-approve matching tools without blocking on the
         // approval bridge. Guardian still runs afterward for exec tools.
-        if self.permission.root_mode.auto_approves(&perm.tool_name) {
+        // Propose asks never take this branch (`auto_approves(Propose) ==
+        // false` anyway; the gate keeps the pairing explicit).
+        if !propose_ask && self.permission.root_mode.auto_approves(&perm.tool_name) {
             self.record_event(
                 "root_mode_bypass",
                 format!(
@@ -212,6 +246,19 @@ impl<'a> GuardingToolPort<'a> {
             approval.command = Some(cmd.to_string());
         }
 
+        // Propose (design D2/D6): remember which cache key this pending ask
+        // corresponds to, so a resolver (the shared daemon resolve handler)
+        // can learn the key from the request id. Registered BEFORE the event
+        // is published so no client can resolve between publish and
+        // registration.
+        if propose_ask {
+            self.permission.propose_cache.register_request(
+                approval.request_id.clone(),
+                crate::permissions::propose_cache_key(&perm.tool_name, args),
+            );
+        }
+        let request_id = approval.request_id.clone();
+
         self.record_event(
             "approval_requested",
             format!(
@@ -244,9 +291,16 @@ impl<'a> GuardingToolPort<'a> {
             let _ = mailbox.send(&structured_msg).await;
         }
 
-        let request_id = approval.request_id.clone();
         let timeout = Duration::from_secs(self.permission.approval_timeout_secs.max(1));
         let approved = bridge.request_with_timeout(approval, timeout).await;
+        // Propose (design D2): forget the request-id → cache-key mapping once
+        // the bridge answered, whatever the outcome — the subagent never
+        // persists a Propose approval as a rule, so a stale mapping must not
+        // outlive the waiter. (Timeout/drop paths are also cleaned by the
+        // bridge's `WaiterGuard`; this clears the side table explicitly.)
+        if propose_ask {
+            self.permission.propose_cache.take_request(&request_id);
+        }
         self.record_event(
             "approval_resolved",
             format!("request_id={request_id} approved={approved}"),
@@ -293,7 +347,34 @@ impl ToolPort for GuardingToolPort<'_> {
             );
         }
 
-        let decision = {
+        // Propose gate (design D1): evaluated BEFORE policy so session rules /
+        // root_mode never short-circuit it, same position as RootToolPort.
+        // Non-Propose subagents get `Bypass` and run the original path
+        // byte-for-byte.
+        let gate = {
+            let tool = self.registry.get(&req.name);
+            let cache_hit =
+                self.permission
+                    .propose_cache
+                    .contains(&crate::permissions::propose_cache_key(
+                        &req.name,
+                        &req.arguments,
+                    ));
+            crate::permissions::propose_gate(
+                self.permission.effective_mode,
+                tool.as_deref(),
+                cache_hit,
+            )
+        };
+        let decision = if gate == crate::permissions::ProposeDecision::ForceAsk {
+            // ForceAsk skips policy entirely and raises the synthetic
+            // `propose:` ask (never `tool:<name>`/`path:`), so clients and the
+            // resolve handler can recognise it (design D1/D2).
+            PolicyDecision::Ask(crate::permissions::propose_permission_request(
+                &req.name,
+                &req.arguments,
+            ))
+        } else {
             let rules = self.permission.session_rules.read().await;
             match validate_tool_call_shared(
                 self.registry,
@@ -313,7 +394,7 @@ impl ToolPort for GuardingToolPort<'_> {
         match decision {
             PolicyDecision::Allow => {}
             PolicyDecision::Ask(perm) => {
-                if let Err(resp) = self.resolve_ask(&perm).await {
+                if let Err(resp) = self.resolve_ask(&perm, &req.arguments).await {
                     return resp;
                 }
             }
@@ -740,5 +821,164 @@ mod tests {
             }
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn propose_subagent_write_escalates_to_bridge_despite_rule() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir_all(&workspace).expect("workspace");
+        let outside = temp.path().join("propose-outside.txt");
+
+        let registry = ToolRegistry::with_project_root(temp.path(), 5);
+        let root = AgentExecutionContext::root(SessionId::new("s"));
+        let mut allowed = HashSet::new();
+        allowed.insert("file_write".to_string());
+
+        let bridge = Arc::new(PermissionBridge::new(Duration::from_secs(5)));
+        let mut perm = SubagentPermissionContext::headless(&workspace, "sub-propose");
+        perm.bridge = Some(Arc::clone(&bridge));
+        perm.root_mode = RootPermissionMode::Propose;
+        perm.effective_mode = crate::sandbox::EffectiveMode::Propose;
+        perm.propose_cache = Arc::new(crate::permissions::ProposeApprovalCache::new());
+        perm.approval_timeout_secs = 5;
+
+        // The real approval rule for this write: under Normal it executes with
+        // NO bridge round-trip (ask_with_session_rule_allows_without_bridge);
+        // Propose must still escalate (gate before policy, design D1).
+        let policy = ToolPermissionPolicy::new(workspace.clone());
+        let rule = policy
+            .path_rule_key(outside.to_str().expect("utf8 path"))
+            .expect("rule key ok")
+            .expect("outside path needs rule");
+        let rules_handle = Arc::new(RwLock::new(HashSet::from([rule.clone()])));
+        perm.session_rules = Arc::clone(&rules_handle);
+
+        let port = GuardingToolPort::new(&registry, &root, allowed, None, perm);
+
+        let bridge_for_resolve = Arc::clone(&bridge);
+        let wait = tokio::spawn(async move {
+            for _ in 0..200 {
+                let pending = bridge_for_resolve.pending().await;
+                if let Some(p) = pending.first() {
+                    assert!(
+                        p.session_rule.starts_with("propose:file_write:"),
+                        "expected propose rule, got {}",
+                        p.session_rule
+                    );
+                    let _ = bridge_for_resolve.resolve(&p.request_id, true).await;
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            panic!("approval request never appeared");
+        });
+
+        let resp = port
+            .execute(write_req(outside.to_str().expect("utf8 path")))
+            .await;
+        wait.await.expect("resolver join");
+
+        assert!(resp.success, "approved propose write: {}", resp.content);
+        assert!(outside.exists(), "approved write should execute");
+        // Propose approvals never become rules (design D2/D3): the pre-seeded
+        // path rule is untouched and no `propose:` rule was inserted.
+        let rules = rules_handle.read().await;
+        assert_eq!(rules.len(), 1, "rules must stay: {rules:?}");
+        assert!(rules.contains(&rule));
+        assert!(
+            !rules
+                .iter()
+                .any(|r| r.starts_with(crate::permissions::PROPOSE_RULE_PREFIX)),
+            "no propose rule may be persisted: {rules:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn propose_subagent_identical_retry_uses_cache_without_bridge() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir_all(&workspace).expect("workspace");
+        let outside = temp.path().join("propose-cache-outside.txt");
+
+        let registry = ToolRegistry::with_project_root(temp.path(), 5);
+        let root = AgentExecutionContext::root(SessionId::new("s"));
+        let mut allowed = HashSet::new();
+        allowed.insert("file_write".to_string());
+
+        let bridge = Arc::new(PermissionBridge::new(Duration::from_secs(5)));
+        let cache = Arc::new(crate::permissions::ProposeApprovalCache::new());
+        let mut perm = SubagentPermissionContext::headless(&workspace, "sub-propose");
+        perm.bridge = Some(Arc::clone(&bridge));
+        perm.root_mode = RootPermissionMode::Propose;
+        perm.effective_mode = crate::sandbox::EffectiveMode::Propose;
+        perm.propose_cache = Arc::clone(&cache);
+        // Fail fast (1s deny) instead of hanging if the cache short-circuit
+        // regresses and the ask falls through to the bridge.
+        perm.approval_timeout_secs = 1;
+        let port = GuardingToolPort::new(&registry, &root, allowed, None, perm);
+
+        // Root-approved identical call, pre-seeded in the shared cache keyed
+        // off the exact same arguments (design D6).
+        let args = serde_json::json!({
+            "path": outside.to_str().expect("utf8 path"),
+            "content": "same",
+        });
+        cache.insert(
+            crate::permissions::propose_cache_key("file_write", &args),
+            "root-session".into(),
+        );
+
+        let resp = port
+            .execute(ToolRequest {
+                name: "file_write".into(),
+                arguments: args,
+                session_id: "s".into(),
+                turn_id: None,
+                invocation_id: Some("i1".into()),
+                parallel: false,
+            })
+            .await;
+        assert!(
+            bridge.pending().await.is_empty(),
+            "cached retry must not reach the bridge"
+        );
+        assert!(resp.success, "cached retry: {}", resp.content);
+        assert!(outside.exists(), "cached retry should execute");
+    }
+
+    #[tokio::test]
+    async fn normal_subagent_still_bypasses_on_session_rule_regression() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir_all(&workspace).expect("workspace");
+        let outside = temp.path().join("normal-outside.txt");
+
+        let registry = ToolRegistry::with_project_root(temp.path(), 5);
+        let root = AgentExecutionContext::root(SessionId::new("s"));
+        let mut allowed = HashSet::new();
+        allowed.insert("file_write".to_string());
+
+        let bridge = Arc::new(PermissionBridge::new(Duration::from_secs(5)));
+        let mut perm = SubagentPermissionContext::headless(&workspace, "sub-normal");
+        perm.bridge = Some(Arc::clone(&bridge));
+        perm.propose_cache = Arc::new(crate::permissions::ProposeApprovalCache::new());
+
+        // Non-Propose: the pre-approved path rule bypasses the Ask entirely —
+        // the port must behave byte-for-byte like before this change.
+        let policy = ToolPermissionPolicy::new(workspace.clone());
+        let rule = policy
+            .path_rule_key(outside.to_str().expect("utf8 path"))
+            .expect("rule key ok")
+            .expect("outside path needs rule");
+        perm.session_rules = Arc::new(RwLock::new(HashSet::from([rule])));
+        let port = GuardingToolPort::new(&registry, &root, allowed, None, perm);
+
+        let resp = port
+            .execute(write_req(outside.to_str().expect("utf8 path")))
+            .await;
+        assert!(bridge.pending().await.is_empty());
+        assert!(resp.success, "rule bypass: {}", resp.content);
+        assert!(outside.exists(), "approved write should execute");
     }
 }

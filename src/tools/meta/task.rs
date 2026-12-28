@@ -126,6 +126,12 @@ pub struct TaskTool {
     permission_bridge: Option<Arc<PermissionBridge>>,
     /// Optional shared session rules with the root ToolExecutor.
     session_rules: Option<Arc<RwLock<HashSet<String>>>>,
+    /// Shared Propose approval cache (root + subagents, change
+    /// `unattended-permission-profile` design D6). When absent (tests /
+    /// headless construction) each subagent snapshot gets a private empty
+    /// cache, matching pre-wiring behavior (the Propose gate only fires for
+    /// Propose-mode subagents anyway).
+    propose_cache: Option<Arc<crate::permissions::ProposeApprovalCache>>,
     /// Shared root agent permission mode (Yolo/AcceptEdits/Normal).
     /// Subagents snapshot the current value at spawn time. Uses std::sync so
     /// `build_permission_context` can read it without an async context.
@@ -166,6 +172,7 @@ impl TaskTool {
             transcript_store,
             permission_bridge: None,
             session_rules: None,
+            propose_cache: None,
             root_mode: Arc::new(std::sync::RwLock::new(RootPermissionMode::Normal)),
             effective_mode: Arc::new(std::sync::RwLock::new(
                 crate::sandbox::EffectiveMode::Normal,
@@ -205,6 +212,18 @@ impl TaskTool {
 
     pub fn with_session_rules(mut self, rules: Arc<RwLock<HashSet<String>>>) -> Self {
         self.session_rules = Some(rules);
+        self
+    }
+
+    /// Share the daemon's Propose approval cache with spawned subagents, so a
+    /// root-approved identical call is not re-asked when a subagent of the
+    /// same daemon makes it (design D6). The subagent snapshot falls back to a
+    /// private empty cache when unset.
+    pub fn with_propose_cache(
+        mut self,
+        cache: Arc<crate::permissions::ProposeApprovalCache>,
+    ) -> Self {
+        self.propose_cache = Some(cache);
         self
     }
 
@@ -320,6 +339,10 @@ impl TaskTool {
             effective_mode: entry.effective_mode,
             denial_log: Arc::new(Mutex::new(Vec::new())),
             event_log: Arc::new(Mutex::new(Vec::new())),
+            propose_cache: self
+                .propose_cache
+                .clone()
+                .unwrap_or_else(|| Arc::new(crate::permissions::ProposeApprovalCache::new())),
         }
     }
 

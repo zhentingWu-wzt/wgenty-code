@@ -1490,6 +1490,7 @@ impl DaemonState {
             .with_session_permission_resolver(session_permission_resolver.clone())
             .with_permission_bridge(permission_bridge.clone())
             .with_session_rules(shared_session_rules.clone())
+            .with_propose_cache(Arc::clone(&propose_cache))
             .with_root_mode(root_mode.clone())
             .with_effective_mode(effective_mode.clone())
             .with_root_cause_runtime(root_cause_runtime_handle.clone())
