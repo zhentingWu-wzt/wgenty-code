@@ -6,8 +6,8 @@
 
 ## What Changes
 
-- **新增 `EffectiveMode::Propose`**（与 Plan 同级）：只读工具（`is_read_only() == true`）按现有路径直接执行；任何非只读工具调用在策略校验**之前**强制转为 `Ask`，无视 session 规则与 `auto_approves`，经 bridge 等人（配合 `needs-you-inbox` 即进入收件箱）；人批准后该次调用执行，不沉淀为 session 规则。
-- **配置层新增 `RootPermissionMode::Propose`**：`auto_approves` 恒 `false`；`EffectiveMode::from_root_permission_mode` 映射；`ModeKey::Propose` 用于 sandbox 矩阵（默认等同于 `Normal` 的 sandbox 级别，可在 `integrations.sandbox.levels.propose` 覆盖）。
+- **新增 `EffectiveMode::Propose`**（与 Plan 同级）：只读工具（`is_read_only() == true`）按现有路径直接执行；任何非只读工具调用在策略校验**之前**强制转为 `Ask`，无视 session 规则与 `auto_approves`，经 bridge 等人（配合 `needs-you-inbox` 即进入收件箱）；人批准后该次调用执行，并在同一 daemon 进程内对**字节级相同**的重试免问（内存态幂等缓存），不沉淀为 session 规则、不来自 "Always"、不在重启后保留。
+- **配置层新增 `RootPermissionMode::Propose`**：`auto_approves` 恒 `false`；`EffectiveMode::from_root_permission_mode` 映射；`ModeKey::Propose` 用于 sandbox 矩阵（默认等同于 `Normal` 的 sandbox 级别，可在 `integrations.sandbox.defaults_by_mode.propose` / `fail_mode_by_mode.propose` 覆盖）。
 - **session 级切换**：`Propose` 可像其他模式一样按 session 覆盖（`session-scoped-model-mode` 的既有机制），TUI `/mode`、Web 模式 chips 可选；事件广播携带 `propose` 字符串。
 - **工具层行为**：`Propose` 下 `maybe_capture_pre_edit` 仍执行（人批准后的写需要 checkpoint，便于 `/undo`）；sandbox 解析把 `Propose` 视作 `Normal` 级别（只读命令在 sandbox 内执行；被批准的写命令同 Normal）。
 - **子代理继承**：子代理跟随 session 模式（既有"未设置则跟随 root"语义），`Propose` 下子代理的 Ask 走既有 `escalate_to_user`。
@@ -28,7 +28,7 @@
 
 ## Impact
 
-- **后端**：`src/sandbox/policy.rs`（枚举 + 映射）、`src/config/agent.rs`（`RootPermissionMode::Propose`、`auto_approves`）、`src/config/sandbox_settings.rs`（`ModeKey::Propose`）、`src/permissions/policy.rs` 或 `RootToolPort::execute`（Propose 下强制 Ask 的拦截点）、`src/permissions/mode_store.rs`、`src/daemon/run_loop.rs`、`src/cli/headless_runtime.rs`、`src/tui/app/types.rs`、`src/tools/execution/*.rs` 中按 mode 分支的 match（多为 `_ =>` 兜底，需逐一确认）。
-- **配置**：`settings.json` 的 `agent.permission_mode` 新增合法值 `propose`；`integrations.sandbox.levels` 新增可选 `propose` 键。
+- **后端**：`src/sandbox/policy.rs`（枚举 + 映射）、`src/config/agent.rs`（`RootPermissionMode::Propose`、`auto_approves`）、`src/config/sandbox_settings.rs`（`ModeKey::Propose`）、`src/permissions/policy.rs`（`propose_gate` + `ProposeApprovalCache`）、`src/daemon/run_loop.rs` 与 `src/teams/guarding_tool_port.rs`（两个 gate 调用点 + 缓存短路）、`src/daemon/handlers/permissions.rs`（`always` 切断）、`src/daemon/state.rs`（缓存句柄）、`src/cli/args.rs`、`src/tui/app/types.rs`。非测试代码中的穷举 `match` 仅三处，其余引用 `EffectiveMode::` 的文件均为构造或 `_ =>` 兜底，由 `cargo check` 确认。
+- **配置**：`settings.json` 的 `agent.permission_mode` 新增合法值 `propose`；`integrations.sandbox.defaults_by_mode` / `fail_mode_by_mode` 新增可选 `propose` 键。
 - **接口**：`PUT /sessions/:id/mode` 等模式切换端点接受 `"propose"`；模式变更事件载荷不变。
 - **风险**：枚举新增变体会让所有穷举 `match` 编译失败——这是期望的编译期检查，逐处审查而非用 `_ =>` 一笔带过；`Propose` 若被误用于交互场景，用户会看到比 Normal 更多的审批弹窗（可切回）。

@@ -47,7 +47,7 @@ Sandbox resolution SHALL use `ToolContext.effective_mode` only (no process-globa
 
 ### Requirement: Propose mode forces Ask for every non-read-only tool
 
-When the effective mode is `Propose`, any tool whose `is_read_only()` is false SHALL be escalated to a human decision (`Ask`) regardless of session approval rules (`tool:<name>`), project-level rules, or `auto_approves`. Read-only tools SHALL execute directly. A human approval SHALL apply to that single invocation only and SHALL NOT be persisted as a session rule.
+When the effective mode is `Propose`, any tool whose `is_read_only()` is false SHALL be escalated to a human decision (`Ask`) regardless of session approval rules (`tool:<name>`), project-level rules, or `auto_approves`. Read-only tools SHALL execute directly. The escalation SHALL be recognisable as a Propose ask (its `session_rule` SHALL NOT use the `tool:<name>` form) so that neither the server nor a client can turn it into a persistent rule. A human approval SHALL apply to that invocation and to an identical subsequent call (same tool, same canonical arguments) within the same daemon process; it SHALL NOT be persisted as a session rule, SHALL NOT be learned from an "always" answer, and SHALL NOT survive a daemon restart. An approval SHALL be ignored when the effective mode is no longer `Propose`.
 
 #### Scenario: Write tool escalates despite prior session approval
 
@@ -62,11 +62,30 @@ When the effective mode is `Propose`, any tool whose `is_read_only()` is false S
 - **AND** the agent calls `file_read` or `grep`
 - **THEN** the call executes without any prompt
 
-#### Scenario: Approval is one-shot
+#### Scenario: Identical retry is not re-asked
 
 - **WHEN** the user approves a `file_write` under `Propose`
-- **AND** the agent calls `file_write` again in the same turn
-- **THEN** the second call SHALL raise a new `Ask`
+- **AND** the agent repeats the same `file_write` with identical arguments in the same daemon process
+- **THEN** the repeat call SHALL execute without a new `Ask`
+- **AND** it SHALL go through the same execution path as the first approved call (guardian, hooks, pre-edit capture)
+
+#### Scenario: Changed arguments ask again
+
+- **WHEN** the user approves a `file_write` under `Propose`
+- **AND** the agent calls `file_write` with any argument changed
+- **THEN** the call SHALL raise a new `Ask`
+
+#### Scenario: Restart forgets approvals
+
+- **WHEN** the daemon restarts after a Propose approval
+- **AND** the session resumes in `Propose`
+- **THEN** the identical call SHALL raise a new `Ask`
+
+#### Scenario: Always answer does not become a rule
+
+- **WHEN** a Propose ask is resolved with `approved == true` and `always == true`
+- **THEN** no session rule SHALL be added
+- **AND** a call to the same tool with different arguments SHALL raise a new `Ask`
 
 #### Scenario: Approved write is checkpointed
 
