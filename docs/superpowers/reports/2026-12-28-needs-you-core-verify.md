@@ -135,4 +135,10 @@ GitHub 在本次会话中不可达（fetch 失败），未执行 pull/push；本
 
 ### Round 2
 
-待用户选择分支处理方式后填写。
+用户选择本地 ff-merge 到 `dev`（与 Round 1 一致）。合并后在结果上复跑 `cargo test --all` → 2924/0。
+feature 分支已删除。
+
+3 commits：
+- eb5762c7 fix(daemon): deliver late Needs you answers from the durable inbox, not the session queue
+- 1d928e80 docs(needs-you-core): verification report Round 2 (D7 delivery revision)
+- 915e24e1 chore(needs-you-core): round-2 build-complete → phase=verify
