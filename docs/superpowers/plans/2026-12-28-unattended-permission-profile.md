@@ -65,7 +65,7 @@ base-ref: 82b18a2f1d4d12c7d52e5b1ca69d915b643117f7
 **Interfaces:**
 - Produces: `RootPermissionMode::Propose`、`EffectiveMode::Propose`、`ModeKey::Propose`；`EffectiveMode::from_root_permission_mode(RootPermissionMode::Propose) == EffectiveMode::Propose`；`EffectiveMode::Propose.as_str() == "propose"`；`RootPermissionMode::Propose.auto_approves(_) == false`。
 
-- [ ] **Step 1: 写失败测试（sandbox 解析）**
+- [x] **Step 1: 写失败测试（sandbox 解析）**
 
 在 `src/sandbox/policy.rs` 的 `mod tests` 中追加：
 
@@ -112,7 +112,7 @@ base-ref: 82b18a2f1d4d12c7d52e5b1ca69d915b643117f7
 
 测试模块顶部确保有 `use crate::config::{ModeKey, RootPermissionMode, SandboxLevelSetting, SandboxSettings};`（按现有 import 补齐缺失项）。
 
-- [ ] **Step 2: 写失败测试（auto_approves）**
+- [x] **Step 2: 写失败测试（auto_approves）**
 
 在 `src/config/agent.rs` 文件末尾追加（若已有 `mod tests` 则并入）：
 
@@ -141,12 +141,12 @@ mod propose_mode_tests {
 }
 ```
 
-- [ ] **Step 3: 运行测试确认失败**
+- [x] **Step 3: 运行测试确认失败**
 
 Run: `cargo test -p wgenty_code propose`
 Expected: 编译错误 `no variant named Propose found`。
 
-- [ ] **Step 4: 实现枚举与映射**
+- [x] **Step 4: 实现枚举与映射**
 
 `src/config/agent.rs`——枚举与 `auto_approves`：
 
@@ -280,17 +280,17 @@ pub enum ModeKey {
                 ] {
 ```
 
-- [ ] **Step 5: 编译定位所有穷举 match**
+- [x] **Step 5: 编译定位所有穷举 match**
 
 Run: `cargo check -p wgenty_code --all-targets 2>&1 | grep -E "^(error|warning: unreachable)" -A 6 | head -80`
 Expected: 预期只有 `src/tui/app/types.rs`（`label`/`color`/`next`/`to_root_permission_mode`/`to_effective_mode`）报 `non-exhaustive patterns`。**TUI 留给 Task 8**；若出现其他文件，记录文件名与处理方式（显式列臂，加 `Propose` 到与 `Normal` 同臂并写注释"Propose 按 Normal 处理"），不要用 `_ =>`。
 
-- [ ] **Step 6: 运行测试确认通过**
+- [x] **Step 6: 运行测试确认通过**
 
 Run: `cargo test -p wgenty_code propose && cargo test -p wgenty_code sandbox::policy`
 Expected: PASS（Task 8 完成前 TUI 编译错误会阻塞 `--all-targets`，本步只跑 lib 测试；若 `cargo test` 因 TUI 编译失败，先临时完成 Task 8 Step 2 的 TUI 枚举改动再回来——两者同一 commit 也可接受）。
 
-- [ ] **Step 7: 格式化 + 提交**
+- [x] **Step 7: 格式化 + 提交**
 
 ```bash
 cargo fmt --all
