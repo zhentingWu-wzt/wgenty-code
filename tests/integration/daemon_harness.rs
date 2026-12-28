@@ -25,11 +25,66 @@ pub struct TestDaemon {
     /// Keep alive: sessions/config land under this dir.
     pub _temp: tempfile::TempDir,
     pub _server: tokio::task::JoinHandle<()>,
+    /// Isolated user-level config dir (`~/.wgenty-code` stand-in).
+    pub config_dir: std::path::PathBuf,
 }
 
 /// Boot a daemon with default test settings (tempdir working dir).
 pub async fn spawn_daemon() -> TestDaemon {
     spawn_daemon_custom(|_| {}, |_| {}).await
+}
+
+/// Boot a daemon with the user-level config dir (AppPaths) isolated to the
+/// test tempdir. Needed by features that persist under `~/.wgenty-code`
+/// (Needs you inbox, projects.json, …) so tests never touch the real home.
+pub async fn spawn_daemon_isolated(configure_settings: impl FnOnce(&mut Settings)) -> TestDaemon {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let mut settings = Settings::default();
+    settings.storage.working_dir = temp.path().to_path_buf();
+    configure_settings(&mut settings);
+
+    let app = AppState::with_paths(
+        settings,
+        wgenty_code::utils::AppPaths {
+            config_dir: temp.path().join(".wgenty-code"),
+        },
+    );
+    let mut state = DaemonState::new(app).await;
+    state.projects = wgenty_code::daemon::projects::ProjectRegistry::load(
+        temp.path().to_path_buf(),
+        temp.path().join("projects.json"),
+    );
+    let state = Arc::new(state);
+
+    let (health, protected) = routes::create_routers(state.clone(), TEST_TOKEN.to_string());
+    let app = health.merge(protected);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind ephemeral port");
+    let addr = listener.local_addr().expect("local addr");
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.expect("serve test daemon");
+    });
+
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        reqwest::header::AUTHORIZATION,
+        format!("Bearer {TEST_TOKEN}").parse().expect("auth header"),
+    );
+    let client = reqwest::Client::builder()
+        .default_headers(headers)
+        .build()
+        .expect("reqwest client");
+
+    let config_dir = temp.path().join(".wgenty-code");
+    TestDaemon {
+        base: format!("http://{addr}/api/v1"),
+        state,
+        client,
+        _temp: temp,
+        _server: server,
+        config_dir,
+    }
 }
 
 /// Boot a daemon, customizing `Settings` before `DaemonState` construction and
@@ -79,6 +134,7 @@ pub async fn spawn_daemon_custom(
         client,
         _temp: temp,
         _server: server,
+        config_dir: std::path::PathBuf::new(), // not isolated (real home)
     }
 }
 

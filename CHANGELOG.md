@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **feat(daemon): persistent Needs you inbox for questions and permission approvals**：
+  `ask_user_question` 提问与子代理策略 `Ask` 审批现在写入持久化收件箱
+  `~/.wgenty-code/needs-you.json`（0600，临时文件 + rename 原子写），daemon
+  重启后仍可见、可补答。新增 `GET /api/v1/needs-you?status=pending|resolved|all&session_id=`
+  与 `GET /api/v1/needs-you/count`；条目新增/解决/清理时全局事件流发布
+  `needs_you_changed {id, kind, status, session_id, summary}`。回答复用既有 resolve
+  端点：等待者已不在（重启后、或权限审批超时被 fail-closed 拒绝）但收件箱仍有
+  `pending` 记录时返回 200 并记录 `resolution`——提问的补答排入该 session 的消息队列
+  作为下一轮用户输入（`[needs-you answer] …`），不会尝试唤醒已不存在的旧 turn；权限
+  补答仅作记录，不批准任何工具调用、不学习 session 规则。重复回答仍 409、未知 id 仍 404。
+  权限条目的 `payload.command` 截断为 200 字符；已解决条目保留 7 天后由周期任务删除，
+  `pending` 条目永不过期。TUI/Web 面板属于后续 change `needs-you-clients`。
+
 - **feat(tui): default to server-side loop with client-side fallback**：TUI 现在默认使用
   server-side agent loop（daemon 拥有 turn 生命周期）。如需回退到旧的客户端 loop，
   可在 `settings.json` 中设置 `agent.client_side_loop: true`；`/server-side` 命令仍可

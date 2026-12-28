@@ -37,6 +37,9 @@ pub enum GlobalEventKind {
     TaskGroupResult,
     /// Transport-level config changed (max_tokens / timeout / streaming / api_base).
     ConfigChanged,
+    /// Needs you inbox entry added / answered / pruned (`needs-you-core`).
+    /// Payload: `{ id, kind, status: pending|resolved|pruned, session_id, summary }`.
+    NeedsYouChanged,
 }
 
 pub type GlobalEventHub = tokio::sync::broadcast::Sender<GlobalEvent>;

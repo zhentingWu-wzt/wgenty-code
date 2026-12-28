@@ -9,6 +9,7 @@ pub mod approval_registry;
 pub mod failure_diagnostics;
 pub mod guarding_tool_port;
 pub mod mailbox;
+pub mod needs_you_sink;
 pub mod permission_bridge;
 pub mod rollback;
 pub mod subagent;
@@ -24,6 +25,10 @@ pub use guarding_tool_port::{
     format_permission_summary, GuardingToolPort, SubagentPermissionContext,
 };
 pub use mailbox::{Mailbox, TeamConfig, TeamManager, TeamMember, TeamMessage};
+pub use needs_you_sink::{
+    command_summary, truncate_chars, NeedsYouEntry, NeedsYouKind, NeedsYouSink, NeedsYouStatus,
+    SharedNeedsYouSink, COMMAND_SUMMARY_MAX_CHARS,
+};
 pub use permission_bridge::{PermissionBridge, PermissionResolveOutcome, StructuredApproval};
 pub use subagent::{
     AgentDefinition, AgentSession, AgentStatus, AgentStatusReport, AgentType, AgentsService,

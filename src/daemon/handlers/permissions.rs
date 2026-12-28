@@ -58,10 +58,44 @@ pub async fn resolve_subagent_permission(
                 "success": false, "resolved": true, "approved": approved,
             })),
         )),
-        Outcome::Unknown => Err((
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "success": false, "resolved": false })),
-        )),
+        Outcome::Unknown => {
+            // Waiter gone (daemon restarted / timed out) but the inbox may
+            // still hold a pending entry for this id: accept the late answer
+            // so the decision is recorded (spec: Timeout keeps the inbox
+            // entry). No live tool call to approve, so no rule is learned.
+            let resolution = serde_json::json!({ "approved": body.approved, "late": true });
+            if state
+                .needs_you_store
+                .mark_resolved(&body.request_id, resolution)
+            {
+                return Ok(Json(
+                    serde_json::json!({ "success": true, "resolved": true, "late": true }),
+                ));
+            }
+            match state.needs_you_store.get(&body.request_id) {
+                // Already answered (possibly before a restart): keep 409.
+                Some(entry)
+                    if entry.status == crate::teams::needs_you_sink::NeedsYouStatus::Resolved =>
+                {
+                    let approved = entry
+                        .resolution
+                        .as_ref()
+                        .and_then(|r| r.get("approved"))
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    Err((
+                        StatusCode::CONFLICT,
+                        Json(serde_json::json!({
+                            "success": false, "resolved": true, "approved": approved,
+                        })),
+                    ))
+                }
+                _ => Err((
+                    StatusCode::NOT_FOUND,
+                    Json(serde_json::json!({ "success": false, "resolved": false })),
+                )),
+            }
+        }
     }
 }
 
@@ -86,9 +120,10 @@ pub async fn resolve_interaction(
     Path(request_id): Path<String>,
     Json(body): Json<crate::daemon::models::ResolveInteractionRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    let answer = body.answer.clone();
     match state
         .interaction_bridge
-        .resolve(&request_id, body.answer)
+        .resolve(&request_id, answer.clone())
         .await
     {
         crate::daemon::interaction_bridge::ResolveOutcome::Resolved => {
@@ -101,11 +136,71 @@ pub async fn resolve_interaction(
                 Json(serde_json::json!({ "resolved": false, "answer": answer })),
             ))
         }
-        // Never existed (or waiter gone). 404 so the client stops retrying.
-        crate::daemon::interaction_bridge::ResolveOutcome::Unknown => Err((
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "unknown interaction" })),
-        )),
+        // Waiter gone (daemon restarted) — the inbox may still hold the
+        // question as pending. Accept the answer, record it, and surface it
+        // as the session's next user-input context (spec: Resolve after
+        // daemon restart). We do NOT try to wake the dead turn.
+        crate::daemon::interaction_bridge::ResolveOutcome::Unknown => {
+            let resolution = serde_json::json!({
+                "answer": answer,
+                "late": true,
+            });
+            let Some(entry) = state.needs_you_store.get_pending(&request_id) else {
+                return match state.needs_you_store.get(&request_id) {
+                    Some(entry)
+                        if entry.status
+                            == crate::teams::needs_you_sink::NeedsYouStatus::Resolved =>
+                    {
+                        let answer = entry
+                            .resolution
+                            .as_ref()
+                            .and_then(|r| r.get("answer"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        Err((
+                            StatusCode::CONFLICT,
+                            Json(serde_json::json!({ "resolved": false, "answer": answer })),
+                        ))
+                    }
+                    _ => Err((
+                        StatusCode::NOT_FOUND,
+                        Json(serde_json::json!({ "error": "unknown interaction" })),
+                    )),
+                };
+            };
+            if !state.needs_you_store.mark_resolved(&request_id, resolution) {
+                return Err((
+                    StatusCode::CONFLICT,
+                    Json(serde_json::json!({ "resolved": false })),
+                ));
+            }
+            // Late answer → the session's message queue, consumed as the
+            // next turn's user input (same path as a typed-ahead message).
+            let queued = state
+                .enqueue_message(
+                    &entry.session_id,
+                    format!("[needs-you answer] {answer}"),
+                    false,
+                )
+                .await;
+            match queued {
+                Ok(queued) => Ok(Json(serde_json::json!({
+                    "resolved": true,
+                    "late": true,
+                    "queued_message_id": queued.message_id,
+                }))),
+                // The answer IS recorded (entry resolved + persisted); only
+                // the next-turn hand-off failed because the queue is full.
+                // Report 200 with a warning so the client doesn't retry a
+                // resolve that already succeeded.
+                Err(_) => Ok(Json(serde_json::json!({
+                    "resolved": true,
+                    "late": true,
+                    "warning": "session message queue full; answer recorded but not queued",
+                }))),
+            }
+        }
     }
 }
 

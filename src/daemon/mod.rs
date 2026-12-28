@@ -19,6 +19,7 @@ pub mod handlers;
 pub mod interaction_bridge;
 pub mod memory_router;
 pub mod models;
+pub mod needs_you;
 pub mod projects;
 pub(crate) mod restore;
 pub mod routes;
@@ -75,12 +76,26 @@ pub async fn run(
     session_admin::reconcile_worktree_bindings(&daemon_state).await;
 
     // Spawn background task to evict stale subagent progress sessions (60s TTL).
+    // Every 20th tick (10 min) also prunes resolved Needs you entries past
+    // the 7-day retention (change `needs-you-core`, design D4) — no extra
+    // tokio task for a once-per-10-minutes job.
     let cleanup_state = daemon_state.clone();
     tokio::spawn(async move {
         let ttl = std::time::Duration::from_secs(60);
+        let mut tick: u64 = 0;
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
             cleanup_state.cleanup_stale_subagent_sessions(ttl).await;
+            tick = tick.wrapping_add(1);
+            if tick % crate::daemon::needs_you::PRUNE_EVERY_TICKS == 0 {
+                let pruned = cleanup_state.needs_you_store.prune_default();
+                if !pruned.is_empty() {
+                    tracing::debug!(
+                        count = pruned.len(),
+                        "pruned expired resolved Needs you entries"
+                    );
+                }
+            }
         }
     });
 

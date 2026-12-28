@@ -14,6 +14,14 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use tokio::sync::{oneshot, Mutex};
 
+use crate::teams::needs_you_sink::{
+    truncate_chars, NeedsYouEntry, NeedsYouKind, NeedsYouStatus, SharedNeedsYouSink,
+};
+
+/// Inbox summary length for questions (task 2.2): a one-liner, the full
+/// text lives in `payload`.
+pub const QUESTION_SUMMARY_MAX_CHARS: usize = 80;
+
 /// Protocol-level fallback when the tool args carry no usable `question`
 /// string. Matches the TUI adapter (src/tui/agent/adapters.rs:600). The
 /// payload is a protocol layer — presentation-layer i18n stays client-side.
@@ -114,16 +122,24 @@ const RESOLVED_CAP: usize = 256;
 /// In-memory question bridge shared by the server-side loop and the resolve
 /// endpoint. Default-constructible; questions wait indefinitely (no timeout) —
 /// the user may answer from any device, like root permission prompts.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct InteractionBridge {
     inner: Mutex<HashMap<String, PendingEntry>>,
     /// (request_id, first answer) of past resolutions, FIFO for eviction.
     resolved: Mutex<VecDeque<(String, String)>>,
+    /// Optional persistent Needs you inbox (change `needs-you-core`).
+    sink: Option<SharedNeedsYouSink>,
 }
 
 impl InteractionBridge {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Route lifecycle transitions to the persistent Needs you inbox.
+    pub fn with_sink(mut self, sink: SharedNeedsYouSink) -> Self {
+        self.sink = Some(sink);
+        self
     }
 
     /// Register a pending question and block until a client resolves it.
@@ -142,6 +158,9 @@ impl InteractionBridge {
                     tx,
                 },
             );
+        }
+        if let Some(sink) = &self.sink {
+            sink.on_pending(question_entry(&payload_for_events));
         }
 
         // Push the prompt to trace SSE subscribers (TUI / web).
@@ -185,6 +204,10 @@ impl InteractionBridge {
             Some(entry) => {
                 let delivered = entry.tx.send(answer.clone()).is_ok();
                 if delivered {
+                    if let Some(sink) = &self.sink {
+                        let resolution = serde_json::json!({ "answer": answer });
+                        sink.on_resolved(request_id, &resolution);
+                    }
                     let mut resolved = self.resolved.lock().await;
                     if resolved.len() == RESOLVED_CAP {
                         resolved.pop_front();
@@ -209,9 +232,29 @@ impl InteractionBridge {
 
 pub type SharedInteractionBridge = Arc<InteractionBridge>;
 
+/// Build the Needs you inbox entry for a pending question: `payload` is the
+/// full `QuestionPayload` (question + options) so any client can render the
+/// identical card; `summary` is the question's first
+/// [`QUESTION_SUMMARY_MAX_CHARS`] chars.
+pub(crate) fn question_entry(payload: &QuestionPayload) -> NeedsYouEntry {
+    NeedsYouEntry {
+        id: payload.request_id.clone(),
+        kind: NeedsYouKind::Question,
+        session_id: payload.session_id.clone(),
+        project: String::new(),
+        summary: truncate_chars(&payload.question, QUESTION_SUMMARY_MAX_CHARS),
+        payload: serde_json::to_value(payload).unwrap_or_else(|_| serde_json::json!({})),
+        status: NeedsYouStatus::Pending,
+        created_at: chrono::Utc::now(),
+        resolved_at: None,
+        resolution: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::teams::needs_you_sink::NeedsYouSink;
 
     fn sample(id: &str) -> QuestionPayload {
         QuestionPayload {
@@ -349,5 +392,83 @@ mod tests {
         // The entry may or may not still be there depending on scheduling, but
         // resolving it must not panic and must return false once cleaned.
         let _ = bridge.resolve("r2", "x".to_string()).await;
+    }
+
+    // ── Needs you sink (change needs-you-core) ─────────────────────────────
+
+    #[derive(Default)]
+    struct RecordingSink {
+        pending: std::sync::Mutex<Vec<NeedsYouEntry>>,
+        resolved: std::sync::Mutex<Vec<(String, serde_json::Value)>>,
+    }
+
+    impl NeedsYouSink for RecordingSink {
+        fn on_pending(&self, entry: NeedsYouEntry) {
+            self.pending.lock().unwrap().push(entry);
+        }
+
+        fn on_resolved(&self, id: &str, resolution: &serde_json::Value) {
+            self.resolved
+                .lock()
+                .unwrap()
+                .push((id.to_string(), resolution.clone()));
+        }
+
+        fn on_pruned(&self, _id: &str) {}
+    }
+
+    #[test]
+    fn question_entry_keeps_full_payload_and_truncates_summary() {
+        let mut payload = sample("qe-1");
+        payload.question = "q".repeat(QUESTION_SUMMARY_MAX_CHARS + 20);
+        let entry = question_entry(&payload);
+        assert_eq!(entry.kind, NeedsYouKind::Question);
+        assert_eq!(entry.id, "qe-1");
+        assert_eq!(entry.session_id, "s1");
+        assert_eq!(entry.summary.chars().count(), QUESTION_SUMMARY_MAX_CHARS);
+        // Payload round-trips into the original struct (design D5).
+        let back: QuestionPayload = serde_json::from_value(entry.payload.clone()).unwrap();
+        assert_eq!(back.options[0].label, "A");
+        assert_eq!(back.question, payload.question);
+    }
+
+    #[tokio::test]
+    async fn sink_receives_pending_once_and_resolved_once() {
+        let sink = Arc::new(RecordingSink::default());
+        let bridge = Arc::new(InteractionBridge::new().with_sink(sink.clone()));
+        let b = Arc::clone(&bridge);
+        let waiter = tokio::spawn(async move { b.request(sample("sink-1")).await });
+        for _ in 0..50 {
+            if !bridge.pending().await.is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(sink.pending.lock().unwrap().len(), 1);
+        assert_eq!(sink.pending.lock().unwrap()[0].id, "sink-1");
+        assert!(sink.resolved.lock().unwrap().is_empty());
+
+        let answer = r#"{"selected":["A"]}"#;
+        assert!(matches!(
+            bridge.resolve("sink-1", answer.to_string()).await,
+            ResolveOutcome::Resolved
+        ));
+        assert_eq!(waiter.await.unwrap(), answer);
+        {
+            let resolved = sink.resolved.lock().unwrap();
+            assert_eq!(resolved.len(), 1);
+            assert_eq!(resolved[0].0, "sink-1");
+            assert_eq!(resolved[0].1["answer"], answer);
+        }
+
+        // Duplicate resolve must NOT fire on_resolved again.
+        assert!(matches!(
+            bridge
+                .resolve("sink-1", r#"{"selected":["B"]}"#.to_string())
+                .await,
+            ResolveOutcome::AlreadyResolved(_)
+        ));
+        assert_eq!(sink.resolved.lock().unwrap().len(), 1);
+        assert_eq!(sink.pending.lock().unwrap().len(), 1);
     }
 }

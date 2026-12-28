@@ -23,6 +23,7 @@ mod exec_session_e2e;
 mod exec_session_node_lifecycle;
 mod integration_test;
 mod multiagent_collab;
+mod needs_you;
 mod package_json_test;
 mod plugin_loading_test;
 mod refactor_e2e_test;

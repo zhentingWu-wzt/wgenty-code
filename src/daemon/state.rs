@@ -862,6 +862,9 @@ pub struct DaemonState {
     /// Shared ask_user_question bridge (server-side loop blocks until a client
     /// resolves the prompt via POST /interactions/:id/resolve).
     pub interaction_bridge: Arc<crate::daemon::interaction_bridge::InteractionBridge>,
+    /// Persistent Needs you inbox (change `needs-you-core`): every pending
+    /// question / approval, survives restarts, readable via GET /needs-you.
+    pub needs_you_store: Arc<crate::daemon::needs_you::NeedsYouStore>,
     /// Per-project permission modes (root + effective). Each project (by
     /// canonical working dir) owns an independent entry; defaults to Normal.
     pub permission_modes: PermissionModeStore,
@@ -1193,9 +1196,30 @@ impl DaemonState {
         // blocks the first rendered frame.
 
         let approval_timeout = app_state.settings.agent.subagent.approval_timeout_secs;
-        let permission_bridge = Arc::new(PermissionBridge::with_timeout_secs(approval_timeout));
-        let interaction_bridge =
-            Arc::new(crate::daemon::interaction_bridge::InteractionBridge::new());
+        // Needs you inbox (change `needs-you-core`): persisted under the
+        // injected config dir so tests never touch the real ~/.wgenty-code.
+        // A load failure only costs the restored backlog; startup continues.
+        let needs_you_store = Arc::new(crate::daemon::needs_you::NeedsYouStore::new(
+            app_state
+                .paths
+                .config_dir
+                .join(crate::daemon::needs_you::NEEDS_YOU_FILE),
+        ));
+        needs_you_store.with_event_bus(crate::daemon::needs_you::NeedsYouEventBus::new(
+            global_event_hub.clone(),
+            global_seq_counter.clone(),
+        ));
+        if let Err(e) = needs_you_store.load() {
+            tracing::warn!(error = %e, "Failed to load Needs you inbox; starting empty");
+        }
+        let needs_you_sink: crate::teams::needs_you_sink::SharedNeedsYouSink =
+            needs_you_store.clone();
+        let permission_bridge = Arc::new(
+            PermissionBridge::with_timeout_secs(approval_timeout).with_sink(needs_you_sink.clone()),
+        );
+        let interaction_bridge = Arc::new(
+            crate::daemon::interaction_bridge::InteractionBridge::new().with_sink(needs_you_sink),
+        );
         let shared_session_rules = Arc::new(RwLock::new(HashSet::<String>::new()));
         let root_mode = Arc::new(std::sync::RwLock::new(RootPermissionMode::Normal));
         let effective_mode = Arc::new(std::sync::RwLock::new(
@@ -1661,6 +1685,7 @@ impl DaemonState {
             daemon_viewer_secret,
             permission_bridge,
             interaction_bridge,
+            needs_you_store,
             permission_modes,
             effective_mode,
             transcript_store: sse_transcript_store,

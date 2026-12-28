@@ -1,14 +1,16 @@
 workflow: full
 phase: build
 context_compression: off
-build_mode: null
+build_mode: direct
 build_pause: null
 subagent_dispatch: null
 tdd_mode: null
-isolation: null
+isolation: branch
+tdd_mode_note: tests written alongside implementation (not strict red-green); 31 unit + 4 integration tests
+build_note: implemented directly in the main session (not via subagent dispatch); branch feature/20261228/needs-you-core cut from dev AFTER implementation, at user request
 verify_mode: null
 auto_transition: true
-base_ref: 15e30aeb409c990489a530671f758386b8a4508a
+base_ref: df9b8ad1378f6abc6d4389cdae2dd2c8c9621387
 design_doc: docs/superpowers/specs/2026-12-27-needs-you-core-design.md
 plan: null
 verify_result: pending

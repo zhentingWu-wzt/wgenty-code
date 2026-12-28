@@ -10,6 +10,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::oneshot;
 
+use crate::teams::needs_you_sink::{
+    command_summary, NeedsYouEntry, NeedsYouKind, NeedsYouStatus, SharedNeedsYouSink,
+};
+
 /// Structured approval payload for policy Ask escalations.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct StructuredApproval {
@@ -88,12 +92,15 @@ const RESOLVED_CAP: usize = 256;
 /// std Mutex (not tokio): every critical section is a single HashMap op never
 /// held across `.await`, and a sync lock lets the waiter drop guard clean up
 /// reliably from `Drop` (no runtime handle needed).
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct PermissionBridge {
     inner: Mutex<HashMap<String, PendingEntry>>,
     /// (request_id, first approved) of past resolutions, FIFO for eviction.
     resolved: Mutex<VecDeque<(String, bool)>>,
     default_timeout: Duration,
+    /// Optional persistent Needs you inbox (change `needs-you-core`). Set by
+    /// the daemon via [`Self::with_sink`]; `teams/` only knows the trait.
+    sink: Option<SharedNeedsYouSink>,
 }
 
 impl PermissionBridge {
@@ -102,11 +109,18 @@ impl PermissionBridge {
             inner: Mutex::new(HashMap::new()),
             resolved: Mutex::new(VecDeque::new()),
             default_timeout,
+            sink: None,
         }
     }
 
     pub fn with_timeout_secs(secs: u64) -> Self {
         Self::new(Duration::from_secs(secs.max(1)))
+    }
+
+    /// Route lifecycle transitions to the persistent Needs you inbox.
+    pub fn with_sink(mut self, sink: SharedNeedsYouSink) -> Self {
+        self.sink = Some(sink);
+        self
     }
 
     /// Register a pending approval and wait until resolved or timeout.
@@ -174,6 +188,9 @@ impl PermissionBridge {
             // Replace any stale waiter with the same id.
             guard.insert(request_id.clone(), PendingEntry { approval, tx });
         }
+        if let Some(sink) = &self.sink {
+            sink.on_pending(permission_entry(&approval_for_events));
+        }
 
         // Notify SSE subscribers (TUI / web) that a permission prompt is ready,
         // so they don't have to poll /tools/pending-permissions. Use `from` as
@@ -240,6 +257,9 @@ impl PermissionBridge {
             Some(entry) => {
                 let delivered = entry.tx.send(approved).is_ok();
                 if delivered {
+                    if let Some(sink) = &self.sink {
+                        sink.on_resolved(request_id, &serde_json::json!({ "approved": approved }));
+                    }
                     let mut resolved = self.resolved.lock().expect("resolved lock poisoned");
                     if resolved.len() == RESOLVED_CAP {
                         resolved.pop_front();
@@ -322,9 +342,36 @@ impl Drop for WaiterGuard<'_> {
 /// Shared handle type used across root + children.
 pub type SharedPermissionBridge = Arc<PermissionBridge>;
 
+/// Build the Needs you inbox entry for a policy `Ask` approval.
+///
+/// `payload` is the full `StructuredApproval` with `command` truncated to
+/// [`COMMAND_SUMMARY_MAX_CHARS`] chars (design D6) — the live prompt shows
+/// the whole command, the inbox only needs a summary. `project` is left
+/// empty: the approval carries only the child agent name in `from`.
+pub(crate) fn permission_entry(approval: &StructuredApproval) -> NeedsYouEntry {
+    let mut payload = serde_json::to_value(approval)
+        .unwrap_or_else(|_| serde_json::json!({ "tool": approval.tool }));
+    if let Some(command) = approval.command.as_deref() {
+        payload["command"] = serde_json::Value::String(command_summary(command));
+    }
+    NeedsYouEntry {
+        id: approval.request_id.clone(),
+        kind: NeedsYouKind::Permission,
+        session_id: approval.from.clone(),
+        project: String::new(),
+        summary: approval.human_summary.clone(),
+        payload,
+        status: NeedsYouStatus::Pending,
+        created_at: chrono::Utc::now(),
+        resolved_at: None,
+        resolution: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::teams::needs_you_sink::{NeedsYouSink, COMMAND_SUMMARY_MAX_CHARS};
 
     fn sample(id: &str) -> StructuredApproval {
         StructuredApproval::policy_ask(
@@ -493,5 +540,127 @@ mod tests {
             }
         }
         assert!(saw_resolved, "drop guard must publish the resolved trace");
+    }
+
+    // ── Needs you sink (change needs-you-core) ─────────────────────────────
+
+    /// Records every sink callback in order for assertions.
+    #[derive(Default)]
+    struct RecordingSink {
+        pending: std::sync::Mutex<Vec<NeedsYouEntry>>,
+        resolved: std::sync::Mutex<Vec<(String, serde_json::Value)>>,
+        pruned: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl NeedsYouSink for RecordingSink {
+        fn on_pending(&self, entry: NeedsYouEntry) {
+            self.pending.lock().unwrap().push(entry);
+        }
+
+        fn on_resolved(&self, id: &str, resolution: &serde_json::Value) {
+            self.resolved
+                .lock()
+                .unwrap()
+                .push((id.to_string(), resolution.clone()));
+        }
+
+        fn on_pruned(&self, id: &str) {
+            self.pruned.lock().unwrap().push(id.to_string());
+        }
+    }
+
+    impl RecordingSink {
+        fn pending_ids(&self) -> Vec<String> {
+            self.pending
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|e| e.id.clone())
+                .collect()
+        }
+
+        fn resolved_ids(&self) -> Vec<String> {
+            self.resolved
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(id, _)| id.clone())
+                .collect()
+        }
+    }
+
+    #[test]
+    fn permission_entry_truncates_command_and_keeps_summary() {
+        let long_cmd = "x".repeat(COMMAND_SUMMARY_MAX_CHARS + 50);
+        let approval = StructuredApproval {
+            command: Some(long_cmd.clone()),
+            human_summary: "file_write: outside workspace".into(),
+            ..sample("pe-1")
+        };
+        let entry = permission_entry(&approval);
+        assert_eq!(entry.kind, NeedsYouKind::Permission);
+        assert_eq!(entry.summary, "file_write: outside workspace");
+        assert_eq!(entry.id, "pe-1");
+        let stored_cmd = entry.payload["command"].as_str().unwrap();
+        assert_eq!(stored_cmd.chars().count(), COMMAND_SUMMARY_MAX_CHARS);
+        assert_ne!(stored_cmd, long_cmd.as_str());
+        // Everything else needed to render the prompt is preserved.
+        assert_eq!(entry.payload["tool"], "file_write");
+        assert_eq!(entry.payload["policy_reason"], "outside workspace");
+    }
+
+    #[tokio::test]
+    async fn sink_receives_pending_once_and_resolved_once() {
+        let sink = Arc::new(RecordingSink::default());
+        let bridge = PermissionBridge::new(Duration::from_secs(5)).with_sink(sink.clone());
+        let bridge = Arc::new(bridge);
+        let other = Arc::clone(&bridge);
+        let wait = tokio::spawn(async move { other.request(sample("sink-1")).await });
+        for _ in 0..50 {
+            if bridge
+                .pending()
+                .await
+                .iter()
+                .any(|p| p.request_id == "sink-1")
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(sink.pending_ids(), vec!["sink-1".to_string()]);
+        assert!(sink.resolved_ids().is_empty(), "not resolved yet");
+
+        assert!(matches!(
+            bridge.resolve("sink-1", true).await,
+            PermissionResolveOutcome::Resolved
+        ));
+        assert!(wait.await.expect("join"));
+        assert_eq!(sink.resolved_ids(), vec!["sink-1".to_string()]);
+        let resolution = sink.resolved.lock().unwrap()[0].1.clone();
+        assert_eq!(resolution["approved"], true);
+
+        // Duplicate resolve must NOT fire on_resolved again.
+        assert!(matches!(
+            bridge.resolve("sink-1", false).await,
+            PermissionResolveOutcome::AlreadyResolved(true)
+        ));
+        assert_eq!(sink.resolved.lock().unwrap().len(), 1);
+        // And no second pending entry either.
+        assert_eq!(sink.pending.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn timeout_denies_without_resolving_the_inbox_entry() {
+        // Spec (subagent-tool-permissions): a bridge timeout denies the tool
+        // call but the inbox entry SHALL remain pending.
+        let sink = Arc::new(RecordingSink::default());
+        let bridge = PermissionBridge::new(Duration::from_millis(80)).with_sink(sink.clone());
+        let approved = bridge.request(sample("timeout-1")).await;
+        assert!(!approved, "timeout fails closed");
+        assert_eq!(sink.pending_ids(), vec!["timeout-1".to_string()]);
+        assert!(
+            sink.resolved_ids().is_empty(),
+            "timeout must not resolve the entry"
+        );
     }
 }

@@ -83,7 +83,7 @@ Envelope `{seq, kind, data}`; `seq` is monotonic across the daemon process
 and is **not** resumable after a restart. Arrival order is not guaranteed to
 equal `seq` order with concurrent publishers — clients must sort/dedup by
 `seq`. Kinds: `todos_changed`, `background_result`, `mode_changed`,
-`model_changed`, `task_group_result`.
+`model_changed`, `task_group_result`, `config_changed`, `needs_you_changed`.
 
 There is no replay: on (re)connect or after lag, realign via the plain GET
 endpoints (`GET /api/v1/todos`, `GET /api/v1/background/results`, ...).
@@ -190,6 +190,37 @@ Clients that derive phases locally keep their derivation as the fallback
 
 Duplicate resolutions never overwrite the first decision and trigger no
 second side effect; unknown interaction/permission ids return 404.
+
+**Late answers after a daemon restart.** Both resolve endpoints fall back to
+the persistent Needs you inbox (see below) when the live waiter is gone:
+
+| Endpoint | Inbox has `pending` entry | Inbox entry already `resolved` | Neither |
+|:---------|:------------------------|:-------------------------------|:---------|
+| `POST /api/v1/interactions/:id/resolve` | 200 `{"resolved": true, "late": true, "queued_message_id": …}` — the answer is recorded and queued as the session's **next user input** (`[needs-you answer] …`), it does NOT wake the dead turn | 409 with the standing answer | 404 |
+| `POST /api/v1/tools/resolve-permission` | 200 `{"success": true, "resolved": true, "late": true}` — recorded for audit only; no live tool call is approved and no session rule is learned | 409 with the standing decision | 404 |
+
+### Needs you inbox
+
+Cross-session list of human decisions the agent is waiting on —
+`ask_user_question` prompts (`kind: "question"`) and subagent policy `Ask`
+approvals (`kind: "permission"`). Entries are persisted to
+`~/.wgenty-code/needs-you.json` (0600, atomic rewrite) and survive daemon
+restarts. `pending` entries never expire; `resolved` entries are pruned after
+7 days.
+
+| Endpoint | Description |
+|:---------|:------------|
+| `GET /api/v1/needs-you?status=pending\|resolved\|all&session_id=` | Entries (default all), `created_at` descending. Each: `{id, kind, session_id, project, summary, payload, status, created_at, resolved_at, resolution}` |
+| `GET /api/v1/needs-you/count` | `{"pending": <n>}` |
+
+`payload` is the original `QuestionPayload` / `StructuredApproval` so a
+client can render the identical prompt card; for permissions `payload.command`
+is truncated to 200 chars (the live prompt still shows the full command).
+Answering uses the existing resolve endpoints above.
+
+Every add / resolve / prune publishes a `needs_you_changed` global event:
+`{id, kind, status: "pending"|"resolved"|"pruned", session_id, summary}`.
+Clients realign by re-reading `GET /api/v1/needs-you` — there is no replay.
 
 Permission modes and approved session rules are scoped per session
 (project root): entries set for one session are not visible via

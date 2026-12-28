@@ -127,6 +127,9 @@ pub fn create_routers(state: Arc<DaemonState>, api_token: String) -> (Router, Ro
             "/api/v1/interactions/:id/resolve",
             post(handlers::resolve_interaction),
         )
+        // Needs you inbox (persistent cross-session decisions)
+        .route("/api/v1/needs-you", get(handlers::list_needs_you))
+        .route("/api/v1/needs-you/count", get(handlers::needs_you_count))
         // Undo (per-turn file checkpoint rollback)
         .route("/api/v1/tools/undo-turn", post(handlers::undo_turn_range))
         .route("/api/v1/checkpoints", get(handlers::list_checkpoints))
