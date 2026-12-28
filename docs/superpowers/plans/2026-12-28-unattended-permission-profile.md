@@ -695,7 +695,7 @@ without preserve_order (locked by test)."
 - Consumes: Task 2 全部导出。
 - Produces: `DaemonState.propose_cache: Arc<ProposeApprovalCache>`；`RootToolPort.propose_cache: Arc<ProposeApprovalCache>`；`RootToolPort::with_propose_cache(self, cache) -> Self`（测试 builder）。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `src/daemon/run_loop.rs` 的 `mod tests` 中追加（先读 `:4496-4560` 现有测试，复用其 `state`/registry/file_write 构造方式；下面的 `make_state_with_write_tool()` 代表现有测试里构造 `Arc<DaemonState>` + 注册 `file_write` 的 helper，按实际名称替换）：
 
@@ -773,12 +773,12 @@ without preserve_order (locked by test)."
 
 说明：`with_test_permission_entry` 是本 task 新增的测试 builder，用于让 `session_permission_entry()` 在 `state: None` 时返回指定 entry（现在它 fallback 到 `permission_modes.get(&root)`，测试里 root 是 cwd，不易控制）。`clone_port`/`wait_for_pending`/`make_state_with_write_tool` 若现有测试模块没有同名 helper，按现有等价模式内联实现，**不要**为此改生产代码。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p wgenty_code propose_root_port`
 Expected: 编译错误（`with_propose_cache` / `with_test_permission_entry` 不存在）。
 
-- [ ] **Step 3: `DaemonState` 加字段**
+- [x] **Step 3: `DaemonState` 加字段**
 
 `src/daemon/state.rs` 字段声明（紧跟 `needs_you_store` 之后）：
 
@@ -794,7 +794,7 @@ Expected: 编译错误（`with_propose_cache` / `with_test_permission_entry` 不
             propose_cache: Arc::new(crate::permissions::ProposeApprovalCache::new()),
 ```
 
-- [ ] **Step 4: `RootToolPort` 加字段与 builder**
+- [x] **Step 4: `RootToolPort` 加字段与 builder**
 
 `run_loop.rs` 结构体字段（`state` 之前）：
 
@@ -838,7 +838,7 @@ Expected: 编译错误（`with_propose_cache` / `with_test_permission_entry` 不
         }
 ```
 
-- [ ] **Step 5: `execute` 接入 gate**
+- [x] **Step 5: `execute` 接入 gate**
 
 `RootToolPort::execute` 中把 "// 1. Policy validation" 整段替换为：
 
@@ -876,7 +876,7 @@ Expected: 编译错误（`with_propose_cache` / `with_test_permission_entry` 不
         };
 ```
 
-- [ ] **Step 6: `resolve_ask` 登记请求 + 缓存短路 + insert 兜底**
+- [x] **Step 6: `resolve_ask` 登记请求 + 缓存短路 + insert 兜底**
 
 `resolve_ask` 开头的 `rule_approved` 短路扩展为：
 
@@ -935,7 +935,7 @@ Expected: 编译错误（`with_propose_cache` / `with_test_permission_entry` 不
         }
 ```
 
-- [ ] **Step 7: 幂等测试**
+- [x] **Step 7: 幂等测试**
 
 追加：
 
@@ -973,7 +973,7 @@ Expected: 编译错误（`with_propose_cache` / `with_test_permission_entry` 不
     }
 ```
 
-- [ ] **Step 7b: checkpoint 锁定测试**
+- [x] **Step 7b: checkpoint 锁定测试**
 
 `src/tools/mod.rs` 现有 `Plan` 跳过 `maybe_capture_pre_edit` 的测试旁（先 `rg -n "Plan" src/tools/mod.rs | rg -n "test|checkpoint"` 定位，复用其 `ToolContext` 构造方式）追加：
 
@@ -1002,12 +1002,12 @@ Expected: 编译错误（`with_propose_cache` / `with_test_permission_entry` 不
 
 （`CheckpointStore::new`/`list_files`/`test_agent_context` 按现有 API 与测试 helper 的实际名称调整；若 `maybe_capture_pre_edit` 的参数与示例不同，以其签名为准。）
 
-- [ ] **Step 8: 运行测试确认通过**
+- [x] **Step 8: 运行测试确认通过**
 
 Run: `cargo test -p wgenty_code propose_ && cargo test -p wgenty_code run_loop && cargo test -p wgenty_code propose_mode_still_captures`
 Expected: PASS（含现有 `run_loop` 测试无回归）。
 
-- [ ] **Step 9: 格式化 + 提交**
+- [x] **Step 9: 格式化 + 提交**
 
 ```bash
 cargo fmt --all
