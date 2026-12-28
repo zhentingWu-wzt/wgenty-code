@@ -2997,6 +2997,38 @@ async fn run_session_turn(
             }
         };
     let carried_compaction = crate::context::memory_session::auto_compaction_state(&session);
+    // 1b. Late Needs you answers (change `needs-you-core`): every resolved
+    // answer for this session the agent has not seen yet is injected as
+    // user input BEFORE the new message, oldest first. Delivery is stamped
+    // only after the start save succeeds (step 2), mirroring the queue
+    // claim ack — a failed save leaves the answer deliverable next time.
+    let undelivered = state.needs_you_store.undelivered_for_session(session_id);
+    let undelivered_ids: Vec<String> = undelivered.iter().map(|e| e.id.clone()).collect();
+    let undelivered_injected = undelivered.len();
+    for entry in &undelivered {
+        let answer = entry
+            .resolution
+            .as_ref()
+            .and_then(|r| r.get("answer"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let prompt = entry
+            .payload
+            .get("question")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&entry.summary);
+        seed.push(ChatMessage::user(format!(
+            "[needs-you answer] You asked earlier: {prompt}\nThe user answered: {answer}\n\
+             This is the user's decision on that pending question — continue accordingly."
+        )));
+    }
+    if undelivered_injected > 0 {
+        tracing::info!(
+            session_id,
+            count = undelivered_injected,
+            "injected undelivered Needs you answers into turn input"
+        );
+    }
     seed.push(ChatMessage::user(&message));
     let seed_len_before_run = seed.len(); // for TurnContext new_messages slice
 
@@ -3014,6 +3046,10 @@ async fn run_session_turn(
     }
     state.ack_background_result_claim(session_id, run_id).await;
     state.ack_message_claim(session_id, run_id).await;
+    // Start save succeeded: the injected answers are now durable history.
+    if !undelivered_ids.is_empty() {
+        state.needs_you_store.mark_delivered(&undelivered_ids);
+    }
 
     // 2b. Auto-title unnamed sessions from the first user message. Sessions
     // created without an explicit name default `name` to the session id (a
@@ -8070,5 +8106,239 @@ mod publish_session_event_tests {
         assert_eq!(events[0].data["generation"], 2);
         assert_eq!(events[1].data["generation"], 3);
         drop(binding);
+    }
+
+    // ── needs-you-core: late answers injected into the next turn ───────────
+
+    /// Minimal streaming upstream that records the `messages` array of every
+    /// chat request so a test can assert on what the model was shown.
+    #[derive(Default)]
+    struct RecordingUpstream {
+        bodies: std::sync::Mutex<Vec<serde_json::Value>>,
+    }
+
+    async fn recording_chat_handler(
+        axum::extract::State(upstream): axum::extract::State<Arc<RecordingUpstream>>,
+        axum::Json(body): axum::Json<serde_json::Value>,
+    ) -> axum::response::Response {
+        use axum::response::IntoResponse;
+        upstream.bodies.lock().unwrap().push(body);
+        let sse = concat!(
+            "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"test-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"done\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"test-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        ([("content-type", "text/event-stream")], sse.to_string()).into_response()
+    }
+
+    /// Spin up a daemon state whose main model points at a recording upstream.
+    async fn state_with_recording_upstream(
+        upstream: Arc<RecordingUpstream>,
+        temp: &tempfile::TempDir,
+    ) -> Arc<DaemonState> {
+        let app = axum::Router::new()
+            .route(
+                "/v1/chat/completions",
+                axum::routing::post(recording_chat_handler),
+            )
+            .with_state(upstream);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let _server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mut settings = crate::config::Settings::default();
+        settings.storage.working_dir = temp.path().to_path_buf();
+        settings.models.main.name = "test-model".to_string();
+        settings.models.main.base_url = Some(format!("http://{address}/v1"));
+        settings.models.main.api_key = Some("test-key".to_string());
+        settings.models.main.provider = Some("openai".to_string());
+        settings.models.transport.max_tokens = 100;
+        settings.models.transport.streaming = true;
+        let app = crate::state::AppState::with_paths(
+            settings,
+            crate::utils::AppPaths {
+                config_dir: temp.path().join(".wgenty-code"),
+            },
+        );
+        Arc::new(DaemonState::new(app).await)
+    }
+
+    fn user_texts(body: &serde_json::Value) -> Vec<String> {
+        body["messages"]
+            .as_array()
+            .map(|msgs| {
+                msgs.iter()
+                    .filter(|m| m["role"] == "user")
+                    .filter_map(|m| m["content"].as_str())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn late_needs_you_answer_is_injected_before_the_new_message_and_marked_delivered() {
+        use crate::teams::needs_you_sink::{NeedsYouEntry, NeedsYouKind, NeedsYouStatus};
+        let temp = tempfile::tempdir().expect("tempdir");
+        let upstream = Arc::new(RecordingUpstream::default());
+        let state = state_with_recording_upstream(Arc::clone(&upstream), &temp).await;
+        let session_id = "needs-you-inject";
+        state
+            .session_manager
+            .save(
+                &crate::context::memory_session::Session::with_id(session_id, None)
+                    .with_project(temp.path().to_path_buf()),
+            )
+            .await
+            .unwrap();
+
+        // A resolved-but-undelivered answer, as the resolve handler leaves it
+        // after a daemon restart (no live waiter).
+        let entry = NeedsYouEntry {
+            id: "late-1".into(),
+            kind: NeedsYouKind::Question,
+            session_id: session_id.into(),
+            project: String::new(),
+            summary: "Which colour?".into(),
+            payload: serde_json::json!({ "question": "Which colour?" }),
+            status: NeedsYouStatus::Pending,
+            created_at: chrono::Utc::now(),
+            resolved_at: None,
+            resolution: None,
+            delivered_at: None,
+        };
+        state.needs_you_store.upsert_pending(entry);
+        assert!(state.needs_you_store.mark_resolved(
+            "late-1",
+            serde_json::json!({ "answer": "blue", "late": true })
+        ));
+        assert_eq!(
+            state
+                .needs_you_store
+                .undelivered_for_session(session_id)
+                .len(),
+            1
+        );
+
+        // Turn 1: the answer must reach the model BEFORE the new user message.
+        let ok = run_session_turn(
+            &state,
+            session_id,
+            "run-inject-1",
+            "continue".to_string(),
+            false,
+            CancellationToken::new(),
+        )
+        .await;
+        assert!(ok, "turn must succeed");
+        {
+            let bodies = upstream.bodies.lock().unwrap();
+            let last = bodies.last().expect("upstream received a request");
+            let users = user_texts(last);
+            let answer_idx = users
+                .iter()
+                .position(|t| t.contains("[needs-you answer]") && t.contains("blue"))
+                .expect("late answer present in model input");
+            let new_idx = users
+                .iter()
+                .position(|t| t == "continue")
+                .expect("new user message present");
+            assert!(
+                answer_idx < new_idx,
+                "answer must precede the new message: {users:?}"
+            );
+        }
+        // Delivery stamped after the start save; nothing left to inject.
+        assert!(state
+            .needs_you_store
+            .get("late-1")
+            .unwrap()
+            .delivered_at
+            .is_some());
+        assert!(state
+            .needs_you_store
+            .undelivered_for_session(session_id)
+            .is_empty());
+
+        // Turn 2: no re-injection.
+        let ok = run_session_turn(
+            &state,
+            session_id,
+            "run-inject-2",
+            "and now?".to_string(),
+            false,
+            CancellationToken::new(),
+        )
+        .await;
+        assert!(ok);
+        let bodies = upstream.bodies.lock().unwrap();
+        let last = bodies.last().unwrap();
+        assert_eq!(
+            user_texts(last)
+                .iter()
+                .filter(|t| t.contains("[needs-you answer]"))
+                .count(),
+            1,
+            "exactly one copy of the answer in history (from turn 1), none re-injected"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn late_answers_for_other_sessions_are_not_injected() {
+        use crate::teams::needs_you_sink::{NeedsYouEntry, NeedsYouKind, NeedsYouStatus};
+        let temp = tempfile::tempdir().expect("tempdir");
+        let upstream = Arc::new(RecordingUpstream::default());
+        let state = state_with_recording_upstream(Arc::clone(&upstream), &temp).await;
+        state
+            .session_manager
+            .save(
+                &crate::context::memory_session::Session::with_id("sess-mine", None)
+                    .with_project(temp.path().to_path_buf()),
+            )
+            .await
+            .unwrap();
+        let other = NeedsYouEntry {
+            id: "other-1".into(),
+            kind: NeedsYouKind::Question,
+            session_id: "sess-other".into(),
+            project: String::new(),
+            summary: "q".into(),
+            payload: serde_json::json!({ "question": "q" }),
+            status: NeedsYouStatus::Pending,
+            created_at: chrono::Utc::now(),
+            resolved_at: None,
+            resolution: None,
+            delivered_at: None,
+        };
+        state.needs_you_store.upsert_pending(other);
+        assert!(state
+            .needs_you_store
+            .mark_resolved("other-1", serde_json::json!({ "answer": "x" })));
+
+        let ok = run_session_turn(
+            &state,
+            "sess-mine",
+            "run-mine",
+            "hello".to_string(),
+            false,
+            CancellationToken::new(),
+        )
+        .await;
+        assert!(ok);
+        let bodies = upstream.bodies.lock().unwrap();
+        assert!(
+            user_texts(bodies.last().unwrap())
+                .iter()
+                .all(|t| !t.contains("[needs-you answer]")),
+            "another session's answer must not leak into this one"
+        );
+        assert!(state
+            .needs_you_store
+            .get("other-1")
+            .unwrap()
+            .delivered_at
+            .is_none());
     }
 }

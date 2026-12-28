@@ -145,7 +145,7 @@ pub async fn resolve_interaction(
                 "answer": answer,
                 "late": true,
             });
-            let Some(entry) = state.needs_you_store.get_pending(&request_id) else {
+            let Some(_) = state.needs_you_store.get_pending(&request_id) else {
                 return match state.needs_you_store.get(&request_id) {
                     Some(entry)
                         if entry.status
@@ -175,31 +175,16 @@ pub async fn resolve_interaction(
                     Json(serde_json::json!({ "resolved": false })),
                 ));
             }
-            // Late answer → the session's message queue, consumed as the
-            // next turn's user input (same path as a typed-ahead message).
-            let queued = state
-                .enqueue_message(
-                    &entry.session_id,
-                    format!("[needs-you answer] {answer}"),
-                    false,
-                )
-                .await;
-            match queued {
-                Ok(queued) => Ok(Json(serde_json::json!({
-                    "resolved": true,
-                    "late": true,
-                    "queued_message_id": queued.message_id,
-                }))),
-                // The answer IS recorded (entry resolved + persisted); only
-                // the next-turn hand-off failed because the queue is full.
-                // Report 200 with a warning so the client doesn't retry a
-                // resolve that already succeeded.
-                Err(_) => Ok(Json(serde_json::json!({
-                    "resolved": true,
-                    "late": true,
-                    "warning": "session message queue full; answer recorded but not queued",
-                }))),
-            }
+            // The answer lives in the durable inbox entry (`resolution`).
+            // `run_session_turn` injects every undelivered answer for the
+            // session into the NEXT turn's input context and stamps
+            // `delivered_at` — no queue involved, so neither the 8-deep
+            // in-memory message queue nor a daemon restart can drop it.
+            Ok(Json(serde_json::json!({
+                "resolved": true,
+                "late": true,
+                "delivery": "next_turn",
+            })))
         }
     }
 }

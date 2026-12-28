@@ -248,6 +248,7 @@ pub(crate) fn question_entry(payload: &QuestionPayload) -> NeedsYouEntry {
         created_at: chrono::Utc::now(),
         resolved_at: None,
         resolution: None,
+        delivered_at: None,
     }
 }
 

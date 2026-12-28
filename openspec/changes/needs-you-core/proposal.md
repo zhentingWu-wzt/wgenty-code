@@ -8,7 +8,8 @@
 
 - **Needs you 收件箱**：新增持久化的待办项存储 `~/.wgenty-code/needs-you.json`，统一承载两类条目——`question`（来自 `InteractionBridge`）与 `permission`（来自 `PermissionBridge`）。每项含 `id / kind / session_id / project / summary / payload / created_at / resolved_at / resolution`。
 - **写入时机**：bridge 注册 pending 时写入（`pending` 状态）；resolve 时更新为 `resolved` 并记录 `resolution`；已解决项保留 7 天后由既有周期清理任务删除；未解决项永不过期。
-- **重启恢复**：daemon 启动时读取 `needs-you.json`，把 `pending` 条目重新注册到对应 bridge（等待者已丢失的，resolve 时返回 `AlreadyResolved`/幂等成功并写入 resolution，使 TUI/Web 可以"补答"——补答结果进入该 session 的下一条用户消息上下文，而非直接唤醒旧 turn）。
+- **重启恢复**：daemon 启动时读取 `needs-you.json`，把 `pending` 条目重新注册为可见待办（等待者已丢失的，resolve 时幂等成功并写入 resolution，使 TUI/Web 可以"补答"——补答结果进入该 session 的下一条用户消息上下文，而非直接唤醒旧 turn）。
+- **补答投递（verify 阶段修订）**：补答**不经 session 内存消息队列**（深度上限 8、重启即丢），而是作为 `resolved` + `delivered_at` 为空的条目持久保存在收件箱；该 session 下一次 turn 启动时按 `resolved_at` 升序注入模型输入、start save 成功后标记 `delivered_at`。未投递条目永不过期；7 天保留期自 `delivered_at` 起算。
 - **读取端点**：`GET /api/v1/needs-you?status=pending|resolved|all&session_id=`；`GET /api/v1/needs-you/count`（未读数）。
 - **实时推送**：全局事件流新增 `NeedsYouChanged { id, kind, status, session_id, summary }` 事件（`daemon-event-stream` 的全局信封），前端据此刷新列表。
 - **回答复用现有端点**：`POST /interactions/:id/resolve` 与 `POST /tools/resolve-permission` 不变，resolve 后额外更新收件箱。

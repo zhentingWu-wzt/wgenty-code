@@ -18,6 +18,15 @@
 - [x] 3.3 `resolve_interaction` handler：bridge 返回 `Unknown` 时查 store，若 `pending` → `mark_resolved(answer)` + 返回 200 + 排入该 session 的 steer 队列（复用 `post_steer_queued_message` 内部函数，带来源标记 `[needs-you answer]`）；store 也无 → 404。`resolve_subagent_permission` handler：同样兜底，`pending` → `mark_resolved` + 200，不排队列。验证：集成测试——预置 pending 条目、无 waiter 时 resolve 返回 200 且条目 `resolved`、队列中出现答案；对不存在 id 返回 404；对已 resolved 返回 409。
 - [x] 3.4 周期清理：在现有 30s 周期任务中每 20 tick（10 分钟）调用 `prune(now - 7 days)`，每个被删 id 发 `NeedsYouChanged { status: "pruned" }`。验证：单测——预置 `resolved_at = 8d ago` 与 `1d ago` 两条，prune 后前者被删后者保留。
 
+## 3b. 补答投递修订（verify 阶段 reopen，设计 D7）
+
+- [x] 3b.1 `NeedsYouEntry` 新增 `delivered_at: Option<DateTime<Utc>>`（`#[serde(default)]`，旧文件可读）；所有构造点补齐；serde 往返单测覆盖 legacy 无该字段与 resolved 未投递两种情形
+- [x] 3b.2 `NeedsYouStore`：`prune` 改为只删 `delivered_at` 早于保留期的条目（pending 与未投递的 resolved 永不过期）；新增 `undelivered_for_session(session_id)`（按 `resolved_at` 升序）与 `mark_delivered(ids) -> usize`（幂等、忽略未知 id、持久化一次）。单测：prune 保留 30 天前未投递条目；undelivered 按 session 过滤且排除 pending；mark_delivered 幂等且 reload 后仍为已投递；多答案按 resolved_at 排序
+- [x] 3b.3 `resolve_interaction` 兜底路径移除 `enqueue_message`，响应改为 `{resolved, late, delivery: "next_turn"}`
+- [x] 3b.4 `run_session_turn`：构造 `seed` 时注入该 session 全部未投递补答（`[needs-you answer] You asked earlier: … The user answered: …`，位于本轮新用户消息之前）；start save 成功后 `mark_delivered`。单测（recording upstream）：补答出现在模型输入且早于新消息、`delivered_at` 已标记、第二轮不重复注入、其他 session 的补答不泄漏
+- [x] 3b.5 集成测试 `question_survives_restart_and_late_answer_is_delivered_next_turn`：断言响应 `delivery == "next_turn"`、session 队列为空、条目 `delivered_at` 为空且在 `undelivered_for_session` 中
+- [x] 3b.6 delta spec（`needs-you-inbox` / `server-interaction-tools`）、proposal、design（D7）同步修订；`openspec validate --strict` 通过
+
 <!-- §4 客户端（Web/TUI 面板）已拆分到独立 change `needs-you-clients`，不属于本 change（needs-you-core）。本 change 只交付核心存储、bridge 接入、端点与事件。 -->
 
 ## 5. 集成验证

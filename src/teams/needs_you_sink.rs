@@ -52,6 +52,12 @@ pub struct NeedsYouEntry {
     pub resolved_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub resolution: Option<serde_json::Value>,
+    /// When the agent actually saw the answer (injected into a turn's input
+    /// context). `None` while resolved-but-undelivered: such entries never
+    /// expire and never count toward retention. `#[serde(default)]` keeps
+    /// files written before this field loadable.
+    #[serde(default)]
+    pub delivered_at: Option<DateTime<Utc>>,
 }
 
 /// Maximum length of `payload.command` persisted for permission entries
@@ -107,6 +113,7 @@ mod tests {
                 .with_timezone(&Utc),
             resolved_at: None,
             resolution: None,
+            delivered_at: None,
         }
     }
 
@@ -126,10 +133,12 @@ mod tests {
         entry.status = NeedsYouStatus::Resolved;
         entry.resolved_at = Some(Utc::now());
         entry.resolution = Some(serde_json::json!({ "selected": ["A"] }));
+        entry.delivered_at = None;
         let back: NeedsYouEntry =
             serde_json::from_str(&serde_json::to_string(&entry).unwrap()).unwrap();
         assert_eq!(back.status, NeedsYouStatus::Resolved);
         assert_eq!(back.resolution.as_ref().unwrap()["selected"][0], "A");
+        assert_eq!(back.delivered_at, None);
     }
 
     #[test]
@@ -145,6 +154,10 @@ mod tests {
         let entry: NeedsYouEntry = serde_json::from_str(json).unwrap();
         assert_eq!(entry.resolved_at, None);
         assert_eq!(entry.resolution, None);
+        assert_eq!(
+            entry.delivered_at, None,
+            "legacy file without delivered_at loads as None"
+        );
         assert_eq!(entry.kind, NeedsYouKind::Permission);
     }
 

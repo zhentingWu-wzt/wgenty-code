@@ -26,6 +26,8 @@
 
 daemon 启动时 SHALL 读取收件箱并把所有 `pending` 条目重新注册为可见的待办项。重启后对某条目的回答 SHALL 被接受（幂等），回答结果 SHALL 写入条目的 `resolution` 并标记为 `resolved`；系统 SHALL NOT 因原等待者已丢失而拒绝回答。
 
+已解决但 agent 尚未看到的答案（`delivered_at` 为空）SHALL 持久保存在收件箱中，由该 session 的**下一次 turn 启动时**注入输入上下文（按 `resolved_at` 升序，位于本轮新用户消息之前），注入持久化成功后 SHALL 标记 `delivered_at`。补答 SHALL NOT 经由 session 的内存消息队列投递（该队列有深度上限且不持久化）。未投递的已解决条目 SHALL NOT 因时间过期被删除。
+
 #### Scenario: 重启后仍能看到待答问题
 
 - **WHEN** 一个 `ask_user_question` 正在阻塞时 daemon 重启
@@ -39,15 +41,22 @@ daemon 启动时 SHALL 读取收件箱并把所有 `pending` 条目重新注册�
 - **AND** 条目变为 `resolved` 并记录 `resolution`
 - **AND** 答案作为该 session 的下一条用户输入上下文提供给后续 turn（SHALL NOT 尝试唤醒已不存在的旧 turn）
 
+#### Scenario: 补答跨重启与队列深度限制仍能送达
+
+- **WHEN** 某条提问在重启后被补答，且该 session 的消息队列已满或 daemon 再次重启
+- **THEN** 补答仍 SHALL 保持为未投递状态保存在收件箱中
+- **AND** 该 session 下一次 turn 启动时 SHALL 在模型输入中看到该答案
+- **AND** 投递后同一条目 SHALL NOT 在后续 turn 重复注入
+
 ### Requirement: Resolved items are retained then pruned
 
-已解决条目 SHALL 保留 7 天（自 `resolved_at` 起），由周期清理任务删除；`pending` 条目 SHALL 永不因时间过期被删除。
+已解决**且已投递**的条目 SHALL 保留 7 天（自 `delivered_at` 起），由周期清理任务删除；`pending` 条目与未投递的已解决条目 SHALL 永不因时间过期被删除。
 
 #### Scenario: 已解决条目过期清理
 
-- **WHEN** 清理任务运行且某条目 `resolved_at` 早于 7 天前
+- **WHEN** 清理任务运行且某条目 `delivered_at` 早于 7 天前
 - **THEN** 该条目被删除
-- **AND** 其他 `pending` 条目不受影响
+- **AND** 其他 `pending` 条目与未投递的已解决条目不受影响
 
 ### Requirement: Inbox list and count endpoints
 

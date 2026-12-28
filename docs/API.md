@@ -196,7 +196,7 @@ the persistent Needs you inbox (see below) when the live waiter is gone:
 
 | Endpoint | Inbox has `pending` entry | Inbox entry already `resolved` | Neither |
 |:---------|:------------------------|:-------------------------------|:---------|
-| `POST /api/v1/interactions/:id/resolve` | 200 `{"resolved": true, "late": true, "queued_message_id": …}` — the answer is recorded and queued as the session's **next user input** (`[needs-you answer] …`), it does NOT wake the dead turn | 409 with the standing answer | 404 |
+| `POST /api/v1/interactions/:id/resolve` | 200 `{"resolved": true, "late": true, "delivery": "next_turn"}` — the answer is recorded and held in the durable inbox; it is injected as the session's **next-turn user input** (`[needs-you answer] …`) when that session's next turn starts, it does NOT wake the dead turn and does NOT use the bounded in-memory message queue | 409 with the standing answer | 404 |
 | `POST /api/v1/tools/resolve-permission` | 200 `{"success": true, "resolved": true, "late": true}` — recorded for audit only; no live tool call is approved and no session rule is learned | 409 with the standing decision | 404 |
 
 ### Needs you inbox
@@ -205,8 +205,9 @@ Cross-session list of human decisions the agent is waiting on —
 `ask_user_question` prompts (`kind: "question"`) and subagent policy `Ask`
 approvals (`kind: "permission"`). Entries are persisted to
 `~/.wgenty-code/needs-you.json` (0600, atomic rewrite) and survive daemon
-restarts. `pending` entries never expire; `resolved` entries are pruned after
-7 days.
+restarts. `pending` entries never expire; `resolved` entries are pruned 7 days
+after they were **delivered** to the agent (`delivered_at`) — an answered entry
+whose session has not run a turn yet is never pruned.
 
 | Endpoint | Description |
 |:---------|:------------|

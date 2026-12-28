@@ -19,7 +19,7 @@ The daemon SHALL expose `POST /api/v1/interactions/:request_id/resolve` on the p
 - **WHEN** a client posts an answer for a `request_id` whose waiter is gone but whose inbox entry is `pending`
 - **THEN** the endpoint returns 200
 - **AND** the inbox entry becomes `resolved` with the recorded `resolution`
-- **AND** the answer is queued as next-user-input context for that session
+- **AND** the answer is held as undelivered in the durable inbox and injected as next-user-input context when that session's next turn starts (not via the bounded in-memory message queue)
 
 #### Scenario: Duplicate answer still conflicts
 

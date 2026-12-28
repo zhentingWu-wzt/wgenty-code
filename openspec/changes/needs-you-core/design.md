@@ -66,12 +66,22 @@
 
 `StructuredApproval.command` 现状为 `Option<String>`（完整命令）。写入 store 时截断到 200 字符。渲染端已能显示完整命令（实时场景来自 bridge），收件箱场景显示摘要即可；spec 已要求。
 
+### D7. 补答投递 = 收件箱内的 `delivered_at`，由下一轮 turn 启动时注入（verify 阶段修订）
+
+**选择**：`NeedsYouEntry` 新增 `delivered_at: Option<DateTime<Utc>>`。resolve 兜底路径只 `mark_resolved`，不再 `enqueue_message`。`run_session_turn` 在构造 `seed` 时读取 `undelivered_for_session(session_id)`（`resolved` 且 `delivered_at` 为空，按 `resolved_at` 升序），以 `[needs-you answer] You asked earlier: … The user answered: …` 的 user 消息注入到本轮新用户消息之前；start save 成功后 `mark_delivered(ids)`。`prune` 只删 `delivered_at` 早于保留期的条目。
+
+**理由**：原 D3 让补答走 `enqueue_message` 进 session 消息队列，但该队列 (a) 深度上限 8（`MESSAGE_QUEUE_MAX_DEPTH`，为人工打字预输入设计），无人值守下一个 session 可能挂起十几条待答，队列满时补答被静默丢弃；(b) 纯内存，daemon 重启即丢——与「收件箱重启可恢复」的目标自相矛盾。收件箱条目本身已经持久化、按 `session_id` 键控、`resolution.answer` 就是答案，是最自然的待投递存储，无需第二个持久化文件。未投递条目不参与 prune，否则 7 天后 agent 还没跑过 turn 的答案会被删掉。
+
+**备选**：*写入 `Session.metadata`*。否决：metadata 被多条路径写入，mid-run 的 session save 会把旧值写回复活已消费补答；且它不是为「列表 + 原子消费」设计的槽位。
+
+**备选**：*仅把 `MESSAGE_QUEUE_MAX_DEPTH` 调大*。否决：只是延后问题，且不解决重启丢失。
+
 ## Risks / Trade-offs
 
 - [`needs-you.json` 包含问题文本/工具参数，可能含代码片段或路径] → 0600；`command` 截断；文档说明该文件位置，用户可自行清理。
 - [整体重写在条目多时有锁竞争] → 单进程 daemon、条目 < 1k、写频率 = bridge 事件频率（极低），`RwLock` 足够。
 - [resolve 端点在 bridge `Unknown` 时查 store，可能与"真正的 404"混淆] → 仅当 store 中该 id 为 `pending` 才返回 200；否则保持 404。
-- [补答排队到 session 队列可能与用户正在输入的消息交错] → 复用 `SteerInbox` 的既有"下一轮边界消费"语义，与 steer 消息同等待遇，前端已能展示排队。
+- ~~[补答排队到 session 队列可能与用户正在输入的消息交错]~~ → D7 取代：补答在 turn 启动时注入 seed，不与用户输入交错；队列深度与重启丢失两个风险随之消失。
 - [`PermissionBridge` 超时后条目保留，用户 later 回答却无处应用] → spec 明确为审计/可见性用途；TUI/Web 对该条目标注"原请求已超时"。
 
 ## Migration Plan

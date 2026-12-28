@@ -365,6 +365,7 @@ pub(crate) fn permission_entry(approval: &StructuredApproval) -> NeedsYouEntry {
         created_at: chrono::Utc::now(),
         resolved_at: None,
         resolution: None,
+        delivered_at: None,
     }
 }
 

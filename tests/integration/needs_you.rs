@@ -23,6 +23,7 @@ fn pending_entry(id: &str, kind: NeedsYouKind, session_id: &str) -> NeedsYouEntr
         created_at,
         resolved_at: None,
         resolution: None,
+        delivered_at: None,
     }
 }
 
@@ -154,10 +155,11 @@ async fn inbox_changes_reach_the_global_event_stream() {
 }
 
 /// §5.1 end-to-end: a blocking question survives a daemon restart, is listed,
-/// and a late answer is accepted (200), marks the entry resolved, and lands
-/// in the session's message queue as next-turn input.
+/// and a late answer is accepted (200), marks the entry resolved, and is held
+/// as undelivered in the durable inbox for injection into the next turn
+/// (NOT the 8-deep in-memory session queue).
 #[tokio::test]
-async fn question_survives_restart_and_late_answer_is_queued() {
+async fn question_survives_restart_and_late_answer_is_delivered_next_turn() {
     let d = spawn_daemon_isolated(|_| {}).await;
     let session_id = create_session(&d, "needs-you-e2e").await;
 
@@ -230,18 +232,33 @@ async fn question_survives_restart_and_late_answer_is_queued() {
     let body: serde_json::Value = resp.json().await.unwrap();
     assert_eq!(body["resolved"], true);
     assert_eq!(body["late"], true);
-    assert!(body["queued_message_id"].as_str().is_some());
+    assert_eq!(body["delivery"], "next_turn");
 
     // Entry is resolved with the recorded resolution.
     let entry = d.state.needs_you_store.get("restart-q1").unwrap();
     assert_eq!(entry.status, NeedsYouStatus::Resolved);
     assert_eq!(entry.resolution.as_ref().unwrap()["answer"], answer);
 
-    // The answer is queued as the session's next user input.
+    // The answer is NOT pushed through the 8-deep in-memory session queue
+    // (that path could drop it when full or on restart). It stays in the
+    // durable inbox as undelivered until `run_session_turn` injects it
+    // (covered by run_loop unit tests); the queue must stay empty.
     let queue = d.state.queued_messages_snapshot(&session_id).await;
-    assert_eq!(queue.len(), 1, "one queued message: {queue:?}");
-    assert!(queue[0].message.contains("[needs-you answer]"));
-    assert!(queue[0].message.contains("blue"));
+    assert!(
+        queue.is_empty(),
+        "late answers must not use the session queue: {queue:?}"
+    );
+    let entry = d.state.needs_you_store.get("restart-q1").unwrap();
+    assert!(
+        entry.delivered_at.is_none(),
+        "not delivered until the next turn starts"
+    );
+    assert!(d
+        .state
+        .needs_you_store
+        .undelivered_for_session(&session_id)
+        .iter()
+        .any(|e| e.id == "restart-q1"));
 
     // Duplicate answer → 409 (standing resolution), not 200 again.
     let dup = d

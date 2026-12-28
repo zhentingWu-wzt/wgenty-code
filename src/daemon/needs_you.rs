@@ -195,18 +195,18 @@ impl NeedsYouStore {
         true
     }
 
-    /// Delete resolved entries older than `cutoff`. Pending entries never
-    /// expire. Returns the pruned ids so the caller can notify clients.
+    /// Delete DELIVERED resolved entries whose delivery is older than
+    /// `cutoff`. Pending entries never expire; neither do resolved answers
+    /// the agent has not seen yet (`delivered_at == None`) — pruning those
+    /// would silently drop a human decision. Retention starts at delivery.
+    /// Returns the pruned ids so the caller can notify clients.
     pub fn prune(&self, older_than: DateTime<Utc>) -> Vec<String> {
         // Collect the broadcast fields BEFORE dropping the entries.
         let removed: Vec<NeedsYouEntry>;
         {
             let mut guard = self.inner.write().expect("needs-you store lock");
             removed = guard
-                .extract_if(.., |e| {
-                    e.status == NeedsYouStatus::Resolved
-                        && e.resolved_at.is_some_and(|t| t < older_than)
-                })
+                .extract_if(.., |e| e.delivered_at.is_some_and(|t| t < older_than))
                 .collect();
         }
         let pruned: Vec<String> = removed.iter().map(|e| e.id.clone()).collect();
@@ -223,6 +223,46 @@ impl NeedsYouStore {
     /// Convenience wrapper used by the periodic cleanup task.
     pub fn prune_default(&self) -> Vec<String> {
         self.prune(Utc::now() - Duration::days(RESOLVED_RETENTION_DAYS))
+    }
+
+    /// Late answers for `session_id` that the agent has not seen yet,
+    /// oldest resolution first. `run_session_turn` injects these into the
+    /// turn's input context and then calls [`Self::mark_delivered`].
+    pub fn undelivered_for_session(&self, session_id: &str) -> Vec<NeedsYouEntry> {
+        let mut out: Vec<NeedsYouEntry> = self
+            .inner
+            .read()
+            .expect("needs-you store lock")
+            .iter()
+            .filter(|e| {
+                e.session_id == session_id
+                    && e.status == NeedsYouStatus::Resolved
+                    && e.delivered_at.is_none()
+            })
+            .cloned()
+            .collect();
+        out.sort_by_key(|e| e.resolved_at);
+        out
+    }
+
+    /// Stamp `delivered_at` on the given entries after they have been seeded
+    /// into a turn's history. Unknown ids are ignored; the returned count is
+    /// how many were actually stamped (persisted once).
+    pub fn mark_delivered(&self, ids: &[String]) -> usize {
+        let now = Utc::now();
+        let stamped;
+        {
+            let mut guard = self.inner.write().expect("needs-you store lock");
+            stamped = guard
+                .iter_mut()
+                .filter(|e| e.delivered_at.is_none() && ids.iter().any(|id| id == &e.id))
+                .map(|e| e.delivered_at = Some(now))
+                .count();
+        }
+        if stamped > 0 {
+            self.persist_locked_inner();
+        }
+        stamped
     }
 
     // ── internals ──────────────────────────────────────────────────────────
@@ -338,6 +378,7 @@ mod tests {
             created_at: Utc.with_ymd_and_hms(2026, 12, 27, 10, 0, 0).unwrap(),
             resolved_at: None,
             resolution: None,
+            delivered_at: None,
         }
     }
 
@@ -421,33 +462,104 @@ mod tests {
         let store = NeedsYouStore::new(&path);
         store.upsert_pending(entry("ancient", NeedsYouKind::Question));
         store.upsert_pending(entry("recent", NeedsYouKind::Question));
+        store.upsert_pending(entry("old-but-undelivered", NeedsYouKind::Question));
         store.upsert_pending(entry("still-pending", NeedsYouKind::Permission));
         let now = Utc::now();
         {
             let mut guard = store.inner.write().unwrap();
-            guard
-                .iter_mut()
-                .find(|e| e.id == "ancient")
-                .unwrap()
-                .resolved_at = Some(now - Duration::days(8));
-            guard.iter_mut().find(|e| e.id == "ancient").unwrap().status = NeedsYouStatus::Resolved;
-            guard
-                .iter_mut()
-                .find(|e| e.id == "recent")
-                .unwrap()
-                .resolved_at = Some(now - Duration::days(1));
-            guard.iter_mut().find(|e| e.id == "recent").unwrap().status = NeedsYouStatus::Resolved;
+            let set = |guard: &mut Vec<NeedsYouEntry>,
+                       id: &'static str,
+                       resolved_days_ago: i64,
+                       delivered_days_ago: Option<i64>| {
+                let e = guard.iter_mut().find(|e| e.id == id).unwrap();
+                e.status = NeedsYouStatus::Resolved;
+                e.resolved_at = Some(now - Duration::days(resolved_days_ago));
+                e.delivered_at = delivered_days_ago.map(|d| now - Duration::days(d));
+            };
+            set(&mut guard, "ancient", 8, Some(8));
+            set(&mut guard, "recent", 1, Some(1));
+            // Answered 30 days ago but the agent never ran a turn since:
+            // must survive every prune until delivered.
+            set(&mut guard, "old-but-undelivered", 30, None);
         }
         let pruned = store.prune(now - Duration::days(RESOLVED_RETENTION_DAYS));
         assert_eq!(pruned, vec!["ancient".to_string()]);
         assert!(store.get("ancient").is_none());
         assert!(store.get("recent").is_some());
+        assert!(
+            store.get("old-but-undelivered").is_some(),
+            "undelivered answers never expire"
+        );
         assert!(store.get("still-pending").is_some());
         // Pending entries survive a prune far in the future.
         assert!(store
             .prune(now + Duration::days(3650))
             .into_iter()
-            .all(|id| id != "still-pending"));
+            .all(|id| id != "still-pending" && id != "old-but-undelivered"));
+    }
+
+    #[test]
+    fn undelivered_answers_are_per_session_filtered_and_delivered_once() {
+        let (_dir, path) = temp_path();
+        let store = NeedsYouStore::new(&path);
+        store.upsert_pending(entry("a1", NeedsYouKind::Question));
+        store.upsert_pending(entry("b1", NeedsYouKind::Question));
+        store.upsert_pending(entry("a-pending", NeedsYouKind::Permission));
+        assert!(store.mark_resolved("a1", serde_json::json!({ "answer": "one" })));
+        assert!(store.mark_resolved("b1", serde_json::json!({ "answer": "other session" })));
+
+        // Only resolved + undelivered, only for this session. `entry()` keys
+        // the session as `s-<id>`.
+        let ids: Vec<String> = store
+            .undelivered_for_session("s-a1")
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(ids, vec!["a1".to_string()]);
+        // Pending (never resolved) entries are not deliverable.
+        assert!(store.undelivered_for_session("s-a-pending").is_empty());
+        // Other sessions are isolated.
+        let b: Vec<String> = store
+            .undelivered_for_session("s-b1")
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(b, vec!["b1".to_string()]);
+
+        // mark_delivered stamps once, is idempotent, ignores unknown ids.
+        assert_eq!(store.mark_delivered(&["a1".into(), "nope".into()]), 1);
+        assert!(store.get("a1").unwrap().delivered_at.is_some());
+        assert_eq!(
+            store.mark_delivered(&["a1".into()]),
+            0,
+            "second stamp is a no-op"
+        );
+        assert!(store.undelivered_for_session("s-a1").is_empty());
+        // Delivered state survives a reload from disk.
+        let reloaded = NeedsYouStore::new(&path);
+        reloaded.load().unwrap();
+        assert!(reloaded.get("a1").unwrap().delivered_at.is_some());
+        assert!(reloaded.undelivered_for_session("s-b1").len() == 1);
+    }
+
+    #[test]
+    fn undelivered_answers_are_ordered_by_resolution_time() {
+        let (_dir, path) = temp_path();
+        let store = NeedsYouStore::new(&path);
+        let mut first = entry("first", NeedsYouKind::Question);
+        first.session_id = "s-shared".into();
+        let mut second = entry("second", NeedsYouKind::Question);
+        second.session_id = "s-shared".into();
+        store.upsert_pending(second);
+        store.upsert_pending(first);
+        assert!(store.mark_resolved("first", serde_json::json!({ "answer": "1" })));
+        assert!(store.mark_resolved("second", serde_json::json!({ "answer": "2" })));
+        let ids: Vec<String> = store
+            .undelivered_for_session("s-shared")
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(ids, vec!["first".to_string(), "second".to_string()]);
     }
 
     #[test]
@@ -492,6 +604,7 @@ mod tests {
             let e = guard.iter_mut().find(|e| e.id == "gone").unwrap();
             e.status = NeedsYouStatus::Resolved;
             e.resolved_at = Some(Utc::now() - Duration::days(30));
+            e.delivered_at = Some(Utc::now() - Duration::days(30));
         }
         assert_eq!(store.prune_default(), vec!["gone".to_string()]);
         let ev = rx.try_recv().expect("pruned event");
