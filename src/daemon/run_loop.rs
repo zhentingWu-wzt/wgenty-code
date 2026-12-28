@@ -608,10 +608,18 @@ pub struct RootToolPort {
     /// store > default). Weak so the port never keeps the daemon alive;
     /// `None` on the test constructor, which falls back to the project store.
     state: Option<std::sync::Weak<DaemonState>>,
+    /// Propose-mode approvals shared with the daemon (design D2/D6): the
+    /// same `Arc<ProposeApprovalCache>` DaemonState holds, threaded through
+    /// like `session_rules` so identical retries skip the bridge.
+    propose_cache: Arc<crate::permissions::ProposeApprovalCache>,
     /// Test-only executor override (e.g. carrying a hook manager). Production
     /// execution borrows `DaemonState::tool_executor` via `state` instead.
     #[cfg(test)]
     test_executor: Option<Arc<crate::tools::executor::ToolExecutor>>,
+    /// Test-only: overrides `session_permission_entry()` so tests can drive a
+    /// specific mode without a `DaemonState` handle.
+    #[cfg(test)]
+    test_permission_entry: Option<crate::permissions::PermissionModeEntry>,
 }
 
 impl RootToolPort {
@@ -644,8 +652,11 @@ impl RootToolPort {
             next_seq: state.session_seq_counter(session_id),
             buffer: state.session_buffer(session_id),
             state: Some(Arc::downgrade(state)),
+            propose_cache: Arc::clone(&state.propose_cache),
             #[cfg(test)]
             test_executor: None,
+            #[cfg(test)]
+            test_permission_entry: None,
         }
     }
 
@@ -654,6 +665,12 @@ impl RootToolPort {
     /// project-level store when the state handle is gone (test constructor),
     /// preserving pre-session-scoped behavior there.
     async fn session_permission_entry(&self) -> crate::permissions::PermissionModeEntry {
+        // Test-only pin: when set, the injected entry wins over the whole
+        // chain (production never sets this).
+        #[cfg(test)]
+        if let Some(entry) = self.test_permission_entry.clone() {
+            return entry;
+        }
         if let Some(state) = self.state.as_ref().and_then(std::sync::Weak::upgrade) {
             return state.effective_permission(&self.session_id).await;
         }
@@ -695,8 +712,11 @@ impl RootToolPort {
             next_seq: Arc::new(AtomicU64::new(1)),
             buffer: Arc::new(std::sync::RwLock::new(SessionEventBuffer::new(16))),
             state: None,
+            propose_cache: Arc::new(crate::permissions::ProposeApprovalCache::new()),
             #[cfg(test)]
             test_executor: None,
+            #[cfg(test)]
+            test_permission_entry: None,
         }
     }
 
@@ -706,6 +726,27 @@ impl RootToolPort {
     #[cfg(test)]
     fn with_executor_for_test(mut self, exec: Arc<crate::tools::executor::ToolExecutor>) -> Self {
         self.test_executor = Some(exec);
+        self
+    }
+
+    /// Test-only builder: share a `ProposeApprovalCache` (e.g. the one a
+    /// `DaemonState` would hold) so tests can drive the idempotent retry
+    /// path. Production passes the cache through `new`.
+    #[cfg(test)]
+    fn with_propose_cache(mut self, cache: Arc<crate::permissions::ProposeApprovalCache>) -> Self {
+        self.propose_cache = cache;
+        self
+    }
+
+    /// Test-only builder: pin the session permission entry so tests can drive
+    /// a specific mode without a `DaemonState` handle (the fallback chain
+    /// would otherwise consult the project store rooted at cwd).
+    #[cfg(test)]
+    fn with_test_permission_entry(
+        mut self,
+        entry: crate::permissions::PermissionModeEntry,
+    ) -> Self {
+        self.test_permission_entry = Some(entry);
         self
     }
 
@@ -761,14 +802,35 @@ impl RootToolPort {
     /// persisted into the shared rule set. `permission` is the caller's
     /// session-scoped permission snapshot (session override > project store),
     /// so auto-approval honors the session's mode, not just the project's.
+    /// `args` are the tool arguments of the asking call: Propose asks key
+    /// their cache entry off them (design D2).
     async fn resolve_ask(
         &self,
         permission: &crate::permissions::PermissionModeEntry,
         perm: &crate::permissions::policy::PermissionRequest,
+        args: &serde_json::Value,
     ) -> Result<(), ToolResponse> {
         let rule_approved = self.session_rules.read().await.contains(&perm.session_rule);
-        let mode_auto = permission.root_mode.auto_approves(&perm.tool_name);
-        if decide_ask(rule_approved, mode_auto) == AskDecision::Execute {
+        let propose_mode = permission.effective_mode == crate::sandbox::EffectiveMode::Propose;
+        let propose_ask = crate::permissions::is_propose_rule(&perm.session_rule);
+        // Propose (design D2): a cached (identical-call) approval answers the
+        // ask without the bridge, at the same short-circuit position as
+        // `rule_approved` — the rest of the execution path (guardian / hooks
+        // / checkpoint) is untouched. Mode-gated, not rule-gated: the gate
+        // downgrades ForceAsk to Bypass on a cache hit, so the ask reaching
+        // here is the ordinary policy Ask (e.g. `path:` for a write); the
+        // cache answers it, never the bridge.
+        let propose_cached = propose_mode
+            && self
+                .propose_cache
+                .contains(&crate::permissions::propose_cache_key(
+                    &perm.tool_name,
+                    args,
+                ));
+        // Propose auto-approves nothing (`auto_approves(Propose) == false`),
+        // so `mode_auto` is gated to non-Propose asks for clarity.
+        let mode_auto = !propose_ask && permission.root_mode.auto_approves(&perm.tool_name);
+        if decide_ask(rule_approved || propose_cached, mode_auto) == AskDecision::Execute {
             return Ok(());
         }
 
@@ -784,6 +846,19 @@ impl RootToolPort {
             approval.paths = vec![path.to_string()];
         } else if let Some(cmd) = perm.session_rule.strip_prefix("command:") {
             approval.command = Some(cmd.to_string());
+        }
+
+        // Propose (design D2/D6): remember which cache key this pending ask
+        // corresponds to, so the resolve handler (Task 5) can learn the key
+        // from the request id without widening the HTTP payload. Registered
+        // BEFORE the event is published so no client can resolve between
+        // publish and registration.
+        let request_id = approval.request_id.clone();
+        if propose_ask {
+            self.propose_cache.register_request(
+                request_id.clone(),
+                crate::permissions::propose_cache_key(&perm.tool_name, args),
+            );
         }
 
         // Push the permission request to SSE clients so they can prompt
@@ -822,6 +897,11 @@ impl RootToolPort {
         }
 
         if !self.bridge.request_indefinite(approval).await {
+            // Propose (design D2): forget the request-id → cache-key mapping
+            // on deny so a later answer can never re-learn an approval.
+            if propose_ask {
+                self.propose_cache.take_request(&request_id);
+            }
             self.record_denial(&perm.tool_name, "permission_denied");
             return Err(Self::fail(
                 "permission_denied",
@@ -833,11 +913,16 @@ impl RootToolPort {
         }
 
         // Approved: persist the rule so future calls (and /tools/execute,
-        // which shares this rule set) skip the prompt.
-        self.session_rules
-            .write()
-            .await
-            .insert(perm.session_rule.clone());
+        // which shares this rule set) skip the prompt. Propose approvals are
+        // never rules (design D2/D3 backstop) — the resolve handler is the
+        // primary cut; this guards a future client resolving through a
+        // different path.
+        if !propose_ask {
+            self.session_rules
+                .write()
+                .await
+                .insert(perm.session_rule.clone());
+        }
         Ok(())
     }
 
@@ -870,8 +955,27 @@ impl ToolPort for RootToolPort {
         // decision and the ToolContext effective mode come from the SAME
         // resolution so a mid-call mode switch cannot half-apply.
         let permission = self.session_permission_entry().await;
-        // 1. Policy validation against the shared session rules.
-        let decision = {
+        // 1. Propose gate (design D1): evaluated BEFORE policy so session
+        //    rules / project rules / auto_approves never short-circuit it.
+        //    Mode is checked first, so non-Propose sessions are untouched.
+        let gate = {
+            let tool = self.registry.get(&req.name);
+            let cache_hit = self
+                .propose_cache
+                .contains(&crate::permissions::propose_cache_key(
+                    &req.name,
+                    &req.arguments,
+                ));
+            crate::permissions::propose_gate(permission.effective_mode, tool.as_deref(), cache_hit)
+        };
+        let decision = if gate == crate::permissions::ProposeDecision::ForceAsk {
+            // ForceAsk skips policy entirely and raises the synthetic
+            // `propose:` ask (never `tool:<name>`), so the resolve handler
+            // and clients can recognise it (design D1/D2).
+            Ok(PolicyDecision::Ask(
+                crate::permissions::propose_permission_request(&req.name, &req.arguments),
+            ))
+        } else {
             let rules = self.session_rules.read().await;
             validate_tool_call_shared(
                 &self.registry,
@@ -885,7 +989,7 @@ impl ToolPort for RootToolPort {
             Ok(PolicyDecision::Allow) => {}
             Ok(PolicyDecision::Ask(perm)) => {
                 // 2. Ask → shared rules / session mode / indefinite bridge.
-                if let Err(resp) = self.resolve_ask(&permission, &perm).await {
+                if let Err(resp) = self.resolve_ask(&permission, &perm, &req.arguments).await {
                     return resp;
                 }
             }
@@ -8000,6 +8104,255 @@ body text\n\
         assert_eq!(a_summary.totals.total_tokens, 101);
         // Unused import guard for context helper API surface.
         let _ = UsageContext::main("x");
+    }
+
+    // ── Task 3: RootToolPort Propose gate (change `unattended-permission-profile`) ──
+
+    /// Shared setup for the Propose-gate tests (maps the brief's
+    /// `make_state_with_write_tool` / `clone_port` / `wait_for_pending`
+    /// placeholders onto the existing `new_for_test` test pattern from
+    /// `executes_in_bound_workdir` / `ask_suspends_until_bridge_resolve`):
+    /// registry with the real filesystem tools, fresh rules/bridge, port in
+    /// Propose mode with a fresh approval cache.
+    async fn propose_gate_setup(
+        temp: &tempfile::TempDir,
+        entry: crate::permissions::PermissionModeEntry,
+    ) -> (
+        Arc<RootToolPort>,
+        Arc<PermissionBridge>,
+        Arc<RwLock<HashSet<String>>>,
+        Arc<crate::permissions::ProposeApprovalCache>,
+    ) {
+        let registry = Arc::new(ToolRegistry::with_project_root(temp.path(), 5));
+        let rules = Arc::new(RwLock::new(HashSet::new()));
+        let bridge = Arc::new(PermissionBridge::new(Duration::from_secs(5)));
+        let cache = Arc::new(crate::permissions::ProposeApprovalCache::new());
+        let port = Arc::new(
+            RootToolPort::new_for_test(
+                registry,
+                Arc::clone(&rules),
+                Arc::clone(&bridge),
+                Some(temp.path().to_path_buf()),
+            )
+            .with_propose_cache(Arc::clone(&cache))
+            .with_test_permission_entry(entry),
+        );
+        (port, bridge, rules, cache)
+    }
+
+    fn propose_entry() -> crate::permissions::PermissionModeEntry {
+        crate::permissions::PermissionModeEntry {
+            root_mode: crate::config::RootPermissionMode::Propose,
+            effective_mode: crate::sandbox::EffectiveMode::Propose,
+        }
+    }
+
+    fn normal_entry() -> crate::permissions::PermissionModeEntry {
+        crate::permissions::PermissionModeEntry {
+            root_mode: crate::config::RootPermissionMode::Normal,
+            effective_mode: crate::sandbox::EffectiveMode::Normal,
+        }
+    }
+
+    fn propose_req(path: &str) -> ToolRequest {
+        ToolRequest {
+            name: "file_write".into(),
+            arguments: serde_json::json!({"path": path, "content": "x"}),
+            session_id: "test".into(),
+            turn_id: None,
+            invocation_id: None,
+            parallel: false,
+        }
+    }
+
+    /// Poll until the bridge holds at least one pending approval; returns the
+    /// full pending list (the brief's `wait_for_pending` placeholder).
+    async fn wait_for_pending(
+        bridge: &Arc<PermissionBridge>,
+    ) -> Vec<crate::teams::permission_bridge::StructuredApproval> {
+        for _ in 0..200 {
+            let pending = bridge.pending().await;
+            if !pending.is_empty() {
+                return pending;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("approval request never appeared on the bridge");
+    }
+
+    #[tokio::test]
+    async fn propose_root_port_forces_ask_for_write_despite_session_rule() {
+        // T-Gate: a session rule that would Allow the write in Normal mode
+        // (`path:<canonical target>` — the exact rule `resolve_ask` inserts on
+        // approval) must NOT short-circuit Propose: the gate runs before
+        // policy and raises a `propose:` ask on the bridge.
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (port, bridge, rules, _cache) = propose_gate_setup(&temp, propose_entry()).await;
+        let rule_key = format!(
+            "path:{}",
+            temp.path()
+                .canonicalize()
+                .expect("canonical tempdir")
+                .join("propose-root.txt")
+                .display()
+        );
+        rules.write().await.insert(rule_key);
+
+        let executing = {
+            let port = Arc::clone(&port);
+            tokio::spawn(async move { port.execute(propose_req("propose-root.txt")).await })
+        };
+
+        let pending = wait_for_pending(&bridge).await;
+        assert_eq!(pending.len(), 1);
+        assert!(
+            pending[0].session_rule.starts_with("propose:file_write:"),
+            "{}",
+            pending[0].session_rule
+        );
+        bridge.resolve(&pending[0].request_id, true).await;
+        let resp = executing.await.expect("waiter join");
+        assert!(resp.success, "{resp:?}");
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("propose-root.txt")).expect("written"),
+            "x"
+        );
+        // The approval must not have leaked into session_rules (D2/D3).
+        assert!(
+            !rules.read().await.iter().any(|r| r.starts_with("propose:")),
+            "propose approvals must never become rules"
+        );
+    }
+
+    #[tokio::test]
+    async fn propose_root_port_read_only_tool_runs_without_ask() {
+        // Read-only tools bypass the gate and execute without any bridge ask.
+        let temp = tempfile::tempdir().expect("tempdir");
+        std::fs::write(temp.path().join("Cargo.toml"), "seed").expect("seed file");
+        let (port, bridge, _rules, _cache) = propose_gate_setup(&temp, propose_entry()).await;
+
+        let resp = port
+            .execute(ToolRequest {
+                name: "file_read".into(),
+                arguments: serde_json::json!({"path": "Cargo.toml"}),
+                session_id: "test".into(),
+                turn_id: None,
+                invocation_id: None,
+                parallel: false,
+            })
+            .await;
+        assert!(bridge.pending().await.is_empty());
+        assert!(resp.success, "{resp:?}");
+    }
+
+    #[tokio::test]
+    async fn normal_root_port_still_honours_session_rule_regression() {
+        // Non-Propose sessions must be byte-for-byte unchanged: the very rule
+        // that satisfies `resolve_ask`'s `rule_approved` short-circuit keeps
+        // answering the policy Ask without touching the bridge.
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (port, bridge, rules, _cache) = propose_gate_setup(&temp, normal_entry()).await;
+        let rule_key = format!(
+            "path:{}",
+            temp.path()
+                .canonicalize()
+                .expect("canonical tempdir")
+                .join("normal-root.txt")
+                .display()
+        );
+        rules.write().await.insert(rule_key);
+
+        let resp = port.execute(propose_req("normal-root.txt")).await;
+        assert!(
+            bridge.pending().await.is_empty(),
+            "Normal must not ask when the rule is approved"
+        );
+        assert!(resp.success, "{resp:?}");
+    }
+
+    #[tokio::test]
+    async fn propose_identical_retry_after_approval_does_not_ask_again() {
+        // T-Idem (design D2): approving an ask caches the exact call; an
+        // identical retry executes without a new ask, different arguments
+        // ask again, and the approval never becomes a session rule.
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (port, bridge, rules, cache) = propose_gate_setup(&temp, propose_entry()).await;
+        let args = serde_json::json!({"path": "propose-idem.txt", "content": "same"});
+        let key = crate::permissions::propose_cache_key("file_write", &args);
+        let request = |arguments: serde_json::Value| ToolRequest {
+            name: "file_write".into(),
+            arguments,
+            session_id: "test".into(),
+            turn_id: None,
+            invocation_id: None,
+            parallel: false,
+        };
+
+        // Simulate the resolve handler's approve path (Task 5 wires it
+        // end-to-end): the port registered request_id → key on the ask, the
+        // handler takes the key and inserts it into the cache.
+        let executing = {
+            let port = Arc::clone(&port);
+            let arguments = args.clone();
+            tokio::spawn(async move { port.execute(request(arguments)).await })
+        };
+        let pending = wait_for_pending(&bridge).await;
+        assert_eq!(pending.len(), 1);
+        assert_eq!(
+            cache.take_request(&pending[0].request_id).as_deref(),
+            Some(key.as_str()),
+            "the ask must have registered its cache key"
+        );
+        cache.insert(key.clone(), "test".into());
+        bridge.resolve(&pending[0].request_id, true).await;
+        let resp = executing.await.expect("waiter join");
+        assert!(resp.success, "{resp:?}");
+
+        // Identical retry: no new bridge ask, executed from the cache.
+        let resp = port.execute(request(args.clone())).await;
+        assert!(
+            bridge.pending().await.is_empty(),
+            "identical retry must not ask again"
+        );
+        assert!(resp.success, "{resp:?}");
+        assert!(
+            !rules.read().await.iter().any(|r| r.starts_with("propose:")),
+            "propose approval must not become a rule"
+        );
+        assert!(
+            !rules.read().await.contains("tool:file_write"),
+            "session rules must stay untouched by propose approvals"
+        );
+
+        // Different args: a new key, so it asks again (and the deny path
+        // forgets the pending request registration).
+        let changed_args = serde_json::json!({"path": "propose-idem.txt", "content": "CHANGED"});
+        let changed_key = crate::permissions::propose_cache_key("file_write", &changed_args);
+        assert_ne!(changed_key, key, "changed args must be a new key");
+        let changed = ToolRequest {
+            arguments: changed_args,
+            ..request(serde_json::Value::Null)
+        };
+        let executing2 = {
+            let port = Arc::clone(&port);
+            tokio::spawn(async move { port.execute(changed).await })
+        };
+        let pending2 = wait_for_pending(&bridge).await;
+        assert_eq!(pending2.len(), 1);
+        bridge.resolve(&pending2[0].request_id, false).await;
+        let denied = executing2.await.expect("waiter join");
+        assert!(!denied.success, "{denied:?}");
+        assert!(
+            cache.take_request(&pending2[0].request_id).is_none(),
+            "the deny path must have taken (forgotten) the registration"
+        );
+        // The denied call must not have overwritten the file.
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("propose-idem.txt"))
+                .expect("the first (approved) write persists"),
+            "same",
+            "denied (changed-args) write must not have executed"
+        );
     }
 }
 
