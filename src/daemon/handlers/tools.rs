@@ -92,6 +92,25 @@ pub async fn execute_tool(
         )
     };
     tracing::info!("🔐 Daemon: policy for '{}' = {:?}", tool_name, decision);
+    // Propose gate before policy (design D1): this endpoint is not a
+    // ToolPort, so it must apply the same gate or it would silently
+    // rule-approve writes in Propose sessions. On ForceAsk the synthetic
+    // `propose:` ask replaces whatever policy decided (usually `Allow` via a
+    // standing rule) — that replacement is the gate's whole point.
+    let propose_decision = {
+        let tool = state.tool_registry.get(tool_name);
+        let cache_hit = state
+            .propose_cache
+            .contains(&crate::permissions::propose_cache_key(tool_name, args));
+        crate::permissions::propose_gate(mode_entry.effective_mode, tool.as_deref(), cache_hit)
+    };
+    let decision = if propose_decision == crate::permissions::ProposeDecision::ForceAsk {
+        Ok(PolicyDecision::Ask(
+            crate::permissions::propose_permission_request(tool_name, args),
+        ))
+    } else {
+        decision
+    };
     match decision {
         Ok(PolicyDecision::Allow) => {
             // Build the trusted root execution context for this session. Uses
@@ -143,9 +162,21 @@ pub async fn execute_tool(
             // Check if rule was already approved for this session, OR root mode
             // auto-approves this tool (AcceptEdits / Yolo). Without the mode
             // bypass, AcceptEdits still bounced every write through the TUI.
-            let mode_auto = mode_entry.root_mode.auto_approves(tool_name);
+            // Propose auto-approves nothing (`auto_approves(Propose) == false`),
+            // so `mode_auto` is gated to non-Propose asks for clarity
+            // (explicit defense, mirrors RootToolPort::resolve_ask).
+            let mode_auto = !crate::permissions::is_propose_rule(&req.session_rule)
+                && mode_entry.root_mode.auto_approves(tool_name);
             let already = state.is_rule_approved(session_id, &req.session_rule).await;
-            if already || mode_auto {
+            // Propose (design D2): a cached (identical-call) approval answers
+            // the ordinary policy Ask without re-asking — same short-circuit
+            // position as RootToolPort::resolve_ask's `propose_cached`.
+            let propose_cached = mode_entry.effective_mode
+                == crate::sandbox::EffectiveMode::Propose
+                && state
+                    .propose_cache
+                    .contains(&crate::permissions::propose_cache_key(tool_name, args));
+            if already || mode_auto || propose_cached {
                 if mode_auto && !already {
                     tracing::info!(
                         "🔐 Daemon: root_mode auto-approved '{}' (rule: {})",
@@ -198,7 +229,11 @@ pub async fn execute_tool(
                 ));
             }
 
-            // Need permission from user
+            // Need permission from user. A Propose ask stays response-only
+            // here: `execute_tool` is a stateless HTTP call with no client
+            // answer channel, so (unlike the ToolPorts) it does NOT park a
+            // waiter on the bridge. Approvals reach the cache via the port
+            // asks; a byte-identical retry then passes the gate on cache_hit.
             tracing::info!(
                 "🔐 Daemon: permission required for '{}': {} (rule: {})",
                 tool_name,
@@ -232,7 +267,12 @@ pub async fn execute_tool(
 pub async fn approve_tool(
     State(state): State<Arc<DaemonState>>,
     Json(body): Json<ApproveToolRequest>,
-) -> Json<serde_json::Value> {
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    // Synthetic `propose:` rules are never learnable (design D3): approvals
+    // live in the process-local ProposeApprovalCache, not the rule set.
+    if crate::permissions::is_propose_rule(&body.session_rule) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     state
         .tool_executor
         .approve_rule(body.session_rule.clone())
@@ -241,7 +281,7 @@ pub async fn approve_tool(
     // must pass session_id. Removal is a separate change.
     state.approve_rule("default", body.session_rule).await;
 
-    Json(serde_json::json!({"success": true}))
+    Ok(Json(serde_json::json!({"success": true})))
 }
 
 pub async fn unapprove_tool(

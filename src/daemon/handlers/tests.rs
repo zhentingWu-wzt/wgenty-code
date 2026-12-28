@@ -5877,3 +5877,436 @@ async fn shell_output_streams_over_sse_replays_and_keeps_generations_apart() {
         "g1 was cancelled, g2 finished"
     );
 }
+
+// ── Task 5 (change `unattended-permission-profile`): handler-level Propose
+// wiring — resolve handler cuts off "Always", `execute_tool` is gated,
+// `approve_tool` refuses `propose:` rules.
+//
+// Brief-placeholder mapping: `test_app()` → `test_app_state_default()` +
+// `create_routers(...)`; `post_json` / `get_json` →
+// `tower::Service::call` requests with the `Bearer test-token` header;
+// `test_root_port` / `clone_port` → `RootToolPort::new(&state, "s-propose",
+// "run-1", root, AgentExecutionContext::root(...))` inside an `Arc` (clone of
+// the `Arc` for the spawned waiter).
+
+/// Drive a root write through `RootToolPort` on a Propose session until the
+/// bridge holds the pending `propose:` ask, then return (rule, request_id,
+/// waiter). The waiter resolves once the HTTP resolve endpoint answers.
+async fn drive_propose_root_write(
+    state: &Arc<DaemonState>,
+    session_id: &str,
+) -> (
+    String,
+    String,
+    tokio::task::JoinHandle<crate::agent::runtime::ports::ToolResponse>,
+) {
+    use crate::agent::runtime::ports::{ToolPort, ToolRequest};
+
+    let root = state.effective_session_root(session_id).await;
+    let agent = crate::agent::AgentExecutionContext::root(crate::agent::SessionId::new(session_id));
+    let port = Arc::new(crate::daemon::run_loop::RootToolPort::new(
+        state, session_id, "run-1", root, agent,
+    ));
+    let waiter = tokio::spawn({
+        let port = Arc::clone(&port);
+        let session_id = session_id.to_string();
+        async move {
+            port.execute(ToolRequest {
+                name: "file_write".into(),
+                arguments: serde_json::json!({
+                    "path": "handler-propose.txt",
+                    "content": "x"
+                }),
+                session_id,
+                turn_id: None,
+                invocation_id: None,
+                parallel: false,
+            })
+            .await
+        }
+    });
+    let mut pending = Vec::new();
+    for _ in 0..200 {
+        pending = state.permission_bridge.pending().await;
+        if !pending.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert_eq!(pending.len(), 1, "exactly one pending Propose ask");
+    (
+        pending[0].session_rule.clone(),
+        pending[0].request_id.clone(),
+        waiter,
+    )
+}
+
+/// POST a JSON body to the protected router and return (status, body value).
+async fn post_json(
+    router: &mut axum::Router,
+    uri: &str,
+    body: serde_json::Value,
+) -> (StatusCode, serde_json::Value) {
+    use tower::Service as _;
+
+    let response = router
+        .call(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header("authorization", "Bearer test-token")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let value: serde_json::Value =
+        serde_json::from_slice(&bytes).unwrap_or(serde_json::json!(null));
+    (status, value)
+}
+
+/// GET a JSON response from the protected router.
+async fn get_json(router: &mut axum::Router, uri: &str) -> (StatusCode, serde_json::Value) {
+    use tower::Service as _;
+
+    let response = router
+        .call(
+            axum::http::Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header("authorization", "Bearer test-token")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let value: serde_json::Value =
+        serde_json::from_slice(&bytes).unwrap_or(serde_json::json!(null));
+    (status, value)
+}
+
+/// A session in Propose whose write ask is answered with `always: true` must
+/// NOT learn `tool:file_write` as a rule; instead the approval is cached in
+/// `propose_cache`. The `ModeChanged` broadcast must carry `mode == "propose"`.
+#[tokio::test]
+async fn resolve_permission_ignores_always_for_propose_asks() {
+    let (state, _temp) = test_app_state_default().await;
+    let state = Arc::new(state);
+    let (_health, mut app) =
+        crate::daemon::routes::create_routers(state.clone(), "test-token".to_string());
+
+    // Put the session in Propose.
+    let mut events = state.global_event_hub.subscribe();
+    let (status, _body) = post_json(
+        &mut app,
+        "/api/v1/permission-mode",
+        serde_json::json!({"session_id": "s-propose", "mode": "propose"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    // Broadcast carries the serde value "propose" (no handler change needed).
+    let mut saw_propose = false;
+    for _ in 0..20 {
+        let Ok(ev) = events.try_recv() else { break };
+        if ev.kind == crate::daemon::global_events::GlobalEventKind::ModeChanged
+            && ev.data["mode"] == serde_json::json!("propose")
+        {
+            saw_propose = true;
+        }
+    }
+    assert!(
+        saw_propose,
+        "ModeChanged broadcast must carry mode == \"propose\""
+    );
+
+    // Drive a root write through the port so the gate raises a Propose ask.
+    let (rule, request_id, waiter) = drive_propose_root_write(&state, "s-propose").await;
+    assert!(rule.starts_with("propose:file_write:"), "{rule}");
+
+    // "Always" must be ignored: no rule learned, cache populated.
+    let (status, body) = post_json(
+        &mut app,
+        "/api/v1/tools/resolve-permission",
+        serde_json::json!({
+            "request_id": request_id,
+            "approved": true,
+            "always": true,
+            "session_rule": rule
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        !state
+            .tool_executor
+            .session_rules_handle()
+            .read()
+            .await
+            .contains("tool:file_write"),
+        "propose asks never become standing rules"
+    );
+    assert!(
+        !state.propose_cache.is_empty(),
+        "approval must be remembered in the process-local propose cache"
+    );
+    let response = waiter.await.expect("join");
+    assert!(
+        response.success,
+        "the gated write completes once the ask is approved: {:?}",
+        response.content
+    );
+
+    // GET /permission-mode reports propose.
+    let (status, get) = get_json(&mut app, "/api/v1/permission-mode?session_id=s-propose").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(get["mode"], serde_json::json!("propose"));
+}
+
+/// Regression: a NON-Propose ask answered with `always: true` still learns
+/// the standing rule — behaviour byte-for-byte unchanged.
+#[tokio::test]
+async fn resolve_permission_still_learns_rule_for_normal_asks_regression() {
+    let (state, _temp) = test_app_state_default().await;
+    let state = Arc::new(state);
+    let (_health, mut app) =
+        crate::daemon::routes::create_routers(state.clone(), "test-token".to_string());
+
+    let approval = crate::teams::permission_bridge::StructuredApproval::policy_ask(
+        "req-normal",
+        "s-normal",
+        "file_write",
+        "test",
+        "tool:file_write",
+    );
+    let waiter = tokio::spawn({
+        let bridge = Arc::clone(&state.permission_bridge);
+        async move { bridge.request_indefinite(approval).await }
+    });
+    for _ in 0..200 {
+        if !state.permission_bridge.pending().await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+
+    let (status, body) = post_json(
+        &mut app,
+        "/api/v1/tools/resolve-permission",
+        serde_json::json!({
+            "request_id": "req-normal",
+            "approved": true,
+            "always": true,
+            "session_rule": "tool:file_write"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        state
+            .tool_executor
+            .session_rules_handle()
+            .read()
+            .await
+            .contains("tool:file_write"),
+        "normal asks must still learn the rule on always=true"
+    );
+    assert!(waiter.await.expect("join"));
+}
+
+/// A denied Propose ask forgets the pending key and the waiter resolves
+/// `false`; approving an id whose key was already forgotten must not error.
+#[tokio::test]
+async fn resolve_permission_forgets_propose_key_on_deny_and_tolerates_missing_key() {
+    let (state, _temp) = test_app_state_default().await;
+    let state = Arc::new(state);
+    let (_health, mut app) =
+        crate::daemon::routes::create_routers(state.clone(), "test-token".to_string());
+
+    let (status, _body) = post_json(
+        &mut app,
+        "/api/v1/permission-mode",
+        serde_json::json!({"session_id": "s-deny", "mode": "propose"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (rule, request_id, waiter) = drive_propose_root_write(&state, "s-deny").await;
+    assert!(rule.starts_with("propose:file_write:"), "{rule}");
+
+    // Deny: the drop guard already took the key; resolve must succeed and the
+    // cache must stay empty.
+    let (status, body) = post_json(
+        &mut app,
+        "/api/v1/tools/resolve-permission",
+        serde_json::json!({
+            "request_id": request_id,
+            "approved": false,
+            "always": false,
+            "session_rule": rule.clone()
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        state.propose_cache.is_empty(),
+        "deny must never populate the propose cache"
+    );
+    let response = waiter.await.expect("join");
+    assert!(!response.success, "denied write must fail");
+
+    // Late approved answer for a request id whose pending key is gone:
+    // `take_request` returns None — the handler must not require it.
+    let approval = crate::teams::permission_bridge::StructuredApproval::policy_ask(
+        "req-missing-key",
+        "s-deny",
+        "file_write",
+        "propose mode: file_write is not read-only and needs approval",
+        rule,
+    );
+    let waiter = tokio::spawn({
+        let bridge = Arc::clone(&state.permission_bridge);
+        async move { bridge.request_indefinite(approval).await }
+    });
+    for _ in 0..200 {
+        if !state.permission_bridge.pending().await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let (status, body) = post_json(
+        &mut app,
+        "/api/v1/tools/resolve-permission",
+        serde_json::json!({
+            "request_id": "req-missing-key",
+            "approved": true,
+            "always": true,
+            "session_rule": "propose:file_write:abcdef0123456789"
+        }),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "missing propose key on approve must not error: {body}"
+    );
+    assert!(waiter.await.expect("join"));
+}
+
+/// `POST /api/v1/tools/execute` is the third policy caller: a Propose write
+/// must return `permission_required` carrying the synthetic `propose:` rule
+/// even when `tool:file_write` is approved, and the ask must appear on the
+/// bridge so the resolve handler can answer it.
+#[tokio::test]
+async fn execute_tool_endpoint_returns_permission_required_for_propose_write() {
+    let (state, _temp) = test_app_state_default().await;
+    let state = Arc::new(state);
+    let (_health, mut app) =
+        crate::daemon::routes::create_routers(state.clone(), "test-token".to_string());
+
+    let (status, _body) = post_json(
+        &mut app,
+        "/api/v1/permission-mode",
+        serde_json::json!({"session_id": "s-ex", "mode": "propose"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    // A rule that would Allow the write in Normal mode must NOT short-circuit
+    // Propose (the gate runs before policy).
+    state
+        .tool_executor
+        .approve_rule("tool:file_write".into())
+        .await;
+
+    let (status, body) = post_json(
+        &mut app,
+        "/api/v1/tools/execute",
+        serde_json::json!({
+            "session_id": "s-ex",
+            "tool_name": "file_write",
+            "arguments": {"path": "ex-propose.txt", "content": "x"}
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["success"], serde_json::json!(false));
+    let pr = body["permission_required"]
+        .as_object()
+        .expect("permission_required must be present for a Propose write");
+    assert!(
+        pr["session_rule"]
+            .as_str()
+            .unwrap()
+            .starts_with("propose:file_write:"),
+        "permission_required must carry the synthetic propose rule: {pr:?}"
+    );
+
+    // The response is the ask (no bridge waiter — the HTTP client answers by
+    // other means). With a cached approval for the byte-identical call the
+    // retry passes the gate (cache_hit) and executes.
+    let key = crate::permissions::propose_cache_key(
+        "file_write",
+        &serde_json::json!({"path": "ex-propose.txt", "content": "x"}),
+    );
+    state.propose_cache.insert(key, "s-ex".into());
+    let (status, body) = post_json(
+        &mut app,
+        "/api/v1/tools/execute",
+        serde_json::json!({
+            "session_id": "s-ex",
+            "tool_name": "file_write",
+            "arguments": {"path": "ex-propose.txt", "content": "x"}
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        body["permission_required"].is_null(),
+        "cached approval must not re-ask: {body}"
+    );
+    assert_eq!(body["success"], serde_json::json!(true), "{body}");
+}
+
+/// `approve_tool` must refuse to learn `propose:` synthetic rules; ordinary
+/// rules still return 200.
+#[tokio::test]
+async fn approve_tool_rejects_propose_rule() {
+    let (state, _temp) = test_app_state_default().await;
+    let state = Arc::new(state);
+    let (_health, mut app) =
+        crate::daemon::routes::create_routers(state.clone(), "test-token".to_string());
+
+    let (status, _body) = post_json(
+        &mut app,
+        "/api/v1/tools/approve",
+        serde_json::json!({"session_rule": "propose:file_write:abcdef0123456789"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        !state
+            .tool_executor
+            .session_rules_handle()
+            .read()
+            .await
+            .contains("propose:file_write:abcdef0123456789"),
+        "a rejected propose rule must not be learned"
+    );
+
+    // Normal rules are unaffected.
+    let (status, _body) = post_json(
+        &mut app,
+        "/api/v1/tools/approve",
+        serde_json::json!({"session_rule": "tool:file_read"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
