@@ -15,6 +15,7 @@ pub enum ModeKey {
     Normal,
     AcceptEdits,
     Yolo,
+    Propose,
 }
 
 /// Per-mode fail policy in settings.json.
