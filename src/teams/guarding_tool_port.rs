@@ -258,6 +258,13 @@ impl<'a> GuardingToolPort<'a> {
             );
         }
         let request_id = approval.request_id.clone();
+        // The drop guard forgets the mapping on deny, timeout AND on a dropped
+        // (cancelled) execute future; on approval it is disarmed below so the
+        // resolve handler still finds the key. For non-Propose asks it is inert.
+        let mut propose_guard = self
+            .permission
+            .propose_cache
+            .guard_request(&request_id, propose_ask);
 
         self.record_event(
             "approval_requested",
@@ -293,13 +300,12 @@ impl<'a> GuardingToolPort<'a> {
 
         let timeout = Duration::from_secs(self.permission.approval_timeout_secs.max(1));
         let approved = bridge.request_with_timeout(approval, timeout).await;
-        // Propose (design D2): forget the request-id → cache-key mapping once
-        // the bridge answered, whatever the outcome — the subagent never
-        // persists a Propose approval as a rule, so a stale mapping must not
-        // outlive the waiter. (Timeout/drop paths are also cleaned by the
-        // bridge's `WaiterGuard`; this clears the side table explicitly.)
-        if propose_ask {
-            self.permission.propose_cache.take_request(&request_id);
+        if approved {
+            // Propose (design D2): the resolve handler takes the request-id →
+            // cache-key mapping on approval, so the guard must NOT steal it.
+            // Deny/timeout/cancel are all covered by the guard's `Drop` (the
+            // bridge's `WaiterGuard` only cleans the bridge's own entry).
+            propose_guard.disarm();
         }
         self.record_event(
             "approval_resolved",
@@ -945,6 +951,76 @@ mod tests {
         );
         assert!(resp.success, "cached retry: {}", resp.content);
         assert!(outside.exists(), "cached retry should execute");
+    }
+
+    #[tokio::test]
+    async fn propose_subagent_cancel_mid_wait_cleans_pending_request() {
+        // Regression (Task 4 fix round 1): dropping the execute future while
+        // the ask is pending must forget the request-id → cache-key mapping.
+        // The bridge's `WaiterGuard` only removes the bridge entry; the
+        // Propose side table needs its own drop guard in `resolve_ask`.
+        let temp = tempfile::tempdir().expect("tempdir");
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir_all(&workspace).expect("workspace");
+        let outside = temp.path().join("propose-cancel-outside.txt");
+
+        let registry = ToolRegistry::with_project_root(temp.path(), 5);
+        let root = AgentExecutionContext::root(SessionId::new("s"));
+        // `GuardingToolPort` borrows the registry and the agent context, but a
+        // cancellation test must own its future in a spawned task: leak the
+        // fixtures for the lifetime of this test process (test-only).
+        let registry: &'static ToolRegistry = Box::leak(Box::new(registry));
+        let root: &'static AgentExecutionContext = Box::leak(Box::new(root));
+        let mut allowed = HashSet::new();
+        allowed.insert("file_write".to_string());
+
+        let bridge = Arc::new(PermissionBridge::new(Duration::from_secs(5)));
+        let cache = Arc::new(crate::permissions::ProposeApprovalCache::new());
+        let mut perm = SubagentPermissionContext::headless(&workspace, "sub-propose");
+        perm.bridge = Some(Arc::clone(&bridge));
+        perm.root_mode = RootPermissionMode::Propose;
+        perm.effective_mode = crate::sandbox::EffectiveMode::Propose;
+        perm.propose_cache = Arc::clone(&cache);
+        // Generous timeout: the cancellation must happen while pending.
+        perm.approval_timeout_secs = 30;
+
+        let port = GuardingToolPort::new(registry, root, allowed, None, perm);
+        let path = outside.to_str().expect("utf8 path").to_string();
+        let executing = tokio::spawn(async move { port.execute(write_req(&path)).await });
+
+        let mut request_id = None;
+        for _ in 0..200 {
+            let pending = bridge.pending().await;
+            if let Some(p) = pending.first() {
+                assert!(
+                    p.session_rule.starts_with("propose:file_write:"),
+                    "expected propose rule, got {}",
+                    p.session_rule
+                );
+                request_id = Some(p.request_id.clone());
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let request_id = request_id.expect("approval request never appeared");
+        assert!(!executing.is_finished(), "ask must still be pending");
+
+        // Cancel the waiter while the ask is pending.
+        executing.abort();
+        assert!(executing.await.expect_err("aborted").is_cancelled());
+        // Let the dropped future's guards run.
+        tokio::task::yield_now().await;
+
+        assert!(
+            bridge.pending().await.is_empty(),
+            "bridge WaiterGuard removes the pending ask on cancel"
+        );
+        assert_eq!(
+            cache.take_request(&request_id),
+            None,
+            "cancel must forget the Propose pending-request mapping"
+        );
+        assert!(!outside.exists(), "a cancelled ask must never execute");
     }
 
     #[tokio::test]

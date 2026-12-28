@@ -201,6 +201,54 @@ impl ProposeApprovalCache {
             .expect("propose cache lock poisoned")
             .remove(request_id)
     }
+
+    /// Arm a [`ProposeRequestGuard`] for a Propose ask whose request id was
+    /// just registered. Non-Propose asks pass `propose_ask = false` and get an
+    /// inert guard, so call sites need no extra branching.
+    pub fn guard_request(
+        self: &Arc<Self>,
+        request_id: &str,
+        propose_ask: bool,
+    ) -> ProposeRequestGuard {
+        ProposeRequestGuard {
+            cache: Arc::clone(self),
+            request_id: request_id.to_string(),
+            armed: propose_ask,
+        }
+    }
+}
+
+/// Cancel-safe owner of a `pending_requests` mapping.
+///
+/// The bridge's `WaiterGuard` only removes the bridge's own pending entry; it
+/// knows nothing about this side table. If the tool-execution future is
+/// dropped while the ask is pending (a cancelled run), no code after the
+/// `await` runs, so the mapping must be forgotten from a destructor instead.
+///
+/// Lifecycle: constructed right after [`ProposeApprovalCache::register_request`],
+/// its `Drop` calls `take_request` — covering deny, timeout AND cancellation.
+/// On approval the resolve handler takes ownership of the mapping to learn the
+/// cache key, so the port calls [`ProposeRequestGuard::disarm`] as soon as the
+/// bridge reports approval and `Drop` leaves the key for the handler.
+pub struct ProposeRequestGuard {
+    cache: Arc<ProposeApprovalCache>,
+    request_id: String,
+    armed: bool,
+}
+
+impl ProposeRequestGuard {
+    /// Approved path: leave the mapping for the resolve handler to take.
+    pub fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for ProposeRequestGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.cache.take_request(&self.request_id);
+        }
+    }
 }
 
 #[cfg(test)]

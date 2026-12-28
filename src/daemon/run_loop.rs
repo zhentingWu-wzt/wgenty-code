@@ -860,6 +860,10 @@ impl RootToolPort {
                 crate::permissions::propose_cache_key(&perm.tool_name, args),
             );
         }
+        // Drop guard: forgets the mapping on deny AND on a cancelled (dropped)
+        // run-loop future; disarmed on approval below so the resolve handler
+        // still takes the key. Inert for non-Propose asks.
+        let mut propose_guard = self.propose_cache.guard_request(&request_id, propose_ask);
 
         // Push the permission request to SSE clients so they can prompt
         // without polling GET /pending-permissions.
@@ -897,11 +901,10 @@ impl RootToolPort {
         }
 
         if !self.bridge.request_indefinite(approval).await {
-            // Propose (design D2): forget the request-id → cache-key mapping
-            // on deny so a later answer can never re-learn an approval.
-            if propose_ask {
-                self.propose_cache.take_request(&request_id);
-            }
+            // Propose (design D2): the drop guard forgets the request-id →
+            // cache-key mapping on deny (and on cancel), so a later answer can
+            // never re-learn an approval. The bridge's `WaiterGuard` only
+            // removes the bridge's own pending entry, not this side table.
             self.record_denial(&perm.tool_name, "permission_denied");
             return Err(Self::fail(
                 "permission_denied",
@@ -912,11 +915,14 @@ impl RootToolPort {
             ));
         }
 
-        // Approved: persist the rule so future calls (and /tools/execute,
-        // which shares this rule set) skip the prompt. Propose approvals are
-        // never rules (design D2/D3 backstop) — the resolve handler is the
-        // primary cut; this guards a future client resolving through a
-        // different path.
+        // Approved: the resolve handler takes ownership of the Propose
+        // request-id → cache-key mapping to learn the key, so the guard must
+        // not forget it here. Persist the rule so future calls (and
+        // /tools/execute, which shares this rule set) skip the prompt. Propose
+        // approvals are never rules (design D2/D3 backstop) — the resolve
+        // handler is the primary cut; this guards a future client resolving
+        // through a different path.
+        propose_guard.disarm();
         if !propose_ask {
             self.session_rules
                 .write()
@@ -8352,6 +8358,51 @@ body text\n\
                 .expect("the first (approved) write persists"),
             "same",
             "denied (changed-args) write must not have executed"
+        );
+    }
+
+    #[tokio::test]
+    async fn propose_root_cancel_mid_wait_cleans_pending_request() {
+        // Regression (Task 4 fix round 1): cancelling the root execute future
+        // mid-wait must forget the request-id → cache-key mapping. The bridge
+        // `WaiterGuard` only removes the bridge entry, so `resolve_ask` needs
+        // its own drop guard for the Propose side table. (The indefinite
+        // waiter never times out, so cancel is the leak's only other path
+        // besides deny.)
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (port, bridge, _rules, cache) = propose_gate_setup(&temp, propose_entry()).await;
+
+        let executing = {
+            let port = Arc::clone(&port);
+            tokio::spawn(async move { port.execute(propose_req("propose-cancel.txt")).await })
+        };
+
+        let pending = wait_for_pending(&bridge).await;
+        assert_eq!(pending.len(), 1);
+        assert!(
+            pending[0].session_rule.starts_with("propose:file_write:"),
+            "{}",
+            pending[0].session_rule
+        );
+        let request_id = pending[0].request_id.clone();
+        assert!(!executing.is_finished(), "ask must still be pending");
+
+        executing.abort();
+        assert!(executing.await.expect_err("aborted").is_cancelled());
+        tokio::task::yield_now().await;
+
+        assert!(
+            bridge.pending().await.is_empty(),
+            "bridge WaiterGuard removes the pending ask on cancel"
+        );
+        assert_eq!(
+            cache.take_request(&request_id),
+            None,
+            "cancel must forget the Propose pending-request mapping"
+        );
+        assert!(
+            !temp.path().join("propose-cancel.txt").exists(),
+            "a cancelled ask must never execute"
         );
     }
 }
