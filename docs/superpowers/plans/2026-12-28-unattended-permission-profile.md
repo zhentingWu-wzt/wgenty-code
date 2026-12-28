@@ -1254,7 +1254,7 @@ re-asked by subagents of the same daemon."
 - Consumes: `state.propose_cache`、`is_propose_rule`、`propose_gate`、`propose_permission_request`（Task 2/3）。
 - Produces: 无新公开接口；行为变化仅限 `propose:` 前缀请求。
 
-- [ ] **Step 1: 写失败测试（handler 层）**
+- [x] **Step 1: 写失败测试（handler 层）**
 
 在 `src/daemon/handlers/tests.rs` 追加（先 grep 该文件里现有 `resolve-permission` / `permission-mode` 测试，复用其 `TestApp`/`Router` 构造 helper，名称按实际替换）：
 
@@ -1363,12 +1363,12 @@ re-asked by subagents of the same daemon."
 
 （先确认 `approve_tool` 的路由路径——`src/daemon/mod.rs` 里 `POST .../approve`——以及 `ExecuteToolRequest`/`ResolveSubagentPermissionRequest` 字段名与示例一致。）
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p wgenty_code propose_ && cargo test -p wgenty_code approve_tool_rejects`
 Expected: FAIL（`always` 仍写规则 / `execute_tool` 直接放行 / `approve_tool` 返回 200）。
 
-- [ ] **Step 3: 实现 resolve handler 切断**
+- [x] **Step 3: 实现 resolve handler 切断**
 
 `handlers/permissions.rs` `resolve_subagent_permission` 中把 `Outcome::Resolved => { ... }` 分支改为：
 
@@ -1404,7 +1404,7 @@ Expected: FAIL（`always` 仍写规则 / `execute_tool` 直接放行 / `approve_
 
 `ResolveSubagentPermissionRequest` 若没有 `session_id` 字段，则用 pending approval 的 `from`（root 端口的 `from` 就是 session id）：在 `resolve` 之前 `let from = state.permission_bridge.pending().await.into_iter().find(|a| a.request_id == body.request_id).map(|a| a.from);`，然后 `insert(key, from.unwrap_or_else(|| "unknown".into()))`。**优先用 `from`**，不改请求模型。
 
-- [ ] **Step 4: `execute_tool` gate**
+- [x] **Step 4: `execute_tool` gate**
 
 `handlers/tools.rs::execute_tool` 中 `let decision = { ... validate_tool_call_shared ... }` 之前插入：
 
@@ -1435,7 +1435,7 @@ Expected: FAIL（`always` 仍写规则 / `execute_tool` 直接放行 / `approve_
 
 `Ask` 分支里 `let mode_auto = mode_entry.root_mode.auto_approves(tool_name);` 改为 `let mode_auto = !crate::permissions::is_propose_rule(&req.session_rule) && mode_entry.root_mode.auto_approves(tool_name);`（Propose 的 `auto_approves` 本就 false，此处是显式防御）。该分支最终返回 `permission_required: Some(PermissionRequiredInfo { session_rule: req.session_rule, .. })`——客户端拿到的就是 `propose:` 规则，随后走 resolve handler 的 Propose 路径（Task 5 Step 3），`request_id` 由客户端用 `pending-permissions` 查询（root 端口路径）；对 `/tools/execute` 直接返回的 `permission_required`（无 request_id），客户端**不能**用 `/tools/execute` + `approve_tool` 绕过——这正是 Step 5 拒绝 `propose:` 的原因。
 
-- [ ] **Step 5: `approve_tool` 拒绝 `propose:` 规则**
+- [x] **Step 5: `approve_tool` 拒绝 `propose:` 规则**
 
 ```rust
 pub async fn approve_tool(
@@ -1455,12 +1455,12 @@ pub async fn approve_tool(
 
 返回类型从 `Json<...>` 改为 `Result<Json<...>, StatusCode>`——确认 axum 路由接受（接受）。`unapprove_tool` 不改（移除无害）。
 
-- [ ] **Step 6: 运行测试确认通过**
+- [x] **Step 6: 运行测试确认通过**
 
 Run: `cargo test -p wgenty_code handlers::`
 Expected: PASS（含上述 4 个新测试 + 现有 handler 测试无回归）。
 
-- [ ] **Step 7: 格式化 + 提交**
+- [x] **Step 7: 格式化 + 提交**
 
 ```bash
 cargo fmt --all
