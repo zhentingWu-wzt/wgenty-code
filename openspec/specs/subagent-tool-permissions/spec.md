@@ -2,7 +2,9 @@
 
 ## Purpose
 TBD - created by archiving change subagent-permission-hardening. Update Purpose after archive.
+
 ## Requirements
+
 ### Requirement: Unified tool execution path for all agents
 
 All agents (root and subagents) SHALL execute tools through a shared permission pipeline that includes (1) tool visibility filtering, (2) `ToolPermissionPolicy` validation, (3) guardian checks for shell/exec tools where applicable, and (4) execution with hooks/sandbox. Subagents SHALL NOT bypass policy validation by calling the tool registry directly for guarded operations.
@@ -21,7 +23,7 @@ All agents (root and subagents) SHALL execute tools through a shared permission 
 
 ### Requirement: Ask decisions have a resolved recipient
 
-When policy returns `Ask` for a subagent tool call, the system SHALL resolve the decision via one of: matching session approval rules, configured escalation (`escalate_to_user` or `escalate_to_parent`), or explicit deny. The system SHALL NOT leave `Ask` hanging without a decision path. On approval timeout, the system SHALL fail closed (deny) by default.
+When policy returns `Ask` for a subagent tool call, the system SHALL resolve the decision via one of: matching session approval rules, configured escalation (`escalate_to_user` or `escalate_to_parent`), or explicit deny. The system SHALL NOT leave `Ask` hanging without a decision path. On approval timeout, the system SHALL fail closed (deny) by default. A bridge timeout SHALL deny the current tool call only; if the Needs you inbox holds a `pending` entry for the same `request_id`, that entry SHALL remain in the inbox (not deleted by the timeout) so a human can still answer it later.
 
 #### Scenario: Session rule allows without re-prompt
 
@@ -39,6 +41,13 @@ When policy returns `Ask` for a subagent tool call, the system SHALL resolve the
 
 - **WHEN** policy returns `Ask` and no interactive user/parent approval path is available
 - **THEN** the tool call SHALL fail closed with an explicit permission-related error code
+
+#### Scenario: Timeout keeps the inbox entry
+
+- **WHEN** a subagent tool call escalates to the user and the inbox holds its `pending` entry
+- **AND** the bridge times out and denies the call
+- **THEN** the inbox entry SHALL remain `pending`
+- **AND** a later human answer SHALL mark it `resolved` and be visible in the session's history
 
 ### Requirement: Structured approval requests
 
@@ -108,4 +117,3 @@ The system SHALL expose configuration for subagent permission mode, ask strategy
 
 - **WHEN** `agent.subagent.permission_mode` is set to a concrete mode
 - **THEN** the subagent SHALL use that mode instead of the root session mode
-

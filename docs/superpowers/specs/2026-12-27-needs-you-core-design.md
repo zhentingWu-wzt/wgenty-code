@@ -2,6 +2,8 @@
 comet_change: needs-you-core
 role: technical-design
 canonical_spec: openspec
+archived-with: 2026-12-28-needs-you-core
+status: final
 ---
 
 # Needs You Core — Technical Design
