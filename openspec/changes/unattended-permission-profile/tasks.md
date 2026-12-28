@@ -19,10 +19,10 @@
 - [x] 3.2 `POST /api/v1/permission-mode` 与 `ModeChanged` 广播自动接受 `propose`（handler 已反序列化 `RootPermissionMode`），加测试。验证：`daemon/handlers/tests.rs`（T-Broadcast）——切换到 propose 后事件载荷 `mode == "propose"`、`GET /api/v1/permission-mode` 返回 `propose`。
 - [x] 3.3 TUI：`/mode` 选项列表新增 `Propose`（描述："Read-only tools run directly; every write needs approval"）；权限弹窗对 `session_rule` 以 `propose:` 开头的 pending 项隐藏/禁用 "Always"。`locales/en.ftl`、`zh.ftl` 补文案。验证：TUI 单测（T-TUI）——`/mode propose` 解析成功；`AgentMode::Propose` 两个映射正确；Propose 弹窗选项不含 Always。
 - [x] 3.4 Web：模式 chips 新增 `propose`；`PermissionModal` 在 pending 项 `session_rule` 以 `propose:` 开头时不渲染 "Always"。验证：vitest（T-Web）。
-- [ ] 3.5 `settings.json.example` 的 `agent.permission_mode` 注释补 `propose`；`docs/SANDBOX.md` 矩阵表补 `Propose` 行。验证：文档 diff 存在。
+- [x] 3.5 `settings.json.example` 的 `agent.permission_mode` 注释补 `propose`；`docs/SANDBOX.md` 矩阵表补 `Propose` 行。验证：文档 diff 存在。
 
 ## 4. 集成验证
 
-- [ ] 4.1 `cargo fmt` + `cargo clippy --all-targets -- -D warnings` 零 warning；`cargo test -p wgenty_code policy` / `sandbox::policy` / `mode_store` / `run_loop` / `guarding_tool_port` / `handlers` 全绿；`cargo test --all` 全绿；`cd web && npm test` 全绿。验证：命令零 error。
+- [x] 4.1 `cargo fmt` + `cargo clippy --all-targets -- -D warnings` 零 warning；`cargo test -p wgenty_code policy` / `sandbox::policy` / `mode_store` / `run_loop` / `guarding_tool_port` / `handlers` 全绿；`cargo test --all` 全绿；`cd web && npm test` 全绿。验证：命令零 error。
 - [ ] 4.2 手动/脚本场景：session 切 Propose → agent 调 `file_read`（直接执行）→ 调 `file_write`（弹审批，Needs you 出现 `kind == "permission"` 条目）→ 以 `always: true` 批准 → 文件写入且 `/undo` 可见 → 同参数再次 `file_write`（免问）→ 改参数 `file_write`（再次弹审批）→ 切 Normal 后同工具调用不被缓存影响（走规则路径）。验证：每步有观察记录。
-- [ ] 4.3 `openspec validate unattended-permission-profile --strict` 通过；`CHANGELOG.md` 新增 `feat(permissions): add Propose mode — read-only by default, per-call approval for writes (identical retries exempt within the process)`。
+- [x] 4.3 `openspec validate unattended-permission-profile --strict` 通过；`CHANGELOG.md` 新增 `feat(permissions): add Propose mode — read-only by default, per-call approval for writes (identical retries exempt within the process)`。

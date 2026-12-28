@@ -1831,7 +1831,7 @@ git commit -m "feat(web): add propose mode chip; PermissionModal hides Always fo
 - Modify: `docs/SANDBOX.md`（矩阵表）
 - Modify: `CHANGELOG.md`
 
-- [ ] **Step 1: 文档**
+- [x] **Step 1: 文档**
 
 `settings.json.example`：找到 `permission_mode` 行，注释追加 `// "propose": unattended — read-only tools run, every write needs approval`。
 `docs/SANDBOX.md`：模式矩阵表加一行 `| Propose | Standard | HardFail | Full |`（按表头列顺序；先读表头）。
@@ -1841,17 +1841,17 @@ git commit -m "feat(web): add propose mode chip; PermissionModal hides Always fo
 - `feat(permissions)`: add `Propose` mode — read-only tools run directly, every non-read-only call waits for a human; approvals cover byte-identical retries within the daemon process and are never persisted as rules. Rollback note: a `permission-modes.json` containing `"propose"` is treated as corrupt by older binaries (all projects fall back to Normal).
 ```
 
-- [ ] **Step 2: 全量验证**
+- [x] **Step 2: 全量验证**
 
 Run: `cargo fmt --all -- --check && cargo clippy -p wgenty_code --all-targets -- -D warnings && cargo test -p wgenty_code --all && cd web && npm test`
 Expected: 零 warning、全绿。
 
-- [ ] **Step 3: OpenSpec 校验 + 勾选 tasks.md**
+- [x] **Step 3: OpenSpec 校验 + 勾选 tasks.md**
 
 Run: `openspec validate unattended-permission-profile --strict`
 Expected: valid。然后把 `openspec/changes/unattended-permission-profile/tasks.md` 中 1.1–4.3 全部勾选（`- [ ]` → `- [x]`）。
 
-- [ ] **Step 4: 提交**
+- [x] **Step 4: 提交**
 
 ```bash
 git add settings.json.example docs/SANDBOX.md CHANGELOG.md openspec/changes/unattended-permission-profile/tasks.md
