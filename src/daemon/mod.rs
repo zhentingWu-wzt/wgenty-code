@@ -87,7 +87,7 @@ pub async fn run(
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
             cleanup_state.cleanup_stale_subagent_sessions(ttl).await;
             tick = tick.wrapping_add(1);
-            if tick % crate::daemon::needs_you::PRUNE_EVERY_TICKS == 0 {
+            if tick.is_multiple_of(crate::daemon::needs_you::PRUNE_EVERY_TICKS) {
                 let pruned = cleanup_state.needs_you_store.prune_default();
                 if !pruned.is_empty() {
                     tracing::debug!(
