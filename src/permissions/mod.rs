@@ -5,6 +5,11 @@
 
 pub mod mode_store;
 pub mod policy;
+pub mod propose;
 
 pub use mode_store::{PermissionModeEntry, PermissionModeStore};
 pub use policy::{PermissionRequest, PolicyDecision, ToolPermissionPolicy};
+pub use propose::{
+    cache_key as propose_cache_key, is_propose_rule, propose_gate, propose_permission_request,
+    ProposeApprovalCache, ProposeDecision, PROPOSE_RULE_PREFIX,
+};
