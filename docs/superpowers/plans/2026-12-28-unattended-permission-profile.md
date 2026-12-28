@@ -1544,7 +1544,7 @@ git commit -m "test(permissions): lock that propose persists (unlike Plan) acros
 - Consumes: `RootPermissionMode::Propose`、`EffectiveMode::Propose`。
 - Produces: `AgentMode::Propose`；`AgentMode::label() == "PROPOSE"`；`next()` 环 Normal → PlanMode → Propose → AcceptEdits → Yolo → Normal。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 `types.rs` tests（现有 `mod tests` 在 `:110+`）：
 
@@ -1609,12 +1609,12 @@ mod tests {
 
 （`PermissionResponder` 的实际定义在 `tui/app/types.rs`——若不是 tuple struct 包 `Option<Sender>`，按实际调整 `rx.blocking_recv()` 的断言方式。）
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p wgenty_code propose_mode_maps && cargo test -p wgenty_code propose_ask_treats`
 Expected: 编译错误（`AgentMode::Propose` 不存在）。
 
-- [ ] **Step 3: 实现 `AgentMode::Propose`**
+- [x] **Step 3: 实现 `AgentMode::Propose`**
 
 ```rust
 pub enum AgentMode {
@@ -1638,7 +1638,7 @@ pub enum AgentMode {
             AgentMode::Propose => crate::sandbox::EffectiveMode::Propose,
 ```
 
-- [ ] **Step 4: 权限面板隐藏 Always**
+- [x] **Step 4: 权限面板隐藏 Always**
 
 `handle_key`：
 
@@ -1671,12 +1671,12 @@ impl PermissionState {
 
 `render` 中 `lines.push(Line::from(Span::styled(" [y] Allow once    [a] Always allow    [n] Deny", ...)))` 改为 `lines.push(Line::from(Span::styled(state.hint_line(), ...)))`。
 
-- [ ] **Step 5: 运行测试 + 全量编译**
+- [x] **Step 5: 运行测试 + 全量编译**
 
 Run: `cargo test -p wgenty_code tui:: && cargo check -p wgenty_code --all-targets`
 Expected: PASS；`--all-targets` 零 error（Task 1 遗留的 TUI 编译错误至此消除）。
 
-- [ ] **Step 6: 格式化 + 提交**
+- [x] **Step 6: 格式化 + 提交**
 
 ```bash
 cargo fmt --all

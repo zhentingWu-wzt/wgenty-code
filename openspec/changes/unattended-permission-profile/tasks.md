@@ -17,7 +17,7 @@
 
 - [x] 3.1 持久化无需改代码（`== Plan` 归一化对 Propose 无影响），加测试锁定。验证：`permissions/mode_store.rs` 与 `context/memory_session.rs` 单测（T-Persist）——保存 `propose` → persist → 重新加载 → 仍为 `propose`；`Plan` 仍被归一化。
 - [x] 3.2 `POST /api/v1/permission-mode` 与 `ModeChanged` 广播自动接受 `propose`（handler 已反序列化 `RootPermissionMode`），加测试。验证：`daemon/handlers/tests.rs`（T-Broadcast）——切换到 propose 后事件载荷 `mode == "propose"`、`GET /api/v1/permission-mode` 返回 `propose`。
-- [ ] 3.3 TUI：`/mode` 选项列表新增 `Propose`（描述："Read-only tools run directly; every write needs approval"）；权限弹窗对 `session_rule` 以 `propose:` 开头的 pending 项隐藏/禁用 "Always"。`locales/en.ftl`、`zh.ftl` 补文案。验证：TUI 单测（T-TUI）——`/mode propose` 解析成功；`AgentMode::Propose` 两个映射正确；Propose 弹窗选项不含 Always。
+- [x] 3.3 TUI：`/mode` 选项列表新增 `Propose`（描述："Read-only tools run directly; every write needs approval"）；权限弹窗对 `session_rule` 以 `propose:` 开头的 pending 项隐藏/禁用 "Always"。`locales/en.ftl`、`zh.ftl` 补文案。验证：TUI 单测（T-TUI）——`/mode propose` 解析成功；`AgentMode::Propose` 两个映射正确；Propose 弹窗选项不含 Always。
 - [ ] 3.4 Web：模式 chips 新增 `propose`；`PermissionModal` 在 pending 项 `session_rule` 以 `propose:` 开头时不渲染 "Always"。验证：vitest（T-Web）。
 - [ ] 3.5 `settings.json.example` 的 `agent.permission_mode` 注释补 `propose`；`docs/SANDBOX.md` 矩阵表补 `Propose` 行。验证：文档 diff 存在。
 
