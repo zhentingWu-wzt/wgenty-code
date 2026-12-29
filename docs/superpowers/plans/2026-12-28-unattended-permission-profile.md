@@ -1890,8 +1890,8 @@ git commit -m "docs(permissions): document Propose mode (settings example, sandb
 ### Task 11: RunScript 裸 exec 权限化（F1 收尾）
 
 **Files:** `src/tools/meta/run_script.rs`
-- [ ] **Step 1:** Propose 下 RunScript `exec(cmd)` 不直接执行（禁用并报错，或改走带权限工具路径）。
-- [ ] **Step 2:** 测试 + 提交。
+- [x] **Step 1:** Propose 下 RunScript `exec(cmd)` 不直接执行（禁用并报错，或改走带权限工具路径）。
+- [x] **Step 2:** 测试 + 提交。
 
 ### Task 12: approve-propose 端点 + TUI AllowOnce 接线（F2）
 
