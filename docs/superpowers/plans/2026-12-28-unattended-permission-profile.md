@@ -1904,9 +1904,9 @@ git commit -m "docs(permissions): document Propose mode (settings example, sandb
 ### Task 13: CLI headless RegistryToolPort gate（F3）
 
 **Files:** `src/cli/headless_runtime.rs`
-- [ ] **Step 1:** `with_effective_mode(Propose)` 下非只读 deny/Ask、只读直跑的失败测试。
-- [ ] **Step 2:** 加 gate（本地 cache，无 bridge fail-closed）。
-- [ ] **Step 3:** 测试 + 提交。
+- [x] **Step 1:** `with_effective_mode(Propose)` 下非只读 deny/Ask、只读直跑的失败测试。
+- [x] **Step 2:** 加 gate（本地 cache，无 bridge fail-closed）。
+- [x] **Step 3:** 测试 + 提交。
 
 ### Task 14: 缓存 key 加 session scope（F4）
 
