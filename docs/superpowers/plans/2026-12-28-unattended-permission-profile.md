@@ -1921,3 +1921,6 @@ git commit -m "docs(permissions): document Propose mode (settings example, sandb
 - [x] **Step 1:** spec 补测（Needs You kind==permission、grep 只读、fail_mode_by_mode[propose]、离开 Propose 缓存被忽略）。
 - [x] **Step 2:** 附带项实现 + 测试。
 - [x] **Step 3:** 全量验证 + openspec validate；提交。
+
+### Task 16: approve-propose 防伪造（round-2 Important）
+- [x] 修复：`/tools/execute` 登记 ask、approve-propose 消费登记项 + 强制 16 hex + key 匹配 + 一次性。commit 6e8a750d。scoped re-review all ADDRESSED。

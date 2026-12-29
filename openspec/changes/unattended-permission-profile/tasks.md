@@ -36,3 +36,4 @@
 - [x] 5.5 缓存 key 加 `ProposeScope { root_session_id, session_root }`：`RootToolPort`/`GuardingToolPort`（新增 `root_session_id` 字段）/`execute_tool`/`approve-propose` 全部带 scope；同 root session root+子代理共享，跨 session/跨项目隔离。验证：项目 A 批准 `{"path":"notes.txt"}` → 项目 B 同参数不命中；同 session 切 worktree 不命中。
 - [x] 5.6 附带项：`default_fail_mode` 显式列臂；`retain_session` 接线到 session 删除与 stale cleanup；spec 补测（Needs You `kind == permission` 端到端、`grep` 只读、`fail_mode_by_mode[propose]`、离开 Propose 后缓存被忽略）；Web `PermissionModal` Propose 分支文案改为"仅相同参数的调用"。
 - [x] 5.7 全量验证：`cargo fmt` + `cargo clippy --all-targets -D warnings` + `cargo test --lib -- --test-threads=1` + `cd web && npm test` 全绿；4.2 手动场景执行并记录；重新 final review 通过。
+- [x] 5.8 approve-propose 防伪造：`/tools/execute` ForceAsk 登记 `session_rule → scoped key`，approve-propose 必须消费已登记未消费项 + 强制 digest 恰好 16 hex + key 匹配，一次性（重复批准 → 400）。验证：伪造/未登记/截断 digest/篡改参数均 400；合法 AllowOnce 闭环保留；bridge 路径不变。
