@@ -11,6 +11,7 @@
 pub const DEFAULT_PORT: u16 = 8371;
 
 pub mod auth;
+pub mod automations;
 pub mod catalog;
 pub mod change_artifacts;
 pub(crate) mod fs;
