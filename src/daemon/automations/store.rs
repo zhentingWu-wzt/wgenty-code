@@ -52,18 +52,36 @@ pub fn restrict_file_0600(path: &Path) -> std::io::Result<()> {
 /// Monotonic source of unique temp file names within a process.
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Locks shared by all store instances for one absolute path in this daemon.
+#[cfg(all(test, unix))]
+std::thread_local! {
+    /// One-shot failure consumed immediately before the production Unix rename.
+    static FAIL_NEXT_REPLACEMENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Locks shared by all store instances for one canonical path in this daemon.
 /// This is deliberately process-local, not a cross-daemon/distributed lock.
 static PATH_LOCKS: OnceLock<std::sync::Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = OnceLock::new();
 
 async fn path_lock(path: &Path) -> tokio::sync::OwnedMutexGuard<()> {
-    let path = if path.is_absolute() {
+    let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
         std::env::current_dir()
             .unwrap_or_else(|_| PathBuf::from("."))
             .join(path)
     };
+    let path = std::fs::canonicalize(&absolute).unwrap_or_else(|_| {
+        // A missing target can still be aliased through `..` or a symlinked
+        // parent. Canonicalize its parent without creating anything on disk.
+        match (absolute.parent(), absolute.file_name()) {
+            (Some(parent), Some(file_name)) => std::fs::canonicalize(parent)
+                .map(|parent| parent.join(file_name))
+                .unwrap_or(absolute),
+            _ => absolute,
+        }
+    });
+    #[cfg(windows)]
+    let path = PathBuf::from(path.to_string_lossy().to_lowercase());
     let lock = {
         let locks = PATH_LOCKS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
         let mut locks = locks
@@ -113,6 +131,9 @@ fn create_temp_file(
 
 /// Write `bytes` via a unique same-directory temp file, `flush` + `sync_all`,
 /// 0600, then platform replacement. Earlier failures leave the target intact.
+/// Once the temp file exists, every error is returned and triggers best-effort
+/// temp cleanup; no backup file is created. On Unix, a failed rename leaves the
+/// old target intact.
 fn atomic_write(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     let parent = path
         .parent()
@@ -185,74 +206,6 @@ fn windows_move_file_replace(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Explicit-backup replacement with checked recovery. Primarily a testable
-/// failure boundary: if restore also fails, the old bytes remain at a unique
-/// `.bak` path and the error explains exactly how to restore them.
-#[cfg(test)]
-fn replace_file_with_rename(
-    tmp: &Path,
-    path: &Path,
-    rename: impl Fn(&Path, &Path) -> std::io::Result<()>,
-) -> anyhow::Result<()> {
-    let had_previous = match std::fs::symlink_metadata(path) {
-        Ok(_) => true,
-        Err(err) if err.kind() == ErrorKind::NotFound => false,
-        Err(err) => {
-            return Err(err).with_context(|| format!("inspect {}", path.display()));
-        }
-    };
-    if !had_previous {
-        return rename(tmp, path)
-            .with_context(|| format!("rename {} over {}", tmp.display(), path.display()));
-    }
-
-    let file_name = path
-        .file_name()
-        .ok_or_else(|| anyhow!("{} has no file name", path.display()))?
-        .to_string_lossy();
-    let parent = path
-        .parent()
-        .ok_or_else(|| anyhow!("{} has no parent directory", path.display()))?;
-    let unique = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let backup = parent.join(format!(
-        ".{file_name}.{}.{}.bak",
-        std::process::id(),
-        unique
-    ));
-    rename(path, &backup).with_context(|| {
-        format!(
-            "back up previous file {} to {} before replace",
-            path.display(),
-            backup.display()
-        )
-    })?;
-
-    match rename(tmp, path) {
-        Ok(()) => {
-            if let Err(err) = std::fs::remove_file(&backup) {
-                tracing::warn!(path = %backup.display(), %err, "could not remove replacement backup");
-            }
-            Ok(())
-        }
-        Err(replace_err) => match rename(&backup, path) {
-            Ok(()) => Err(replace_err).with_context(|| {
-                format!(
-                    "replace {} failed; previous file was restored from {}",
-                    path.display(),
-                    backup.display()
-                )
-            }),
-            Err(restore_err) => Err(anyhow!(
-                "replace {} failed: {replace_err}; restore failed: {restore_err}; previous file is preserved at {}; to restore, close other daemon writers and rename {} to {}",
-                path.display(),
-                backup.display(),
-                backup.display(),
-                path.display()
-            )),
-        },
-    }
-}
-
 /// Write and flush one append record. Kept separate from file opening so a
 /// real `Write::write` failure can be exercised without relying on a platform
 /// special device.
@@ -278,6 +231,11 @@ fn replace_file(tmp: &Path, path: &Path) -> anyhow::Result<()> {
     }
     #[cfg(not(windows))]
     {
+        #[cfg(all(test, unix))]
+        if FAIL_NEXT_REPLACEMENT.with(|failure| failure.replace(false)) {
+            return Err(std::io::Error::other("injected replacement failure"))
+                .with_context(|| format!("rename {} over {}", tmp.display(), path.display()));
+        }
         std::fs::rename(tmp, path)
             .with_context(|| format!("rename {} over {}", tmp.display(), path.display()))
     }
@@ -521,7 +479,7 @@ impl RunLog {
         latest.into_values().collect()
     }
 
-    /// Append one record as a JSON line. Serialized through `append_lock`,
+    /// Append one record as a JSON line. Serialized through `path_lock`,
     /// ends with `\n`, flushes (and syncs) before returning.
     pub async fn append(&self, record: &RunRecord) -> anyhow::Result<()> {
         let _guard = path_lock(&self.path).await;
@@ -703,10 +661,7 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn independent_store_instances_do_not_lose_concurrent_rmw_updates() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("automations.json");
+    async fn assert_concurrent_rmw_updates_survive(first_path: &Path, second_path: &Path) {
         let target = sample_automation("standup");
         let target_id = target.id.clone();
         let automations = std::iter::once(target)
@@ -717,7 +672,7 @@ mod tests {
             }))
             .collect();
         std::fs::write(
-            &path,
+            first_path,
             serde_json::to_vec(&AutomationDocument {
                 version: 1,
                 automations,
@@ -727,8 +682,8 @@ mod tests {
         .unwrap();
 
         for round in 0..8 {
-            let first = AutomationStore::new(&path);
-            let second = AutomationStore::new(&path);
+            let first = AutomationStore::new(first_path);
+            let second = AutomationStore::new(second_path);
             let start = std::sync::Arc::new(std::sync::Barrier::new(2));
             let first_start = start.clone();
             let second_start = start.clone();
@@ -755,7 +710,7 @@ mod tests {
             first_result.unwrap().unwrap();
             second_result.unwrap().unwrap();
 
-            let after = AutomationStore::new(&path)
+            let after = AutomationStore::new(first_path)
                 .get(&target_id)
                 .await
                 .unwrap()
@@ -763,6 +718,48 @@ mod tests {
             assert_eq!(after.name, format!("renamed-{round}"));
             assert_eq!(after.prompt, format!("new-prompt-{round}"));
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn independent_store_instances_do_not_lose_concurrent_rmw_updates() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("automations.json");
+        assert_concurrent_rmw_updates_survive(&path, &path).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn independent_store_aliases_join_without_losing_updates() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("automations.json");
+        std::fs::create_dir(temp.path().join("nested")).unwrap();
+        let alias = temp
+            .path()
+            .join("nested")
+            .join("..")
+            .join("automations.json");
+        assert_concurrent_rmw_updates_survive(&path, &alias).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn missing_targets_under_symlinked_parents_share_one_lock() {
+        let temp = tempfile::tempdir().unwrap();
+        let real = temp.path().join("real");
+        let alias = temp.path().join("alias");
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let direct = real.join("automations.json");
+        let via_alias = alias.join("automations.json");
+
+        let alias_guard = path_lock(&via_alias).await;
+        let mut waiting = tokio::spawn(async move { path_lock(&direct).await });
+        let early = tokio::time::timeout(std::time::Duration::from_millis(50), &mut waiting).await;
+        assert!(
+            early.is_err(),
+            "aliases for one missing target acquired independent locks"
+        );
+        drop(alias_guard);
+        let _direct_guard = waiting.await.unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1016,78 +1013,37 @@ mod tests {
         );
     }
 
-    #[test]
-    fn replacement_failure_restores_the_previous_file() {
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn save_replacement_failure_preserves_target_and_cleans_temporary_files() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("automations.json");
-        let tmp = temp.path().join("new.tmp");
-        std::fs::write(&path, b"old definitions").unwrap();
-        std::fs::write(&tmp, b"new definitions").unwrap();
+        let store = AutomationStore::new(&path);
+        let inserted = store.insert(sample_automation("before")).await.unwrap();
+        let before = std::fs::read(&path).unwrap();
 
-        let err = replace_file_with_rename(&tmp, &path, |from, to| {
-            if from == tmp && to == path {
-                Err(std::io::Error::other("injected replace failure"))
-            } else {
-                std::fs::rename(from, to)
-            }
-        })
-        .unwrap_err();
-
-        assert!(format!("{err:#}").contains("injected replace failure"));
-        assert_eq!(std::fs::read(&path).unwrap(), b"old definitions");
-        assert_eq!(std::fs::read(&tmp).unwrap(), b"new definitions");
-    }
-
-    #[test]
-    fn restore_failure_preserves_backup_and_actionable_recovery_error() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("automations.json");
-        let tmp = temp.path().join("new.tmp");
-        std::fs::write(&path, b"old definitions").unwrap();
-        std::fs::write(&tmp, b"new definitions").unwrap();
-
-        let err = replace_file_with_rename(&tmp, &path, |from, to| {
-            if to == path {
-                Err(std::io::Error::other("injected destination failure"))
-            } else {
-                std::fs::rename(from, to)
-            }
-        })
-        .unwrap_err();
+        FAIL_NEXT_REPLACEMENT.with(|failure| failure.set(true));
+        let err = store.set_enabled(&inserted.id, true).await.unwrap_err();
 
         let message = format!("{err:#}");
-        let backup = std::fs::read_dir(temp.path())
+        assert!(
+            message.contains("injected replacement failure"),
+            "{message}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let leftovers: Vec<PathBuf> = std::fs::read_dir(temp.path())
             .unwrap()
             .map(|entry| entry.unwrap().path())
-            .find(|entry| {
+            .filter(|entry| {
                 entry
                     .extension()
-                    .is_some_and(|extension| extension == "bak")
+                    .is_some_and(|extension| extension == "tmp" || extension == "bak")
             })
-            .expect("backup must be retained");
-        assert_eq!(std::fs::read(&backup).unwrap(), b"old definitions");
-        assert!(message.contains(&backup.display().to_string()), "{message}");
-        assert!(message.contains(&path.display().to_string()), "{message}");
-        assert!(message.contains("rename"), "{message}");
-        assert!(message.contains("restore"), "{message}");
-    }
-
-    #[test]
-    fn backup_rename_failure_leaves_original_and_temp_untouched() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("automations.json");
-        let tmp = temp.path().join("new.tmp");
-        std::fs::write(&path, b"old definitions").unwrap();
-        std::fs::write(&tmp, b"new definitions").unwrap();
-
-        let err = replace_file_with_rename(&tmp, &path, |_from, _to| {
-            Err(std::io::Error::other("injected backup failure"))
-        })
-        .unwrap_err();
-
-        assert!(format!("{err:#}").contains("injected backup failure"));
-        assert_eq!(std::fs::read(&path).unwrap(), b"old definitions");
-        assert_eq!(std::fs::read(&tmp).unwrap(), b"new definitions");
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "replacement left files: {leftovers:?}"
+        );
     }
 
     #[test]
