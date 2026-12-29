@@ -495,11 +495,17 @@ struct MessageInbox {
 pub struct MessageQueueFull;
 
 impl MessageInbox {
+    /// Park `message` behind the active run. `run_id` is the id the
+    /// submitting POST /run already returned to its client (automation
+    /// callers reserve it up front so their watcher can filter on it);
+    /// `None` mints a fresh UUID. The scheduler starts the turn under this
+    /// exact id — see [`MessageInbox::head_run_id`].
     fn enqueue(
         &mut self,
         session_id: &str,
         message: String,
         plan_mode: bool,
+        run_id: Option<String>,
     ) -> Result<QueuedMessage, MessageQueueFull> {
         let session = self.by_session.entry(session_id.to_string()).or_default();
         if session.pending.len() >= MESSAGE_QUEUE_MAX_DEPTH {
@@ -509,7 +515,7 @@ impl MessageInbox {
             message_id: uuid::Uuid::new_v4().to_string(),
             message,
             plan_mode,
-            run_id: uuid::Uuid::new_v4().to_string(),
+            run_id: run_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
             status: QueuedStatus::Pending,
         };
         session.pending.push_back(queued.clone());
@@ -1994,16 +2000,32 @@ impl DaemonState {
 
     // ── Queued user messages (run-slot busy → FIFO, drained by scheduler) ──
 
+    /// Queue a message under a freshly minted run id (the plain HTTP path).
     pub(crate) async fn enqueue_message(
         &self,
         session_id: &str,
         message: String,
         plan_mode: bool,
     ) -> Result<QueuedMessage, MessageQueueFull> {
+        self.enqueue_message_with_run_id(session_id, message, plan_mode, None)
+            .await
+    }
+
+    /// Queue a message under `run_id` — the id the submitting POST /run
+    /// already returned to its client (`None` mints a UUID). The scheduler
+    /// pairs this with [`Self::queued_head_run_id`] / [`Self::claim_queued_message`]
+    /// so the started turn keeps the id the client subscribed on.
+    pub(crate) async fn enqueue_message_with_run_id(
+        &self,
+        session_id: &str,
+        message: String,
+        plan_mode: bool,
+        run_id: Option<String>,
+    ) -> Result<QueuedMessage, MessageQueueFull> {
         self.message_inbox
             .write()
             .await
-            .enqueue(session_id, message, plan_mode)
+            .enqueue(session_id, message, plan_mode, run_id)
     }
 
     pub async fn queued_messages_snapshot(&self, session_id: &str) -> Vec<QueuedMessage> {
