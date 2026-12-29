@@ -123,8 +123,13 @@ function entryIdForRoutedId(entries: Record<string, SessionEntry>, routedId: str
   )?.id;
 }
 
-function isPermissionMode(value: unknown): value is PermissionMode {
-  return value === "normal" || value === "accept_edits" || value === "yolo";
+export function isPermissionMode(value: unknown): value is PermissionMode {
+  return (
+    value === "normal" ||
+    value === "accept_edits" ||
+    value === "yolo" ||
+    value === "propose"
+  );
 }
 
 export const useSessionManager = create<SessionManagerState>((set, get) => ({

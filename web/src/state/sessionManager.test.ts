@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { useSessionManager } from "./sessionManager";
+import { isPermissionMode, useSessionManager } from "./sessionManager";
 
 function resetManager() {
   useSessionManager.setState({
@@ -307,5 +307,35 @@ describe("sessionManager worktree binding", () => {
     expect(useSessionManager.getState().entries[id].worktree?.branch).toBe("a");
     useSessionManager.getState().setWorktree(id, null);
     expect(useSessionManager.getState().entries[id].worktree).toBeUndefined();
+  });
+});
+
+describe("isPermissionMode", () => {
+  beforeEach(resetManager);
+
+  it("accepts propose", () => {
+    expect(isPermissionMode("propose")).toBe(true);
+  });
+
+  it("still rejects unknown", () => {
+    expect(isPermissionMode("yolo2")).toBe(false);
+    expect(isPermissionMode(undefined)).toBe(false);
+    expect(isPermissionMode(null)).toBe(false);
+  });
+
+  it("applyModeChanged routes propose mode events to the session entry", () => {
+    const m = useSessionManager.getState();
+    const id = m.createLocalSession("a", { id: "local-a", daemonId: "daemon-a" });
+
+    m.applyModeChanged({
+      seq: 1,
+      kind: "mode_changed",
+      data: { session_id: "daemon-a", mode: "propose" },
+    });
+
+    expect(useSessionManager.getState().entries[id].mode).toEqual({
+      mode: "propose",
+      isOverride: true,
+    });
   });
 });

@@ -451,6 +451,8 @@ fn tasktool_permission_resolver_overrides_project_store() {
         "session-a's override must win over the project store entry"
     );
     assert_eq!(ctx_a.effective_mode, crate::sandbox::EffectiveMode::Yolo);
+    assert_eq!(ctx_a.root_session_id, "session-a");
+    assert_eq!(ctx_a.session_root, project_root);
 
     let ctx_b = tool.build_permission_context(
         "agent-b",
@@ -466,6 +468,7 @@ fn tasktool_permission_resolver_overrides_project_store() {
         ctx_b.effective_mode,
         crate::sandbox::EffectiveMode::AcceptEdits
     );
+    assert_eq!(ctx_b.root_session_id, "session-b");
 }
 
 #[test]

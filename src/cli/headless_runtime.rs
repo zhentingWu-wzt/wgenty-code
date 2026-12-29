@@ -13,6 +13,7 @@ use crate::agent::{AgentExecutionContext, SessionId, ToolContext, ToolInvocation
 use crate::api::{ApiClient, ChatMessage, ToolDefinition};
 use crate::config::{resolve_context_window, Settings};
 use crate::context::MemoryManager;
+use crate::permissions::{propose_cache_key, propose_gate, ProposeApprovalCache, ProposeDecision};
 use crate::prompts::{self, PromptContext};
 use crate::sandbox::EffectiveMode;
 use crate::tools::ToolRegistry;
@@ -138,6 +139,9 @@ pub struct RegistryToolPort {
     registry: Arc<ToolRegistry>,
     agent: AgentExecutionContext,
     effective_mode: EffectiveMode,
+    /// Process-local approval cache matching the daemon's D6 semantics. The
+    /// headless CLI has no approval bridge, so ForceAsk fails closed.
+    propose_cache: ProposeApprovalCache,
     /// Project root denials are attributed to in the tool-metrics ledger.
     project_root: PathBuf,
 }
@@ -148,6 +152,7 @@ impl RegistryToolPort {
             registry,
             agent: AgentExecutionContext::root(SessionId::new(session_id)),
             effective_mode: EffectiveMode::default(),
+            propose_cache: ProposeApprovalCache::new(),
             project_root: crate::utils::current_project_root(),
         }
     }
@@ -164,6 +169,45 @@ impl RegistryToolPort {
 #[async_trait]
 impl ToolPort for RegistryToolPort {
     async fn execute(&self, req: ToolRequest) -> ToolResponse {
+        // Propose must gate before any execution or guardian side effects.
+        // Unlike RootToolPort, headless CLI has no approval bridge: ForceAsk
+        // is therefore an approval_unavailable denial, never an execution.
+        let gate = {
+            let tool = self.registry.get(&req.name);
+            let cache_hit = self
+                .propose_cache
+                .contains(&propose_cache_key(&req.name, &req.arguments));
+            propose_gate(self.effective_mode, tool.as_deref(), cache_hit)
+        };
+        if gate == ProposeDecision::ForceAsk {
+            let root = self.project_root.to_string_lossy().to_string();
+            crate::tool_metrics::record_denial(
+                &req.name,
+                self.agent.session_id.as_str(),
+                Some(self.agent.agent_id.as_str()),
+                "approval_unavailable",
+                0,
+                Some(root.as_str()),
+            );
+            let message = format!(
+                "propose mode: {} requires approval but no approval bridge is available in headless CLI",
+                req.name
+            );
+            let content = serde_json::json!({
+                "success": false,
+                "error": {
+                    "message": message,
+                    "code": "approval_unavailable"
+                }
+            })
+            .to_string();
+            return ToolResponse {
+                content,
+                success: false,
+                metadata: None,
+            };
+        }
+
         // YOLO bypasses the guardian critical-risk block so the agent can run
         // arbitrary commands (builds, tests, installs) in disposable sandboxes.
         if self.effective_mode != EffectiveMode::Yolo {
@@ -541,4 +585,87 @@ pub async fn run_oneshot(
     // Content was already streamed via CliEventSink::ContentDelta.
     println!();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tool_request(name: &str, arguments: serde_json::Value) -> ToolRequest {
+        ToolRequest {
+            name: name.to_string(),
+            arguments,
+            session_id: "headless-test".to_string(),
+            turn_id: None,
+            invocation_id: None,
+            parallel: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn propose_headless_port_denies_write_but_allows_read() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let read_path = temp.path().join("read.txt");
+        let write_path = temp.path().join("write.txt");
+        std::fs::write(&read_path, "seed").expect("seed file");
+        let registry = Arc::new(ToolRegistry::with_project_root(temp.path(), 5));
+        let port = RegistryToolPort::new(registry, "headless-test")
+            .with_effective_mode(EffectiveMode::Propose);
+
+        let denied = port
+            .execute(tool_request(
+                "file_write",
+                serde_json::json!({
+                    "path": write_path.to_string_lossy(),
+                    "content": "must not be written"
+                }),
+            ))
+            .await;
+        assert!(!denied.success, "{denied:?}");
+        assert!(
+            denied.content.contains(
+                "propose mode: file_write requires approval but no approval bridge is available in headless CLI"
+            ),
+            "{}",
+            denied.content
+        );
+        assert!(
+            !write_path.exists(),
+            "Propose denial must happen before file_write executes"
+        );
+
+        let read = port
+            .execute(tool_request(
+                "file_read",
+                serde_json::json!({"path": read_path.to_string_lossy()}),
+            ))
+            .await;
+        assert!(read.success, "{read:?}");
+        assert!(read.content.contains("seed"), "{}", read.content);
+    }
+
+    #[tokio::test]
+    async fn normal_headless_port_still_executes_write() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let write_path = temp.path().join("normal.txt");
+        let registry = Arc::new(ToolRegistry::with_project_root(temp.path(), 5));
+        let port = RegistryToolPort::new(registry, "headless-test")
+            .with_effective_mode(EffectiveMode::Normal);
+
+        let response = port
+            .execute(tool_request(
+                "file_write",
+                serde_json::json!({
+                    "path": write_path.to_string_lossy(),
+                    "content": "normal write"
+                }),
+            ))
+            .await;
+
+        assert!(response.success, "{response:?}");
+        assert_eq!(
+            std::fs::read_to_string(write_path).expect("normal write"),
+            "normal write"
+        );
+    }
 }

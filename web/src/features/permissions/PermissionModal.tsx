@@ -1,6 +1,6 @@
 import { DaemonClient } from "../../api/client";
 import { useSessionStore } from "../../state/sessionContext";
-import type { PermissionDecision } from "../../api/types";
+import { isProposeRule, type PermissionDecision } from "../../api/types";
 import { Button } from "../../components/ui/button";
 
 interface PermissionModalProps {
@@ -100,13 +100,17 @@ function ModalShell({
       </p>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-[11px] text-muted-foreground">
-          Approvals are global — they apply to all sessions.
+          {isProposeRule(rule)
+            ? "Propose mode: approval applies only to this exact call (same arguments) in this session."
+            : "Approvals are global — they apply to all sessions."}
         </span>
         <div className="flex flex-wrap gap-2">
           <Button onClick={() => onChoose("allowOnce")}>Allow once</Button>
-          <Button variant="outline" onClick={() => onChoose("alwaysAllow")}>
-            Always allow
-          </Button>
+          {!isProposeRule(rule) && (
+            <Button variant="outline" onClick={() => onChoose("alwaysAllow")}>
+              Always allow
+            </Button>
+          )}
           <Button variant="destructive" onClick={() => onChoose("deny")}>
             Deny
           </Button>

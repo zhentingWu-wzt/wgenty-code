@@ -6,7 +6,7 @@ use crate::api::{ApiClient, ChatMessage};
 use crate::config::models::ModelTier;
 use crate::config::Settings;
 use crate::progress::{ProgressCallback, SubagentProgress, SubagentStatus};
-use crate::teams::guarding_tool_port::SubagentPermissionContext;
+use crate::teams::guarding_tool_port::{SubagentPermissionContext, SubagentPermissionSeed};
 use crate::teams::subagent_loop::run_subagent_loop_with_permissions;
 use crate::tools::meta::task::routing::{
     judgment_score, score_only_tier, FallbackReason, RouteSource, TierRequest,
@@ -260,6 +260,7 @@ pub async fn run_rlm_pipeline(
     token_budget_k: Option<u64>,
     workdir: Option<std::path::PathBuf>,
     transcript_store: Option<Arc<SubagentTranscriptStore>>,
+    permission_seed: SubagentPermissionSeed,
 ) -> Result<RlmResult, String> {
     tracing::info!(
         target: "rlm",
@@ -473,17 +474,19 @@ pub async fn run_rlm_pipeline(
                     );
                     let sub_settings = Arc::new(settings.clone());
                     let sub_transcript_store = transcript_store.clone();
+                    let sub_permission_seed = permission_seed.clone();
                     let handle = tokio::spawn(async move {
                         let mut sub_system_prompt =
                             "You are a sub-agent in a recursive language model system. Execute the assigned sub-task precisely and return a complete, self-contained result.".to_string();
                         inject_format_instruction("analysis", &mut sub_system_prompt);
                         let ghost_agent_id = ghost_context.agent_id.as_str().to_string();
-                        let permission = SubagentPermissionContext::headless(
+                        let permission = SubagentPermissionContext::headless_with_seed(
                             sub_workdir.clone().unwrap_or_else(|| {
                                 std::env::current_dir()
                                     .unwrap_or_else(|_| std::path::PathBuf::from("."))
                             }),
                             ghost_agent_id,
+                            sub_permission_seed,
                         );
                         let started_at = chrono::Utc::now().timestamp_millis();
                         let result = run_subagent_loop_with_permissions(
@@ -561,15 +564,17 @@ pub async fn run_rlm_pipeline(
             let sub_workdir = workdir.clone();
             let sub_settings = Arc::new(settings.clone());
             let sub_transcript_store = transcript_store.clone();
+            let sub_permission_seed = permission_seed.clone();
             let handle = tokio::spawn(async move {
                 let mut sub_system_prompt = "You are a sub-agent in a recursive language model system. Execute the assigned sub-task precisely and return a complete, self-contained result.".to_string();
                 inject_format_instruction("analysis", &mut sub_system_prompt);
                 let sub_agent_id = sub_context.agent_id.as_str().to_string();
-                let permission = SubagentPermissionContext::headless(
+                let permission = SubagentPermissionContext::headless_with_seed(
                     sub_workdir.clone().unwrap_or_else(|| {
                         std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
                     }),
                     sub_agent_id,
+                    sub_permission_seed,
                 );
                 let started_at = chrono::Utc::now().timestamp_millis();
                 let result = run_subagent_loop_with_permissions(
@@ -866,16 +871,18 @@ pub async fn run_rlm_pipeline(
                 let sub_workdir = workdir.clone();
                 let sub_settings = Arc::new(settings.clone());
                 let sub_transcript_store = transcript_store.clone();
+                let sub_permission_seed = permission_seed.clone();
                 let handle = tokio::spawn(async move {
                     let mut sub_system_prompt = "You are a sub-agent in a recursive language model system. Execute the assigned sub-task precisely and return a complete, self-contained result.".to_string();
                     inject_format_instruction("analysis", &mut sub_system_prompt);
                     let sub_agent_id = sub_context.agent_id.as_str().to_string();
-                    let permission = SubagentPermissionContext::headless(
+                    let permission = SubagentPermissionContext::headless_with_seed(
                         sub_workdir.clone().unwrap_or_else(|| {
                             std::env::current_dir()
                                 .unwrap_or_else(|_| std::path::PathBuf::from("."))
                         }),
                         sub_agent_id,
+                        sub_permission_seed,
                     );
                     let started_at = chrono::Utc::now().timestamp_millis();
                     let result = run_subagent_loop_with_permissions(

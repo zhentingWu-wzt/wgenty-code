@@ -79,6 +79,15 @@ impl PermissionState {
         5
     }
 
+    /// Key hints; Propose asks hide "Always" because it is never honored.
+    pub fn hint_line(&self) -> &'static str {
+        if crate::permissions::is_propose_rule(&self.rule) {
+            " [y] Allow once    [n] Deny    (propose mode: every write is approved per call)"
+        } else {
+            " [y] Allow once    [a] Always allow    [n] Deny"
+        }
+    }
+
     /// Take the permission decision if one was made via key press.
     /// Returns (reason, decision_label, PermissionResponse).
     pub fn take_decision(&mut self) -> Option<(String, String, PermissionResponse)> {
@@ -102,7 +111,15 @@ impl Component for PermissionState {
         }
         match key.code {
             KeyCode::Char('y') => self.respond(PermissionResponse::AllowOnce),
-            KeyCode::Char('a') => self.respond(PermissionResponse::AlwaysAllow),
+            KeyCode::Char('a') => {
+                // Propose approvals are per-call: "always" degrades to "once".
+                let response = if crate::permissions::is_propose_rule(&self.rule) {
+                    PermissionResponse::AllowOnce
+                } else {
+                    PermissionResponse::AlwaysAllow
+                };
+                self.respond(response)
+            }
             KeyCode::Char('n') | KeyCode::Esc => self.respond(PermissionResponse::Deny),
             _ => false,
         }
@@ -144,7 +161,7 @@ pub fn render(f: &mut Frame, area: Rect, state: &PermissionState) {
     )));
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        " [y] Allow once    [a] Always allow    [n] Deny",
+        state.hint_line(),
         Style::default().fg(DIM_COLOR),
     )));
 
@@ -156,4 +173,55 @@ pub fn render(f: &mut Frame, area: Rect, state: &PermissionState) {
 
     let para = ratatui::widgets::Paragraph::new(ratatui::text::Text::from(lines)).block(block);
     f.render_widget(para, area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    fn key(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn propose_ask_treats_always_key_as_allow_once() {
+        let mut state = PermissionState::new();
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        state.show(
+            "propose mode: file_write needs approval".into(),
+            "propose:file_write:abcd".into(),
+            PermissionResponder(Some(tx)),
+        );
+        assert!(state.handle_key(&key('a')));
+        match rx.try_recv() {
+            Ok(PermissionResponse::AllowOnce) => {}
+            other => panic!("expected AllowOnce, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn normal_ask_keeps_always_allow() {
+        let mut state = PermissionState::new();
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        state.show(
+            "w".into(),
+            "tool:file_write".into(),
+            PermissionResponder(Some(tx)),
+        );
+        assert!(state.handle_key(&key('a')));
+        match rx.try_recv() {
+            Ok(PermissionResponse::AlwaysAllow) => {}
+            other => panic!("expected AlwaysAllow, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn hint_hides_always_for_propose() {
+        let mut state = PermissionState::new();
+        state.rule = "propose:file_write:abcd".into();
+        assert!(!state.hint_line().contains("Always"));
+        state.rule = "tool:file_write".into();
+        assert!(state.hint_line().contains("Always"));
+    }
 }

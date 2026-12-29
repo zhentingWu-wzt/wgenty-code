@@ -1156,6 +1156,7 @@ impl Cli {
                     EffectiveMode::Normal,
                     EffectiveMode::AcceptEdits,
                     EffectiveMode::Yolo,
+                    EffectiveMode::Propose,
                 ] {
                     let p = SandboxPolicyResolver::resolve(mode, sb, &cwd);
                     println!(

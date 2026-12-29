@@ -33,20 +33,57 @@ pub async fn resolve_subagent_permission(
     Json(body): Json<crate::daemon::models::ResolveSubagentPermissionRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     use crate::teams::PermissionResolveOutcome as Outcome;
+
+    // The server-side pending approval is authoritative. A client must not be
+    // able to reclassify a Propose ask (or choose which rule `always` learns)
+    // by supplying a different `session_rule`. Snapshot before `resolve`,
+    // which removes the pending entry.
+    let pending = state
+        .permission_bridge
+        .pending()
+        .await
+        .into_iter()
+        .find(|a| a.request_id == body.request_id);
+    let propose_rule = pending
+        .as_ref()
+        .is_some_and(|a| crate::permissions::is_propose_rule(&a.session_rule));
+    // Propose asks learn into the cache under the asking SESSION: the root
+    // port sets `from = session_id` (`ResolveSubagentPermissionRequest`
+    // carries no session field).
+    let from = pending.as_ref().map(|a| a.from.clone());
+    let server_session_rule = pending.map(|a| a.session_rule);
     match state
         .permission_bridge
         .resolve(&body.request_id, body.approved)
         .await
     {
         Outcome::Resolved => {
-            // Approve the standing rule only on the FIRST resolution — a
-            // duplicate answer must produce no second effect (spec §审批).
-            if body.approved && body.always {
-                if let Some(rule) = body.session_rule.clone() {
-                    state.tool_executor.approve_rule(rule.clone()).await;
-                    // deprecated(compat): legacy global rule scope, see Task 12.
-                    state.approve_rule("default", rule).await;
+            // Propose asks (synthetic `propose:` rule) never become rules:
+            // `always` is ignored and the approval is remembered in the
+            // process-local cache instead (design D2/D3).
+            if body.approved {
+                if propose_rule {
+                    // The port's ProposeRequestGuard is disarmed on approval,
+                    // so it does NOT take the key; the handler takes it here.
+                    // On deny/timeout/cancel the guard already took it — a
+                    // missing key must not error the resolution.
+                    if let Some(key) = state.propose_cache.take_request(&body.request_id) {
+                        let session_id = from.unwrap_or_else(|| "unknown".to_string());
+                        state.propose_cache.insert(key, session_id);
+                    }
+                } else if body.always {
+                    // Approve the standing rule only on the FIRST resolution —
+                    // a duplicate answer must produce no second effect
+                    // (spec §审批).
+                    if let Some(rule) = server_session_rule {
+                        state.tool_executor.approve_rule(rule.clone()).await;
+                        // deprecated(compat): legacy global rule scope, see Task 12.
+                        state.approve_rule("default", rule).await;
+                    }
                 }
+            } else {
+                // Denied: forget the pending key so it cannot be learned later.
+                state.propose_cache.take_request(&body.request_id);
             }
             Ok(Json(
                 serde_json::json!({ "success": true, "resolved": true }),

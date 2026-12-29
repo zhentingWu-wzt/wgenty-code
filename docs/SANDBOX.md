@@ -99,9 +99,11 @@ Shell 工具（`run_shell_command` / `start_shell_session` / `run_test`）按 **
 | Plan | High | None | **全盘读** + workspace 写（Codex read-only 读策略） | HardFail |
 | Normal | Standard | **Full**（cargo/npm/git） | **全盘读** + workspace 写（Codex workspace-write） | HardFail |
 | AcceptEdits | Standard（仅 shell；写文件工具不走 OS 沙箱） | **Full** | 同上 | HardFail |
+| Propose | Standard | **Full** | **全盘读** + workspace 写（同 Normal） | HardFail |
 | Yolo | Minimal（metadata） | Full | **OS 沙箱关闭**（非 Minimal seatbelt） | DegradeWithMark |
 
 - **HardFail**：沙箱 spawn/基础设施失败 → `ToolError` `sandbox_spawn_failed`，**绝不**裸跑。
+- **Propose**（无人值守模式）：沙箱配置与 `Normal` 完全一致；额外在 ToolPort 权限闸口（沙箱之前）强制所有非只读工具调用升级为人工 `Ask`（只读工具直接执行），批准仅对同一 daemon 进程内参数完全相同的重试生效，不写入 session 规则。
 - **DegradeWithMark**：允许直接 spawn，结果 metadata 必含 `sandbox_bypassed=true`；TUI 会话状态栏显示 `⚠ SANDBOX BYPASS`。
 - `run_test.allow_network=true` 只保证 `NetworkPolicy::Full`（Standard 已是 Full 时无变化），**不**降低 SecurityLevel。
 - `Paranoid` 仅能通过 settings 覆盖获得，不在默认矩阵中。
@@ -122,7 +124,7 @@ Shell 工具（`run_shell_command` / `start_shell_session` / `run_test`）按 **
 ```
 
 - `enabled: false`：所有模式强制 DegradeWithMark + bypass 标记（用户明确关闭 OS 沙箱）。
-- `defaults_by_mode`：可选，按 `plan` / `normal` / `accept_edits` / `yolo` 覆盖 level
+- `defaults_by_mode`：可选，按 `plan` / `normal` / `accept_edits` / `propose` / `yolo` 覆盖 level
   （`minimal` | `standard` | `high` | `paranoid`）。
 - `fail_mode_by_mode`：可选，覆盖 `hard_fail` | `degrade_with_mark`。
 

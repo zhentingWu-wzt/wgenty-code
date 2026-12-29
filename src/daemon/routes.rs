@@ -109,6 +109,10 @@ pub fn create_routers(state: Arc<DaemonState>, api_token: String) -> (Router, Ro
         .route("/api/v1/tools", get(handlers::list_tools))
         .route("/api/v1/tools/execute", post(handlers::execute_tool))
         .route("/api/v1/tools/approve", post(handlers::approve_tool))
+        .route(
+            "/api/v1/tools/approve-propose",
+            post(handlers::approve_propose_tool),
+        )
         .route("/api/v1/tools/unapprove", post(handlers::unapprove_tool))
         .route(
             "/api/v1/tools/pending-permissions",

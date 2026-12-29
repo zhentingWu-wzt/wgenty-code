@@ -138,6 +138,9 @@ impl TraceSinkMode {
 /// - `Normal`: no short-circuit; `Ask` follows `ask_strategy` (escalate/deny).
 /// - `AcceptEdits`: auto-approve `Ask` for mutating filesystem tools only.
 /// - `Yolo`: auto-approve every `Ask` (guardian still runs afterwards).
+/// - `Propose`: auto-approve nothing (unattended profile). Non-read-only
+///   calls are gated to a human by `propose_gate` at the ToolPort call
+///   sites BEFORE policy; session rules never short-circuit them.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum RootPermissionMode {
@@ -145,20 +148,21 @@ pub enum RootPermissionMode {
     Normal,
     AcceptEdits,
     Yolo,
+    Propose,
 }
 
 impl RootPermissionMode {
     /// Whether this mode auto-approves a policy `Ask` for the given tool.
     ///
     /// `Yolo` approves everything; `AcceptEdits` approves only mutating
-    /// filesystem tools; `Normal` approves nothing.
+    /// filesystem tools; `Normal` and `Propose` approve nothing.
     pub fn auto_approves(&self, tool_name: &str) -> bool {
         match self {
             RootPermissionMode::Yolo => true,
             RootPermissionMode::AcceptEdits => {
                 matches!(tool_name, "file_write" | "file_edit" | "apply_patch")
             }
-            RootPermissionMode::Normal => false,
+            RootPermissionMode::Normal | RootPermissionMode::Propose => false,
         }
     }
 }
@@ -524,5 +528,34 @@ mod tests {
         let settings: ExecSessionSettings = serde_json::from_str(json).expect("deserialize");
         assert_eq!(settings.auto_retry_max, 2);
         assert!(settings.enabled);
+    }
+}
+
+#[cfg(test)]
+mod propose_mode_tests {
+    use super::*;
+
+    #[test]
+    fn propose_auto_approves_nothing() {
+        for tool in [
+            "file_write",
+            "file_edit",
+            "apply_patch",
+            "run_shell_command",
+            "file_read",
+        ] {
+            assert!(
+                !RootPermissionMode::Propose.auto_approves(tool),
+                "Propose must never auto-approve {tool}"
+            );
+        }
+    }
+
+    #[test]
+    fn existing_modes_auto_approve_unchanged() {
+        assert!(RootPermissionMode::Yolo.auto_approves("file_write"));
+        assert!(RootPermissionMode::AcceptEdits.auto_approves("file_write"));
+        assert!(!RootPermissionMode::AcceptEdits.auto_approves("run_shell_command"));
+        assert!(!RootPermissionMode::Normal.auto_approves("file_write"));
     }
 }

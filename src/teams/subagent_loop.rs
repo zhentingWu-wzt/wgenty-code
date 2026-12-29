@@ -27,7 +27,7 @@ use crate::teams::failure_diagnostics::{
     RetryOutcome, SubagentProgressSnapshot, ToolCallStep,
 };
 use crate::teams::guarding_tool_port::{
-    format_permission_summary, GuardingToolPort, SubagentPermissionContext,
+    format_permission_summary, GuardingToolPort, SubagentPermissionContext, SubagentPermissionSeed,
 };
 use crate::teams::mailbox::{Mailbox, TeamMessage};
 use crate::teams::subagent_health::{FailureMode, FailureSignals};
@@ -770,6 +770,10 @@ struct SubagentSynthesis {
     /// interception-2 跨厂商回归成功后，把更新后的路由信息写回原 child 的
     /// progress（由 task spawn 路径注入；delegate / 其他路径为 None）。
     progress_patcher: Option<crate::progress::ProgressPatcher>,
+    /// Permission state inherited by a model-fallback re-dispatch. Keeping a
+    /// snapshot avoids rebuilding a Normal/no-bridge child after the original
+    /// subagent fails with `subagent_model_unavailable`.
+    permission_seed: Option<SubagentPermissionSeed>,
 }
 
 #[async_trait]
@@ -1109,11 +1113,30 @@ impl SubagentSynthesis {
         };
 
         let timeout_secs = self.settings.agent.subagent.timeout_secs;
-        let workdir: Option<std::path::PathBuf> = Some(self.settings.storage.working_dir.clone());
-        let permission = SubagentPermissionContext::headless(
-            self.settings.storage.working_dir.clone(),
-            child_context.agent_id.as_str(),
-        );
+        // Restore the ORIGINAL session root for the fallback child, not the
+        // daemon's global working dir: the Propose cache key is scoped to
+        // (root_session_id, session_root), so drifting back to the global
+        // root could reuse another project's approval (verify CRITICAL 2).
+        let workdir: Option<std::path::PathBuf> = Some(match self.permission_seed.as_ref() {
+            Some(seed) => {
+                SubagentPermissionContext::seed_or_workdir(seed, &self.settings.storage.working_dir)
+            }
+            None => self.settings.storage.working_dir.clone(),
+        });
+        let permission = match self.permission_seed.clone() {
+            Some(seed) => SubagentPermissionContext::headless_with_seed(
+                SubagentPermissionContext::seed_or_workdir(
+                    &seed,
+                    &self.settings.storage.working_dir,
+                ),
+                child_context.agent_id.as_str(),
+                seed,
+            ),
+            None => SubagentPermissionContext::headless(
+                self.settings.storage.working_dir.clone(),
+                child_context.agent_id.as_str(),
+            ),
+        };
 
         // 6. Re-dispatch with the fallback model.
         let started_at = chrono::Utc::now().timestamp_millis();
@@ -1887,6 +1910,7 @@ pub async fn run_subagent_loop_with_permissions(
     let trace_id = SUBAGENT_COUNTER.fetch_add(1, Ordering::Relaxed);
     let denial_log = Arc::clone(&permission.denial_log);
     let event_log = Arc::clone(&permission.event_log);
+    let permission_seed = Some(permission.permission_seed());
 
     tracing::info!(
         prompt_len = user_prompt.len(),
@@ -1956,6 +1980,7 @@ pub async fn run_subagent_loop_with_permissions(
         transcript_store,
         tool_registry: Arc::clone(&tool_registry),
         progress_patcher,
+        permission_seed,
     };
 
     // 消费回执缓冲：MailboxInbox::drain 写、SubagentObserver::emit 读。
@@ -2295,6 +2320,7 @@ mod tests {
         session_model: Option<&str>,
         fallback_models: &[&str],
         unavailable_models: &[&str],
+        propose_tool: Option<(&'static str, serde_json::Value)>,
     ) -> RedispatchFixture {
         let unavailable_models: Arc<HashSet<String>> = Arc::new(
             unavailable_models
@@ -2327,19 +2353,78 @@ mod tests {
                 ))
                 .unwrap()
         }
+        async fn propose_tool_chat(
+            axum::extract::State((tx, tool_name, arguments, call)): axum::extract::State<(
+                tokio::sync::mpsc::UnboundedSender<serde_json::Value>,
+                &'static str,
+                serde_json::Value,
+                Arc<std::sync::atomic::AtomicUsize>,
+            )>,
+            axum::Json(request): axum::Json<serde_json::Value>,
+        ) -> axum::response::Response {
+            let _ = tx.send(request);
+            let call = call.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let delta = if call == 0 {
+                serde_json::json!({
+                    "role": "assistant",
+                    "tool_calls": [{
+                        "index": 0, "id": "fallback-permission-call", "type": "function",
+                        "function": {"name": tool_name, "arguments": arguments.to_string()}
+                    }]
+                })
+            } else {
+                serde_json::json!({"role": "assistant", "content": "done"})
+            };
+            let finish = if call == 0 { "tool_calls" } else { "stop" };
+            axum::response::Response::builder()
+                .header(axum::http::header::CONTENT_TYPE, "text/event-stream")
+                .body(axum::body::Body::from(format!(
+                    "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+                    serde_json::json!({
+                        "id": "mock", "object": "chat.completion.chunk", "created": 0,
+                        "model": "mock", "choices": [{"index": 0, "delta": delta, "finish_reason": null}]
+                    }),
+                    serde_json::json!({
+                        "id": "mock", "object": "chat.completion.chunk", "created": 0,
+                        "model": "mock", "choices": [{"index": 0, "delta": {}, "finish_reason": finish}]
+                    })
+                )))
+                .unwrap()
+        }
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
+        let server_propose_tool = propose_tool.clone();
         let server = tokio::spawn(async move {
-            axum::serve(
-                listener,
-                axum::Router::new()
+            let app = match server_propose_tool {
+                Some((tool_name, arguments)) => axum::Router::new()
+                    .route(
+                        "/v1/chat/completions",
+                        axum::routing::post(propose_tool_chat),
+                    )
+                    .with_state((
+                        request_tx,
+                        tool_name,
+                        arguments,
+                        Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                    )),
+                None => axum::Router::new()
                     .route("/v1/chat/completions", axum::routing::post(mock_chat))
                     .with_state((request_tx, unavailable_models)),
-            )
-            .await
-            .unwrap();
+            };
+            axum::serve(listener, app).await.unwrap();
         });
         let temp = tempfile::tempdir().unwrap();
+        let registry = Arc::new(ToolRegistry::with_project_root(temp.path(), 2));
+        if let Some(("memory_add", _)) = propose_tool {
+            let memory = crate::context::MemoryManager::with_settings_and_global(
+                &crate::config::Settings::default(),
+                temp.path().to_path_buf(),
+                temp.path().join("global-memory"),
+            );
+            registry.register(Box::new(crate::tools::meta::MemoryAddTool::new(Arc::new(
+                memory,
+            ))));
+        }
         let transcript_store = Arc::new(
             crate::transcript::SubagentTranscriptStore::open(&temp.path().join("trace.db"))
                 .unwrap(),
@@ -2401,8 +2486,9 @@ mod tests {
                 is_non_root: true,
                 settings: Arc::new(settings),
                 transcript_store: Some(transcript_store),
-                tool_registry: Arc::new(ToolRegistry::new()),
+                tool_registry: registry,
                 progress_patcher: None,
+                permission_seed: None,
             },
             requests,
             server,
@@ -2431,9 +2517,79 @@ mod tests {
         }
     }
 
+    async fn assert_fallback_child_asks(tool_name: &'static str) {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let target = temp.path().join("fallback-propose.txt");
+        let arguments = if tool_name == "file_write" {
+            serde_json::json!({"path": target.to_string_lossy(), "content": "no"})
+        } else {
+            serde_json::json!({"content": "no", "scope": "project"})
+        };
+        let mut fixture = redispatch_fixture(
+            Some("session-model"),
+            &[],
+            &[],
+            Some((tool_name, arguments)),
+        )
+        .await;
+        let bridge = Arc::new(crate::teams::permission_bridge::PermissionBridge::new(
+            Duration::from_secs(5),
+        ));
+        let cache = Arc::new(crate::permissions::ProposeApprovalCache::new());
+        fixture.synthesis.permission_seed = Some(SubagentPermissionSeed {
+            root_session_id: Some("session-model".into()),
+            session_root: None,
+            root_mode: crate::config::RootPermissionMode::Propose,
+            effective_mode: crate::sandbox::EffectiveMode::Propose,
+            bridge: Some(Arc::clone(&bridge)),
+            session_rules: None,
+            propose_cache: Some(Arc::clone(&cache)),
+        });
+
+        let observed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let observed_by_waiter = Arc::clone(&observed);
+        let bridge_for_waiter = Arc::clone(&bridge);
+        let waiter = tokio::spawn(async move {
+            for _ in 0..400 {
+                if let Some(ask) = bridge_for_waiter.pending().await.into_iter().find(|ask| {
+                    ask.tool == tool_name
+                        && ask
+                            .session_rule
+                            .starts_with(&format!("propose:{tool_name}:"))
+                }) {
+                    observed_by_waiter.store(true, std::sync::atomic::Ordering::SeqCst);
+                    let _ = bridge_for_waiter.resolve(&ask.request_id, false).await;
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
+        let result = fixture
+            .synthesis
+            .apply_runtime_fallback(vec![failed_cross_provider_child(true)])
+            .await;
+        waiter.await.expect("permission waiter");
+        assert!(
+            observed.load(std::sync::atomic::Ordering::SeqCst),
+            "model-fallback child must inherit Propose: {result:?}"
+        );
+        assert!(!target.exists());
+        fixture.server.abort();
+    }
+
+    #[tokio::test]
+    async fn propose_model_fallback_file_write_publishes_bridge_pending() {
+        assert_fallback_child_asks("file_write").await;
+    }
+
+    #[tokio::test]
+    async fn propose_model_fallback_memory_add_publishes_bridge_pending() {
+        assert_fallback_child_asks("memory_add").await;
+    }
+
     #[tokio::test]
     async fn return_success_patches_original_child_progress() {
-        let mut fixture = redispatch_fixture(Some("zhipu-m2"), &[], &[]).await;
+        let mut fixture = redispatch_fixture(Some("zhipu-m2"), &[], &[], None).await;
         let patched = Arc::new(Mutex::new(Vec::new()));
         let captured = patched.clone();
         fixture.synthesis.progress_patcher = Some(Arc::new(move |child_id, info| {
@@ -2485,7 +2641,7 @@ mod tests {
     async fn task_patcher_updates_routing_without_reviving_terminal_status() {
         let home = tempfile::tempdir().expect("tempdir");
         let _wgenty_home = WgentyHomeGuard::set(home.path());
-        let mut fixture = redispatch_fixture(Some("zhipu-m2"), &[], &[]).await;
+        let mut fixture = redispatch_fixture(Some("zhipu-m2"), &[], &[], None).await;
         let progress_store: Arc<
             tokio::sync::RwLock<HashMap<String, HashMap<String, SubagentProgress>>>,
         > = Arc::new(tokio::sync::RwLock::new(HashMap::new()));
@@ -2552,7 +2708,8 @@ mod tests {
 
     #[tokio::test]
     async fn cross_provider_failure_returns_to_session_model() {
-        let mut fixture = redispatch_fixture(Some("zhipu-m2"), &["fallback-model"], &[]).await;
+        let mut fixture =
+            redispatch_fixture(Some("zhipu-m2"), &["fallback-model"], &[], None).await;
         let results = fixture
             .synthesis
             .apply_runtime_fallback(vec![failed_cross_provider_child(true)])
@@ -2582,7 +2739,7 @@ mod tests {
     #[tokio::test]
     async fn return_failure_keeps_original_failure() {
         let mut fixture =
-            redispatch_fixture(Some("zhipu-m2"), &["fallback-model"], &["zhipu-m2"]).await;
+            redispatch_fixture(Some("zhipu-m2"), &["fallback-model"], &["zhipu-m2"], None).await;
         let original = failed_cross_provider_child(true);
         let results = fixture
             .synthesis
@@ -2612,7 +2769,8 @@ mod tests {
 
     #[tokio::test]
     async fn same_provider_failure_uses_fallback_chain() {
-        let mut fixture = redispatch_fixture(Some("zhipu-m2"), &["fallback-model"], &[]).await;
+        let mut fixture =
+            redispatch_fixture(Some("zhipu-m2"), &["fallback-model"], &[], None).await;
         let results = fixture
             .synthesis
             .apply_runtime_fallback(vec![failed_cross_provider_child(false)])
@@ -2628,7 +2786,8 @@ mod tests {
 
     #[tokio::test]
     async fn no_routing_info_uses_fallback_chain() {
-        let mut fixture = redispatch_fixture(Some("zhipu-m2"), &["fallback-model"], &[]).await;
+        let mut fixture =
+            redispatch_fixture(Some("zhipu-m2"), &["fallback-model"], &[], None).await;
         let mut failed = failed_cross_provider_child(true);
         failed.model_routing = None;
         let results = fixture.synthesis.apply_runtime_fallback(vec![failed]).await;
@@ -2643,7 +2802,7 @@ mod tests {
 
     #[tokio::test]
     async fn nested_return_targets_root_session_model() {
-        let mut fixture = redispatch_fixture(Some("root-zhipu-model"), &[], &[]).await;
+        let mut fixture = redispatch_fixture(Some("root-zhipu-model"), &[], &[], None).await;
         let nested_context = fixture
             .synthesis
             .context
@@ -2657,6 +2816,7 @@ mod tests {
             transcript_store: fixture.synthesis.transcript_store.clone(),
             tool_registry: fixture.synthesis.tool_registry.clone(),
             progress_patcher: None,
+            permission_seed: fixture.synthesis.permission_seed.clone(),
         };
         let results = nested
             .apply_runtime_fallback(vec![failed_cross_provider_child(true)])
@@ -2671,7 +2831,7 @@ mod tests {
 
     #[tokio::test]
     async fn return_falls_back_to_main_when_session_model_none() {
-        let mut fixture = redispatch_fixture(None, &["fallback-model"], &[]).await;
+        let mut fixture = redispatch_fixture(None, &["fallback-model"], &[], None).await;
         let results = fixture
             .synthesis
             .apply_runtime_fallback(vec![failed_cross_provider_child(true)])
@@ -3486,6 +3646,7 @@ mod tests {
             transcript_store: None,
             tool_registry: Arc::new(ToolRegistry::new()),
             progress_patcher: None,
+            permission_seed: None,
         }
     }
 

@@ -1388,6 +1388,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn propose_override_survives_session_save_load() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SessionManager::with_dir(tmp.path().to_path_buf());
+        let session = Session::with_id("s-propose", None).with_permission_override(
+            crate::permissions::PermissionModeEntry {
+                root_mode: crate::config::RootPermissionMode::Propose,
+                effective_mode: crate::sandbox::EffectiveMode::Propose,
+            },
+        );
+
+        mgr.save(&session).await.unwrap();
+        let restarted = SessionManager::with_dir(tmp.path().to_path_buf());
+        let restored = restarted.load("s-propose").await.unwrap().unwrap();
+
+        let entry = restored.permission_override.expect("override");
+        assert_eq!(entry.root_mode, crate::config::RootPermissionMode::Propose);
+        assert_eq!(entry.effective_mode, crate::sandbox::EffectiveMode::Propose);
+    }
+
+    #[tokio::test]
     async fn unsafe_session_ids_are_rejected_before_filesystem_access() {
         let tmp = tempfile::tempdir().unwrap();
         let sessions_dir = tmp.path().join("sessions");

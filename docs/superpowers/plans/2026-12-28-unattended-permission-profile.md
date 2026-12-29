@@ -65,7 +65,7 @@ base-ref: 82b18a2f1d4d12c7d52e5b1ca69d915b643117f7
 **Interfaces:**
 - Produces: `RootPermissionMode::Propose`、`EffectiveMode::Propose`、`ModeKey::Propose`；`EffectiveMode::from_root_permission_mode(RootPermissionMode::Propose) == EffectiveMode::Propose`；`EffectiveMode::Propose.as_str() == "propose"`；`RootPermissionMode::Propose.auto_approves(_) == false`。
 
-- [ ] **Step 1: 写失败测试（sandbox 解析）**
+- [x] **Step 1: 写失败测试（sandbox 解析）**
 
 在 `src/sandbox/policy.rs` 的 `mod tests` 中追加：
 
@@ -112,7 +112,7 @@ base-ref: 82b18a2f1d4d12c7d52e5b1ca69d915b643117f7
 
 测试模块顶部确保有 `use crate::config::{ModeKey, RootPermissionMode, SandboxLevelSetting, SandboxSettings};`（按现有 import 补齐缺失项）。
 
-- [ ] **Step 2: 写失败测试（auto_approves）**
+- [x] **Step 2: 写失败测试（auto_approves）**
 
 在 `src/config/agent.rs` 文件末尾追加（若已有 `mod tests` 则并入）：
 
@@ -141,12 +141,12 @@ mod propose_mode_tests {
 }
 ```
 
-- [ ] **Step 3: 运行测试确认失败**
+- [x] **Step 3: 运行测试确认失败**
 
 Run: `cargo test -p wgenty_code propose`
 Expected: 编译错误 `no variant named Propose found`。
 
-- [ ] **Step 4: 实现枚举与映射**
+- [x] **Step 4: 实现枚举与映射**
 
 `src/config/agent.rs`——枚举与 `auto_approves`：
 
@@ -280,17 +280,17 @@ pub enum ModeKey {
                 ] {
 ```
 
-- [ ] **Step 5: 编译定位所有穷举 match**
+- [x] **Step 5: 编译定位所有穷举 match**
 
 Run: `cargo check -p wgenty_code --all-targets 2>&1 | grep -E "^(error|warning: unreachable)" -A 6 | head -80`
 Expected: 预期只有 `src/tui/app/types.rs`（`label`/`color`/`next`/`to_root_permission_mode`/`to_effective_mode`）报 `non-exhaustive patterns`。**TUI 留给 Task 8**；若出现其他文件，记录文件名与处理方式（显式列臂，加 `Propose` 到与 `Normal` 同臂并写注释"Propose 按 Normal 处理"），不要用 `_ =>`。
 
-- [ ] **Step 6: 运行测试确认通过**
+- [x] **Step 6: 运行测试确认通过**
 
 Run: `cargo test -p wgenty_code propose && cargo test -p wgenty_code sandbox::policy`
 Expected: PASS（Task 8 完成前 TUI 编译错误会阻塞 `--all-targets`，本步只跑 lib 测试；若 `cargo test` 因 TUI 编译失败，先临时完成 Task 8 Step 2 的 TUI 枚举改动再回来——两者同一 commit 也可接受）。
 
-- [ ] **Step 7: 格式化 + 提交**
+- [x] **Step 7: 格式化 + 提交**
 
 ```bash
 cargo fmt --all
@@ -322,12 +322,12 @@ integrations.sandbox.defaults_by_mode.propose. auto_approves(Propose) is false."
   - `pub fn cache_key(tool_name: &str, args: &serde_json::Value) -> String`
   - `pub struct ProposeApprovalCache` with `new()`, `contains(&self, key:&str)->bool`, `insert(&self, key:String, session_id:String)`, `remove(&self, key:&str)`, `register_request(&self, request_id:String, key:String)`, `take_request(&self, request_id:&str)->Option<String>`, `retain_session(&self, session_id:&str)->usize`, `len(&self)->usize`.
 
-- [ ] **Step 1: 核实 sha2 依赖**
+- [x] **Step 1: 核实 sha2 依赖**
 
 Run: `grep -n '^sha2' Cargo.toml || echo MISSING`
 Expected: 有 `sha2 = "0.10"`（crate 已被 sandbox/tool_metrics 使用）；若 MISSING，在 `[dependencies]` 加 `sha2 = "0.10"`。
 
-- [ ] **Step 2: 写失败测试**
+- [x] **Step 2: 写失败测试**
 
 创建 `src/permissions/propose.rs`，先写测试（实现部分留空让编译失败）：
 
@@ -455,12 +455,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 3: 运行测试确认失败**
+- [x] **Step 3: 运行测试确认失败**
 
 Run: `cargo test -p wgenty_code permissions::propose`
 Expected: 编译错误（`propose_gate` 等未定义）。
 
-- [ ] **Step 4: 实现**
+- [x] **Step 4: 实现**
 
 在 `src/permissions/propose.rs` 顶部（`mod tests` 之前）写入：
 
@@ -664,12 +664,12 @@ pub use propose::{
 };
 ```
 
-- [ ] **Step 5: 运行测试确认通过**
+- [x] **Step 5: 运行测试确认通过**
 
 Run: `cargo test -p wgenty_code permissions::propose`
 Expected: PASS（8 个测试）。
 
-- [ ] **Step 6: 格式化 + 提交**
+- [x] **Step 6: 格式化 + 提交**
 
 ```bash
 cargo fmt --all
@@ -695,7 +695,7 @@ without preserve_order (locked by test)."
 - Consumes: Task 2 全部导出。
 - Produces: `DaemonState.propose_cache: Arc<ProposeApprovalCache>`；`RootToolPort.propose_cache: Arc<ProposeApprovalCache>`；`RootToolPort::with_propose_cache(self, cache) -> Self`（测试 builder）。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `src/daemon/run_loop.rs` 的 `mod tests` 中追加（先读 `:4496-4560` 现有测试，复用其 `state`/registry/file_write 构造方式；下面的 `make_state_with_write_tool()` 代表现有测试里构造 `Arc<DaemonState>` + 注册 `file_write` 的 helper，按实际名称替换）：
 
@@ -773,12 +773,12 @@ without preserve_order (locked by test)."
 
 说明：`with_test_permission_entry` 是本 task 新增的测试 builder，用于让 `session_permission_entry()` 在 `state: None` 时返回指定 entry（现在它 fallback 到 `permission_modes.get(&root)`，测试里 root 是 cwd，不易控制）。`clone_port`/`wait_for_pending`/`make_state_with_write_tool` 若现有测试模块没有同名 helper，按现有等价模式内联实现，**不要**为此改生产代码。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p wgenty_code propose_root_port`
 Expected: 编译错误（`with_propose_cache` / `with_test_permission_entry` 不存在）。
 
-- [ ] **Step 3: `DaemonState` 加字段**
+- [x] **Step 3: `DaemonState` 加字段**
 
 `src/daemon/state.rs` 字段声明（紧跟 `needs_you_store` 之后）：
 
@@ -794,7 +794,7 @@ Expected: 编译错误（`with_propose_cache` / `with_test_permission_entry` 不
             propose_cache: Arc::new(crate::permissions::ProposeApprovalCache::new()),
 ```
 
-- [ ] **Step 4: `RootToolPort` 加字段与 builder**
+- [x] **Step 4: `RootToolPort` 加字段与 builder**
 
 `run_loop.rs` 结构体字段（`state` 之前）：
 
@@ -838,7 +838,7 @@ Expected: 编译错误（`with_propose_cache` / `with_test_permission_entry` 不
         }
 ```
 
-- [ ] **Step 5: `execute` 接入 gate**
+- [x] **Step 5: `execute` 接入 gate**
 
 `RootToolPort::execute` 中把 "// 1. Policy validation" 整段替换为：
 
@@ -876,7 +876,7 @@ Expected: 编译错误（`with_propose_cache` / `with_test_permission_entry` 不
         };
 ```
 
-- [ ] **Step 6: `resolve_ask` 登记请求 + 缓存短路 + insert 兜底**
+- [x] **Step 6: `resolve_ask` 登记请求 + 缓存短路 + insert 兜底**
 
 `resolve_ask` 开头的 `rule_approved` 短路扩展为：
 
@@ -935,7 +935,7 @@ Expected: 编译错误（`with_propose_cache` / `with_test_permission_entry` 不
         }
 ```
 
-- [ ] **Step 7: 幂等测试**
+- [x] **Step 7: 幂等测试**
 
 追加：
 
@@ -973,7 +973,7 @@ Expected: 编译错误（`with_propose_cache` / `with_test_permission_entry` 不
     }
 ```
 
-- [ ] **Step 7b: checkpoint 锁定测试**
+- [x] **Step 7b: checkpoint 锁定测试**
 
 `src/tools/mod.rs` 现有 `Plan` 跳过 `maybe_capture_pre_edit` 的测试旁（先 `rg -n "Plan" src/tools/mod.rs | rg -n "test|checkpoint"` 定位，复用其 `ToolContext` 构造方式）追加：
 
@@ -1002,12 +1002,12 @@ Expected: 编译错误（`with_propose_cache` / `with_test_permission_entry` 不
 
 （`CheckpointStore::new`/`list_files`/`test_agent_context` 按现有 API 与测试 helper 的实际名称调整；若 `maybe_capture_pre_edit` 的参数与示例不同，以其签名为准。）
 
-- [ ] **Step 8: 运行测试确认通过**
+- [x] **Step 8: 运行测试确认通过**
 
 Run: `cargo test -p wgenty_code propose_ && cargo test -p wgenty_code run_loop && cargo test -p wgenty_code propose_mode_still_captures`
 Expected: PASS（含现有 `run_loop` 测试无回归）。
 
-- [ ] **Step 9: 格式化 + 提交**
+- [x] **Step 9: 格式化 + 提交**
 
 ```bash
 cargo fmt --all
@@ -1034,7 +1034,7 @@ rule into session_rules."
 - Consumes: `DaemonState.propose_cache`（Task 3）、Task 2 导出。
 - Produces: `SubagentPermissionContext.propose_cache: Arc<ProposeApprovalCache>`；`TaskTool::with_propose_cache(self, Arc<ProposeApprovalCache>) -> Self`。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `guarding_tool_port.rs` 的 `mod tests` 中追加（先读 `:470-560`，复用 `make_port`/`registry`/bridge 的现有构造方式；下面 `make_port_with(perm)` 代表现有 helper）：
 
@@ -1098,12 +1098,12 @@ rule into session_rules."
 
 （`port.clone()`：`GuardingToolPort<'_>` 若未实现 `Clone`，用 `Arc` 包装或按现有测试用 `tokio::spawn` + 生命周期方案——先看 `:470-535` 现有测试如何跨 await 持有 port。）
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p wgenty_code propose_subagent`
 Expected: 编译错误（`propose_cache` 字段不存在）。
 
-- [ ] **Step 3: `SubagentPermissionContext` 加字段**
+- [x] **Step 3: `SubagentPermissionContext` 加字段**
 
 ```rust
     /// Propose-mode approvals shared with the root port (design D6).
@@ -1113,7 +1113,7 @@ Expected: 编译错误（`propose_cache` 字段不存在）。
 `headless()` 初始化：`propose_cache: Arc::new(crate::permissions::ProposeApprovalCache::new()),`。
 **编译器会列出所有其他 `SubagentPermissionContext { ... }` 字面量构造点**（`tools/meta/task.rs:303`、`teams/subagent_loop.rs:1113` 若为字面量、以及各测试）——逐一补字段，测试里用 `Arc::new(ProposeApprovalCache::new())`。
 
-- [ ] **Step 4: `TaskTool` builder + 注入**
+- [x] **Step 4: `TaskTool` builder + 注入**
 
 `TaskTool` 字段（`session_rules` 之后）：
 
@@ -1145,7 +1145,7 @@ Expected: 编译错误（`propose_cache` 字段不存在）。
 
 `daemon/state.rs:1481-1482` 构造链追加：`.with_propose_cache(Arc::clone(&propose_cache))`（`propose_cache` 变量在 Task 3 Step 3 的 `DaemonState::new` 内是内联 `Arc::new(...)`——改为先 `let propose_cache = Arc::new(crate::permissions::ProposeApprovalCache::new());` 再在两处使用）。
 
-- [ ] **Step 5: `GuardingToolPort::execute` 接入 gate**
+- [x] **Step 5: `GuardingToolPort::execute` 接入 gate**
 
 把 `let decision = { let rules = ...; validate_tool_call_shared(...) }` 替换为：
 
@@ -1187,7 +1187,7 @@ Expected: 编译错误（`propose_cache` 字段不存在）。
 
 （若原代码的 `Err` 分支已经 `return`，则保持原结构，只在 `Ok` 分支前加 gate——以最小 diff 为准。）
 
-- [ ] **Step 6: `GuardingToolPort::resolve_ask` 签名 + 短路 + 登记**
+- [x] **Step 6: `GuardingToolPort::resolve_ask` 签名 + 短路 + 登记**
 
 签名改为 `async fn resolve_ask(&self, perm: &PermissionRequest, args: &serde_json::Value) -> Result<(), ToolResponse>`；`execute` 调用处传 `&req.arguments`。
 
@@ -1224,12 +1224,12 @@ Expected: 编译错误（`propose_cache` 字段不存在）。
 
 `bridge.request_with_timeout(...)` 之后、`if approved` 判断前：`self.permission.propose_cache.take_request(&request_id);`（无论结果，子代理超时路径由 `WaiterGuard` 收尾，这里显式清侧表）。
 
-- [ ] **Step 7: 运行测试确认通过**
+- [x] **Step 7: 运行测试确认通过**
 
 Run: `cargo test -p wgenty_code propose_subagent && cargo test -p wgenty_code guarding_tool_port && cargo test -p wgenty_code task::`
 Expected: PASS。
 
-- [ ] **Step 8: 格式化 + 提交**
+- [x] **Step 8: 格式化 + 提交**
 
 ```bash
 cargo fmt --all
@@ -1254,7 +1254,7 @@ re-asked by subagents of the same daemon."
 - Consumes: `state.propose_cache`、`is_propose_rule`、`propose_gate`、`propose_permission_request`（Task 2/3）。
 - Produces: 无新公开接口；行为变化仅限 `propose:` 前缀请求。
 
-- [ ] **Step 1: 写失败测试（handler 层）**
+- [x] **Step 1: 写失败测试（handler 层）**
 
 在 `src/daemon/handlers/tests.rs` 追加（先 grep 该文件里现有 `resolve-permission` / `permission-mode` 测试，复用其 `TestApp`/`Router` 构造 helper，名称按实际替换）：
 
@@ -1363,12 +1363,12 @@ re-asked by subagents of the same daemon."
 
 （先确认 `approve_tool` 的路由路径——`src/daemon/mod.rs` 里 `POST .../approve`——以及 `ExecuteToolRequest`/`ResolveSubagentPermissionRequest` 字段名与示例一致。）
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p wgenty_code propose_ && cargo test -p wgenty_code approve_tool_rejects`
 Expected: FAIL（`always` 仍写规则 / `execute_tool` 直接放行 / `approve_tool` 返回 200）。
 
-- [ ] **Step 3: 实现 resolve handler 切断**
+- [x] **Step 3: 实现 resolve handler 切断**
 
 `handlers/permissions.rs` `resolve_subagent_permission` 中把 `Outcome::Resolved => { ... }` 分支改为：
 
@@ -1404,7 +1404,7 @@ Expected: FAIL（`always` 仍写规则 / `execute_tool` 直接放行 / `approve_
 
 `ResolveSubagentPermissionRequest` 若没有 `session_id` 字段，则用 pending approval 的 `from`（root 端口的 `from` 就是 session id）：在 `resolve` 之前 `let from = state.permission_bridge.pending().await.into_iter().find(|a| a.request_id == body.request_id).map(|a| a.from);`，然后 `insert(key, from.unwrap_or_else(|| "unknown".into()))`。**优先用 `from`**，不改请求模型。
 
-- [ ] **Step 4: `execute_tool` gate**
+- [x] **Step 4: `execute_tool` gate**
 
 `handlers/tools.rs::execute_tool` 中 `let decision = { ... validate_tool_call_shared ... }` 之前插入：
 
@@ -1435,7 +1435,7 @@ Expected: FAIL（`always` 仍写规则 / `execute_tool` 直接放行 / `approve_
 
 `Ask` 分支里 `let mode_auto = mode_entry.root_mode.auto_approves(tool_name);` 改为 `let mode_auto = !crate::permissions::is_propose_rule(&req.session_rule) && mode_entry.root_mode.auto_approves(tool_name);`（Propose 的 `auto_approves` 本就 false，此处是显式防御）。该分支最终返回 `permission_required: Some(PermissionRequiredInfo { session_rule: req.session_rule, .. })`——客户端拿到的就是 `propose:` 规则，随后走 resolve handler 的 Propose 路径（Task 5 Step 3），`request_id` 由客户端用 `pending-permissions` 查询（root 端口路径）；对 `/tools/execute` 直接返回的 `permission_required`（无 request_id），客户端**不能**用 `/tools/execute` + `approve_tool` 绕过——这正是 Step 5 拒绝 `propose:` 的原因。
 
-- [ ] **Step 5: `approve_tool` 拒绝 `propose:` 规则**
+- [x] **Step 5: `approve_tool` 拒绝 `propose:` 规则**
 
 ```rust
 pub async fn approve_tool(
@@ -1455,12 +1455,12 @@ pub async fn approve_tool(
 
 返回类型从 `Json<...>` 改为 `Result<Json<...>, StatusCode>`——确认 axum 路由接受（接受）。`unapprove_tool` 不改（移除无害）。
 
-- [ ] **Step 6: 运行测试确认通过**
+- [x] **Step 6: 运行测试确认通过**
 
 Run: `cargo test -p wgenty_code handlers::`
 Expected: PASS（含上述 4 个新测试 + 现有 handler 测试无回归）。
 
-- [ ] **Step 7: 格式化 + 提交**
+- [x] **Step 7: 格式化 + 提交**
 
 ```bash
 cargo fmt --all
@@ -1479,7 +1479,7 @@ git commit -m "feat(permissions): resolve handler ignores always for propose: as
 - Consumes: Task 1 枚举。
 - Produces: 无。
 
-- [ ] **Step 1: 写测试**
+- [x] **Step 1: 写测试**
 
 `mode_store.rs` tests：
 
@@ -1519,12 +1519,12 @@ git commit -m "feat(permissions): resolve handler ignores always for propose: as
     }
 ```
 
-- [ ] **Step 2: 运行测试**
+- [x] **Step 2: 运行测试**
 
 Run: `cargo test -p wgenty_code mode_store && cargo test -p wgenty_code memory_session`
 Expected: PASS（设计断言"无需改代码"；若 FAIL，说明持久化路径有未预见的枚举分支——按 Debug Gate 处理，不要硬改测试）。
 
-- [ ] **Step 3: 提交**
+- [x] **Step 3: 提交**
 
 ```bash
 git add src/permissions/mode_store.rs src/context/memory_session.rs
@@ -1544,7 +1544,7 @@ git commit -m "test(permissions): lock that propose persists (unlike Plan) acros
 - Consumes: `RootPermissionMode::Propose`、`EffectiveMode::Propose`。
 - Produces: `AgentMode::Propose`；`AgentMode::label() == "PROPOSE"`；`next()` 环 Normal → PlanMode → Propose → AcceptEdits → Yolo → Normal。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 `types.rs` tests（现有 `mod tests` 在 `:110+`）：
 
@@ -1609,12 +1609,12 @@ mod tests {
 
 （`PermissionResponder` 的实际定义在 `tui/app/types.rs`——若不是 tuple struct 包 `Option<Sender>`，按实际调整 `rx.blocking_recv()` 的断言方式。）
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p wgenty_code propose_mode_maps && cargo test -p wgenty_code propose_ask_treats`
 Expected: 编译错误（`AgentMode::Propose` 不存在）。
 
-- [ ] **Step 3: 实现 `AgentMode::Propose`**
+- [x] **Step 3: 实现 `AgentMode::Propose`**
 
 ```rust
 pub enum AgentMode {
@@ -1638,7 +1638,7 @@ pub enum AgentMode {
             AgentMode::Propose => crate::sandbox::EffectiveMode::Propose,
 ```
 
-- [ ] **Step 4: 权限面板隐藏 Always**
+- [x] **Step 4: 权限面板隐藏 Always**
 
 `handle_key`：
 
@@ -1671,12 +1671,12 @@ impl PermissionState {
 
 `render` 中 `lines.push(Line::from(Span::styled(" [y] Allow once    [a] Always allow    [n] Deny", ...)))` 改为 `lines.push(Line::from(Span::styled(state.hint_line(), ...)))`。
 
-- [ ] **Step 5: 运行测试 + 全量编译**
+- [x] **Step 5: 运行测试 + 全量编译**
 
 Run: `cargo test -p wgenty_code tui:: && cargo check -p wgenty_code --all-targets`
 Expected: PASS；`--all-targets` 零 error（Task 1 遗留的 TUI 编译错误至此消除）。
 
-- [ ] **Step 6: 格式化 + 提交**
+- [x] **Step 6: 格式化 + 提交**
 
 ```bash
 cargo fmt --all
@@ -1699,7 +1699,7 @@ git commit -m "feat(tui): add Propose to the Shift+Tab mode cycle; permission pa
 - Consumes: 后端 `"propose"` 字符串、`session_rule` 的 `propose:` 前缀。
 - Produces: `PermissionMode` 含 `"propose"`；`export function isProposeRule(rule: string): boolean`。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 `web/src/features/permissions/PermissionModal.test.tsx`：
 
@@ -1753,12 +1753,12 @@ describe("isPermissionMode", () => {
 
 （`isPermissionMode` 当前不是 `export`——本 task 导出它以便测试。）
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cd web && npx vitest run src/features/permissions src/state`
 Expected: FAIL（`propose` 不是合法 mode / Always 按钮仍渲染）。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 `types.ts`：
 
@@ -1810,12 +1810,12 @@ const MODE_ORDER: PermissionMode[] = ["normal", "accept_edits", "propose", "yolo
 
 并把 `import type { PermissionDecision } from "../../api/types";` 改为同时导入 `isProposeRule`。
 
-- [ ] **Step 4: 运行测试 + lint + 类型检查**
+- [x] **Step 4: 运行测试 + lint + 类型检查**
 
 Run: `cd web && npx vitest run && npx tsc --noEmit -p tsconfig.json`
 Expected: PASS（若项目无 `tsc` 脚本，用 `npm run build` 或 `npm run lint` 中实际存在的命令）。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add web/src/api/types.ts web/src/state/sessionManager.ts web/src/features/chat/ModelModeChips.tsx web/src/features/permissions/PermissionModal.tsx web/src/features/permissions/PermissionModal.test.tsx
@@ -1831,7 +1831,7 @@ git commit -m "feat(web): add propose mode chip; PermissionModal hides Always fo
 - Modify: `docs/SANDBOX.md`（矩阵表）
 - Modify: `CHANGELOG.md`
 
-- [ ] **Step 1: 文档**
+- [x] **Step 1: 文档**
 
 `settings.json.example`：找到 `permission_mode` 行，注释追加 `// "propose": unattended — read-only tools run, every write needs approval`。
 `docs/SANDBOX.md`：模式矩阵表加一行 `| Propose | Standard | HardFail | Full |`（按表头列顺序；先读表头）。
@@ -1841,17 +1841,17 @@ git commit -m "feat(web): add propose mode chip; PermissionModal hides Always fo
 - `feat(permissions)`: add `Propose` mode — read-only tools run directly, every non-read-only call waits for a human; approvals cover byte-identical retries within the daemon process and are never persisted as rules. Rollback note: a `permission-modes.json` containing `"propose"` is treated as corrupt by older binaries (all projects fall back to Normal).
 ```
 
-- [ ] **Step 2: 全量验证**
+- [x] **Step 2: 全量验证**
 
 Run: `cargo fmt --all -- --check && cargo clippy -p wgenty_code --all-targets -- -D warnings && cargo test -p wgenty_code --all && cd web && npm test`
 Expected: 零 warning、全绿。
 
-- [ ] **Step 3: OpenSpec 校验 + 勾选 tasks.md**
+- [x] **Step 3: OpenSpec 校验 + 勾选 tasks.md**
 
 Run: `openspec validate unattended-permission-profile --strict`
 Expected: valid。然后把 `openspec/changes/unattended-permission-profile/tasks.md` 中 1.1–4.3 全部勾选（`- [ ]` → `- [x]`）。
 
-- [ ] **Step 4: 提交**
+- [x] **Step 4: 提交**
 
 ```bash
 git add settings.json.example docs/SANDBOX.md CHANGELOG.md openspec/changes/unattended-permission-profile/tasks.md
@@ -1872,3 +1872,55 @@ git commit -m "docs(permissions): document Propose mode (settings example, sandb
 **Placeholder scan**：T3/T4/T5 的测试代码引用了 `make_state_with_write_tool`/`clone_port`/`wait_for_pending`/`make_port_with`/`test_app`/`post_json` 等 helper，均已标注"按现有测试模块实际名称替换/内联"，这是对执行者的明确指令而非占位。
 
 **Type consistency**：`propose_cache_key`（mod 导出别名）/ `cache_key`（模块内）在 T2 定义，T3–T5 一致使用 `crate::permissions::propose_cache_key`。`is_propose_rule`、`propose_gate(mode, Option<&dyn Tool>, bool)`、`propose_permission_request(&str, &Value)` 全计划一致。`ProposeApprovalCache::insert(String, String)` 三处调用一致。`resolve_ask` 第三参数 `args: &serde_json::Value` 在 T3/T4 分别声明并使用。
+
+---
+
+# Final Review 修复任务（范围扩展）
+
+修复设计：`docs/superpowers/specs/2026-12-28-unattended-permission-profile-fix-design.md`（F1–F5）。这些任务在整分支 final review 判 BLOCK 后追加，目标是消除 headless 子代理的 Propose 绕过、修复遗留 `/tools/execute` 的 AllowOnce 闭环、封堵 CLI headless、并隔离缓存 key 的跨项目复用。
+
+### Task 10: headless 子代理权限继承（F1）
+
+**Files:** `src/teams/guarding_tool_port.rs`（builder + `SubagentPermissionSeed`）、`src/tools/meta/rlm/mod.rs`、`src/tools/meta/rlm/pipeline.rs`、`src/tools/meta/run_script.rs`、`src/teams/subagent_loop.rs`、`src/daemon/state.rs`、`src/tools/meta/task.rs`（`root_session_id` 注入若需要）
+**Interfaces:** Produces `SubagentPermissionSeed { root_mode, effective_mode, bridge: Option<Arc<PermissionBridge>>, session_rules: Option<Arc<RwLock<HashSet<String>>>>, propose_cache: Option<Arc<ProposeApprovalCache>> }`；`SubagentPermissionContext::{with_inherited_mode, with_bridge, with_session_rules, with_propose_cache}`；`RlmDelegateTool::with_permission_bridge/with_session_rules/with_propose_cache`（RunScript 同）。
+- [x] **Step 1:** 写失败测试——Propose root 下 RLM/RunScript/fallback 子代理调 `file_write` 与 `memory_add` 必须产生 bridge pending（当前直接 Allow）。
+- [x] **Step 2:** 实现 builder + seed + 工具字段/注入 + pipeline/RunScript/fallback 穿透。
+- [x] **Step 3:** 测试转绿；非 Propose 回归；clippy；提交。
+
+### Task 11: RunScript 裸 exec 权限化（F1 收尾）
+
+**Files:** `src/tools/meta/run_script.rs`
+- [x] **Step 1:** Propose 下 RunScript `exec(cmd)` 不直接执行（禁用并报错，或改走带权限工具路径）。
+- [x] **Step 2:** 测试 + 提交。
+
+### Task 12: approve-propose 端点 + TUI AllowOnce 接线（F2）
+
+**Files:** `src/daemon/handlers/tools.rs`（新端点）、`src/daemon/mod.rs`（路由）、`src/tui/agent/adapters.rs`、`src/tui/client/*`（`approve_propose` 方法）
+**Interfaces:** `POST /api/v1/tools/approve-propose { session_rule, session_id, arguments }`；服务端校验 `is_propose_rule` + `propose_cache_key(tool, arguments)` 的 digest 前缀与 session_rule 中的短 digest 一致后 `cache.insert`。
+- [x] **Step 1:** 写失败测试——端到端 AllowOnce 闭环 + 篡改 arguments → 400 + 非 propose → 400。
+- [x] **Step 2:** 实现端点 + TUI 客户端接线。
+- [x] **Step 3:** 测试转绿；提交。
+
+### Task 13: CLI headless RegistryToolPort gate（F3）
+
+**Files:** `src/cli/headless_runtime.rs`
+- [x] **Step 1:** `with_effective_mode(Propose)` 下非只读 deny/Ask、只读直跑的失败测试。
+- [x] **Step 2:** 加 gate（本地 cache，无 bridge fail-closed）。
+- [x] **Step 3:** 测试 + 提交。
+
+### Task 14: 缓存 key 加 session scope（F4）
+
+**Files:** `src/permissions/propose.rs`（`ProposeScope` + `cache_key(scope, tool, args)`）、`src/daemon/run_loop.rs`、`src/teams/guarding_tool_port.rs`（`root_session_id` 字段）、`src/daemon/handlers/tools.rs`、`src/tools/meta/task.rs`
+- [x] **Step 1:** A/B 跨项目同参数不命中 + 同 session 切 worktree 不命中的失败测试。
+- [x] **Step 2:** 实现 scope 穿透。
+- [x] **Step 3:** 测试转绿；提交。
+
+### Task 15: 附带项 + spec 补测 + 全量验证（F5）
+
+**Files:** `src/sandbox/policy.rs`（显式 fail_mode 臂）、`src/daemon/handlers/sessions.rs` + `src/daemon/state.rs`（retain_session 接线）、`web/src/features/permissions/PermissionModal.tsx`（Propose 文案）、各测试文件
+- [x] **Step 1:** spec 补测（Needs You kind==permission、grep 只读、fail_mode_by_mode[propose]、离开 Propose 缓存被忽略）。
+- [x] **Step 2:** 附带项实现 + 测试。
+- [x] **Step 3:** 全量验证 + openspec validate；提交。
+
+### Task 16: approve-propose 防伪造（round-2 Important）
+- [x] 修复：`/tools/execute` 登记 ask、approve-propose 消费登记项 + 强制 16 hex + key 匹配 + 一次性。commit 6e8a750d。scoped re-review all ADDRESSED。

@@ -107,6 +107,8 @@
       "token_budget_k": null,
       "max_rounds": 500,
       "plan_mode": null,
+      // Subagent mode override ("normal" | "accept_edits" | "yolo" | "propose"; null = follow root session).
+      // "propose": unattended — read-only tools run, every write needs approval
       "permission_mode": null,
       "ask_strategy": "escalate_to_user",
       "explore_readonly": true,

@@ -1191,6 +1191,51 @@ mod external_tool_tests {
         assert_eq!(turn.file_count, 0, "plan mode must not capture files");
     }
 
+    #[tokio::test]
+    async fn propose_mode_still_captures_pre_edit() {
+        // T-Checkpoint (change `unattended-permission-profile`): only Plan
+        // skips capture — Propose-approved writes must be checkpointed for
+        // /undo, mirroring the Plan test above with the new mode.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        std::fs::write(root.join("cp.txt"), "before").expect("seed file");
+        let registry = ToolRegistry::with_project_root(root, 10);
+        let store = registry.checkpoint_store.clone();
+        store.begin_turn("turn-propose").expect("begin turn");
+        let root_agent =
+            crate::agent::AgentExecutionContext::root(crate::agent::SessionId::new("s"));
+        let context = ToolContext {
+            agent: &root_agent,
+            invocation_id: crate::agent::ToolInvocationId::new("inv-propose"),
+            origin_turn_id: Some("turn-propose"),
+            workdir: Some(root),
+            effective_mode: crate::sandbox::EffectiveMode::Propose,
+            checkpoint: Some(store.as_ref()),
+        };
+        registry
+            .execute_with_context(
+                &context,
+                "file_write",
+                serde_json::json!({"path": "cp.txt", "content": "after"}),
+            )
+            .await
+            .expect("write executes");
+        let infos = store.list().unwrap();
+        let turn = infos
+            .iter()
+            .find(|t| t.turn_id == "turn-propose")
+            .expect("propose turn snapshot exists");
+        assert_eq!(
+            turn.file_count, 1,
+            "Propose-approved writes must be checkpointed for /undo"
+        );
+        assert!(
+            turn.files.iter().any(|f| f.path.ends_with("cp.txt")),
+            "the written file must be in the manifest: {:?}",
+            turn.files
+        );
+    }
+
     #[test]
     fn external_tools_keep_names_unless_they_collide() {
         let registry = ToolRegistry::new();

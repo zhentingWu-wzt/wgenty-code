@@ -865,6 +865,11 @@ pub struct DaemonState {
     /// Persistent Needs you inbox (change `needs-you-core`): every pending
     /// question / approval, survives restarts, readable via GET /needs-you.
     pub needs_you_store: Arc<crate::daemon::needs_you::NeedsYouStore>,
+    /// Process-local approvals for Propose asks (change
+    /// `unattended-permission-profile`). Shared by root + subagent ports
+    /// like `tool_executor.session_rules`; never persisted, cleared on
+    /// restart (design D2/D6).
+    pub propose_cache: Arc<crate::permissions::ProposeApprovalCache>,
     /// Per-project permission modes (root + effective). Each project (by
     /// canonical working dir) owns an independent entry; defaults to Normal.
     pub permission_modes: PermissionModeStore,
@@ -1221,6 +1226,11 @@ impl DaemonState {
             crate::daemon::interaction_bridge::InteractionBridge::new().with_sink(needs_you_sink),
         );
         let shared_session_rules = Arc::new(RwLock::new(HashSet::<String>::new()));
+        // Process-local Propose approvals (change `unattended-permission-
+        // profile`, design D2): hoisted into a binding so the root port, the
+        // resolve handler and TaskTool/subagent wiring (Task 4/5) all share
+        // the ONE instance, the same pattern as `shared_session_rules`.
+        let propose_cache = Arc::new(crate::permissions::ProposeApprovalCache::new());
         let root_mode = Arc::new(std::sync::RwLock::new(RootPermissionMode::Normal));
         let effective_mode = Arc::new(std::sync::RwLock::new(
             crate::sandbox::EffectiveMode::Normal,
@@ -1480,6 +1490,7 @@ impl DaemonState {
             .with_session_permission_resolver(session_permission_resolver.clone())
             .with_permission_bridge(permission_bridge.clone())
             .with_session_rules(shared_session_rules.clone())
+            .with_propose_cache(Arc::clone(&propose_cache))
             .with_root_mode(root_mode.clone())
             .with_effective_mode(effective_mode.clone())
             .with_root_cause_runtime(root_cause_runtime_handle.clone())
@@ -1502,7 +1513,12 @@ impl DaemonState {
                     progress_store.clone(),
                     transcript_store.clone(),
                 )
-                .with_session_settings_resolver(session_settings_resolver.clone());
+                .with_session_settings_resolver(session_settings_resolver.clone())
+                .with_session_permission_resolver(session_permission_resolver.clone())
+                .with_permission_bridge(permission_bridge.clone())
+                .with_session_rules(shared_session_rules.clone())
+                .with_propose_cache(Arc::clone(&propose_cache))
+                .with_permission_modes(permission_modes.clone());
                 registry.register(Box::new(rlm_tool));
             }
 
@@ -1513,7 +1529,12 @@ impl DaemonState {
                     weak_reg.clone(),
                     coordinator.clone(),
                     transcript_store.clone(),
-                );
+                )
+                .with_session_permission_resolver(session_permission_resolver.clone())
+                .with_permission_bridge(permission_bridge.clone())
+                .with_session_rules(shared_session_rules.clone())
+                .with_propose_cache(Arc::clone(&propose_cache))
+                .with_permission_modes(permission_modes.clone());
                 registry.register(Box::new(run_script_tool));
             }
 
@@ -1686,6 +1707,7 @@ impl DaemonState {
             permission_bridge,
             interaction_bridge,
             needs_you_store,
+            propose_cache,
             permission_modes,
             effective_mode,
             transcript_store: sse_transcript_store,
@@ -2345,6 +2367,7 @@ impl DaemonState {
         for sid in &stale {
             poll_times.remove(sid);
             progress.remove(sid);
+            self.propose_cache.retain_session(sid);
         }
 
         if !stale.is_empty() {

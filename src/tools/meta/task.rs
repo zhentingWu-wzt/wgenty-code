@@ -102,7 +102,7 @@ use transcript::build_transcript;
 
 pub(crate) type SessionSettingsResolver =
     Arc<dyn Fn(&str) -> anyhow::Result<Settings> + Send + Sync>;
-type SessionPermissionResolver =
+pub(crate) type SessionPermissionResolver =
     Arc<dyn Fn(&str) -> crate::permissions::PermissionModeEntry + Send + Sync>;
 
 pub struct TaskTool {
@@ -126,6 +126,12 @@ pub struct TaskTool {
     permission_bridge: Option<Arc<PermissionBridge>>,
     /// Optional shared session rules with the root ToolExecutor.
     session_rules: Option<Arc<RwLock<HashSet<String>>>>,
+    /// Shared Propose approval cache (root + subagents, change
+    /// `unattended-permission-profile` design D6). When absent (tests /
+    /// headless construction) each subagent snapshot gets a private empty
+    /// cache, matching pre-wiring behavior (the Propose gate only fires for
+    /// Propose-mode subagents anyway).
+    propose_cache: Option<Arc<crate::permissions::ProposeApprovalCache>>,
     /// Shared root agent permission mode (Yolo/AcceptEdits/Normal).
     /// Subagents snapshot the current value at spawn time. Uses std::sync so
     /// `build_permission_context` can read it without an async context.
@@ -166,6 +172,7 @@ impl TaskTool {
             transcript_store,
             permission_bridge: None,
             session_rules: None,
+            propose_cache: None,
             root_mode: Arc::new(std::sync::RwLock::new(RootPermissionMode::Normal)),
             effective_mode: Arc::new(std::sync::RwLock::new(
                 crate::sandbox::EffectiveMode::Normal,
@@ -205,6 +212,18 @@ impl TaskTool {
 
     pub fn with_session_rules(mut self, rules: Arc<RwLock<HashSet<String>>>) -> Self {
         self.session_rules = Some(rules);
+        self
+    }
+
+    /// Share the daemon's Propose approval cache with spawned subagents, so a
+    /// root-approved identical call is not re-asked when a subagent of the
+    /// same daemon makes it (design D6). The subagent snapshot falls back to a
+    /// private empty cache when unset.
+    pub fn with_propose_cache(
+        mut self,
+        cache: Arc<crate::permissions::ProposeApprovalCache>,
+    ) -> Self {
+        self.propose_cache = Some(cache);
         self
     }
 
@@ -300,6 +319,15 @@ impl TaskTool {
         let workspace = settings.storage.working_dir.clone();
         let limits = &settings.agent.subagent;
         let entry = self.permission_entry_for_session(session_id, workdir);
+        // `agent.subagent.permission_mode` (spec: Optional mode override):
+        // a concrete value replaces the root session's mode for this subagent
+        // in both directions (root Propose + explicit Normal, root Normal +
+        // explicit Propose). `None` → follow the root session (design: mode follow).
+        let (root_mode, effective_mode) = crate::teams::resolve_subagent_mode_override(
+            limits.permission_mode.as_deref(),
+            entry.root_mode,
+            entry.effective_mode,
+        );
         SubagentPermissionContext {
             policy: ToolPermissionPolicy::new(workspace),
             session_rules: self
@@ -316,10 +344,18 @@ impl TaskTool {
                 &settings.integrations.guardian,
             )),
             agent_id: agent_id.to_string(),
-            root_mode: entry.root_mode,
-            effective_mode: entry.effective_mode,
+            root_session_id: session_id.to_string(),
+            session_root: workdir
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_else(|| settings.storage.working_dir.clone()),
+            root_mode,
+            effective_mode,
             denial_log: Arc::new(Mutex::new(Vec::new())),
             event_log: Arc::new(Mutex::new(Vec::new())),
+            propose_cache: self
+                .propose_cache
+                .clone()
+                .unwrap_or_else(|| Arc::new(crate::permissions::ProposeApprovalCache::new())),
         }
     }
 
@@ -476,12 +512,19 @@ impl TaskTool {
             .filter(|name| name != "task" && name != "delegate")
             .collect();
         let timeout_secs = settings.agent.subagent.timeout_secs;
-        let workdir: Option<std::path::PathBuf> = Some(settings.storage.working_dir.clone());
+        // Structural fallback must keep the ORIGINAL session root so the
+        // Propose cache scope does not drift (verify CRITICAL 2).
+        let workdir: Option<std::path::PathBuf> = Some(
+            context
+                .workdir
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_else(|| settings.storage.working_dir.clone()),
+        );
         let permission = self.build_permission_context(
             &child_agent_id_str,
             context.agent.session_id.as_str(),
             &settings,
-            Some(settings.storage.working_dir.as_path()),
+            workdir.as_deref(),
         );
 
         let started_at = chrono::Utc::now().timestamp_millis();

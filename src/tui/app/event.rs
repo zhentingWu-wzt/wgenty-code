@@ -698,8 +698,10 @@ impl App {
                     tool_name,
                     rule
                 );
-                // Yolo mode: auto-approve all permissions
-                if self.mode == AgentMode::Yolo {
+                // Propose always requires a human decision, even when the
+                // local TUI mode would otherwise auto-approve the tool.
+                // Yolo mode: auto-approve all non-Propose permissions.
+                if self.mode == AgentMode::Yolo && !crate::permissions::is_propose_rule(&rule) {
                     let _ = responder
                         .0
                         .expect("responder exists in auto-approve mode")
@@ -709,6 +711,7 @@ impl App {
                 // AcceptEdits: match on tool_name, not session_rule.
                 // session_rule is often `path:…` / `command:…` and never equals a tool name.
                 if self.mode == AgentMode::AcceptEdits
+                    && !crate::permissions::is_propose_rule(&rule)
                     && self
                         .mode
                         .to_root_permission_mode()
@@ -1992,6 +1995,78 @@ mod tests {
         let client = DaemonClient::new("http://localhost:0".to_string());
         let settings: SettingsHandle = Arc::new(RwLock::new(Settings::default()));
         App::new(client, "test-queue".to_string(), settings)
+    }
+
+    async fn dispatch_permission_ask(
+        mode: AgentMode,
+        tool_name: &str,
+        rule: &str,
+    ) -> (App, tokio::sync::oneshot::Receiver<PermissionResponse>) {
+        let mut app = build_app_for_events();
+        app.mode = mode;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.handle_event(AppEvent::PermissionRequired {
+            tool_name: tool_name.to_string(),
+            reason: "permission regression test".to_string(),
+            rule: rule.to_string(),
+            responder: PermissionResponder(Some(tx)),
+        })
+        .await;
+        (app, rx)
+    }
+
+    #[tokio::test]
+    async fn propose_ask_shows_panel_instead_of_yolo_auto_approval() {
+        let (app, mut rx) = dispatch_permission_ask(
+            AgentMode::Yolo,
+            "file_write",
+            "propose:file_write:abcdef0123456789",
+        )
+        .await;
+
+        assert!(app.permission_state.visible, "Propose requires a human");
+        assert_eq!(
+            app.permission_state.rule,
+            "propose:file_write:abcdef0123456789"
+        );
+        assert!(matches!(
+            rx.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
+    }
+
+    #[tokio::test]
+    async fn propose_file_write_ask_shows_panel_instead_of_accept_edits_auto_approval() {
+        let (app, mut rx) = dispatch_permission_ask(
+            AgentMode::AcceptEdits,
+            "file_write",
+            "propose:file_write:abcdef0123456789",
+        )
+        .await;
+
+        assert!(app.permission_state.visible, "Propose requires a human");
+        assert!(matches!(
+            rx.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
+    }
+
+    #[tokio::test]
+    async fn yolo_still_auto_answers_non_propose_asks_regression() {
+        let (app, rx) =
+            dispatch_permission_ask(AgentMode::Yolo, "file_read", "tool:file_read").await;
+
+        assert!(!app.permission_state.visible);
+        assert!(matches!(rx.await, Ok(PermissionResponse::AllowOnce)));
+    }
+
+    #[tokio::test]
+    async fn accept_edits_still_auto_answers_non_propose_writes_regression() {
+        let (app, rx) =
+            dispatch_permission_ask(AgentMode::AcceptEdits, "file_write", "tool:file_write").await;
+
+        assert!(!app.permission_state.visible);
+        assert!(matches!(rx.await, Ok(PermissionResponse::AllowOnce)));
     }
 
     fn progress(node: &str, consumed: &[&str], status: SubagentStatus) -> SubagentProgress {

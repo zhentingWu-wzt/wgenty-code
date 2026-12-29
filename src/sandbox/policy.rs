@@ -17,6 +17,9 @@ pub enum EffectiveMode {
     Normal,
     AcceptEdits,
     Yolo,
+    /// Unattended profile: read-only runs, every non-read-only call asks a
+    /// human (see `permissions::propose`). Sandbox defaults match `Normal`.
+    Propose,
 }
 
 impl EffectiveMode {
@@ -26,6 +29,7 @@ impl EffectiveMode {
             Self::Normal => ModeKey::Normal,
             Self::AcceptEdits => ModeKey::AcceptEdits,
             Self::Yolo => ModeKey::Yolo,
+            Self::Propose => ModeKey::Propose,
         }
     }
 
@@ -35,6 +39,7 @@ impl EffectiveMode {
             Self::Normal => "normal",
             Self::AcceptEdits => "accept_edits",
             Self::Yolo => "yolo",
+            Self::Propose => "propose",
         }
     }
 
@@ -46,6 +51,7 @@ impl EffectiveMode {
             RootPermissionMode::Normal => Self::Normal,
             RootPermissionMode::AcceptEdits => Self::AcceptEdits,
             RootPermissionMode::Yolo => Self::Yolo,
+            RootPermissionMode::Propose => Self::Propose,
         }
     }
 }
@@ -153,7 +159,11 @@ impl SandboxPolicyResolver {
             // Plan ≈ Codex read-only / tighter isolation.
             EffectiveMode::Plan => SecurityLevel::High,
             // Normal + AcceptEdits ≈ Codex workspace-write (approval differs).
-            EffectiveMode::Normal | EffectiveMode::AcceptEdits => SecurityLevel::Standard,
+            // Propose shares Normal's isolation; its stricter approval lives
+            // in `permissions::propose`, not in the sandbox.
+            EffectiveMode::Normal | EffectiveMode::AcceptEdits | EffectiveMode::Propose => {
+                SecurityLevel::Standard
+            }
             // Metadata only when disabled: Yolo skips OS sandbox entirely.
             EffectiveMode::Yolo => SecurityLevel::Minimal,
         }
@@ -164,7 +174,10 @@ impl SandboxPolicyResolver {
             // Unreachable for resolve() when Yolo short-circuits to disabled,
             // kept for documentation / any direct callers of this helper.
             EffectiveMode::Yolo => FailMode::DegradeWithMark,
-            _ => FailMode::HardFail,
+            EffectiveMode::Plan
+            | EffectiveMode::Normal
+            | EffectiveMode::AcceptEdits
+            | EffectiveMode::Propose => FailMode::HardFail,
         }
     }
 
@@ -210,7 +223,7 @@ impl SecurityLevel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::SandboxSettings;
+    use crate::config::{RootPermissionMode, SandboxSettings};
 
     #[test]
     fn resolve_plan_is_high_hard_fail() {
@@ -338,6 +351,57 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&SecurityLevel::Standard).unwrap(),
             "\"standard\""
+        );
+    }
+
+    #[test]
+    fn resolve_propose_matches_normal_defaults() {
+        let settings = SandboxSettings::default();
+        let p = SandboxPolicyResolver::resolve(EffectiveMode::Propose, &settings, "/tmp/ws");
+        assert_eq!(p.level, SecurityLevel::Standard);
+        assert_eq!(p.fail_mode, FailMode::HardFail);
+        assert_eq!(p.source, PolicySource::Default);
+        assert!(p.enabled);
+    }
+
+    #[test]
+    fn resolve_propose_level_override() {
+        let mut settings = SandboxSettings::default();
+        settings
+            .defaults_by_mode
+            .insert(ModeKey::Propose, SandboxLevelSetting::High);
+        let p = SandboxPolicyResolver::resolve(EffectiveMode::Propose, &settings, "/tmp/ws");
+        assert_eq!(p.level, SecurityLevel::High);
+        assert_eq!(p.source, PolicySource::SettingsOverride);
+    }
+
+    #[test]
+    fn resolve_propose_fail_mode_override() {
+        let mut settings = SandboxSettings::default();
+        settings
+            .fail_mode_by_mode
+            .insert(ModeKey::Propose, FailModeSetting::DegradeWithMark);
+
+        let p = SandboxPolicyResolver::resolve(EffectiveMode::Propose, &settings, "/tmp/ws");
+        assert_eq!(p.fail_mode, FailMode::DegradeWithMark);
+        assert_eq!(p.source, PolicySource::SettingsOverride);
+    }
+
+    #[test]
+    fn propose_maps_to_and_from_root_mode() {
+        assert_eq!(
+            EffectiveMode::from_root_permission_mode(RootPermissionMode::Propose),
+            EffectiveMode::Propose
+        );
+        assert_eq!(EffectiveMode::Propose.as_mode_key(), ModeKey::Propose);
+        assert_eq!(EffectiveMode::Propose.as_str(), "propose");
+        assert_eq!(
+            serde_json::to_string(&EffectiveMode::Propose).unwrap(),
+            "\"propose\""
+        );
+        assert_eq!(
+            serde_json::to_string(&RootPermissionMode::Propose).unwrap(),
+            "\"propose\""
         );
     }
 }
