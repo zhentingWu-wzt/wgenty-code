@@ -1897,9 +1897,9 @@ git commit -m "docs(permissions): document Propose mode (settings example, sandb
 
 **Files:** `src/daemon/handlers/tools.rs`（新端点）、`src/daemon/mod.rs`（路由）、`src/tui/agent/adapters.rs`、`src/tui/client/*`（`approve_propose` 方法）
 **Interfaces:** `POST /api/v1/tools/approve-propose { session_rule, session_id, arguments }`；服务端校验 `is_propose_rule` + `propose_cache_key(tool, arguments)` 的 digest 前缀与 session_rule 中的短 digest 一致后 `cache.insert`。
-- [ ] **Step 1:** 写失败测试——端到端 AllowOnce 闭环 + 篡改 arguments → 400 + 非 propose → 400。
-- [ ] **Step 2:** 实现端点 + TUI 客户端接线。
-- [ ] **Step 3:** 测试转绿；提交。
+- [x] **Step 1:** 写失败测试——端到端 AllowOnce 闭环 + 篡改 arguments → 400 + 非 propose → 400。
+- [x] **Step 2:** 实现端点 + TUI 客户端接线。
+- [x] **Step 3:** 测试转绿；提交。
 
 ### Task 13: CLI headless RegistryToolPort gate（F3）
 
