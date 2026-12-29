@@ -1513,7 +1513,12 @@ impl DaemonState {
                     progress_store.clone(),
                     transcript_store.clone(),
                 )
-                .with_session_settings_resolver(session_settings_resolver.clone());
+                .with_session_settings_resolver(session_settings_resolver.clone())
+                .with_session_permission_resolver(session_permission_resolver.clone())
+                .with_permission_bridge(permission_bridge.clone())
+                .with_session_rules(shared_session_rules.clone())
+                .with_propose_cache(Arc::clone(&propose_cache))
+                .with_permission_modes(permission_modes.clone());
                 registry.register(Box::new(rlm_tool));
             }
 
@@ -1524,7 +1529,12 @@ impl DaemonState {
                     weak_reg.clone(),
                     coordinator.clone(),
                     transcript_store.clone(),
-                );
+                )
+                .with_session_permission_resolver(session_permission_resolver.clone())
+                .with_permission_bridge(permission_bridge.clone())
+                .with_session_rules(shared_session_rules.clone())
+                .with_propose_cache(Arc::clone(&propose_cache))
+                .with_permission_modes(permission_modes.clone());
                 registry.register(Box::new(run_script_tool));
             }
 

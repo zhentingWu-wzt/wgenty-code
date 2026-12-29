@@ -7,6 +7,7 @@ use crate::agent::{AgentExecutionContext, ToolContext, ToolInvocationId};
 use crate::api::ToolDefinition;
 use crate::config::{RootPermissionMode, SubagentAskStrategy, TimeoutDecision};
 use crate::permissions::policy::{PermissionRequest, PolicyDecision, ToolPermissionPolicy};
+use crate::permissions::ProposeApprovalCache;
 use crate::runtime::guardian::Guardian;
 use crate::teams::mailbox::TeamMessage;
 use crate::teams::permission_bridge::{PermissionBridge, StructuredApproval};
@@ -52,6 +53,20 @@ pub struct SubagentPermissionContext {
     pub propose_cache: Arc<crate::permissions::ProposeApprovalCache>,
 }
 
+/// Permission state captured from the caller of a headless subagent.
+///
+/// Optional handles preserve the old standalone/headless construction defaults
+/// when absent. Daemon-created RLM and RunScript children receive the same
+/// shared handles as `TaskTool` children.
+#[derive(Clone, Default)]
+pub struct SubagentPermissionSeed {
+    pub root_mode: RootPermissionMode,
+    pub effective_mode: crate::sandbox::EffectiveMode,
+    pub bridge: Option<Arc<PermissionBridge>>,
+    pub session_rules: Option<Arc<RwLock<HashSet<String>>>>,
+    pub propose_cache: Option<Arc<ProposeApprovalCache>>,
+}
+
 impl SubagentPermissionContext {
     /// Headless defaults: Ask fails closed (no bridge).
     pub fn headless(workspace: impl Into<PathBuf>, agent_id: impl Into<String>) -> Self {
@@ -69,6 +84,62 @@ impl SubagentPermissionContext {
             denial_log: Arc::new(Mutex::new(Vec::new())),
             event_log: Arc::new(Mutex::new(Vec::new())),
             propose_cache: Arc::new(crate::permissions::ProposeApprovalCache::new()),
+        }
+    }
+
+    /// Construct a headless child from a caller permission snapshot.
+    pub fn headless_with_seed(
+        workspace: impl Into<PathBuf>,
+        agent_id: impl Into<String>,
+        seed: SubagentPermissionSeed,
+    ) -> Self {
+        let mut context = Self::headless(workspace, agent_id)
+            .with_inherited_mode(seed.root_mode, seed.effective_mode);
+        if let Some(bridge) = seed.bridge {
+            context = context.with_bridge(bridge);
+        }
+        if let Some(rules) = seed.session_rules {
+            context = context.with_session_rules(rules);
+        }
+        if let Some(cache) = seed.propose_cache {
+            context = context.with_propose_cache(cache);
+        }
+        context
+    }
+
+    pub fn with_inherited_mode(
+        mut self,
+        root_mode: RootPermissionMode,
+        effective_mode: crate::sandbox::EffectiveMode,
+    ) -> Self {
+        self.root_mode = root_mode;
+        self.effective_mode = effective_mode;
+        self
+    }
+
+    pub fn with_bridge(mut self, bridge: Arc<PermissionBridge>) -> Self {
+        self.bridge = Some(bridge);
+        self
+    }
+
+    pub fn with_session_rules(mut self, rules: Arc<RwLock<HashSet<String>>>) -> Self {
+        self.session_rules = rules;
+        self
+    }
+
+    pub fn with_propose_cache(mut self, cache: Arc<ProposeApprovalCache>) -> Self {
+        self.propose_cache = cache;
+        self
+    }
+
+    /// Capture the inheritable portion for a model-fallback re-dispatch.
+    pub fn permission_seed(&self) -> SubagentPermissionSeed {
+        SubagentPermissionSeed {
+            root_mode: self.root_mode,
+            effective_mode: self.effective_mode,
+            bridge: self.bridge.clone(),
+            session_rules: Some(Arc::clone(&self.session_rules)),
+            propose_cache: Some(Arc::clone(&self.propose_cache)),
         }
     }
 }
@@ -491,6 +562,120 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn propose_seed_without_bridge_denies_non_read_only_tool() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let target = temp.path().join("fail-closed.txt");
+        let registry = ToolRegistry::with_project_root(temp.path(), 2);
+        let root = AgentExecutionContext::root(SessionId::new("s"));
+        let permission = SubagentPermissionContext::headless_with_seed(
+            temp.path(),
+            "no-bridge",
+            SubagentPermissionSeed {
+                root_mode: RootPermissionMode::Propose,
+                effective_mode: crate::sandbox::EffectiveMode::Propose,
+                bridge: None,
+                session_rules: None,
+                propose_cache: None,
+            },
+        );
+        let port = GuardingToolPort::new(
+            &registry,
+            &root,
+            HashSet::from(["file_write".to_string()]),
+            None,
+            permission,
+        );
+        let response = port
+            .execute(write_req(target.to_str().expect("utf8 path")))
+            .await;
+        assert!(!response.success);
+        assert!(
+            response.content.contains("approval_unavailable"),
+            "{response:?}"
+        );
+        assert!(!target.exists());
+    }
+
+    #[tokio::test]
+    async fn propose_seed_reuses_shared_approval_cache() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let target = temp.path().join("shared-cache.txt");
+        let args = serde_json::json!({"path": target.to_string_lossy(), "content": "approved"});
+        let cache = Arc::new(crate::permissions::ProposeApprovalCache::new());
+        cache.insert(
+            crate::permissions::propose_cache_key("file_write", &args),
+            "root-session".to_string(),
+        );
+        let registry = ToolRegistry::with_project_root(temp.path(), 2);
+        let root = AgentExecutionContext::root(SessionId::new("s"));
+        let permission = SubagentPermissionContext::headless_with_seed(
+            temp.path(),
+            "cached",
+            SubagentPermissionSeed {
+                root_mode: RootPermissionMode::Propose,
+                effective_mode: crate::sandbox::EffectiveMode::Propose,
+                bridge: None,
+                session_rules: None,
+                propose_cache: Some(cache),
+            },
+        );
+        let port = GuardingToolPort::new(
+            &registry,
+            &root,
+            HashSet::from(["file_write".to_string()]),
+            None,
+            permission,
+        );
+        let response = port
+            .execute(ToolRequest {
+                name: "file_write".to_string(),
+                arguments: args,
+                session_id: "s".to_string(),
+                turn_id: None,
+                invocation_id: Some("cached".to_string()),
+                parallel: false,
+            })
+            .await;
+        assert!(response.success, "{response:?}");
+        assert_eq!(std::fs::read_to_string(target).unwrap(), "approved");
+    }
+
+    #[tokio::test]
+    async fn non_propose_seed_preserves_headless_policy_behavior() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let target = temp.path().join("normal.txt");
+        let registry = ToolRegistry::with_project_root(temp.path(), 2);
+        let root = AgentExecutionContext::root(SessionId::new("s"));
+        let permission = SubagentPermissionContext::headless_with_seed(
+            temp.path(),
+            "normal",
+            SubagentPermissionSeed::default(),
+        );
+        assert_eq!(permission.root_mode, RootPermissionMode::Normal);
+        assert_eq!(
+            permission.effective_mode,
+            crate::sandbox::EffectiveMode::Normal
+        );
+        assert!(permission.bridge.is_none());
+        let port = GuardingToolPort::new(
+            &registry,
+            &root,
+            HashSet::from(["file_write".to_string()]),
+            None,
+            permission,
+        );
+        let response = port
+            .execute(write_req(target.to_str().expect("utf8 path")))
+            .await;
+        assert!(!response.success);
+        assert!(
+            response.content.contains("approval_unavailable"),
+            "{response:?}"
+        );
+        assert!(!target.exists());
+    }
+
+    #[tokio::test]
     async fn tool_not_allowed_returns_structured_error() {
         let registry = ToolRegistry::new();
         let root = AgentExecutionContext::root(SessionId::new("s"));
@@ -897,6 +1082,60 @@ mod tests {
                 .iter()
                 .any(|r| r.starts_with(crate::permissions::PROPOSE_RULE_PREFIX)),
             "no propose rule may be persisted: {rules:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn propose_headless_subagent_write_requires_bridge_approval() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir_all(&workspace).expect("workspace");
+        let target = workspace.join("headless-propose.txt");
+
+        let registry = ToolRegistry::with_project_root(&workspace, 5);
+        let root = AgentExecutionContext::root(SessionId::new("s"));
+        let allowed = HashSet::from(["file_write".to_string()]);
+        let bridge = Arc::new(PermissionBridge::new(Duration::from_secs(5)));
+        let permission = SubagentPermissionContext::headless_with_seed(
+            &workspace,
+            "headless-propose",
+            crate::teams::guarding_tool_port::SubagentPermissionSeed {
+                root_mode: RootPermissionMode::Propose,
+                effective_mode: crate::sandbox::EffectiveMode::Propose,
+                bridge: Some(Arc::clone(&bridge)),
+                session_rules: None,
+                propose_cache: None,
+            },
+        );
+        let port = GuardingToolPort::new(&registry, &root, allowed, None, permission);
+
+        let observed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let observed_by_waiter = Arc::clone(&observed);
+        let bridge_for_waiter = Arc::clone(&bridge);
+        let waiter = tokio::spawn(async move {
+            for _ in 0..100 {
+                if let Some(pending) = bridge_for_waiter.pending().await.first().cloned() {
+                    assert!(pending.session_rule.starts_with("propose:file_write:"));
+                    observed_by_waiter.store(true, std::sync::atomic::Ordering::SeqCst);
+                    let _ = bridge_for_waiter.resolve(&pending.request_id, false).await;
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
+
+        let response = port
+            .execute(write_req(target.to_str().expect("utf8 path")))
+            .await;
+        waiter.await.expect("bridge waiter");
+        assert!(
+            observed.load(std::sync::atomic::Ordering::SeqCst),
+            "Propose headless child must publish a bridge pending ask, not run as Normal"
+        );
+        assert!(!response.success, "denied Propose write must fail closed");
+        assert!(
+            !target.exists(),
+            "unapproved write must have no side effect"
         );
     }
 

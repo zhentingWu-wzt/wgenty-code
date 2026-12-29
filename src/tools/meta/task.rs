@@ -102,7 +102,7 @@ use transcript::build_transcript;
 
 pub(crate) type SessionSettingsResolver =
     Arc<dyn Fn(&str) -> anyhow::Result<Settings> + Send + Sync>;
-type SessionPermissionResolver =
+pub(crate) type SessionPermissionResolver =
     Arc<dyn Fn(&str) -> crate::permissions::PermissionModeEntry + Send + Sync>;
 
 pub struct TaskTool {
