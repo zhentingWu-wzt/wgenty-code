@@ -22,7 +22,8 @@ pub mod worktree;
 
 pub use agent_background_results::AgentBackgroundResults;
 pub use guarding_tool_port::{
-    format_permission_summary, GuardingToolPort, SubagentPermissionContext,
+    format_permission_summary, resolve_subagent_mode_override, GuardingToolPort,
+    SubagentPermissionContext, SubagentPermissionSeed,
 };
 pub use mailbox::{Mailbox, TeamConfig, TeamManager, TeamMember, TeamMessage};
 pub use needs_you_sink::{

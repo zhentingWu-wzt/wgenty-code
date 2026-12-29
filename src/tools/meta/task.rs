@@ -319,6 +319,15 @@ impl TaskTool {
         let workspace = settings.storage.working_dir.clone();
         let limits = &settings.agent.subagent;
         let entry = self.permission_entry_for_session(session_id, workdir);
+        // `agent.subagent.permission_mode` (spec: Optional mode override):
+        // a concrete value replaces the root session's mode for this subagent
+        // in both directions (root Propose + explicit Normal, root Normal +
+        // explicit Propose). `None` → follow the root session (design: mode follow).
+        let (root_mode, effective_mode) = crate::teams::resolve_subagent_mode_override(
+            limits.permission_mode.as_deref(),
+            entry.root_mode,
+            entry.effective_mode,
+        );
         SubagentPermissionContext {
             policy: ToolPermissionPolicy::new(workspace),
             session_rules: self
@@ -339,8 +348,8 @@ impl TaskTool {
             session_root: workdir
                 .map(std::path::Path::to_path_buf)
                 .unwrap_or_else(|| settings.storage.working_dir.clone()),
-            root_mode: entry.root_mode,
-            effective_mode: entry.effective_mode,
+            root_mode,
+            effective_mode,
             denial_log: Arc::new(Mutex::new(Vec::new())),
             event_log: Arc::new(Mutex::new(Vec::new())),
             propose_cache: self
@@ -503,12 +512,19 @@ impl TaskTool {
             .filter(|name| name != "task" && name != "delegate")
             .collect();
         let timeout_secs = settings.agent.subagent.timeout_secs;
-        let workdir: Option<std::path::PathBuf> = Some(settings.storage.working_dir.clone());
+        // Structural fallback must keep the ORIGINAL session root so the
+        // Propose cache scope does not drift (verify CRITICAL 2).
+        let workdir: Option<std::path::PathBuf> = Some(
+            context
+                .workdir
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_else(|| settings.storage.working_dir.clone()),
+        );
         let permission = self.build_permission_context(
             &child_agent_id_str,
             context.agent.session_id.as_str(),
             &settings,
-            Some(settings.storage.working_dir.as_path()),
+            workdir.as_deref(),
         );
 
         let started_at = chrono::Utc::now().timestamp_millis();

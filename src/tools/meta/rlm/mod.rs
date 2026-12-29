@@ -106,7 +106,11 @@ impl RlmDelegateTool {
         self
     }
 
-    fn permission_seed_for_context(&self, context: &ToolContext<'_>) -> SubagentPermissionSeed {
+    fn permission_seed_for_context(
+        &self,
+        context: &ToolContext<'_>,
+        settings: &crate::config::Settings,
+    ) -> SubagentPermissionSeed {
         let root_mode = match self.session_permission_resolver.as_ref() {
             Some(resolve) => resolve(context.agent.session_id.as_str()).root_mode,
             None => match context.workdir {
@@ -114,11 +118,18 @@ impl RlmDelegateTool {
                 None => crate::config::RootPermissionMode::default(),
             },
         };
+        // `agent.subagent.permission_mode` overrides the root session's mode
+        // for RLM children (spec: Optional mode override, verify CRITICAL 4).
+        let (root_mode, effective_mode) = crate::teams::resolve_subagent_mode_override(
+            settings.agent.subagent.permission_mode.as_deref(),
+            root_mode,
+            context.effective_mode,
+        );
         SubagentPermissionSeed {
             root_session_id: Some(context.agent.session_id.as_str().to_string()),
+            session_root: context.workdir.map(std::path::Path::to_path_buf),
             root_mode,
-            // ToolContext carries the trusted per-invocation effective mode.
-            effective_mode: context.effective_mode,
+            effective_mode,
             bridge: self.permission_bridge.clone(),
             session_rules: self.session_rules.clone(),
             propose_cache: self.propose_cache.clone(),
@@ -277,7 +288,7 @@ impl Tool for RlmDelegateTool {
             None,
             context.workdir.map(std::path::Path::to_path_buf),
             self.transcript_store.clone(),
-            self.permission_seed_for_context(context),
+            self.permission_seed_for_context(context, &settings_snapshot),
         )
         .await
         .map_err(|e| ToolError {

@@ -15,7 +15,7 @@ use crate::tools::executor::validate_tool_call_shared;
 use crate::tools::ToolRegistry;
 use async_trait::async_trait;
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::RwLock;
@@ -65,6 +65,10 @@ pub struct SubagentPermissionContext {
 #[derive(Clone, Default)]
 pub struct SubagentPermissionSeed {
     pub root_session_id: Option<String>,
+    /// Canonical session root the caller was executing under. Fallback
+    /// re-dispatch must restore THIS, not the daemon's global working dir,
+    /// or the Propose cache scope would drift across projects (verify CRITICAL 2).
+    pub session_root: Option<PathBuf>,
     pub root_mode: RootPermissionMode,
     pub effective_mode: crate::sandbox::EffectiveMode,
     pub bridge: Option<Arc<PermissionBridge>>,
@@ -116,6 +120,9 @@ impl SubagentPermissionContext {
         if let Some(root_session_id) = seed.root_session_id {
             context.root_session_id = root_session_id;
         }
+        if let Some(root) = seed.session_root {
+            context.session_root = root;
+        }
         context
     }
 
@@ -148,11 +155,51 @@ impl SubagentPermissionContext {
     pub fn permission_seed(&self) -> SubagentPermissionSeed {
         SubagentPermissionSeed {
             root_session_id: Some(self.root_session_id.clone()),
+            session_root: Some(self.session_root.clone()),
             root_mode: self.root_mode,
             effective_mode: self.effective_mode,
             bridge: self.bridge.clone(),
             session_rules: Some(Arc::clone(&self.session_rules)),
             propose_cache: Some(Arc::clone(&self.propose_cache)),
+        }
+    }
+
+    /// The session root a fallback child must execute under: the captured
+    /// seed root when present, else `fallback` (the daemon global cwd).
+    pub fn seed_or_workdir(seed: &SubagentPermissionSeed, fallback: &Path) -> PathBuf {
+        seed.session_root
+            .clone()
+            .unwrap_or_else(|| fallback.to_path_buf())
+    }
+}
+
+/// Resolve `agent.subagent.permission_mode` over the root session's mode.
+///
+/// A concrete, valid mode string replaces BOTH the root and effective mode
+/// (spec: Optional mode override, bidirectional). `None`, or an unparseable
+/// string, follows the root session (verify CRITICAL 4). Shared by TaskTool,
+/// RLM and RunScript so the override semantics stay identical.
+pub fn resolve_subagent_mode_override(
+    override_mode: Option<&str>,
+    root_mode: RootPermissionMode,
+    effective_mode: crate::sandbox::EffectiveMode,
+) -> (RootPermissionMode, crate::sandbox::EffectiveMode) {
+    let Some(mode_str) = override_mode else {
+        return (root_mode, effective_mode);
+    };
+    match serde_json::from_value::<RootPermissionMode>(serde_json::Value::String(
+        mode_str.to_string(),
+    )) {
+        Ok(mode) => (
+            mode,
+            crate::sandbox::EffectiveMode::from_root_permission_mode(mode),
+        ),
+        Err(_) => {
+            tracing::warn!(
+                mode = %mode_str,
+                "agent.subagent.permission_mode is not a valid mode; following root session"
+            );
+            (root_mode, effective_mode)
         }
     }
 }
@@ -597,6 +644,7 @@ mod tests {
             "no-bridge",
             SubagentPermissionSeed {
                 root_session_id: Some("root-session".into()),
+                session_root: None,
                 root_mode: RootPermissionMode::Propose,
                 effective_mode: crate::sandbox::EffectiveMode::Propose,
                 bridge: None,
@@ -643,6 +691,7 @@ mod tests {
             "cached",
             SubagentPermissionSeed {
                 root_session_id: Some("root-session".into()),
+                session_root: None,
                 root_mode: RootPermissionMode::Propose,
                 effective_mode: crate::sandbox::EffectiveMode::Propose,
                 bridge: None,
@@ -1133,6 +1182,7 @@ mod tests {
             "headless-propose",
             crate::teams::guarding_tool_port::SubagentPermissionSeed {
                 root_session_id: None,
+                session_root: None,
                 root_mode: RootPermissionMode::Propose,
                 effective_mode: crate::sandbox::EffectiveMode::Propose,
                 bridge: Some(Arc::clone(&bridge)),
@@ -1333,5 +1383,83 @@ mod tests {
         assert!(bridge.pending().await.is_empty());
         assert!(resp.success, "rule bypass: {}", resp.content);
         assert!(outside.exists(), "approved write should execute");
+    }
+
+    #[test]
+    fn seed_or_workdir_restores_captured_root_not_global_cwd() {
+        // CRITICAL 2: a fallback child must execute under the ORIGINAL
+        // session root so the Propose cache scope (root_session_id +
+        // session_root) does not drift to the daemon's global working dir.
+        let original_root = PathBuf::from("/project-b");
+        let global_cwd = PathBuf::from("/project-a");
+        let seed = SubagentPermissionSeed {
+            root_session_id: Some("s".into()),
+            session_root: Some(original_root.clone()),
+            ..SubagentPermissionSeed::default()
+        };
+        assert_eq!(
+            SubagentPermissionContext::seed_or_workdir(&seed, &global_cwd),
+            original_root,
+            "seed root wins over the global cwd"
+        );
+
+        // No captured root → fall back to the provided cwd (legacy headless).
+        let seed_no_root = SubagentPermissionSeed::default();
+        assert_eq!(
+            SubagentPermissionContext::seed_or_workdir(&seed_no_root, &global_cwd),
+            global_cwd
+        );
+    }
+
+    #[test]
+    fn permission_seed_captures_session_root() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut perm = SubagentPermissionContext::headless(temp.path(), "agent-1");
+        perm.session_root = PathBuf::from("/original/root");
+        let seed = perm.permission_seed();
+        assert_eq!(seed.session_root, Some(PathBuf::from("/original/root")));
+        assert_eq!(seed.root_session_id, Some(perm.root_session_id.clone()));
+    }
+
+    #[test]
+    fn subagent_mode_override_is_bidirectional() {
+        use crate::config::RootPermissionMode;
+        use crate::sandbox::EffectiveMode;
+
+        // Root Propose + explicit Normal → subagent runs as Normal.
+        let (rm, em) = resolve_subagent_mode_override(
+            Some("normal"),
+            RootPermissionMode::Propose,
+            EffectiveMode::Propose,
+        );
+        assert_eq!(rm, RootPermissionMode::Normal);
+        assert_eq!(em, EffectiveMode::Normal);
+
+        // Root Normal + explicit Propose → subagent enforces Propose.
+        let (rm, em) = resolve_subagent_mode_override(
+            Some("propose"),
+            RootPermissionMode::Normal,
+            EffectiveMode::Normal,
+        );
+        assert_eq!(rm, RootPermissionMode::Propose);
+        assert_eq!(em, EffectiveMode::Propose);
+
+        // No override → follow the root session.
+        let (rm, em) = resolve_subagent_mode_override(
+            None,
+            RootPermissionMode::Propose,
+            EffectiveMode::Propose,
+        );
+        assert_eq!(rm, RootPermissionMode::Propose);
+        assert_eq!(em, EffectiveMode::Propose);
+
+        // Invalid override string → follow the root session (fail-safe).
+        let (rm, em) = resolve_subagent_mode_override(
+            Some("not-a-mode"),
+            RootPermissionMode::Propose,
+            EffectiveMode::Propose,
+        );
+        assert_eq!(rm, RootPermissionMode::Propose);
+        assert_eq!(em, EffectiveMode::Propose);
     }
 }

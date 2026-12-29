@@ -1113,10 +1113,22 @@ impl SubagentSynthesis {
         };
 
         let timeout_secs = self.settings.agent.subagent.timeout_secs;
-        let workdir: Option<std::path::PathBuf> = Some(self.settings.storage.working_dir.clone());
+        // Restore the ORIGINAL session root for the fallback child, not the
+        // daemon's global working dir: the Propose cache key is scoped to
+        // (root_session_id, session_root), so drifting back to the global
+        // root could reuse another project's approval (verify CRITICAL 2).
+        let workdir: Option<std::path::PathBuf> = Some(match self.permission_seed.as_ref() {
+            Some(seed) => {
+                SubagentPermissionContext::seed_or_workdir(seed, &self.settings.storage.working_dir)
+            }
+            None => self.settings.storage.working_dir.clone(),
+        });
         let permission = match self.permission_seed.clone() {
             Some(seed) => SubagentPermissionContext::headless_with_seed(
-                self.settings.storage.working_dir.clone(),
+                SubagentPermissionContext::seed_or_workdir(
+                    &seed,
+                    &self.settings.storage.working_dir,
+                ),
                 child_context.agent_id.as_str(),
                 seed,
             ),
@@ -2526,6 +2538,7 @@ mod tests {
         let cache = Arc::new(crate::permissions::ProposeApprovalCache::new());
         fixture.synthesis.permission_seed = Some(SubagentPermissionSeed {
             root_session_id: Some("session-model".into()),
+            session_root: None,
             root_mode: crate::config::RootPermissionMode::Propose,
             effective_mode: crate::sandbox::EffectiveMode::Propose,
             bridge: Some(Arc::clone(&bridge)),

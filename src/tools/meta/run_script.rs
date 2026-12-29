@@ -89,7 +89,11 @@ impl RunScriptTool {
         self
     }
 
-    fn permission_seed_for_context(&self, context: &ToolContext<'_>) -> SubagentPermissionSeed {
+    fn permission_seed_for_context(
+        &self,
+        context: &ToolContext<'_>,
+        settings: &crate::config::Settings,
+    ) -> SubagentPermissionSeed {
         let root_mode = match self.session_permission_resolver.as_ref() {
             Some(resolve) => resolve(context.agent.session_id.as_str()).root_mode,
             None => match context.workdir {
@@ -97,10 +101,17 @@ impl RunScriptTool {
                 None => crate::config::RootPermissionMode::default(),
             },
         };
+        // `agent.subagent.permission_mode` override (verify CRITICAL 4).
+        let (root_mode, effective_mode) = crate::teams::resolve_subagent_mode_override(
+            settings.agent.subagent.permission_mode.as_deref(),
+            root_mode,
+            context.effective_mode,
+        );
         SubagentPermissionSeed {
             root_session_id: Some(context.agent.session_id.as_str().to_string()),
+            session_root: context.workdir.map(std::path::Path::to_path_buf),
             root_mode,
-            effective_mode: context.effective_mode,
+            effective_mode,
             bridge: self.permission_bridge.clone(),
             session_rules: self.session_rules.clone(),
             propose_cache: self.propose_cache.clone(),
@@ -426,7 +437,7 @@ impl Tool for RunScriptTool {
             let transcript_store = self.transcript_store.clone();
             let session_id = context.agent.session_id.as_str().to_string();
             let workdir = context.workdir.map(std::path::Path::to_path_buf);
-            let permission_seed = self.permission_seed_for_context(context);
+            let permission_seed = self.permission_seed_for_context(context, &settings);
             engine.register_fn("task", move |prompt: String| -> String {
                 let n = cnt.fetch_add(1, Ordering::Relaxed);
                 if n >= 10 { return "[ERROR] Max 10 subagent calls per script".to_string(); }
