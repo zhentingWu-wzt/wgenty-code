@@ -124,7 +124,7 @@ impl AutomationService {
 - Produces: `Automation`、`When::{Cron { expr, tz }, Now}`、`Target::{Repo { project, worktree }, Workspace { path }, Session { id }}`、`SessionPolicy`、`ReportTo`、`PermissionModeSetting`、`Precheck`、`RunRecord`、`RunStatus`、`RunFlag`、`Automation::validate()`、`CronSpec::next_after(after)` / `latest_due(now, grace)`。
 - Consumes: 无；时间统一 `DateTime<Utc>`，flags 持久化为 `Vec<RunFlag>`（serde 是数组），执行参数可用 `BTreeSet<RunFlag>` 去重后调用 `RunRecord::set_flags` 转为稳定 Vec；禁止全文混用 `RunFlags` 复数类型名。
 
-- [ ] **Step 1: 写默认值与 serde 形状失败测试**
+- [x] **Step 1: 写默认值与 serde 形状失败测试**
 
 在 `model.rs` 新建测试，先引用上述尚不存在的类型，覆盖用户默认关闭、默认 Propose、60s precheck、snake_case：
 
@@ -154,12 +154,12 @@ fn run_flags_and_status_use_snake_case() {
 
 统一使用内部 tag `#[serde(tag="kind", rename_all="snake_case")]`：cron 为 `{ "kind":"cron", "expr":"0 9 * * 1-5", "tz":"Asia/Shanghai" }`，Now 为 `{ "kind":"now" }`；Target 为 `{ "kind":"repo", "project":..., "worktree":true }` / `{ "kind":"workspace", "path":... }` / `{ "kind":"session", "id":... }`。测试 fixture 必须使用这一形状，不得后续静默改 wire 格式。
 
-- [ ] **Step 2: 运行默认值测试确认 RED**
+- [x] **Step 2: 运行默认值测试确认 RED**
 
 Run: `cargo test -p wgenty_code automation_defaults_are_safe -- --nocapture`
 Expected: 编译失败，`Automation`/`PermissionModeSetting` 未定义；这是 RED，不得先加空实现让测试跳过。
 
-- [ ] **Step 3: 写 cron 字段、IANA、DST 失败测试**
+- [x] **Step 3: 写 cron 字段、IANA、DST 失败测试**
 
 ```rust
 #[test]
@@ -194,12 +194,12 @@ fn shanghai_weekday_uses_local_nine() {
 }
 ```
 
-- [ ] **Step 4: 运行 cron/DST 测试确认 RED**
+- [x] **Step 4: 运行 cron/DST 测试确认 RED**
 
 Run: `cargo test -p wgenty_code automations::model::tests -- --nocapture`
 Expected: 编译失败，`CronSpec` 未实现或 crate `cron`/`chrono-tz` 未解析。
 
-- [ ] **Step 5: 添加依赖并最小实现**
+- [x] **Step 5: 添加依赖并最小实现**
 
 `Cargo.toml` 在 Time 区域添加：
 
@@ -210,12 +210,12 @@ chrono-tz = "0.9"
 
 实现完整字段模型与 `AutomationValidationError { field, message }`；`Automation::new` 生成 UUID、UTC 时间和默认 `created_by="user"`；`validate()` 检查非空 name/prompt、Workspace 路径非空、cron 恰好五字段、grace 非负、precheck timeout >0。`CronSpec` 用 `format!("0 {expr}").parse::<cron::Schedule>()` + `tz.parse::<chrono_tz::Tz>()`；`latest_due` 从 `now-grace` 向后枚举且只保留 `<=now` 的最近一个，明确不返回超窗 due。不要添加并发配置或 RRULE。
 
-- [ ] **Step 6: 运行模型测试确认 GREEN**
+- [x] **Step 6: 运行模型测试确认 GREEN**
 
 Run: `cargo test -p wgenty_code automations::model::tests -- --nocapture`
 Expected: 默认安全、serde、非法字段、Asia/Shanghai、DST 71 小时间隔全部 PASS；`cargo fmt --all`。
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add Cargo.toml Cargo.lock src/daemon/mod.rs src/daemon/automations/mod.rs src/daemon/automations/model.rs
