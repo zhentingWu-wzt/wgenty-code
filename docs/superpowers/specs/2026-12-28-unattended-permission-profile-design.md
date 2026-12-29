@@ -2,6 +2,8 @@
 comet_change: unattended-permission-profile
 role: technical-design
 canonical_spec: openspec
+archived-with: 2026-12-29-unattended-permission-profile
+status: final
 ---
 
 # Unattended Permission Profile (`Propose` mode) — Technical Design
@@ -361,6 +363,8 @@ None after brainstorm. (Original OpenSpec "Open Questions: none" stands.)
   are skipped — fail-safe (more restrictive, never auto-approve). Document in
   CHANGELOG.
 
+archived-with: 2026-12-29-unattended-permission-profile
+status: final
 ---
 
 ## Appendix A — Implementation Divergence (verify phase, 2026-12-29)
