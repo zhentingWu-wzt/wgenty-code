@@ -5,14 +5,16 @@
 //! so session rules / project rules / `auto_approves` never short-circuit it.
 //!
 //! Approvals are remembered in a process-local [`ProposeApprovalCache`] keyed
-//! by `(tool, SHA-256(canonical args))` so a byte-identical retry in the same
-//! daemon process does not re-ask (design D6). Nothing here is persisted.
+//! by `(tool, SHA-256(root session, session root, canonical args))` so a
+//! byte-identical retry in the same root session and project does not re-ask
+//! (design D6). Nothing here is persisted.
 
 use crate::permissions::policy::PermissionRequest;
 use crate::sandbox::EffectiveMode;
 use crate::tools::Tool;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 /// Prefix of the synthetic `session_rule` carried by every Propose ask. It
@@ -71,11 +73,52 @@ pub fn cache_key(tool_name: &str, args: &serde_json::Value) -> String {
     format!("{tool_name}:{hex}")
 }
 
+/// Identifies the root session a Propose approval belongs to. Approvals are
+/// shared between a root session and its subagents, but NOT across sessions
+/// or projects (final review Flag A).
+#[derive(Clone, Debug)]
+pub struct ProposeScope {
+    pub root_session_id: String,
+    pub session_root: PathBuf,
+}
+
+impl ProposeScope {
+    pub fn new(root_session_id: impl Into<String>, session_root: impl Into<PathBuf>) -> Self {
+        Self {
+            root_session_id: root_session_id.into(),
+            session_root: canonical_or_original(&session_root.into()),
+        }
+    }
+}
+
+fn canonical_or_original(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Session- and project-scoped cache key. Length prefixes make the digest
+/// input unambiguous while retaining the original `{tool}:{digest}` shape.
+pub fn cache_key_scoped(scope: &ProposeScope, tool_name: &str, args: &serde_json::Value) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update((scope.root_session_id.len() as u64).to_be_bytes());
+    hasher.update(scope.root_session_id.as_bytes());
+    let root = scope.session_root.as_os_str().as_encoded_bytes();
+    hasher.update((root.len() as u64).to_be_bytes());
+    hasher.update(root);
+    hasher.update(args.to_string().as_bytes());
+    let digest = hasher.finalize();
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    format!("{tool_name}:{hex}")
+}
+
 /// The `Ask` raised for a Propose-gated call. `session_rule` is synthetic
 /// (`propose:{tool}:{first 16 hex of the cache key's digest}`), never
 /// `tool:<name>`.
-pub fn propose_permission_request(tool_name: &str, args: &serde_json::Value) -> PermissionRequest {
-    let key = cache_key(tool_name, args);
+pub fn propose_permission_request(
+    scope: &ProposeScope,
+    tool_name: &str,
+    args: &serde_json::Value,
+) -> PermissionRequest {
+    let key = cache_key_scoped(scope, tool_name, args);
     let digest_hex = key.rsplit(':').next().unwrap_or("");
     let short = &digest_hex[..digest_hex.len().min(16)];
     PermissionRequest {
@@ -90,7 +133,12 @@ pub fn propose_permission_request(tool_name: &str, args: &serde_json::Value) -> 
 /// and the rule's short digest must be a prefix of the recomputed cache key's
 /// digest. This is what stops a client from spending one propose approval on
 /// different arguments (approve-propose endpoint, Critical 2).
-pub fn propose_rule_matches(rule: &str, tool_name: &str, args: &serde_json::Value) -> bool {
+pub fn propose_rule_matches(
+    scope: &ProposeScope,
+    rule: &str,
+    tool_name: &str,
+    args: &serde_json::Value,
+) -> bool {
     let Some(rest) = rule.strip_prefix(PROPOSE_RULE_PREFIX) else {
         return false;
     };
@@ -100,7 +148,7 @@ pub fn propose_rule_matches(rule: &str, tool_name: &str, args: &serde_json::Valu
     if rule_tool != tool_name || short_digest.is_empty() {
         return false;
     }
-    let key = cache_key(tool_name, args);
+    let key = cache_key_scoped(scope, tool_name, args);
     let digest = key.rsplit(':').next().unwrap_or("");
     digest.starts_with(short_digest)
 }
@@ -343,6 +391,22 @@ mod tests {
     }
 
     #[test]
+    fn propose_cache_does_not_reuse_approval_across_root_sessions() {
+        let cache = ProposeApprovalCache::new();
+        let args = serde_json::json!({"path":"notes.txt","content":"x"});
+        let root = std::env::temp_dir().join("same-project");
+        cache.insert(
+            cache_key_scoped(&ProposeScope::new("session-a", &root), "file_write", &args),
+            "session-a".into(),
+        );
+        assert!(!cache.contains(&cache_key_scoped(
+            &ProposeScope::new("session-b", &root),
+            "file_write",
+            &args,
+        )));
+    }
+
+    #[test]
     fn gate_downgrades_to_bypass_on_cache_hit() {
         let wr = WriteOnly;
         assert_eq!(
@@ -358,7 +422,9 @@ mod tests {
 
     #[test]
     fn request_uses_synthetic_rule_not_tool_rule() {
-        let req = propose_permission_request("file_write", &serde_json::json!({"path":"a.txt"}));
+        let scope = ProposeScope::new("session-a", "/project-a");
+        let req =
+            propose_permission_request(&scope, "file_write", &serde_json::json!({"path":"a.txt"}));
         assert!(
             req.session_rule.starts_with("propose:file_write:"),
             "{}",
@@ -382,6 +448,68 @@ mod tests {
         let d = cache_key("file_edit", &serde_json::json!({"a":2,"b":1}));
         assert_ne!(b, d, "tool name is part of the key");
         assert!(a.starts_with("file_write:"));
+    }
+
+    #[test]
+    fn propose_cache_does_not_reuse_approval_across_projects() {
+        let cache = ProposeApprovalCache::new();
+        let args = serde_json::json!({"path":"notes.txt","content":"x"});
+        let project_a_scope = ProposeScope::new("session-a", "/project-a");
+        let project_a_key = cache_key_scoped(&project_a_scope, "file_write", &args);
+        cache.insert(project_a_key, "session-a".into());
+
+        // Project B has a different root session and session root. Its
+        // byte-identical call must re-ask rather than spend A's approval.
+        let project_b_scope = ProposeScope::new("session-b", "/project-b");
+        let project_b_key = cache_key_scoped(&project_b_scope, "file_write", &args);
+        assert!(
+            !cache.contains(&project_b_key),
+            "project B must not reuse project A's approval"
+        );
+        let tool = WriteOnly;
+        assert_eq!(
+            propose_gate(
+                EffectiveMode::Propose,
+                Some(&tool),
+                cache.contains(&project_b_key),
+            ),
+            ProposeDecision::ForceAsk,
+            "project B must re-ask"
+        );
+    }
+
+    #[test]
+    fn propose_cache_does_not_reuse_approval_across_session_roots() {
+        let cache = ProposeApprovalCache::new();
+        let args = serde_json::json!({"path":"notes.txt","content":"x"});
+        let main_root = ProposeScope::new("session-a", "/project-a");
+        cache.insert(
+            cache_key_scoped(&main_root, "file_write", &args),
+            "session-a".into(),
+        );
+
+        let worktree = ProposeScope::new("session-a", "/project-a-worktree");
+        let worktree_key = cache_key_scoped(&worktree, "file_write", &args);
+        assert!(!cache.contains(&worktree_key));
+        let tool = WriteOnly;
+        assert_eq!(
+            propose_gate(
+                EffectiveMode::Propose,
+                Some(&tool),
+                cache.contains(&worktree_key),
+            ),
+            ProposeDecision::ForceAsk,
+            "a worktree switch must re-ask even within the same root session"
+        );
+        assert_eq!(
+            propose_gate(
+                EffectiveMode::Propose,
+                Some(&tool),
+                cache.contains(&cache_key_scoped(&main_root, "file_write", &args)),
+            ),
+            ProposeDecision::Bypass,
+            "the original root/session retry still reuses its approval"
+        );
     }
 
     #[test]

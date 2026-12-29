@@ -6208,7 +6208,7 @@ async fn resolve_permission_forgets_propose_key_on_deny_and_tolerates_missing_ke
 /// the HTTP caller answers by retrying once approval is cached.
 #[tokio::test]
 async fn execute_tool_endpoint_returns_permission_required_for_propose_write() {
-    let (state, _temp) = test_app_state_default().await;
+    let (state, temp) = test_app_state_default().await;
     let state = Arc::new(state);
     let (_health, mut app) =
         crate::daemon::routes::create_routers(state.clone(), "test-token".to_string());
@@ -6253,7 +6253,8 @@ async fn execute_tool_endpoint_returns_permission_required_for_propose_write() {
     // The response is the ask (no bridge waiter — the HTTP client answers by
     // other means). With a cached approval for the byte-identical call the
     // retry passes the gate (cache_hit) and executes.
-    let key = crate::permissions::propose_cache_key(
+    let key = crate::permissions::propose_cache_key_scoped(
+        &crate::permissions::ProposeScope::new("s-ex", temp.path()),
         "file_write",
         &serde_json::json!({"path": "ex-propose.txt", "content": "x"}),
     );
@@ -6344,7 +6345,11 @@ async fn approve_propose_end_to_end_legacy_allow_once_flow() {
     assert!(
         state
             .propose_cache
-            .contains(&crate::permissions::propose_cache_key("file_write", &args)),
+            .contains(&crate::permissions::propose_cache_key_scoped(
+                &crate::permissions::ProposeScope::new("s-ap", temp.path()),
+                "file_write",
+                &args,
+            )),
         "approval must land in the propose cache"
     );
 
@@ -6381,10 +6386,13 @@ async fn approve_propose_rejects_tampered_arguments() {
     let (_health, mut app) =
         crate::daemon::routes::create_routers(state.clone(), "test-token".to_string());
 
-    let original_args =
-        serde_json::json!({"path": "orig.txt", "content": "original content"});
-    let rule =
-        crate::permissions::propose_permission_request("file_write", &original_args).session_rule;
+    let original_args = serde_json::json!({"path": "orig.txt", "content": "original content"});
+    let rule = crate::permissions::propose_permission_request(
+        &crate::permissions::ProposeScope::new("s-ap", state.effective_session_root("s-ap").await),
+        "file_write",
+        &original_args,
+    )
+    .session_rule;
 
     let tampered_args = serde_json::json!({"path": "orig.txt", "content": "tampered"});
     let (status, _body) = post_json(
@@ -6401,9 +6409,94 @@ async fn approve_propose_rejects_tampered_arguments() {
     assert!(
         !state
             .propose_cache
-            .contains(&crate::permissions::propose_cache_key("file_write", &tampered_args)),
+            .contains(&crate::permissions::propose_cache_key_scoped(
+                &crate::permissions::ProposeScope::new(
+                    "s-ap",
+                    state.effective_session_root("s-ap").await,
+                ),
+                "file_write",
+                &tampered_args,
+            )),
         "a digest mismatch must not populate the cache"
     );
+}
+
+/// Final review Flag A: a root approval belongs to its session and effective
+/// project root. Project B must re-ask for a byte-identical call.
+#[tokio::test]
+async fn approve_propose_does_not_leak_across_projects() {
+    let (state, project_a) = test_app_state_default().await;
+    let state = Arc::new(state);
+    let project_b = tempfile::tempdir().expect("project B");
+    let project_b_root = project_b.path().canonicalize().expect("canonical B");
+    let session_a = state
+        .session_manager
+        .create(Some("propose-project-a"))
+        .await
+        .expect("session A");
+    let session_b = state
+        .session_manager
+        .create(Some("propose-project-b"))
+        .await
+        .expect("session B");
+    state.bind_session_worktree(&session_b.id, project_b_root);
+    let (_health, mut app) =
+        crate::daemon::routes::create_routers(state.clone(), "test-token".to_string());
+    for session_id in [&session_a.id, &session_b.id] {
+        let (status, _) = post_json(
+            &mut app,
+            "/api/v1/permission-mode",
+            serde_json::json!({"session_id": session_id, "mode": "propose"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let args = serde_json::json!({"path":"notes.txt","content":"x"});
+
+    let (status, body_a) = post_json(
+        &mut app,
+        "/api/v1/tools/execute",
+        serde_json::json!({
+            "session_id": session_a.id,
+            "tool_name": "file_write",
+            "arguments": args,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let rule = body_a["permission_required"]["session_rule"]
+        .as_str()
+        .expect("project A asks")
+        .to_string();
+    let (status, _) = post_json(
+        &mut app,
+        "/api/v1/tools/approve-propose",
+        serde_json::json!({
+            "session_rule": rule,
+            "session_id": session_a.id,
+            "arguments": args,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body_b) = post_json(
+        &mut app,
+        "/api/v1/tools/execute",
+        serde_json::json!({
+            "session_id": session_b.id,
+            "tool_name": "file_write",
+            "arguments": args,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        body_b["permission_required"].is_object(),
+        "project B must re-ask instead of spending A's approval: {body_b}"
+    );
+    assert!(!project_a.path().join("notes.txt").exists());
+    assert!(!project_b.path().join("notes.txt").exists());
 }
 
 /// `approve-propose` refuses non-propose rules with 400; `approve_tool` keeps
@@ -6432,7 +6525,12 @@ async fn approve_propose_rejects_non_propose_rule() {
     );
 
     // Malformed propose rules (no tool or no digest segment) are also 400.
-    for rule in ["propose:", "propose:file_write", "propose::", "propose::deadbeef"] {
+    for rule in [
+        "propose:",
+        "propose:file_write",
+        "propose::",
+        "propose::deadbeef",
+    ] {
         let (status, _body) = post_json(
             &mut app,
             "/api/v1/tools/approve-propose",

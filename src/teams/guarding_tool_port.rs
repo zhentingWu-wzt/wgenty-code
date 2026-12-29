@@ -32,6 +32,10 @@ pub struct SubagentPermissionContext {
     pub timeout_decision: TimeoutDecision,
     pub guardian: Guardian,
     pub agent_id: String,
+    /// Root session shared with all descendants; never the child's agent id.
+    pub root_session_id: String,
+    /// Canonicalized by `ProposeScope`; explicit `workdir` takes precedence.
+    pub session_root: PathBuf,
     /// Root agent's runtime permission mode, mirrored from the TUI so subagents
     /// can short-circuit policy `Ask` (Yolo/AcceptEdits) without blocking on
     /// the approval bridge. Defaults to `Normal` (escalate/deny per ask_strategy).
@@ -60,6 +64,7 @@ pub struct SubagentPermissionContext {
 /// shared handles as `TaskTool` children.
 #[derive(Clone, Default)]
 pub struct SubagentPermissionSeed {
+    pub root_session_id: Option<String>,
     pub root_mode: RootPermissionMode,
     pub effective_mode: crate::sandbox::EffectiveMode,
     pub bridge: Option<Arc<PermissionBridge>>,
@@ -70,15 +75,19 @@ pub struct SubagentPermissionSeed {
 impl SubagentPermissionContext {
     /// Headless defaults: Ask fails closed (no bridge).
     pub fn headless(workspace: impl Into<PathBuf>, agent_id: impl Into<String>) -> Self {
+        let workspace = workspace.into();
+        let agent_id = agent_id.into();
         Self {
-            policy: ToolPermissionPolicy::new(workspace.into()),
+            policy: ToolPermissionPolicy::new(workspace.clone()),
             session_rules: Arc::new(RwLock::new(HashSet::new())),
             bridge: None,
             ask_strategy: SubagentAskStrategy::EscalateToUser,
             approval_timeout_secs: 60,
             timeout_decision: TimeoutDecision::Deny,
             guardian: Guardian::default(),
-            agent_id: agent_id.into(),
+            root_session_id: agent_id.clone(),
+            session_root: workspace,
+            agent_id,
             root_mode: RootPermissionMode::Normal,
             effective_mode: crate::sandbox::EffectiveMode::Normal,
             denial_log: Arc::new(Mutex::new(Vec::new())),
@@ -103,6 +112,9 @@ impl SubagentPermissionContext {
         }
         if let Some(cache) = seed.propose_cache {
             context = context.with_propose_cache(cache);
+        }
+        if let Some(root_session_id) = seed.root_session_id {
+            context.root_session_id = root_session_id;
         }
         context
     }
@@ -135,6 +147,7 @@ impl SubagentPermissionContext {
     /// Capture the inheritable portion for a model-fallback re-dispatch.
     pub fn permission_seed(&self) -> SubagentPermissionSeed {
         SubagentPermissionSeed {
+            root_session_id: Some(self.root_session_id.clone()),
             root_mode: self.root_mode,
             effective_mode: self.effective_mode,
             bridge: self.bridge.clone(),
@@ -238,6 +251,7 @@ impl<'a> GuardingToolPort<'a> {
         perm: &PermissionRequest,
         args: &serde_json::Value,
     ) -> Result<(), ToolResponse> {
+        let propose_scope = self.propose_scope();
         let propose_ask = crate::permissions::is_propose_rule(&perm.session_rule);
         // Propose (design D2/D6): a cached (identical-call) approval answers
         // the ask without the bridge, at the same short-circuit position as
@@ -248,13 +262,13 @@ impl<'a> GuardingToolPort<'a> {
         // `RootToolPort::resolve_ask`).
         let propose_mode = self.permission.effective_mode == crate::sandbox::EffectiveMode::Propose;
         let propose_cached = propose_mode
-            && self
-                .permission
-                .propose_cache
-                .contains(&crate::permissions::propose_cache_key(
+            && self.permission.propose_cache.contains(
+                &crate::permissions::propose_cache_key_scoped(
+                    &propose_scope,
                     &perm.tool_name,
                     args,
-                ));
+                ),
+            );
         {
             let rules = self.permission.session_rules.read().await;
             if rules.contains(&perm.session_rule) || propose_cached {
@@ -325,7 +339,7 @@ impl<'a> GuardingToolPort<'a> {
         if propose_ask {
             self.permission.propose_cache.register_request(
                 approval.request_id.clone(),
-                crate::permissions::propose_cache_key(&perm.tool_name, args),
+                crate::permissions::propose_cache_key_scoped(&propose_scope, &perm.tool_name, args),
             );
         }
         let request_id = approval.request_id.clone();
@@ -408,6 +422,15 @@ impl<'a> GuardingToolPort<'a> {
         }
         None
     }
+
+    fn propose_scope(&self) -> crate::permissions::ProposeScope {
+        crate::permissions::ProposeScope::new(
+            &self.permission.root_session_id,
+            self.workdir
+                .as_deref()
+                .unwrap_or(self.permission.session_root.as_path()),
+        )
+    }
 }
 
 #[async_trait]
@@ -429,14 +452,15 @@ impl ToolPort for GuardingToolPort<'_> {
         // Non-Propose subagents get `Bypass` and run the original path
         // byte-for-byte.
         let gate = {
+            let propose_scope = self.propose_scope();
             let tool = self.registry.get(&req.name);
-            let cache_hit =
-                self.permission
-                    .propose_cache
-                    .contains(&crate::permissions::propose_cache_key(
-                        &req.name,
-                        &req.arguments,
-                    ));
+            let cache_hit = self.permission.propose_cache.contains(
+                &crate::permissions::propose_cache_key_scoped(
+                    &propose_scope,
+                    &req.name,
+                    &req.arguments,
+                ),
+            );
             crate::permissions::propose_gate(
                 self.permission.effective_mode,
                 tool.as_deref(),
@@ -448,6 +472,7 @@ impl ToolPort for GuardingToolPort<'_> {
             // `propose:` ask (never `tool:<name>`/`path:`), so clients and the
             // resolve handler can recognise it (design D1/D2).
             PolicyDecision::Ask(crate::permissions::propose_permission_request(
+                &self.propose_scope(),
                 &req.name,
                 &req.arguments,
             ))
@@ -571,6 +596,7 @@ mod tests {
             temp.path(),
             "no-bridge",
             SubagentPermissionSeed {
+                root_session_id: Some("root-session".into()),
                 root_mode: RootPermissionMode::Propose,
                 effective_mode: crate::sandbox::EffectiveMode::Propose,
                 bridge: None,
@@ -603,7 +629,11 @@ mod tests {
         let args = serde_json::json!({"path": target.to_string_lossy(), "content": "approved"});
         let cache = Arc::new(crate::permissions::ProposeApprovalCache::new());
         cache.insert(
-            crate::permissions::propose_cache_key("file_write", &args),
+            crate::permissions::propose_cache_key_scoped(
+                &crate::permissions::ProposeScope::new("root-session", temp.path()),
+                "file_write",
+                &args,
+            ),
             "root-session".to_string(),
         );
         let registry = ToolRegistry::with_project_root(temp.path(), 2);
@@ -612,6 +642,7 @@ mod tests {
             temp.path(),
             "cached",
             SubagentPermissionSeed {
+                root_session_id: Some("root-session".into()),
                 root_mode: RootPermissionMode::Propose,
                 effective_mode: crate::sandbox::EffectiveMode::Propose,
                 bridge: None,
@@ -1028,6 +1059,7 @@ mod tests {
 
         let bridge = Arc::new(PermissionBridge::new(Duration::from_secs(5)));
         let mut perm = SubagentPermissionContext::headless(&workspace, "sub-propose");
+        perm.root_session_id = "root-session".into();
         perm.bridge = Some(Arc::clone(&bridge));
         perm.root_mode = RootPermissionMode::Propose;
         perm.effective_mode = crate::sandbox::EffectiveMode::Propose;
@@ -1100,6 +1132,7 @@ mod tests {
             &workspace,
             "headless-propose",
             crate::teams::guarding_tool_port::SubagentPermissionSeed {
+                root_session_id: None,
                 root_mode: RootPermissionMode::Propose,
                 effective_mode: crate::sandbox::EffectiveMode::Propose,
                 bridge: Some(Arc::clone(&bridge)),
@@ -1154,6 +1187,7 @@ mod tests {
         let bridge = Arc::new(PermissionBridge::new(Duration::from_secs(5)));
         let cache = Arc::new(crate::permissions::ProposeApprovalCache::new());
         let mut perm = SubagentPermissionContext::headless(&workspace, "sub-propose");
+        perm.root_session_id = "root-session".into();
         perm.bridge = Some(Arc::clone(&bridge));
         perm.root_mode = RootPermissionMode::Propose;
         perm.effective_mode = crate::sandbox::EffectiveMode::Propose;
@@ -1170,7 +1204,11 @@ mod tests {
             "content": "same",
         });
         cache.insert(
-            crate::permissions::propose_cache_key("file_write", &args),
+            crate::permissions::propose_cache_key_scoped(
+                &crate::permissions::ProposeScope::new("root-session", &workspace),
+                "file_write",
+                &args,
+            ),
             "root-session".into(),
         );
 

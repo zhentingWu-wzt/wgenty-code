@@ -98,6 +98,7 @@ impl RunScriptTool {
             },
         };
         SubagentPermissionSeed {
+            root_session_id: Some(context.agent.session_id.as_str().to_string()),
             root_mode,
             effective_mode: context.effective_mode,
             bridge: self.permission_bridge.clone(),

@@ -335,6 +335,10 @@ impl TaskTool {
                 &settings.integrations.guardian,
             )),
             agent_id: agent_id.to_string(),
+            root_session_id: session_id.to_string(),
+            session_root: workdir
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_else(|| settings.storage.working_dir.clone()),
             root_mode: entry.root_mode,
             effective_mode: entry.effective_mode,
             denial_log: Arc::new(Mutex::new(Vec::new())),

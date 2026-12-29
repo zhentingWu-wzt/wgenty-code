@@ -115,6 +115,7 @@ impl RlmDelegateTool {
             },
         };
         SubagentPermissionSeed {
+            root_session_id: Some(context.agent.session_id.as_str().to_string()),
             root_mode,
             // ToolContext carries the trusted per-invocation effective mode.
             effective_mode: context.effective_mode,

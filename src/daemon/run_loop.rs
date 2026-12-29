@@ -810,6 +810,7 @@ impl RootToolPort {
         perm: &crate::permissions::policy::PermissionRequest,
         args: &serde_json::Value,
     ) -> Result<(), ToolResponse> {
+        let propose_scope = crate::permissions::ProposeScope::new(&self.session_id, &self.root);
         let rule_approved = self.session_rules.read().await.contains(&perm.session_rule);
         let propose_mode = permission.effective_mode == crate::sandbox::EffectiveMode::Propose;
         let propose_ask = crate::permissions::is_propose_rule(&perm.session_rule);
@@ -823,7 +824,8 @@ impl RootToolPort {
         let propose_cached = propose_mode
             && self
                 .propose_cache
-                .contains(&crate::permissions::propose_cache_key(
+                .contains(&crate::permissions::propose_cache_key_scoped(
+                    &propose_scope,
                     &perm.tool_name,
                     args,
                 ));
@@ -857,7 +859,7 @@ impl RootToolPort {
         if propose_ask {
             self.propose_cache.register_request(
                 request_id.clone(),
-                crate::permissions::propose_cache_key(&perm.tool_name, args),
+                crate::permissions::propose_cache_key_scoped(&propose_scope, &perm.tool_name, args),
             );
         }
         // Drop guard: forgets the mapping on deny AND on a cancelled (dropped)
@@ -965,13 +967,15 @@ impl ToolPort for RootToolPort {
         //    rules / project rules / auto_approves never short-circuit it.
         //    Mode is checked first, so non-Propose sessions are untouched.
         let gate = {
+            let propose_scope = crate::permissions::ProposeScope::new(&self.session_id, &self.root);
             let tool = self.registry.get(&req.name);
-            let cache_hit = self
-                .propose_cache
-                .contains(&crate::permissions::propose_cache_key(
-                    &req.name,
-                    &req.arguments,
-                ));
+            let cache_hit =
+                self.propose_cache
+                    .contains(&crate::permissions::propose_cache_key_scoped(
+                        &propose_scope,
+                        &req.name,
+                        &req.arguments,
+                    ));
             crate::permissions::propose_gate(permission.effective_mode, tool.as_deref(), cache_hit)
         };
         let decision = if gate == crate::permissions::ProposeDecision::ForceAsk {
@@ -979,7 +983,11 @@ impl ToolPort for RootToolPort {
             // `propose:` ask (never `tool:<name>`), so the resolve handler
             // and clients can recognise it (design D1/D2).
             Ok(PolicyDecision::Ask(
-                crate::permissions::propose_permission_request(&req.name, &req.arguments),
+                crate::permissions::propose_permission_request(
+                    &crate::permissions::ProposeScope::new(&self.session_id, &self.root),
+                    &req.name,
+                    &req.arguments,
+                ),
             ))
         } else {
             let rules = self.session_rules.read().await;
@@ -8284,7 +8292,11 @@ body text\n\
         let temp = tempfile::tempdir().expect("tempdir");
         let (port, bridge, rules, cache) = propose_gate_setup(&temp, propose_entry()).await;
         let args = serde_json::json!({"path": "propose-idem.txt", "content": "same"});
-        let key = crate::permissions::propose_cache_key("file_write", &args);
+        let key = crate::permissions::propose_cache_key_scoped(
+            &crate::permissions::ProposeScope::new("test", temp.path()),
+            "file_write",
+            &args,
+        );
         let request = |arguments: serde_json::Value| ToolRequest {
             name: "file_write".into(),
             arguments,
@@ -8333,7 +8345,11 @@ body text\n\
         // Different args: a new key, so it asks again (and the deny path
         // forgets the pending request registration).
         let changed_args = serde_json::json!({"path": "propose-idem.txt", "content": "CHANGED"});
-        let changed_key = crate::permissions::propose_cache_key("file_write", &changed_args);
+        let changed_key = crate::permissions::propose_cache_key_scoped(
+            &crate::permissions::ProposeScope::new("test", temp.path()),
+            "file_write",
+            &changed_args,
+        );
         assert_ne!(changed_key, key, "changed args must be a new key");
         let changed = ToolRequest {
             arguments: changed_args,

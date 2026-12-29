@@ -2525,6 +2525,7 @@ mod tests {
         ));
         let cache = Arc::new(crate::permissions::ProposeApprovalCache::new());
         fixture.synthesis.permission_seed = Some(SubagentPermissionSeed {
+            root_session_id: Some("session-model".into()),
             root_mode: crate::config::RootPermissionMode::Propose,
             effective_mode: crate::sandbox::EffectiveMode::Propose,
             bridge: Some(Arc::clone(&bridge)),

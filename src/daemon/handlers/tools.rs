@@ -77,6 +77,7 @@ pub async fn execute_tool(
     let (_, cp_store) = state.checkpoints_for_project(&session_root);
 
     let mode_entry = state.effective_permission(session_id).await;
+    let propose_scope = crate::permissions::ProposeScope::new(session_id, &session_root);
 
     // Validate against policy
     let decision = {
@@ -99,14 +100,19 @@ pub async fn execute_tool(
     // standing rule) — that replacement is the gate's whole point.
     let propose_decision = {
         let tool = state.tool_registry.get(tool_name);
-        let cache_hit = state
-            .propose_cache
-            .contains(&crate::permissions::propose_cache_key(tool_name, args));
+        let cache_hit =
+            state
+                .propose_cache
+                .contains(&crate::permissions::propose_cache_key_scoped(
+                    &propose_scope,
+                    tool_name,
+                    args,
+                ));
         crate::permissions::propose_gate(mode_entry.effective_mode, tool.as_deref(), cache_hit)
     };
     let decision = if propose_decision == crate::permissions::ProposeDecision::ForceAsk {
         Ok(PolicyDecision::Ask(
-            crate::permissions::propose_permission_request(tool_name, args),
+            crate::permissions::propose_permission_request(&propose_scope, tool_name, args),
         ))
     } else {
         decision
@@ -175,7 +181,11 @@ pub async fn execute_tool(
                 == crate::sandbox::EffectiveMode::Propose
                 && state
                     .propose_cache
-                    .contains(&crate::permissions::propose_cache_key(tool_name, args));
+                    .contains(&crate::permissions::propose_cache_key_scoped(
+                        &propose_scope,
+                        tool_name,
+                        args,
+                    ));
             if already || mode_auto || propose_cached {
                 if mode_auto && !already {
                     tracing::info!(
@@ -304,13 +314,21 @@ pub async fn approve_propose_tool(
         .rsplit_once(':')
         .map(|(tool, _)| tool)
         .unwrap_or_default();
+    let session_id = body.session_id.as_deref().unwrap_or("default");
+    let session_root = state.effective_session_root(session_id).await;
+    let propose_scope = crate::permissions::ProposeScope::new(session_id, session_root);
     if tool_name.is_empty()
-        || !crate::permissions::propose_rule_matches(&body.session_rule, tool_name, &body.arguments)
+        || !crate::permissions::propose_rule_matches(
+            &propose_scope,
+            &body.session_rule,
+            tool_name,
+            &body.arguments,
+        )
     {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let key = crate::permissions::propose_cache_key(tool_name, &body.arguments);
-    let session_id = body.session_id.as_deref().unwrap_or("default");
+    let key =
+        crate::permissions::propose_cache_key_scoped(&propose_scope, tool_name, &body.arguments);
     state.propose_cache.insert(key, session_id.to_string());
     Ok(Json(serde_json::json!({"success": true})))
 }
