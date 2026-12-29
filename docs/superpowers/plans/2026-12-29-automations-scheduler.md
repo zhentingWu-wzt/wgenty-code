@@ -418,7 +418,7 @@ git commit -m "refactor(daemon): extract reusable session execution helpers"
 - Produces: `pub(crate) async fn post_run_with_run_id(state: Arc<DaemonState>, id: String, body: RunRequest, run_id: Option<String>) -> Result<(StatusCode,Json<RunResponse>),(StatusCode,String)>`；`post_run` 仍保留 extractor 签名并传 `None`。`enqueue_message_with_run_id(session_id,message,plan_mode,run_id: Option<String>)` 供 immediate/queue 共用预分配 id。
 - Produces: 取消路径 `TurnError.data.reason == "cancelled"`；普通错误 data 无该字段。固定不新增事件 variant，避免改变 wire；后续任务不得改用 `TurnAborted`。
 
-- [ ] **Step 1: 写预分配 id 的 busy queue 失败测试**
+- [x] **Step 1: 写预分配 id 的 busy queue 失败测试**
 
 ```rust
 #[tokio::test]
@@ -440,16 +440,16 @@ async fn queued_post_run_preserves_supplied_run_id() {
 
 立即路径同样断言 `RunResponse.run_id` 和事件 sink 使用该 id；未传 id 的 HTTP wrapper 继续 UUID，断言 queue 默认仍 true、409/429 语义不变。
 
-- [ ] **Step 2: 运行 run id 测试确认 RED**
+- [x] **Step 2: 运行 run id 测试确认 RED**
 
 Run: `cargo test -p wgenty_code queued_post_run_preserves_supplied_run_id -- --nocapture`
 Expected: `post_run_with_run_id` 不存在 FAIL。
 
-- [ ] **Step 3: 最小重构 post_run 与 queue id**
+- [x] **Step 3: 最小重构 post_run 与 queue id**
 
 保留所有 validation/workflow slash-command 路由原顺序；handler 只生成 None。内部 `let run_id = supplied.unwrap_or_else(new_uuid)`，claim 成功和 `enqueue_message_with_run_id` 都使用该值。`post_subagent_retry` 不传 supplied，行为不变。不可改变 queued response 的 message_id/queue_position 或 FIFO。
 
-- [ ] **Step 4: 写取消原因失败测试**
+- [x] **Step 4: 写取消原因失败测试**
 
 ```rust
 #[test]
@@ -462,12 +462,12 @@ fn cancellation_error_carries_machine_reason() {
 }
 ```
 
-- [ ] **Step 5: 运行确认 RED**
+- [x] **Step 5: 运行确认 RED**
 
 Run: `cargo test -p wgenty_code cancellation_error_carries_machine_reason -- --nocapture`
 Expected: helper/variant 不存在 FAIL。
 
-- [ ] **Step 6: 最小实现取消 data，并完成 Web/TUI 回归测试**
+- [x] **Step 6: 最小实现取消 data，并完成 Web/TUI 回归测试**
 
 `publish_turn_error` 改为委托 `publish_turn_error_with_reason(message, Option<&str>)`，仅 `cancel.cancelled()` 分支传 Some("cancelled")。普通 cancel API、compaction timeout 和 provider error 不能被误标。Web 在 `sessionRunner.ts` 内为单测导出 `isTerminalEvent` 和事件映射纯 helper（不新增公开产品 API）`isTerminalEvent` 仍接受 `turn_error`，增加测试 `run_error_distinguishes_cancel_reason_without_changing_terminal_behavior`：
 
@@ -478,14 +478,14 @@ expect(() => mapSessionEvent({ ...ev, kind:"turn_error", data:{ message:"run fai
 
 TUI `session_event_to_app_events` 测试 cancelled 仍产生 `StreamError + ServerTurnTerminated`，普通 TurnDone(tool_calls) 仍非终态。不得靠文案 `"run cancelled"` 在 watcher 或客户端判断。
 
-- [ ] **Step 7: 运行 GREEN**
+- [x] **Step 7: 运行 GREEN**
 
 Run: `cargo test -p wgenty_code daemon::run_loop::tests -- --nocapture`
 Expected: run/queue/cancel 全部 PASS。
 Run: `cd web && npm test -- --run src/agent/sessionRunner.test.ts`
 Expected: 所有 PASS。
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add src/daemon/run_loop.rs src/daemon/state.rs src/tui/app/server_side.rs web/src/api/types.ts web/src/agent/sessionRunner.ts web/src/agent/sessionRunner.test.ts
@@ -578,7 +578,7 @@ async fn precheck_timeout_is_skipped() {
 
 真实工具返回成功后，测试在 cwd 写出的 `precheck-ran.txt` 必须存在，证明 workdir 可信且不是 request JSON 伪造。
 
-- [ ] **Step 5: 运行 GREEN**
+- [x] **Step 5: 运行 GREEN**
 
 Run: `cargo test -p wgenty_code automations::runner::tests::precheck -- --nocapture`
 Expected: 非零、guardian deny、hook deny、timeout、成功 workdir 全 PASS。
@@ -692,12 +692,12 @@ Expected: Reuse/Workspace/Fresh 行为 FAIL。
 
 统一 `select_session`：显式 Session 优先；否则 Fresh 创建；Reuse 先 `automation.last_session_id` 并 `resolve_session` 验证，失效才创建。Repo/Workspace 下新 session metadata 传 `origin/automation_id/automation_name/triggered_at`。权限 mode 在 post_run 之前设置，映射 `PermissionModeSetting::{Propose,Normal,Yolo} -> RootPermissionMode`。目录必须存在且可 canonicalize，错误进入 failed 历史。
 
-- [ ] **Step 7: 运行 GREEN**
+- [x] **Step 7: 运行 GREEN**
 
 Run: `cargo test -p wgenty_code automations::runner::tests -- --nocapture`
 Expected: precheck、worktree 成功/回退、Fresh/Reuse、Workspace/Session、queue、permission、post_run 失败全部 PASS。
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add src/daemon/automations/runner.rs src/daemon/state.rs src/daemon/handlers/tests.rs
@@ -784,7 +784,7 @@ async fn automation_events_share_global_sequence_and_needs_you_is_optional() {
 
 另以 `ReportTo::Session` 断言没有 automation_result 通知但 history 成功，避免把通知当审计。
 
-- [ ] **Step 5: 运行确认 RED**
+- [x] **Step 5: 运行确认 RED**
 
 Run: `cargo test -p wgenty_code watcher_timeout_is_failed -- --nocapture`
 Run: `cargo test -p wgenty_code automation_events_share_global_sequence_and_needs_you_is_optional -- --nocapture`
@@ -794,14 +794,14 @@ Expected: timeout/global/report_to 行为 FAIL。
 
 `DaemonState::new` 从 `app_state.paths.config_dir` 构造 `AutomationStore::new(config_dir.join("automations.json"))` 和 `RunLog::new(config_dir.join("automations/runs.jsonl"))`，不要在每次请求重建丢锁。NeedsYou 新 kind 更新 UI 类型可保留未知 kind 容忍，payload 不需要人工 resolve。finish 先持久化再广播；append 失败记录 error，不广播成功。
 
-- [ ] **Step 7: 运行 GREEN**
+- [x] **Step 7: 运行 GREEN**
 
 Run: `cargo test -p wgenty_code automations::runner::tests::watcher -- --nocapture`
 Run: `cargo test -p wgenty_code daemon::global_events::tests -- --nocapture`
 Run: `cargo test -p wgenty_code daemon::needs_you::tests -- --nocapture`
 Expected: 所有 PASS。
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add src/daemon/automations/runner.rs src/daemon/automations/handlers.rs src/daemon/global_events.rs src/daemon/state.rs src/daemon/mod.rs src/teams/needs_you_sink.rs src/daemon/needs_you.rs
@@ -903,7 +903,7 @@ Expected: 所有 tick 语义 PASS。
 Run: `cargo test -p wgenty_code --test integration automations_scheduler -- --nocapture`
 Expected: `spawn_scheduler_is_single_and_immediate` PASS，日志/spy 证实 startup tick 与 Notify coalesce，无额外 run。
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add src/daemon/automations/scheduler.rs src/daemon/automations/mod.rs src/daemon/routes.rs src/daemon/mod.rs src/daemon/state.rs tests/integration/main.rs tests/integration/automations_scheduler.rs
@@ -1009,13 +1009,13 @@ Expected: Run now/Rerun/REST 行为 FAIL。
 
 Run now 无论 disabled 都允许手动执行，scheduled_for=Utc::now、flags={manual}、bypass=true。Rerun 从原 run 找 automation 和 scheduled_for，flags={rerun}（不必继承 manual/missed flags），bypass=true。新建 run id，不覆盖原历史。路由 `.route("/api/v1/automations/runs/:run_id/rerun", post(...))` 必须放在 `/:id` 不会吞掉的位置；axum 静态段优先仍需集成测试验证。
 
-- [ ] **Step 7: 运行 GREEN**
+- [x] **Step 7: 运行 GREEN**
 
 Run: `cargo test -p wgenty_code automations::handlers::tests -- --nocapture`
 Run: `cargo test -p wgenty_code --test integration automations_scheduler -- --nocapture`
 Expected: CRUD、auth、双 yolo、事件、Run/Rerun、历史排序全 PASS。
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add src/daemon/automations/handlers.rs src/daemon/automations/runner.rs src/daemon/routes.rs tests/integration/automations_scheduler.rs
@@ -1102,13 +1102,13 @@ Expected: 工具 op 未实现/未注册 FAIL。
 
 不要让全局 `ToolRegistry::with_project_root` 构造 `DaemonState` 循环依赖；在 `DaemonState::new` 的 `Arc::new_cyclic` registry 构建阶段注册持有 `AutomationService` 的工具，service 只依赖路径，执行 run 的 state 通过后续 `with_daemon_state(Weak<DaemonState>)` 注入。若循环约束不划算，可工具构造保存 service + `OnceLock<Weak<DaemonState>>`，路由启动后设置一次；不得 clone 整条 DaemonState。
 
-- [ ] **Step 7: 运行 GREEN**
+- [x] **Step 7: 运行 GREEN**
 
 Run: `cargo test -p wgenty_code automation_manage -- --nocapture`
 Run: `cargo test -p wgenty_code daemon_registers_automation_manage_tool -- --nocapture`
 Expected: 所有 op、disabled、来源、yolo、注册、Propose 审批 PASS。
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add src/tools/meta/automation_manage.rs src/tools/meta/mod.rs src/tools/mod.rs src/daemon/state.rs src/daemon/handlers/tests.rs
@@ -1193,13 +1193,13 @@ Expected: CLI client/run/resolve_id 未实现 FAIL。
 
 复用 `read_daemon_token` 和 discovery port；请求 bearer、3s 管理超时、非 2xx 含 response body 的 anyhow context。JSON 输出格式化稳定，table 至少 `ID NAME WHEN ENABLED LAST_RUN CREATED_BY`；list 过滤 name 时必须在唯一匹配后才能 mutate。
 
-- [ ] **Step 7: 运行 GREEN**
+- [x] **Step 7: 运行 GREEN**
 
 Run: `cargo test -p wgenty_code automation_admin -- --nocapture`
 Run: `cargo test -p wgenty_code --test integration automation_cli -- --nocapture`
 Expected: clap、preset、create/resume/list、重名拒绝、所有 HTTP verb 全 PASS。
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add src/cli/mod.rs src/cli/args.rs src/cli/automation_admin.rs src/main.rs tests/integration/automations_scheduler.rs
@@ -1260,7 +1260,7 @@ Expected: 方法不存在 TypeScript/test FAIL。
 
 Rust/TS 字段保持 snake_case；可选 `enabled?` 不用 `!!input.enabled` 强制写入。所有 id `encodeURIComponent`。client 只使用现有 `authedFetch/jsonOrThrow`，不复制 token 逻辑。
 
-- [ ] **Step 4: 运行 GREEN**
+- [x] **Step 4: 运行 GREEN**
 
 Run: `cd web && npm test -- --run src/api/client.test.ts`
 Expected: 现有与 automation client tests 全 PASS。
@@ -1363,14 +1363,14 @@ Expected: 组件不存在或双确认 FAIL。
 
 表单用 controlled state，submit 构造完整 create 或仅修改字段 patch；勾选 yolo confirmation 时 `allow_yolo=true`，其他 mode 为 false；切换离开 yolo 清空确认。不要在前端实现 IANA/DST 算法。RunHistory 调 `listAutomationRuns(id)` 并消费 `automation_run_changed` 刷新；Rerun 调 `rerunAutomationRun(run_id)`，失败只显示 error，不伪造成功。
 
-- [ ] **Step 7: 运行 GREEN**
+- [x] **Step 7: 运行 GREEN**
 
 Run: `cd web && npm test -- --run src/features/automations`
 Expected: 列表、开关、Run now、事件、表单、历史、Rerun 全 PASS。
 Run: `cd web && npm run typecheck`
 Expected: 无 error。
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add web/src/features/automations
@@ -1453,14 +1453,14 @@ Expected: metadata/label helper 不存在 FAIL。
 
 将 SessionsPanel 和 ProjectTree 重复 restore 收敛到 `openDaemonSession`，App bootstrap 可保留性能优化但调用相同 metadata mapper。在 `SessionEntry` 增加可选 automation 展示字段；在 ChatView header 或 SessionTabBar 的已有标题区域显示 `Automation: <name> · <triggered_at>`，不要新增全局 run 状态。TUI 对应打开路径在 session title/status 区显示相同 metadata，未知字段安全忽略。
 
-- [ ] **Step 7: 运行 GREEN**
+- [x] **Step 7: 运行 GREEN**
 
 Run: `cd web && npm test -- --run src/components/layout/AppTopbar.test.tsx src/App.welcome.test.tsx src/features/sessions/openSession.test.tsx src/features/panels/SessionsPanel.test.tsx src/features/sessions/ProjectTree.test.tsx`
 Expected: 导航和 session 兼容全 PASS。
 Run: `cargo test -p wgenty_code session -- --nocapture`
 Expected: Rust session metadata 反序列化 PASS。
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add web/src/state/uiStore.ts web/src/components/layout/AppTopbar.tsx web/src/App.tsx web/src/features/panels/SessionsPanel.tsx web/src/features/sessions/ProjectTree.tsx web/src/features/sessions/openSession.ts web/src/components/layout/AppTopbar.test.tsx web/src/App.welcome.test.tsx src/daemon/models.rs src/tui/app/server_side.rs
