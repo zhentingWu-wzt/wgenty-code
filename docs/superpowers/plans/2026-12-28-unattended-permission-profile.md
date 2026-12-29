@@ -1918,6 +1918,6 @@ git commit -m "docs(permissions): document Propose mode (settings example, sandb
 ### Task 15: 附带项 + spec 补测 + 全量验证（F5）
 
 **Files:** `src/sandbox/policy.rs`（显式 fail_mode 臂）、`src/daemon/handlers/sessions.rs` + `src/daemon/state.rs`（retain_session 接线）、`web/src/features/permissions/PermissionModal.tsx`（Propose 文案）、各测试文件
-- [ ] **Step 1:** spec 补测（Needs You kind==permission、grep 只读、fail_mode_by_mode[propose]、离开 Propose 缓存被忽略）。
-- [ ] **Step 2:** 附带项实现 + 测试。
-- [ ] **Step 3:** 全量验证 + openspec validate；提交。
+- [x] **Step 1:** spec 补测（Needs You kind==permission、grep 只读、fail_mode_by_mode[propose]、离开 Propose 缓存被忽略）。
+- [x] **Step 2:** 附带项实现 + 测试。
+- [x] **Step 3:** 全量验证 + openspec validate；提交。
