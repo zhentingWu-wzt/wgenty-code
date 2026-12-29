@@ -6499,6 +6499,252 @@ async fn normal_mode_does_not_use_cached_propose_approval() {
     );
 }
 
+/// Full manual/script verification for openspec 4.2. One real daemon state,
+/// protected router, root tool port and tempdir-backed filesystem are shared
+/// by all seven steps; each observation is printed for `--nocapture` logs.
+#[tokio::test]
+async fn propose_full_scenario() {
+    use crate::agent::runtime::ports::{ToolPort, ToolRequest};
+
+    async fn wait_for_ask(
+        state: &Arc<DaemonState>,
+    ) -> crate::teams::permission_bridge::StructuredApproval {
+        for _ in 0..200 {
+            let pending = state.permission_bridge.pending().await;
+            if pending.len() == 1 {
+                return pending.into_iter().next().expect("one pending ask");
+            }
+            assert!(pending.is_empty(), "expected at most one pending ask");
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        panic!("timed out waiting for a permission ask");
+    }
+
+    let (state, temp) = test_app_state_default().await;
+    let state = Arc::new(state);
+    let (_health, mut app) =
+        crate::daemon::routes::create_routers(state.clone(), "test-token".to_string());
+    let session_id = "s-propose-full-scenario";
+    let turn_id = "propose-full-scenario-turn";
+    let root = state.effective_session_root(session_id).await;
+    let agent = crate::agent::AgentExecutionContext::root(crate::agent::SessionId::new(session_id));
+    let port = Arc::new(crate::daemon::run_loop::RootToolPort::new(
+        &state,
+        session_id,
+        "run-propose-full-scenario",
+        root.clone(),
+        agent,
+    ));
+    let request = |name: &str, arguments: serde_json::Value| ToolRequest {
+        name: name.to_string(),
+        arguments,
+        session_id: session_id.to_string(),
+        turn_id: Some(turn_id.to_string()),
+        invocation_id: None,
+        parallel: false,
+    };
+
+    // 1. Switch the session to Propose through the real HTTP handler.
+    let (status, body) = post_json(
+        &mut app,
+        "/api/v1/permission-mode",
+        serde_json::json!({"session_id": session_id, "mode": "propose"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = get_json(
+        &mut app,
+        &format!("/api/v1/permission-mode?session_id={session_id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["mode"], serde_json::json!("propose"));
+    println!("STEP 1: mode=propose set");
+
+    // 2. Read-only tools bypass the Propose ask entirely.
+    let read_path = temp.path().join("propose-full-scenario-read.txt");
+    std::fs::write(&read_path, "read-ok").expect("seed readable file");
+    let read_args = serde_json::json!({"path": read_path.to_string_lossy()});
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        port.execute(request("file_read", read_args)),
+    )
+    .await
+    .expect("file_read must not wait for approval");
+    assert!(response.success, "file_read failed: {}", response.content);
+    assert!(response.content.contains("read-ok"), "{}", response.content);
+    assert!(state.permission_bridge.pending().await.is_empty());
+    println!("STEP 2: file_read executed without ask");
+
+    // 3. A write raises a synthetic Propose ask and persists a Needs You item.
+    let target_path = temp.path().join("propose-full-scenario-target.txt");
+    std::fs::write(&target_path, "before").expect("seed write target");
+    let write_args = serde_json::json!({
+        "path": target_path.to_string_lossy(),
+        "content": "approved-content"
+    });
+    let first_write = tokio::spawn({
+        let port = Arc::clone(&port);
+        let request = request("file_write", write_args.clone());
+        async move { port.execute(request).await }
+    });
+    let ask = wait_for_ask(&state).await;
+    assert!(
+        ask.session_rule.starts_with("propose:file_write:"),
+        "{ask:?}"
+    );
+    let (status, body) = get_json(
+        &mut app,
+        &format!("/api/v1/needs-you?status=pending&session_id={session_id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body["entries"]
+            .as_array()
+            .is_some_and(|entries| entries.iter().any(|entry| {
+                entry["id"] == serde_json::json!(ask.request_id)
+                    && entry["kind"] == serde_json::json!("permission")
+            })),
+        "Needs You must contain the pending permission ask: {body}"
+    );
+    println!("STEP 3: file_write raised a propose ask; needs-you kind==permission present");
+
+    // 4. `always` is deliberately ignored for Propose. Approval only populates
+    // the identical-call cache; the real write still captures its checkpoint.
+    let (status, body) = post_json(
+        &mut app,
+        "/api/v1/tools/resolve-permission",
+        serde_json::json!({
+            "request_id": ask.request_id,
+            "approved": true,
+            "always": true,
+            "session_rule": ask.session_rule,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let response = first_write.await.expect("first write waiter join");
+    assert!(
+        response.success,
+        "approved write failed: {}",
+        response.content
+    );
+    assert_eq!(
+        std::fs::read_to_string(&target_path).expect("approved file must exist"),
+        "approved-content"
+    );
+    let rules = state.tool_executor.session_rules_handle();
+    assert!(
+        !rules.read().await.contains("tool:file_write"),
+        "always=true must not learn a standing file_write rule"
+    );
+    let cache_key = crate::permissions::propose_cache_key_scoped(
+        &crate::permissions::ProposeScope::new(session_id, &root),
+        "file_write",
+        &write_args,
+    );
+    assert!(state.propose_cache.contains(&cache_key));
+    let (status, body) = get_json(&mut app, "/api/v1/checkpoints").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body.as_array()
+            .is_some_and(|turns| turns.iter().any(|turn| {
+                turn["turn_id"].as_str() == Some(turn_id)
+                    && turn["files"].as_array().is_some_and(|files| {
+                        files.iter().any(|file| {
+                            file["path"].as_str().is_some_and(|path| {
+                                std::path::Path::new(path).file_name() == target_path.file_name()
+                            })
+                        })
+                    })
+            })),
+        "the /undo checkpoint listing must contain the written file: {body}"
+    );
+    println!("STEP 4: approved with always:true → file written, NO session rule learned, checkpoint captured");
+
+    // 5. The byte-identical retry is answered by the cache without the bridge.
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        port.execute(request("file_write", write_args.clone())),
+    )
+    .await
+    .expect("identical retry must not wait for a new ask");
+    assert!(
+        response.success,
+        "identical retry failed: {}",
+        response.content
+    );
+    assert!(state.permission_bridge.pending().await.is_empty());
+    println!("STEP 5: identical retry executed without a new ask");
+
+    // 6. Changing one argument produces a different cache key and asks again.
+    let changed_args = serde_json::json!({
+        "path": target_path.to_string_lossy(),
+        "content": "changed-content"
+    });
+    let changed_write = tokio::spawn({
+        let port = Arc::clone(&port);
+        let request = request("file_write", changed_args);
+        async move { port.execute(request).await }
+    });
+    let changed_ask = wait_for_ask(&state).await;
+    assert_ne!(changed_ask.request_id, ask.request_id);
+    assert!(
+        changed_ask.session_rule.starts_with("propose:file_write:"),
+        "{changed_ask:?}"
+    );
+    let (status, body) = post_json(
+        &mut app,
+        "/api/v1/tools/resolve-permission",
+        serde_json::json!({
+            "request_id": changed_ask.request_id,
+            "approved": false,
+            "always": false,
+            "session_rule": changed_ask.session_rule,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!changed_write.await.expect("changed write join").success);
+    println!("STEP 6: changed args raised a new ask");
+
+    // 7. Normal does not consume the still-present Propose cache entry: the
+    // identical write reaches the ordinary policy path and asks with its rule.
+    let (status, body) = post_json(
+        &mut app,
+        "/api/v1/permission-mode",
+        serde_json::json!({"session_id": session_id, "mode": "normal"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(state.propose_cache.contains(&cache_key));
+    let normal_write = tokio::spawn({
+        let port = Arc::clone(&port);
+        let request = request("file_write", write_args);
+        async move { port.execute(request).await }
+    });
+    let normal_ask = wait_for_ask(&state).await;
+    assert!(
+        !normal_ask.session_rule.starts_with("propose:"),
+        "Normal must use its ordinary policy rule: {normal_ask:?}"
+    );
+    let (status, body) = post_json(
+        &mut app,
+        "/api/v1/tools/resolve-permission",
+        serde_json::json!({
+            "request_id": normal_ask.request_id,
+            "approved": false,
+            "always": false,
+            "session_rule": normal_ask.session_rule,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!normal_write.await.expect("normal write join").success);
+    println!("STEP 7: normal mode ignores the propose cache");
+}
+
 #[tokio::test]
 async fn delete_session_prunes_only_its_propose_approvals() {
     let (state, _temp) = test_app_state_default().await;
