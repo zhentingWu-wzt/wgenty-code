@@ -235,7 +235,7 @@ git commit -m "feat(daemon): add automation model and cron validation"
 - Consumes: Task 1 的 `Automation` / `RunRecord` / `DueKey`。
 - Produces: 上文 `AutomationStore` 和 `RunLog` 的方法（`update` 可用 `impl FnOnce`，其余签名不变）；`AutomationDocument { version: 1, automations }`；文件权限辅助 `restrict_file_0600(path)`。
 
-- [ ] **Step 1: 写 CRUD、原子保留和权限失败测试**
+- [x] **Step 1: 写 CRUD、原子保留和权限失败测试**
 
 ```rust
 #[tokio::test]
@@ -271,16 +271,16 @@ async fn corrupt_definition_is_error_not_empty_overwrite() {
 
 增加两个 `tokio::join!` PATCH 不同字段的测试，断言 read-modify-write 锁内两个字段都保留；不要以顺序写替代并发测试。
 
-- [ ] **Step 2: 运行定义存储测试确认 RED**
+- [x] **Step 2: 运行定义存储测试确认 RED**
 
 Run: `cargo test -p wgenty_code automations::store::tests::definitions -- --nocapture`
 Expected: `AutomationStore` 未实现而 FAIL。
 
-- [ ] **Step 3: 最小实现定义存储**
+- [x] **Step 3: 最小实现定义存储**
 
 在 store 内用 `tokio::sync::Mutex<()>` 串行化所有写操作及读改写；同一目录唯一临时名写入、`sync_all`、0600、rename，Windows 先使用安全的替换策略并保留旧文件备份；父目录 `create_dir_all`。禁止在序列化/rename 失败后覆盖旧定义。`update` 返回不存在错误，`set_last_run` 同时更新 `last_run_at`、可选 `last_session_id`、`updated_at`。
 
-- [ ] **Step 4: 写 JSONL 同 run 最新值、逆序、1000 尾窗和坏行测试**
+- [x] **Step 4: 写 JSONL 同 run 最新值、逆序、1000 尾窗和坏行测试**
 
 ```rust
 #[tokio::test]
@@ -320,19 +320,19 @@ async fn dedup_reads_only_last_1000_raw_lines_and_skips_bad_lines() {
 
 `recent` 最终按 `scheduled_for` 降序，不是 append 顺序；追加同 run running+终态后只返回一条最新状态，文件仍是两条审计行。追加写失败必须 `Err`，调用方不得广播“已记录”。
 
-- [ ] **Step 5: 运行 JSONL 测试确认 RED**
+- [x] **Step 5: 运行 JSONL 测试确认 RED**
 
 Run: `cargo test -p wgenty_code automations::store::tests::run_log -- --nocapture`
 Expected: `RunLog` 未实现而 FAIL。
 
-- [ ] **Step 6: 最小实现历史存储并回归**
+- [x] **Step 6: 最小实现历史存储并回归**
 
 读取时保留原始行序号，只取最后 1000 行用于去重；每行 `serde_json::from_str` 失败 `tracing::warn!` 后继续。`append` 串行加换行、`flush`，Unix 0600。`recent(limit)` 按 run_id 去重后过滤、排序、`take(limit)`；limit=0 返回空。运行：
 
 Run: `cargo test -p wgenty_code automations::store::tests -- --nocapture`
 Expected: CRUD、锁、权限、原子保留、最新终态、1000 尾窗、坏行跳过全部 PASS。
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add src/daemon/automations/mod.rs src/daemon/automations/store.rs
@@ -396,7 +396,7 @@ Expected: 全部 PASS。
 Run: `cargo test -p wgenty_code daemon::session_admin::tests -- --nocapture`
 Expected: worktree metadata 和路径约束 PASS。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/daemon/handlers/sessions.rs src/daemon/models.rs src/daemon/session_admin.rs src/daemon/worktrees.rs src/daemon/handlers/permissions.rs src/daemon/handlers/tests.rs
@@ -583,7 +583,7 @@ async fn precheck_timeout_is_skipped() {
 Run: `cargo test -p wgenty_code automations::runner::tests::precheck -- --nocapture`
 Expected: 非零、guardian deny、hook deny、timeout、成功 workdir 全 PASS。
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add src/daemon/automations/runner.rs src/daemon/automations/mod.rs
@@ -1267,7 +1267,7 @@ Expected: 现有与 automation client tests 全 PASS。
 Run: `cd web && npm run typecheck`
 Expected: 无新 TS error。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add web/src/api/types.ts web/src/api/client.ts web/src/api/client.test.ts
