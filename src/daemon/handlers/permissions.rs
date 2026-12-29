@@ -317,9 +317,10 @@ pub async fn set_permission_mode(
 /// from it. Same persisted write, version bump and `ModeChanged` broadcast
 /// as the HTTP endpoint; the id is validated so a hostile id is a 400, never
 /// a storage failure.
-// No non-test caller yet: the automations runner (plan Task 6) consumes
-// this. Kept exported now so the HTTP handler and the runner share one
-// implementation from the start.
+// TODO(automations-scheduler Task 6): remove this `allow(dead_code)` once the
+// automations runner calls this. No non-test caller exists yet; it is kept
+// exported now so the HTTP handler and the runner share one implementation
+// from the start.
 #[allow(dead_code)]
 pub(crate) async fn set_session_mode_internal(
     state: &DaemonState,

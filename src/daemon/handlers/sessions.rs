@@ -71,7 +71,7 @@ pub async fn list_sessions(
 /// Map a stored [`Session`] to its API response shape (shared by the create,
 /// get and update handlers). Metadata is exposed only for display; empty
 /// maps are omitted so legacy clients see an unchanged payload.
-fn session_response(s: crate::context::memory_session::Session) -> SessionResponse {
+pub(super) fn session_response(s: crate::context::memory_session::Session) -> SessionResponse {
     SessionResponse {
         worktree: crate::context::memory_session::worktree_of(&s).map(|w| WorktreeRef {
             path: w.path,
@@ -84,7 +84,19 @@ fn session_response(s: crate::context::memory_session::Session) -> SessionRespon
         version: s.version,
         messages: s.messages,
         ui_messages: s.ui_messages,
-        metadata: (!s.metadata.is_empty()).then_some(s.metadata),
+        // Reserved keys are internal state, not display data: the worktree
+        // binding travels in the typed `worktree` field and the compaction
+        // view is never a client concern. Echoing them would hand a client
+        // the exact shape it needs to forge them next time.
+        metadata: {
+            let display: HashMap<String, serde_json::Value> = s
+                .metadata
+                .iter()
+                .filter(|(key, _)| !is_reserved_session_metadata_key(key))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            (!display.is_empty()).then_some(display)
+        },
     }
 }
 
@@ -92,6 +104,13 @@ fn session_response(s: crate::context::memory_session::Session) -> SessionRespon
 /// with the given display metadata. Shared by `POST /sessions` and trusted
 /// in-process callers (automations); returns the persisted session so the
 /// caller can continue without re-reading.
+///
+/// Reserved daemon-owned metadata keys are stripped here — the single choke
+/// point both create paths share — so neither a client nor an in-process
+/// caller can mint a worktree binding or a compaction view. Those have
+/// exactly one authority each: `bind_worktree_internal` (project-root
+/// validated) and the run loop's compaction save. The returned session
+/// carries exactly the metadata that was persisted.
 pub(crate) async fn create_session_internal(
     state: &DaemonState,
     name: Option<&str>,
@@ -108,7 +127,27 @@ pub(crate) async fn create_session_internal(
     };
     let mgr = state.session_manager_for_project(&root).await;
     let mut session = crate::context::memory_session::Session::new(name).with_project(root);
-    session.metadata = metadata;
+
+    // Strip (never store) the daemon-owned keys. Both the HTTP handler and
+    // trusted in-process callers funnel through here, so this is the one
+    // place the boundary needs to be enforced.
+    let mut reserved = Vec::new();
+    let mut display = HashMap::new();
+    for (key, value) in metadata {
+        if is_reserved_session_metadata_key(&key) {
+            reserved.push(key);
+        } else {
+            display.insert(key, value);
+        }
+    }
+    if !reserved.is_empty() {
+        tracing::warn!(
+            keys = ?reserved,
+            "ignoring reserved session metadata keys on create; worktree bindings come from the bind endpoint and the compaction view from the run loop"
+        );
+    }
+    session.metadata = display;
+
     mgr.save(&session)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;

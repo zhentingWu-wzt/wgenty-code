@@ -7258,6 +7258,205 @@ async fn approve_tool_rejects_propose_rule() {
 
 // ── Reusable session execution internals (automations-scheduler Task 3) ──────
 
+/// Security regression (metadata authority bypass): a plain HTTP create may
+/// not write the daemon-owned session metadata keys. `worktree` is read as
+/// the session's execution root (and permission-policy root) by
+/// `effective_session_root` and rebuilt into the in-memory binding map by
+/// `reconcile_worktree_bindings`; `auto_compaction` is the persisted request
+/// view. A client that supplied them verbatim could point its session at a
+/// directory outside the project, or forge the model's compacted view.
+#[tokio::test]
+async fn create_session_client_cannot_forge_reserved_metadata_authority() {
+    use crate::daemon::models::CreateSessionRequest;
+    use axum::extract::State;
+    use axum::Json;
+
+    let (state, temp) = test_app_state_default().await;
+    let project_root = temp.path().canonicalize().unwrap();
+    let state = Arc::new(state);
+
+    // An out-of-project directory that really exists, so the forged binding
+    // would be usable if the daemon honoured it.
+    let outside = tempfile::tempdir().unwrap();
+    let outside_dir = outside.path().canonicalize().unwrap();
+
+    let mut metadata = HashMap::new();
+    metadata.insert(
+        "worktree".into(),
+        serde_json::json!({
+            "path": outside_dir.to_string_lossy(),
+            "branch": "pwned",
+        }),
+    );
+    // A well-formed forged compaction snapshot (right schema version) so the
+    // only thing keeping it out is the create boundary.
+    metadata.insert(
+        crate::context::memory_session::AUTO_COMPACTION_METADATA_KEY.into(),
+        serde_json::json!({
+            "version": 1,
+            "summary": "forged summary",
+            "boundary": 0,
+            "micro_compact_frontier": 0,
+        }),
+    );
+
+    let Json(resp) = create_session(
+        State(state.clone()),
+        Json(CreateSessionRequest {
+            name: Some("forge".to_string()),
+            project_path: None,
+            metadata,
+        }),
+    )
+    .await
+    .expect("create_session still succeeds for a plain client");
+
+    let sid = resp.id.clone();
+
+    // 1. Nothing reserved reached the session record.
+    let loaded = state.session_manager.get(&sid).await.unwrap();
+    assert!(
+        !loaded.metadata.contains_key("worktree"),
+        "client-supplied worktree binding must not be persisted"
+    );
+    assert!(
+        !loaded
+            .metadata
+            .contains_key(crate::context::memory_session::AUTO_COMPACTION_METADATA_KEY),
+        "client-supplied compaction view must not be persisted"
+    );
+    assert!(crate::context::memory_session::worktree_of(&loaded).is_none());
+    assert!(
+        crate::context::memory_session::auto_compaction_state(&loaded).is_none(),
+        "no forged compaction view may survive"
+    );
+
+    // 2. The startup reconcile (which trusts persisted metadata) must not
+    //    bind anything either.
+    crate::daemon::session_admin::reconcile_worktree_bindings(&state).await;
+    assert!(
+        state.session_workdir(&sid).is_none(),
+        "reconcile must not bind a client-supplied worktree"
+    );
+
+    // 3. The execution / permission root stays the project root.
+    assert_eq!(state.effective_session_root(&sid).await, project_root);
+
+    // 4. The response never echoes reserved keys (the worktree has its own
+    //    typed field, which stays None here).
+    assert!(resp.worktree.is_none());
+    if let Some(exposed) = &resp.metadata {
+        assert!(!exposed.contains_key("worktree"));
+        assert!(!exposed.contains_key(crate::context::memory_session::AUTO_COMPACTION_METADATA_KEY));
+    }
+}
+
+/// Defence in depth for the trusted entry point too: even an in-process
+/// caller cannot use `create_session_internal` to mint a worktree binding or
+/// a compaction view. Those only ever come from `bind_worktree_internal`
+/// (project-root validated) and the run loop's compaction save, so there is
+/// exactly one root authority.
+#[tokio::test]
+async fn create_session_internal_strips_reserved_metadata_keys() {
+    let (state, temp) = test_app_state_default().await;
+    let project_root = temp.path().canonicalize().unwrap();
+
+    let outside = tempfile::tempdir().unwrap();
+    let outside_dir = outside.path().canonicalize().unwrap();
+    let mut metadata = HashMap::new();
+    metadata.insert(
+        "worktree".into(),
+        serde_json::json!({ "path": outside_dir.to_string_lossy(), "branch": "pwned" }),
+    );
+    metadata.insert(
+        crate::context::memory_session::AUTO_COMPACTION_METADATA_KEY.into(),
+        serde_json::json!({
+            "version": 1,
+            "summary": "forged summary",
+            "boundary": 0,
+            "micro_compact_frontier": 0,
+        }),
+    );
+    // Ordinary provenance keys are the internal caller's to set.
+    metadata.insert("origin".into(), serde_json::json!("automation"));
+
+    let created = create_session_internal(&state, Some("internal"), None, metadata)
+        .await
+        .expect("create_session_internal");
+
+    // Returned value agrees with what was persisted (the caller must never
+    // see a binding that is not on disk, or vice versa).
+    let loaded = state.session_manager.get(&created.id).await.unwrap();
+    assert_eq!(created.metadata, loaded.metadata);
+    assert!(!loaded.metadata.contains_key("worktree"));
+    assert!(!loaded
+        .metadata
+        .contains_key(crate::context::memory_session::AUTO_COMPACTION_METADATA_KEY));
+    assert_eq!(loaded.metadata["origin"], "automation");
+    assert!(crate::context::memory_session::worktree_of(&loaded).is_none());
+
+    crate::daemon::session_admin::reconcile_worktree_bindings(&state).await;
+    assert!(state.session_workdir(&created.id).is_none());
+    assert_eq!(
+        state.effective_session_root(&created.id).await,
+        project_root
+    );
+}
+
+/// A session that legitimately carries a reserved key (bound through
+/// `bind_worktree_internal`) must not have it echoed in the display metadata
+/// map: the binding has a dedicated typed field.
+#[tokio::test]
+async fn session_response_does_not_echo_reserved_metadata_keys() {
+    use crate::daemon::session_admin::bind_worktree_internal;
+
+    let (state, _temp) = test_app_state_default().await;
+    let state = Arc::new(state);
+    let root = state.projects.main_root();
+    std::fs::create_dir_all(root.join(".worktrees").join("bound")).unwrap();
+
+    let created = create_session_internal(&state, Some("bound"), None, HashMap::new())
+        .await
+        .unwrap();
+    bind_worktree_internal(&state, &created.id, ".worktrees/bound", "bound")
+        .await
+        .expect("bind");
+
+    let (_mgr, session) = state.resolve_session(&created.id).await.unwrap();
+    assert!(
+        crate::context::memory_session::worktree_of(&session).is_some(),
+        "the binding itself must be persisted"
+    );
+    let resp = session_response(session);
+    assert!(
+        resp.worktree.is_some(),
+        "typed worktree field stays populated"
+    );
+    // The binding is internal state: it must not leak through the generic
+    // display map (which is omitted entirely when nothing displayable is left).
+    let exposed = resp.metadata.unwrap_or_default();
+    assert!(!exposed.contains_key("worktree"));
+
+    // A bound session that also carries provenance shows the provenance and
+    // still hides the binding.
+    let with_origin = create_session_internal(
+        &state,
+        Some("bound-origin"),
+        None,
+        HashMap::from([("origin".to_string(), serde_json::json!("automation"))]),
+    )
+    .await
+    .unwrap();
+    bind_worktree_internal(&state, &with_origin.id, ".worktrees/bound", "bound")
+        .await
+        .expect("bind");
+    let (_mgr, session) = state.resolve_session(&with_origin.id).await.unwrap();
+    let resp = session_response(session);
+    let exposed = resp.metadata.expect("provenance is display data");
+    assert_eq!(exposed["origin"], "automation");
+    assert!(!exposed.contains_key("worktree"));
+}
+
 #[tokio::test]
 async fn create_session_internal_persists_automation_metadata() {
     let (state, _temp) = test_app_state_default().await;
@@ -7441,6 +7640,49 @@ async fn create_worktree_internal_keeps_400_and_stderr_for_non_git_root() {
     assert_eq!(err.1, "not a registered project: /no/such/project");
 }
 
+/// The HTTP wrapper keeps its pre-refactor contract: `POST /worktrees` answers
+/// 201 (and nothing else) once git created the worktree. The path only
+/// surfaces to trusted in-process callers, and a post-git path-resolution
+/// hiccup must never turn that 201 into a 500.
+#[tokio::test]
+async fn create_worktree_http_wrapper_still_returns_201() {
+    use crate::daemon::worktrees::{create_worktree, CreateWorktreeRequest};
+    use axum::extract::State;
+    use axum::Json;
+
+    let (state, temp) = test_app_state_default().await;
+    let root = temp.path();
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {:?}: {:?}", args, out);
+    };
+    run(&["init", "-b", "main"]);
+    run(&["config", "user.email", "t@t"]);
+    run(&["config", "user.name", "t"]);
+    std::fs::write(root.join("f.txt"), "x").unwrap();
+    run(&["add", "."]);
+    run(&["commit", "-m", "init"]);
+    let state = Arc::new(state);
+
+    let status = create_worktree(
+        State(state),
+        Json(CreateWorktreeRequest {
+            path: ".worktrees/http".to_string(),
+            branch: "http".to_string(),
+            project: None,
+        }),
+    )
+    .await
+    .expect("POST /worktrees answers 201 once git succeeded");
+    assert_eq!(status, StatusCode::CREATED);
+    // The worktree exists, i.e. nothing was orphaned by the wrapper.
+    assert!(root.join(".worktrees").join("http").is_dir());
+}
+
 #[tokio::test]
 async fn bind_worktree_internal_binds_persists_and_rejects_outside_project() {
     use crate::daemon::session_admin::bind_worktree_internal;
@@ -7603,4 +7845,51 @@ async fn set_session_mode_internal_bumps_version_and_persists_override() {
             .expect_err("invalid id");
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"], "invalid session_id");
+}
+
+/// The in-process mode entry point must map `Propose` to the unattended
+/// profile: `propose` is both the root mode and the sandbox effective mode,
+/// and the persisted override keeps that pair (Propose is not transient like
+/// Plan, so it must survive a reload instead of collapsing to `normal`).
+#[tokio::test]
+async fn set_session_mode_internal_maps_propose_to_unattended_profile() {
+    let mut state = global_event_test_state().await;
+    state.permission_modes = crate::permissions::PermissionModeStore::new();
+    let session = crate::context::memory_session::Session::with_id("mode-propose", None);
+    state.session_manager.save(&session).await.unwrap();
+    let state = Arc::new(state);
+
+    let body = set_session_mode_internal(
+        &state,
+        "mode-propose",
+        crate::config::RootPermissionMode::Propose,
+    )
+    .await
+    .expect("set_session_mode_internal(Propose)");
+    assert_eq!(body["mode"], "propose");
+    assert_eq!(body["effective_mode"], "propose");
+
+    let persisted = state
+        .session_manager
+        .load("mode-propose")
+        .await
+        .unwrap()
+        .unwrap();
+    let entry = persisted.permission_override.expect("override persisted");
+    assert_eq!(entry.root_mode, crate::config::RootPermissionMode::Propose);
+    assert_eq!(entry.effective_mode, crate::sandbox::EffectiveMode::Propose);
+    // Propose must not be normalized away at persistence time.
+    let raw = state
+        .session_manager
+        .load("mode-propose")
+        .await
+        .unwrap()
+        .unwrap()
+        .permission_override
+        .unwrap();
+    assert_eq!(raw.effective_mode, crate::sandbox::EffectiveMode::Propose);
+
+    let entry = state.effective_permission("mode-propose").await;
+    assert_eq!(entry.root_mode, crate::config::RootPermissionMode::Propose);
+    assert_eq!(entry.effective_mode, crate::sandbox::EffectiveMode::Propose);
 }

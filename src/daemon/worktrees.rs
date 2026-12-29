@@ -130,7 +130,51 @@ pub struct DeleteWorktreeQuery {
     pub project: Option<String>,
 }
 
-/// Create a worktree on a new branch at HEAD and return its canonical path.
+/// Where the worktree `git worktree add` just created lives. `git` resolves a
+/// relative path against its cwd (`repo`), same as here.
+fn created_worktree_path(repo: &std::path::Path, requested: &str) -> PathBuf {
+    if std::path::Path::new(requested).is_absolute() {
+        PathBuf::from(requested)
+    } else {
+        repo.join(requested)
+    }
+}
+
+/// Canonicalize the worktree `git` just created, degrading to the explicit
+/// non-canonical join path when the filesystem disagrees (the directory
+/// vanished between `git` and here, or canonicalize is unavailable).
+///
+/// Degrading instead of erroring matters for two reasons: `POST /worktrees`
+/// has always answered 201 once git succeeded (a 500 here changed that
+/// contract), and git has already created the worktree, so failing would
+/// orphan it with no caller any the wiser.
+///
+/// The fallback path is **not** canonical and must not be treated as a bound
+/// session root on its own: callers hand it to `bind_worktree_internal`,
+/// which re-canonicalizes and enforces the project-root restriction. The
+/// canonicalize step is injected so the degradation branch is testable
+/// without guessing at platform permissions.
+fn resolve_created_worktree(
+    repo: &std::path::Path,
+    requested: &str,
+    canonicalize: impl FnOnce(&std::path::Path) -> std::io::Result<PathBuf>,
+) -> PathBuf {
+    let created = created_worktree_path(repo, requested);
+    match canonicalize(&created) {
+        Ok(canonical) => canonical,
+        Err(error) => {
+            tracing::warn!(
+                path = %created.display(),
+                %error,
+                "worktree created but its path could not be canonicalized; returning the non-canonical path (callers must re-validate before binding)"
+            );
+            created
+        }
+    }
+}
+
+/// Create a worktree on a new branch at HEAD and return its path (canonical
+/// whenever the filesystem allows it — see [`resolve_created_worktree`]).
 /// Shared by `POST /worktrees` (which only reports 201) and trusted
 /// in-process callers (automations) that need the path to bind a session.
 /// A non-git root and every other git failure surface as 400 with git's
@@ -147,21 +191,11 @@ pub(crate) async fn create_worktree_internal(
     }
     let repo = resolve_repo(state, req.project.as_deref())?;
     git(&["worktree", "add", &req.path, "-b", &req.branch], &repo).await?;
-    // `git worktree add` resolves a relative path against its cwd (`repo`),
-    // same as here. The directory now exists, so canonicalize must succeed;
-    // if it does not, git and the filesystem disagree and that is a server
-    // fault rather than a client error.
-    let created = if std::path::Path::new(&req.path).is_absolute() {
-        PathBuf::from(&req.path)
-    } else {
-        repo.join(&req.path)
-    };
-    created.canonicalize().map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("canonicalize worktree path {}: {e}", created.display()),
-        )
-    })
+    Ok(resolve_created_worktree(
+        &repo,
+        &req.path,
+        std::path::Path::canonicalize,
+    ))
 }
 
 /// POST /api/v1/worktrees — create a worktree on a new branch at HEAD.
@@ -228,6 +262,52 @@ mod tests {
     #[test]
     fn empty_input_yields_empty_list() {
         assert!(parse_worktree_list("").is_empty());
+    }
+
+    /// `create_worktree_internal` used to map a post-git canonicalize failure
+    /// to 500. That both changed the HTTP contract (`POST /worktrees` always
+    /// answered 201 once git succeeded) and orphaned the worktree git had
+    /// already created. The failure must degrade to the explicit non-canonical
+    /// join path instead — never a 500.
+    ///
+    /// The canonicalize step is injected, so this exercises the real
+    /// degradation branch without guessing at platform permissions (a
+    /// chmod-based test would pass or fail depending on whether the suite
+    /// runs as root, and a `/tmp` symlink test depends on the OS).
+    #[test]
+    fn created_worktree_path_degrades_to_non_canonical_join() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+
+        let degraded = resolve_created_worktree(&repo, ".worktrees/feat", |_| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "vanished between git and canonicalize",
+            ))
+        });
+        assert_eq!(
+            degraded,
+            repo.join(".worktrees").join("feat"),
+            "must fall back to the same join git used, not an error"
+        );
+        assert!(
+            degraded != degraded.canonicalize().unwrap_or_default(),
+            "fallback is explicitly non-canonical (callers must re-validate)"
+        );
+
+        // An absolute request keeps its absolute form in the fallback.
+        let absolute = std::env::temp_dir().join("wgenty-abs-worktree");
+        let degraded = resolve_created_worktree(&repo, absolute.to_str().unwrap(), |_| {
+            Err(std::io::Error::new(std::io::ErrorKind::NotFound, "gone"))
+        });
+        assert_eq!(degraded, absolute);
+
+        // The happy path still returns the canonicalized path.
+        let created = repo.join(".worktrees").join("ok");
+        std::fs::create_dir_all(&created).unwrap();
+        let canonical = resolve_created_worktree(&repo, ".worktrees/ok", |p| p.canonicalize());
+        assert_eq!(canonical, created.canonicalize().unwrap());
     }
 
     async fn init_repo() -> tempfile::TempDir {
