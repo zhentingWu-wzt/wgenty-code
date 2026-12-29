@@ -677,6 +677,7 @@ async fn multi_project_session_routing() {
         Json(CreateSessionRequest {
             name: Some("in-b".to_string()),
             project_path: Some(b_canon.to_string_lossy().to_string()),
+            metadata: Default::default(),
         }),
     )
     .await
@@ -714,6 +715,7 @@ async fn multi_project_session_routing() {
         Json(CreateSessionRequest {
             name: None,
             project_path: Some("/no/such/project".to_string()),
+            metadata: Default::default(),
         }),
     )
     .await;
@@ -767,6 +769,7 @@ async fn no_project_session_routes_to_scratch_workspace() {
         Json(CreateSessionRequest {
             name: Some("scratch".to_string()),
             project_path: Some(scratch_canon.to_string_lossy().to_string()),
+            metadata: Default::default(),
         }),
     )
     .await
@@ -7251,4 +7254,353 @@ async fn approve_tool_rejects_propose_rule() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+}
+
+// ── Reusable session execution internals (automations-scheduler Task 3) ──────
+
+#[tokio::test]
+async fn create_session_internal_persists_automation_metadata() {
+    let (state, _temp) = test_app_state_default().await;
+    let mut metadata = HashMap::new();
+    metadata.insert("origin".into(), serde_json::json!("automation"));
+    metadata.insert("automation_id".into(), serde_json::json!("a-1"));
+    metadata.insert("automation_name".into(), serde_json::json!("standup"));
+    metadata.insert(
+        "triggered_at".into(),
+        serde_json::json!("2026-12-29T09:00:00Z"),
+    );
+    let s = create_session_internal(&state, Some("standup"), None, metadata)
+        .await
+        .unwrap();
+    let loaded = state.session_manager.get(&s.id).await.unwrap();
+    assert_eq!(loaded.metadata["origin"], "automation");
+    assert_eq!(loaded.metadata["automation_name"], "standup");
+}
+
+/// Legacy HTTP create without `metadata` keeps the pre-refactor contract:
+/// id/name/version/status unchanged and an empty metadata map (no phantom
+/// keys), and the response omits `metadata` entirely.
+#[tokio::test]
+async fn create_session_legacy_without_metadata_yields_empty_map() {
+    use crate::daemon::models::CreateSessionRequest;
+    use axum::extract::State;
+    use axum::Json;
+
+    let (state, _temp) = test_app_state_default().await;
+    let state = Arc::new(state);
+    let Json(resp) = create_session(
+        State(state.clone()),
+        Json(CreateSessionRequest {
+            name: Some("legacy".to_string()),
+            project_path: None,
+            metadata: Default::default(),
+        }),
+    )
+    .await
+    .expect("legacy create_session");
+
+    assert_eq!(resp.name, "legacy");
+    assert_eq!(resp.version, 0);
+    assert!(resp.metadata.is_none(), "empty metadata must be omitted");
+    let loaded = state.session_manager.get(&resp.id).await.unwrap();
+    assert_eq!(loaded.id, resp.id);
+    assert_eq!(loaded.name, "legacy");
+    assert_eq!(loaded.version, 0);
+    assert_eq!(
+        loaded.status,
+        crate::context::memory_session::SessionStatus::Active
+    );
+    assert!(loaded.metadata.is_empty());
+}
+
+/// A normal client may pass display-only metadata (e.g. `origin`), but that
+/// never grants privilege: the permission override stays unset and the
+/// effective mode is still the project default. Permission changes only go
+/// through the mode endpoint.
+#[tokio::test]
+async fn create_session_client_metadata_is_display_only() {
+    use crate::daemon::models::CreateSessionRequest;
+    use axum::extract::State;
+    use axum::Json;
+
+    let (state, _temp) = test_app_state_default().await;
+    let state = Arc::new(state);
+    let mut metadata = HashMap::new();
+    metadata.insert("origin".into(), serde_json::json!("automation"));
+    metadata.insert(
+        "permission_override".into(),
+        serde_json::json!({"root_mode": "yolo", "effective_mode": "yolo"}),
+    );
+    let Json(resp) = create_session(
+        State(state.clone()),
+        Json(CreateSessionRequest {
+            name: Some("spoof".to_string()),
+            project_path: None,
+            metadata,
+        }),
+    )
+    .await
+    .expect("create_session with display metadata");
+
+    // Display metadata round-trips for clients ...
+    assert_eq!(resp.metadata.as_ref().unwrap()["origin"], "automation");
+    let loaded = state.session_manager.get(&resp.id).await.unwrap();
+    assert_eq!(loaded.metadata["origin"], "automation");
+    // ... but the real permission fields are untouched.
+    assert!(loaded.permission_override.is_none());
+    let entry = state.effective_permission(&resp.id).await;
+    assert_eq!(entry.root_mode, crate::config::RootPermissionMode::Normal);
+}
+
+#[tokio::test]
+async fn create_worktree_internal_returns_canonical_path() {
+    use crate::daemon::worktrees::{create_worktree_internal, CreateWorktreeRequest};
+
+    let (state, temp) = test_app_state_default().await;
+    let root = temp.path();
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {:?}: {:?}", args, out);
+    };
+    run(&["init", "-b", "main"]);
+    run(&["config", "user.email", "t@t"]);
+    run(&["config", "user.name", "t"]);
+    std::fs::write(root.join("f.txt"), "x").unwrap();
+    run(&["add", "."]);
+    run(&["commit", "-m", "init"]);
+
+    // Relative path, exactly like the web NewSessionModal sends it.
+    let path = create_worktree_internal(
+        &state,
+        CreateWorktreeRequest {
+            path: ".worktrees/feat".to_string(),
+            branch: "feat".to_string(),
+            project: None,
+        },
+    )
+    .await
+    .expect("create_worktree_internal");
+    let expected = root.join(".worktrees").join("feat");
+    assert!(expected.is_dir(), "git must have created the worktree");
+    assert_eq!(path, expected.canonicalize().unwrap());
+    assert!(path.is_absolute());
+}
+
+#[tokio::test]
+async fn create_worktree_internal_keeps_400_and_stderr_for_non_git_root() {
+    use crate::daemon::worktrees::{create_worktree_internal, CreateWorktreeRequest};
+
+    let (state, _temp) = test_app_state_default().await;
+    let err = create_worktree_internal(
+        &state,
+        CreateWorktreeRequest {
+            path: ".worktrees/feat".to_string(),
+            branch: "feat".to_string(),
+            project: None,
+        },
+    )
+    .await
+    .expect_err("non-git root must fail");
+    assert_eq!(err.0, StatusCode::BAD_REQUEST);
+    assert!(
+        err.1.contains("not a git repository"),
+        "stderr must surface git's reason, got: {}",
+        err.1
+    );
+
+    // Empty path/branch is still rejected before touching git.
+    let err = create_worktree_internal(
+        &state,
+        CreateWorktreeRequest {
+            path: "  ".to_string(),
+            branch: "feat".to_string(),
+            project: None,
+        },
+    )
+    .await
+    .expect_err("blank path");
+    assert_eq!(err.0, StatusCode::BAD_REQUEST);
+    assert_eq!(err.1, "path and branch are required");
+
+    // Unknown project keeps the resolve error.
+    let err = create_worktree_internal(
+        &state,
+        CreateWorktreeRequest {
+            path: ".worktrees/feat".to_string(),
+            branch: "feat".to_string(),
+            project: Some("/no/such/project".to_string()),
+        },
+    )
+    .await
+    .expect_err("unknown project");
+    assert_eq!(err.0, StatusCode::BAD_REQUEST);
+    assert_eq!(err.1, "not a registered project: /no/such/project");
+}
+
+#[tokio::test]
+async fn bind_worktree_internal_binds_persists_and_rejects_outside_project() {
+    use crate::daemon::session_admin::bind_worktree_internal;
+    use std::path::PathBuf;
+
+    let main = tempfile::tempdir().unwrap();
+    let mut settings = crate::config::Settings::default();
+    settings.storage.working_dir = main.path().to_path_buf();
+    let mut state = DaemonState::new(crate::state::AppState::with_paths(
+        settings,
+        crate::utils::AppPaths {
+            config_dir: main.path().join(".wgenty-code"),
+        },
+    ))
+    .await;
+    // Isolate the registry from the developer's real projects.json.
+    let reg_store = tempfile::tempdir().unwrap();
+    state.projects = crate::daemon::projects::ProjectRegistry::load(
+        main.path().to_path_buf(),
+        reg_store.path().join("projects.json"),
+    );
+    let state = Arc::new(state);
+
+    let proj_b = tempfile::tempdir().unwrap();
+    state.projects.add(proj_b.path().to_str().unwrap()).unwrap();
+    std::fs::create_dir_all(proj_b.path().join(".worktrees").join("b")).unwrap();
+
+    let in_b = create_session_internal(
+        &state,
+        Some("in-b"),
+        Some(proj_b.path().to_str().unwrap()),
+        HashMap::new(),
+    )
+    .await
+    .unwrap();
+    let main_wt = main.path().join(".worktrees").join("a");
+    std::fs::create_dir_all(&main_wt).unwrap();
+
+    // Unknown session → 404 with the same message as the HTTP handler.
+    let err = bind_worktree_internal(&state, "nope", ".worktrees/b", "b")
+        .await
+        .expect_err("unknown session");
+    assert_eq!(err.0, StatusCode::NOT_FOUND);
+    assert_eq!(err.1, "no such session: nope");
+
+    // A worktree outside the session's own project is refused even though it
+    // exists and is a valid directory (project-root restriction preserved).
+    let main_wt_rel = main_wt.to_string_lossy().to_string();
+    let err = bind_worktree_internal(&state, &in_b.id, &main_wt_rel, "a")
+        .await
+        .expect_err("main-project worktree must not bind to a project-B session");
+    assert_eq!(err.0, StatusCode::BAD_REQUEST);
+    assert!(
+        err.1.contains("escapes the project"),
+        "unexpected message: {}",
+        err.1
+    );
+    assert!(state.session_workdir(&in_b.id).is_none(), "no partial bind");
+
+    // Inside the project → bound in memory and persisted as metadata.
+    let resp = bind_worktree_internal(&state, &in_b.id, ".worktrees/b", "b")
+        .await
+        .expect("bind inside project");
+    let expected = proj_b
+        .path()
+        .join(".worktrees")
+        .join("b")
+        .canonicalize()
+        .unwrap();
+    assert_eq!(resp.session_id, in_b.id);
+    assert_eq!(resp.worktree.path, expected.to_string_lossy());
+    assert_eq!(resp.worktree.branch, "b");
+    assert_eq!(
+        state.session_workdir(&in_b.id),
+        Some(PathBuf::from(&resp.worktree.path))
+    );
+    let loaded = state.resolve_session(&in_b.id).await.unwrap().1;
+    assert_eq!(
+        crate::context::memory_session::worktree_of(&loaded).map(|w| (w.path, w.branch)),
+        Some((resp.worktree.path.clone(), "b".to_string()))
+    );
+    // Bind is a persisted write → version bumps.
+    assert_eq!(loaded.version, 1);
+}
+
+#[tokio::test]
+async fn set_session_mode_internal_bumps_version_and_persists_override() {
+    let mut state = global_event_test_state().await;
+    state.permission_modes = crate::permissions::PermissionModeStore::new();
+    let mut session = crate::context::memory_session::Session::with_id("mode-internal", None);
+    session.add_message("user", "hello");
+    state.session_manager.save(&session).await.unwrap();
+    let state = Arc::new(state);
+    let mut rx = state.global_event_hub.subscribe();
+
+    let body = set_session_mode_internal(
+        &state,
+        "mode-internal",
+        crate::config::RootPermissionMode::Yolo,
+    )
+    .await
+    .expect("set_session_mode_internal");
+    assert_eq!(body["success"], true);
+    assert_eq!(body["mode"], "yolo");
+    assert_eq!(body["effective_mode"], "yolo");
+    assert_eq!(body["is_override"], true);
+
+    let ev = rx.recv().await.expect("mode event");
+    assert_eq!(
+        ev.kind,
+        crate::daemon::global_events::GlobalEventKind::ModeChanged
+    );
+    assert_eq!(ev.data["session_id"], "mode-internal");
+    assert_eq!(ev.data["mode"], "yolo");
+
+    let saved = state
+        .session_manager
+        .load("mode-internal")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.version, 1);
+    assert_eq!(saved.messages.len(), 1);
+    assert_eq!(
+        saved.permission_override.unwrap().root_mode,
+        crate::config::RootPermissionMode::Yolo
+    );
+    assert_eq!(
+        state.effective_permission("mode-internal").await.root_mode,
+        crate::config::RootPermissionMode::Yolo
+    );
+
+    // Unknown session → created in the main store with the override applied
+    // (same upsert semantics as the HTTP endpoint).
+    let body = set_session_mode_internal(
+        &state,
+        "mode-fresh",
+        crate::config::RootPermissionMode::AcceptEdits,
+    )
+    .await
+    .expect("upsert for unknown session");
+    assert_eq!(body["mode"], "accept_edits");
+    let fresh = state
+        .session_manager
+        .load("mode-fresh")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fresh.version, 1);
+    assert_eq!(
+        fresh.permission_override.unwrap().root_mode,
+        crate::config::RootPermissionMode::AcceptEdits
+    );
+
+    // Hostile ids stay a 400, never a storage failure (defence in depth for
+    // in-process callers too).
+    let (status, body) =
+        set_session_mode_internal(&state, "../escape", crate::config::RootPermissionMode::Yolo)
+            .await
+            .expect_err("invalid id");
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "invalid session_id");
 }

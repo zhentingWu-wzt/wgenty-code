@@ -4,6 +4,7 @@ use crate::api::ChatMessage;
 use crate::config::agent::RootPermissionMode;
 use crate::context::memory_session::SessionMessage;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 // ── Health ───────────────────────────────────────────────────────────────────
 
@@ -396,6 +397,13 @@ pub struct SessionResponse {
     pub ui_messages: Vec<crate::context::SessionUiMessage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<WorktreeRef>,
+    /// Display-only session metadata (e.g. automation `origin` /
+    /// `automation_name`) so clients can show where a session came from.
+    /// Absent when the session carries no metadata. Nothing here is
+    /// authoritative for permissions — that is `permission_override`, which
+    /// only the permission-mode endpoint writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<HashMap<String, serde_json::Value>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -406,6 +414,13 @@ pub struct CreateSessionRequest {
     /// registered one). `None` = main project (legacy behavior).
     #[serde(default)]
     pub project_path: Option<String>,
+    /// Display-only metadata stored verbatim on the session (`origin`,
+    /// `automation_name`, ...). Trusted server internals use it to tag
+    /// automation sessions; an ordinary client may also send it, but it is
+    /// never read for authorization — a client-supplied `origin` grants
+    /// nothing. Permission changes go through the permission-mode endpoint.
+    #[serde(default)]
+    pub metadata: HashMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]

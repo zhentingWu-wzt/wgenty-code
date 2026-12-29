@@ -68,12 +68,38 @@ pub async fn list_sessions(
     ))
 }
 
-pub async fn create_session(
-    State(state): State<Arc<DaemonState>>,
-    Json(body): Json<CreateSessionRequest>,
-) -> Result<Json<SessionResponse>, (StatusCode, String)> {
+/// Map a stored [`Session`] to its API response shape (shared by the create,
+/// get and update handlers). Metadata is exposed only for display; empty
+/// maps are omitted so legacy clients see an unchanged payload.
+fn session_response(s: crate::context::memory_session::Session) -> SessionResponse {
+    SessionResponse {
+        worktree: crate::context::memory_session::worktree_of(&s).map(|w| WorktreeRef {
+            path: w.path,
+            branch: w.branch,
+        }),
+        id: s.id,
+        name: s.name,
+        created_at: s.created_at.to_rfc3339(),
+        updated_at: s.updated_at.to_rfc3339(),
+        version: s.version,
+        messages: s.messages,
+        ui_messages: s.ui_messages,
+        metadata: (!s.metadata.is_empty()).then_some(s.metadata),
+    }
+}
+
+/// Create a session in the owning project's store (default: main project)
+/// with the given display metadata. Shared by `POST /sessions` and trusted
+/// in-process callers (automations); returns the persisted session so the
+/// caller can continue without re-reading.
+pub(crate) async fn create_session_internal(
+    state: &DaemonState,
+    name: Option<&str>,
+    project_path: Option<&str>,
+    metadata: HashMap<String, serde_json::Value>,
+) -> Result<crate::context::memory_session::Session, (StatusCode, String)> {
     // Route to the owning project's session store (default: main project).
-    let root = match &body.project_path {
+    let root = match project_path {
         Some(p) => state.projects.resolve(p).ok_or((
             StatusCode::BAD_REQUEST,
             format!("not a registered project: {p}"),
@@ -81,25 +107,26 @@ pub async fn create_session(
         None => state.projects.main_root(),
     };
     let mgr = state.session_manager_for_project(&root).await;
-    let session =
-        crate::context::memory_session::Session::new(body.name.as_deref()).with_project(root);
+    let mut session = crate::context::memory_session::Session::new(name).with_project(root);
+    session.metadata = metadata;
     mgr.save(&session)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(session)
+}
 
-    Ok(Json(SessionResponse {
-        worktree: crate::context::memory_session::worktree_of(&session).map(|w| WorktreeRef {
-            path: w.path,
-            branch: w.branch,
-        }),
-        id: session.id,
-        name: session.name,
-        created_at: session.created_at.to_rfc3339(),
-        updated_at: session.updated_at.to_rfc3339(),
-        version: session.version,
-        messages: session.messages,
-        ui_messages: session.ui_messages,
-    }))
+pub async fn create_session(
+    State(state): State<Arc<DaemonState>>,
+    Json(body): Json<CreateSessionRequest>,
+) -> Result<Json<SessionResponse>, (StatusCode, String)> {
+    let session = create_session_internal(
+        &state,
+        body.name.as_deref(),
+        body.project_path.as_deref(),
+        body.metadata,
+    )
+    .await?;
+    Ok(Json(session_response(session)))
 }
 
 pub async fn get_session(
@@ -111,19 +138,7 @@ pub async fn get_session(
         .await
         .ok_or(StatusCode::NOT_FOUND)?;
 
-    Ok(Json(SessionResponse {
-        worktree: crate::context::memory_session::worktree_of(&session).map(|w| WorktreeRef {
-            path: w.path,
-            branch: w.branch,
-        }),
-        id: session.id,
-        name: session.name,
-        created_at: session.created_at.to_rfc3339(),
-        updated_at: session.updated_at.to_rfc3339(),
-        version: session.version,
-        messages: session.messages,
-        ui_messages: session.ui_messages,
-    }))
+    Ok(Json(session_response(session)))
 }
 
 pub async fn update_session(
@@ -204,19 +219,7 @@ pub async fn update_session(
         )
     })?;
 
-    Ok(Json(SessionResponse {
-        worktree: crate::context::memory_session::worktree_of(&session).map(|w| WorktreeRef {
-            path: w.path,
-            branch: w.branch,
-        }),
-        id: session.id,
-        name: session.name,
-        created_at: session.created_at.to_rfc3339(),
-        updated_at: session.updated_at.to_rfc3339(),
-        version: session.version,
-        messages: session.messages,
-        ui_messages: session.ui_messages,
-    }))
+    Ok(Json(session_response(session)))
 }
 
 pub async fn delete_session(

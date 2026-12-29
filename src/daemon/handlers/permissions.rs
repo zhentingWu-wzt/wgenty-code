@@ -1,6 +1,7 @@
 //! Permission resolution and mode handlers.
 
 use super::*;
+use crate::config::agent::RootPermissionMode;
 
 /// GET /api/v1/tools/pending-permissions — subagent policy Ask waiters.
 pub async fn list_pending_permissions(
@@ -307,6 +308,44 @@ pub async fn set_permission_mode(
     let effective = body
         .effective_mode
         .unwrap_or_else(|| crate::sandbox::EffectiveMode::from_root_permission_mode(mode));
+    let body = apply_session_mode(&state, session_id, mode, effective).await?;
+    Ok(Json(body))
+}
+
+/// Set a session's root permission mode for trusted in-process callers
+/// (automations): `reset = false`, mode explicit, effective mode derived
+/// from it. Same persisted write, version bump and `ModeChanged` broadcast
+/// as the HTTP endpoint; the id is validated so a hostile id is a 400, never
+/// a storage failure.
+// No non-test caller yet: the automations runner (plan Task 6) consumes
+// this. Kept exported now so the HTTP handler and the runner share one
+// implementation from the start.
+#[allow(dead_code)]
+pub(crate) async fn set_session_mode_internal(
+    state: &DaemonState,
+    id: &str,
+    mode: RootPermissionMode,
+) -> Result<serde_json::Value, (StatusCode, Json<serde_json::Value>)> {
+    if crate::context::memory_session::validate_id(id).is_err() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "invalid session_id"})),
+        ));
+    }
+    let effective = crate::sandbox::EffectiveMode::from_root_permission_mode(mode);
+    apply_session_mode(state, id, mode, effective).await
+}
+
+/// Non-reset mode write shared by the HTTP endpoint and the in-process
+/// entry point: targeted in-lock update of a known session, or a main-store
+/// upsert for an unknown one; then the `ModeChanged` broadcast and the
+/// response JSON.
+async fn apply_session_mode(
+    state: &DaemonState,
+    session_id: &str,
+    mode: RootPermissionMode,
+    effective: crate::sandbox::EffectiveMode,
+) -> Result<serde_json::Value, (StatusCode, Json<serde_json::Value>)> {
     // Serialize with PUT overwrites (which take the same lock around their
     // load → version check → save sequence) so the two full-record writers
     // cannot interleave.
@@ -372,12 +411,12 @@ pub async fn set_permission_mode(
             "is_override": true,
         }),
     );
-    Ok(Json(serde_json::json!({
+    Ok(serde_json::json!({
         "success": true,
         "mode": mode,
         "effective_mode": effective,
         "is_override": true,
-    })))
+    }))
 }
 
 /// GET /api/v1/permission-mode - get the session's effective permission mode.

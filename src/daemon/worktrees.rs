@@ -130,19 +130,46 @@ pub struct DeleteWorktreeQuery {
     pub project: Option<String>,
 }
 
-/// POST /api/v1/worktrees — create a worktree on a new branch at HEAD.
-pub async fn create_worktree(
-    State(state): State<Arc<DaemonState>>,
-    Json(body): Json<CreateWorktreeRequest>,
-) -> Result<StatusCode, (StatusCode, String)> {
-    if body.path.trim().is_empty() || body.branch.trim().is_empty() {
+/// Create a worktree on a new branch at HEAD and return its canonical path.
+/// Shared by `POST /worktrees` (which only reports 201) and trusted
+/// in-process callers (automations) that need the path to bind a session.
+/// A non-git root and every other git failure surface as 400 with git's
+/// stderr, exactly as the HTTP endpoint always has.
+pub(crate) async fn create_worktree_internal(
+    state: &DaemonState,
+    req: CreateWorktreeRequest,
+) -> Result<PathBuf, (StatusCode, String)> {
+    if req.path.trim().is_empty() || req.branch.trim().is_empty() {
         return Err((
             StatusCode::BAD_REQUEST,
             "path and branch are required".into(),
         ));
     }
-    let repo = resolve_repo(&state, body.project.as_deref())?;
-    git(&["worktree", "add", &body.path, "-b", &body.branch], &repo).await?;
+    let repo = resolve_repo(state, req.project.as_deref())?;
+    git(&["worktree", "add", &req.path, "-b", &req.branch], &repo).await?;
+    // `git worktree add` resolves a relative path against its cwd (`repo`),
+    // same as here. The directory now exists, so canonicalize must succeed;
+    // if it does not, git and the filesystem disagree and that is a server
+    // fault rather than a client error.
+    let created = if std::path::Path::new(&req.path).is_absolute() {
+        PathBuf::from(&req.path)
+    } else {
+        repo.join(&req.path)
+    };
+    created.canonicalize().map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("canonicalize worktree path {}: {e}", created.display()),
+        )
+    })
+}
+
+/// POST /api/v1/worktrees — create a worktree on a new branch at HEAD.
+pub async fn create_worktree(
+    State(state): State<Arc<DaemonState>>,
+    Json(body): Json<CreateWorktreeRequest>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    create_worktree_internal(&state, body).await?;
     Ok(StatusCode::CREATED)
 }
 

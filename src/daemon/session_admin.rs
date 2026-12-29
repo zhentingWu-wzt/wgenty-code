@@ -64,31 +64,34 @@ fn bad_request(msg: String) -> (StatusCode, String) {
     (StatusCode::BAD_REQUEST, msg)
 }
 
-/// PUT /api/v1/sessions/:id/worktree — bind a session to a worktree (N:1).
-pub async fn bind_worktree(
-    State(state): State<Arc<DaemonState>>,
-    AxumPath(id): AxumPath<String>,
-    Json(body): Json<BindWorktreeRequest>,
-) -> Result<Json<BindWorktreeResponse>, (StatusCode, String)> {
+/// Bind a session to a worktree (N:1) and persist the binding. Shared by
+/// `PUT /sessions/:id/worktree` and trusted in-process callers (automations):
+/// create worktree → create session → bind, without an HTTP round-trip.
+/// The worktree must live inside the session's own project (not necessarily
+/// the daemon's main working_dir).
+pub(crate) async fn bind_worktree_internal(
+    state: &DaemonState,
+    id: &str,
+    path: &str,
+    branch: &str,
+) -> Result<BindWorktreeResponse, (StatusCode, String)> {
     // The daemon session must exist (single identity: this id is also the
     // /tools/execute session_id). Resolution spans all project stores.
     let (mgr, session) = state
-        .resolve_session(&id)
+        .resolve_session(id)
         .await
         .ok_or((StatusCode::NOT_FOUND, format!("no such session: {id}")))?;
 
-    // The worktree must live inside the session's own project (not
-    // necessarily the daemon's main working_dir).
     let root = state.session_project_root(&session);
-    let canon = resolve_worktree_path(&root, &body.path).map_err(bad_request)?;
+    let canon = resolve_worktree_path(&root, path).map_err(bad_request)?;
 
     let wt = SessionWorktree {
         path: canon.to_string_lossy().to_string(),
-        branch: body.branch,
+        branch: branch.to_string(),
     };
-    state.bind_session_worktree(&id, canon);
+    state.bind_session_worktree(id, canon);
     mgr.set_metadata(
-        &id,
+        id,
         "worktree",
         // A two-field plain struct — serialization cannot fail.
         Some(serde_json::to_value(&wt).expect("SessionWorktree serialization is infallible")),
@@ -96,13 +99,23 @@ pub async fn bind_worktree(
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    Ok(Json(BindWorktreeResponse {
-        session_id: id,
+    Ok(BindWorktreeResponse {
+        session_id: id.to_string(),
         worktree: WorktreeRef {
             path: wt.path,
             branch: wt.branch,
         },
-    }))
+    })
+}
+
+/// PUT /api/v1/sessions/:id/worktree — bind a session to a worktree (N:1).
+pub async fn bind_worktree(
+    State(state): State<Arc<DaemonState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<BindWorktreeRequest>,
+) -> Result<Json<BindWorktreeResponse>, (StatusCode, String)> {
+    let resp = bind_worktree_internal(&state, &id, &body.path, &body.branch).await?;
+    Ok(Json(resp))
 }
 
 /// DELETE /api/v1/sessions/:id/worktree — unbind (session returns to its
