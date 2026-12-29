@@ -1911,9 +1911,9 @@ git commit -m "docs(permissions): document Propose mode (settings example, sandb
 ### Task 14: 缓存 key 加 session scope（F4）
 
 **Files:** `src/permissions/propose.rs`（`ProposeScope` + `cache_key(scope, tool, args)`）、`src/daemon/run_loop.rs`、`src/teams/guarding_tool_port.rs`（`root_session_id` 字段）、`src/daemon/handlers/tools.rs`、`src/tools/meta/task.rs`
-- [ ] **Step 1:** A/B 跨项目同参数不命中 + 同 session 切 worktree 不命中的失败测试。
-- [ ] **Step 2:** 实现 scope 穿透。
-- [ ] **Step 3:** 测试转绿；提交。
+- [x] **Step 1:** A/B 跨项目同参数不命中 + 同 session 切 worktree 不命中的失败测试。
+- [x] **Step 2:** 实现 scope 穿透。
+- [x] **Step 3:** 测试转绿；提交。
 
 ### Task 15: 附带项 + spec 补测 + 全量验证（F5）
 
