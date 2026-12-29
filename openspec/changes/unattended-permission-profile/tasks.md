@@ -24,7 +24,7 @@
 ## 4. 集成验证
 
 - [x] 4.1 `cargo fmt` + `cargo clippy --all-targets -- -D warnings` 零 warning；`cargo test -p wgenty_code policy` / `sandbox::policy` / `mode_store` / `run_loop` / `guarding_tool_port` / `handlers` 全绿；`cargo test --all` 全绿；`cd web && npm test` 全绿。验证：命令零 error。
-- [ ] 4.2 手动/脚本场景：session 切 Propose → agent 调 `file_read`（直接执行）→ 调 `file_write`（弹审批，Needs you 出现 `kind == "permission"` 条目）→ 以 `always: true` 批准 → 文件写入且 `/undo` 可见 → 同参数再次 `file_write`（免问）→ 改参数 `file_write`（再次弹审批）→ 切 Normal 后同工具调用不被缓存影响（走规则路径）。验证：每步有观察记录。
+- [x] 4.2 手动/脚本场景：session 切 Propose → agent 调 `file_read`（直接执行）→ 调 `file_write`（弹审批，Needs you 出现 `kind == "permission"` 条目）→ 以 `always: true` 批准 → 文件写入且 `/undo` 可见 → 同参数再次 `file_write`（免问）→ 改参数 `file_write`（再次弹审批）→ 切 Normal 后同工具调用不被缓存影响（走规则路径）。验证：每步有观察记录。
 - [x] 4.3 `openspec validate unattended-permission-profile --strict` 通过；`CHANGELOG.md` 新增 `feat(permissions): add Propose mode — read-only by default, per-call approval for writes (identical retries exempt within the process)`。
 
 ## 5. Final review 修复（范围扩展，2026-12-28）
