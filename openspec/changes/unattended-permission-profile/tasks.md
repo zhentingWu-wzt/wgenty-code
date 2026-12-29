@@ -29,7 +29,7 @@
 
 ## 5. Final review 修复（范围扩展，2026-12-28）
 
-- [ ] 5.1 `SubagentPermissionContext` 增加 `with_inherited_mode`/`with_bridge`/`with_session_rules`/`with_propose_cache` builder 与 `SubagentPermissionSeed` 类型；`RlmDelegateTool`/`RunScriptTool` 注入 daemon 的 bridge/session_rules/propose_cache；`run_rlm_pipeline` 与 RunScript 的 `headless()` 调用点继承调用方模式；`SubagentSynthesis` fallback 路径同样继承。Propose 下无 bridge 时 fail-closed。验证：Propose root → RLM/RunScript/fallback 子代理调 `file_write`/`memory_add` 必须 Ask 而非 Allow；root 批准后子代理同参数命中共享 cache；非 Propose 回归不变。
+- [x] 5.1 `SubagentPermissionContext` 增加 `with_inherited_mode`/`with_bridge`/`with_session_rules`/`with_propose_cache` builder 与 `SubagentPermissionSeed` 类型；`RlmDelegateTool`/`RunScriptTool` 注入 daemon 的 bridge/session_rules/propose_cache；`run_rlm_pipeline` 与 RunScript 的 `headless()` 调用点继承调用方模式；`SubagentSynthesis` fallback 路径同样继承。Propose 下无 bridge 时 fail-closed。验证：Propose root → RLM/RunScript/fallback 子代理调 `file_write`/`memory_add` 必须 Ask 而非 Allow；root 批准后子代理同参数命中共享 cache；非 Propose 回归不变。
 - [ ] 5.2 RunScript 裸 `exec(cmd)` 改走带权限的工具路径（或 Propose 下禁用裸 exec 并报错）。验证：Propose 下 RunScript `exec("...")` 不直接执行 shell。
 - [ ] 5.3 新增 `POST /api/v1/tools/approve-propose` 一次性批准端点（客户端回传 arguments，服务端用 `propose_cache_key` 重算并校验 digest 前缀匹配 `session_rule`）；TUI client-side loop 的 AllowOnce 分支对 `propose:` 规则改调该端点，不再走 `approve_tool`+`unapprove_tool`。验证：client_side_loop=true + Propose → file_write → AllowOnce → 批准成功、文件写入；篡改 arguments → 400；非 propose 规则 → 400。
 - [ ] 5.4 CLI headless `RegistryToolPort` 增加 `propose_gate`（本地 cache，无 bridge 时 Propose 非只读 fail-closed deny）。验证：`with_effective_mode(Propose)` 下非只读 deny、只读直跑。

@@ -1883,9 +1883,9 @@ git commit -m "docs(permissions): document Propose mode (settings example, sandb
 
 **Files:** `src/teams/guarding_tool_port.rs`（builder + `SubagentPermissionSeed`）、`src/tools/meta/rlm/mod.rs`、`src/tools/meta/rlm/pipeline.rs`、`src/tools/meta/run_script.rs`、`src/teams/subagent_loop.rs`、`src/daemon/state.rs`、`src/tools/meta/task.rs`（`root_session_id` 注入若需要）
 **Interfaces:** Produces `SubagentPermissionSeed { root_mode, effective_mode, bridge: Option<Arc<PermissionBridge>>, session_rules: Option<Arc<RwLock<HashSet<String>>>>, propose_cache: Option<Arc<ProposeApprovalCache>> }`；`SubagentPermissionContext::{with_inherited_mode, with_bridge, with_session_rules, with_propose_cache}`；`RlmDelegateTool::with_permission_bridge/with_session_rules/with_propose_cache`（RunScript 同）。
-- [ ] **Step 1:** 写失败测试——Propose root 下 RLM/RunScript/fallback 子代理调 `file_write` 与 `memory_add` 必须产生 bridge pending（当前直接 Allow）。
-- [ ] **Step 2:** 实现 builder + seed + 工具字段/注入 + pipeline/RunScript/fallback 穿透。
-- [ ] **Step 3:** 测试转绿；非 Propose 回归；clippy；提交。
+- [x] **Step 1:** 写失败测试——Propose root 下 RLM/RunScript/fallback 子代理调 `file_write` 与 `memory_add` 必须产生 bridge pending（当前直接 Allow）。
+- [x] **Step 2:** 实现 builder + seed + 工具字段/注入 + pipeline/RunScript/fallback 穿透。
+- [x] **Step 3:** 测试转绿；非 Propose 回归；clippy；提交。
 
 ### Task 11: RunScript 裸 exec 权限化（F1 收尾）
 
