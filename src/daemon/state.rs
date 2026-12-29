@@ -929,6 +929,14 @@ pub struct DaemonState {
     /// One active server-side run per session (claim registry). Enforces the
     /// 409 on `POST /sessions/:id/run` and the update_session run lock.
     pub session_runs: crate::daemon::run_loop::RunRegistry,
+    /// Persisted automation definitions (`<config>/automations.json`). Shared
+    /// so every read-modify-write goes through one in-process lock; tests may
+    /// point it at a tempdir-backed store.
+    pub automation_store: Arc<crate::daemon::automations::store::AutomationStore>,
+    /// Append-only automation run history (`<config>/automations/runs.jsonl`).
+    /// Readers take the latest line per `run_id`, so a run's `running` row is
+    /// superseded by its terminal row without rewriting the file.
+    pub automation_runs: Arc<crate::daemon::automations::store::RunLog>,
     /// Per-session event sequence counters. `SessionEvent.seq` must be
     /// monotonic per session across runs (client reconnect dedup/resume
     /// contract), so the counter outlives any single run's `DaemonEventSink`.
@@ -1672,6 +1680,19 @@ impl DaemonState {
         // 启动点（daemon::run、tui::spawn_embedded_daemon）在 Arc 构造后
         // 调用；测试构造的 DaemonState 不启动 watcher，保持 hermetic。
 
+        // Automation definitions + run history live under the injected config
+        // dir, resolved before `app_state` is moved into the struct below.
+        let automation_store = Arc::new(crate::daemon::automations::store::AutomationStore::new(
+            app_state.paths.config_dir.join("automations.json"),
+        ));
+        let automation_runs = Arc::new(crate::daemon::automations::store::RunLog::new(
+            app_state
+                .paths
+                .config_dir
+                .join("automations")
+                .join("runs.jsonl"),
+        ));
+
         Self {
             app_state,
             settings_handle,
@@ -1721,6 +1742,8 @@ impl DaemonState {
             global_event_hub,
             global_seq_counter,
             session_runs: crate::daemon::run_loop::RunRegistry::new(),
+            automation_store,
+            automation_runs,
             session_seq_counters: Arc::new(std::sync::RwLock::new(HashMap::new())),
             session_buffers: Arc::new(std::sync::RwLock::new(HashMap::new())),
             shell: Arc::new(crate::daemon::shell::SessionShellManager::new()),
