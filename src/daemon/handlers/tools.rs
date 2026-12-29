@@ -284,6 +284,37 @@ pub async fn approve_tool(
     Ok(Json(serde_json::json!({"success": true})))
 }
 
+/// One-shot approval for a Propose ask on the legacy client-side
+/// `/tools/execute` loop (Critical 2). Unlike `approve_tool`, a Propose
+/// approval is never a rule: the handler recomputes the cache key from the
+/// rule's embedded tool and the client's arguments, verifies the rule's short
+/// digest (so one propose rule cannot approve different arguments), and
+/// inserts into `propose_cache`. The client then retries `/tools/execute`,
+/// where the gate's `cache_hit` short-circuits and the call runs.
+pub async fn approve_propose_tool(
+    State(state): State<Arc<DaemonState>>,
+    Json(body): Json<ApproveProposeToolRequest>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if !crate::permissions::is_propose_rule(&body.session_rule) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let tool_name = body
+        .session_rule
+        .trim_start_matches(crate::permissions::PROPOSE_RULE_PREFIX)
+        .rsplit_once(':')
+        .map(|(tool, _)| tool)
+        .unwrap_or_default();
+    if tool_name.is_empty()
+        || !crate::permissions::propose_rule_matches(&body.session_rule, tool_name, &body.arguments)
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let key = crate::permissions::propose_cache_key(tool_name, &body.arguments);
+    let session_id = body.session_id.as_deref().unwrap_or("default");
+    state.propose_cache.insert(key, session_id.to_string());
+    Ok(Json(serde_json::json!({"success": true})))
+}
+
 pub async fn unapprove_tool(
     State(state): State<Arc<DaemonState>>,
     Json(body): Json<ApproveToolRequest>,

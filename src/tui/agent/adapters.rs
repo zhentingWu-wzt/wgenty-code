@@ -501,28 +501,63 @@ impl ToolPort for DaemonToolPort {
 
             let content = match rx.await {
                 Ok(crate::tui::app::PermissionResponse::AllowOnce) => {
-                    if self.client.approve_tool(&perm.session_rule).await.is_err() {
-                        drop(poll_handle);
-                        return ToolResponse {
-                            content: r#"{"success":false,"error":"Failed to approve permission"}"#
-                                .to_string(),
-                            success: false,
-                            metadata: None,
-                        };
-                    }
-                    let result = self
-                        .client
-                        .execute_tool(
-                            &req.name,
-                            req.arguments.clone(),
-                            &req.session_id,
-                            req.turn_id.as_deref(),
-                        )
-                        .await;
-                    let _ = self.client.unapprove_tool(&perm.session_rule).await;
-                    match result {
-                        Ok(resp) => Self::format_resp(&resp),
-                        Err(e) => format!(r#"{{"success":false,"error":"{}"}}"#, e),
+                    // Propose approvals are never rules: cache the one-shot
+                    // approval keyed by (tool, args) and retry. There is
+                    // nothing to unapprove afterwards.
+                    if crate::permissions::is_propose_rule(&perm.session_rule) {
+                        if self
+                            .client
+                            .approve_propose(&perm.session_rule, &req.session_id, &req.arguments)
+                            .await
+                            .is_err()
+                        {
+                            drop(poll_handle);
+                            return ToolResponse {
+                                content:
+                                    r#"{"success":false,"error":"Failed to approve permission"}"#
+                                        .to_string(),
+                                success: false,
+                                metadata: None,
+                            };
+                        }
+                        match self
+                            .client
+                            .execute_tool(
+                                &req.name,
+                                req.arguments.clone(),
+                                &req.session_id,
+                                req.turn_id.as_deref(),
+                            )
+                            .await
+                        {
+                            Ok(resp) => Self::format_resp(&resp),
+                            Err(e) => format!(r#"{{"success":false,"error":"{}"}}"#, e),
+                        }
+                    } else {
+                        if self.client.approve_tool(&perm.session_rule).await.is_err() {
+                            drop(poll_handle);
+                            return ToolResponse {
+                                content:
+                                    r#"{"success":false,"error":"Failed to approve permission"}"#
+                                        .to_string(),
+                                success: false,
+                                metadata: None,
+                            };
+                        }
+                        let result = self
+                            .client
+                            .execute_tool(
+                                &req.name,
+                                req.arguments.clone(),
+                                &req.session_id,
+                                req.turn_id.as_deref(),
+                            )
+                            .await;
+                        let _ = self.client.unapprove_tool(&perm.session_rule).await;
+                        match result {
+                            Ok(resp) => Self::format_resp(&resp),
+                            Err(e) => format!(r#"{{"success":false,"error":"{}"}}"#, e),
+                        }
                     }
                 }
                 Ok(crate::tui::app::PermissionResponse::AlwaysAllow) => {

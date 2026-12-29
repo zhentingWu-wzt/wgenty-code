@@ -6276,6 +6276,186 @@ async fn execute_tool_endpoint_returns_permission_required_for_propose_write() {
     assert_eq!(body["success"], serde_json::json!(true), "{body}");
 }
 
+// ── Task 12 (change `unattended-permission-profile`, Critical 2): the legacy
+// client-side `/tools/execute` AllowOnce flow is fixed by a dedicated
+// `POST /api/v1/tools/approve-propose` endpoint. The TUI's AllowOnce branch
+// posts the original `propose:` rule + the byte-identical arguments; the
+// handler recomputes the cache key, verifies the rule's short digest, and
+// inserts into `propose_cache` — the retry then passes the gate.
+
+/// End-to-end: a Propose write via `/tools/execute` returns
+/// `permission_required` with a `propose:` rule; `approve-propose` with the
+/// original arguments returns 200 and the byte-identical retry executes.
+#[tokio::test]
+async fn approve_propose_end_to_end_legacy_allow_once_flow() {
+    let (state, temp) = test_app_state_default().await;
+    let state = Arc::new(state);
+    let (_health, mut app) =
+        crate::daemon::routes::create_routers(state.clone(), "test-token".to_string());
+
+    let (status, _body) = post_json(
+        &mut app,
+        "/api/v1/permission-mode",
+        serde_json::json!({"session_id": "s-ap", "mode": "propose"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let args = serde_json::json!({
+        "path": temp.path().join("approve-propose-e2e.txt").to_string_lossy(),
+        "content": "allow-once"
+    });
+    // 1) The write is gated: permission_required carries the propose: rule.
+    let (status, body) = post_json(
+        &mut app,
+        "/api/v1/tools/execute",
+        serde_json::json!({
+            "session_id": "s-ap",
+            "tool_name": "file_write",
+            "arguments": args,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let rule = body["permission_required"]["session_rule"]
+        .as_str()
+        .unwrap_or_else(|| panic!("propose write must ask: {body}"))
+        .to_string();
+    assert!(rule.starts_with("propose:file_write:"), "{rule}");
+    assert!(
+        !temp.path().join("approve-propose-e2e.txt").exists(),
+        "the gated write must not have run yet"
+    );
+
+    // 2) The legacy AllowOnce answer: approve the propose rule with the
+    //    byte-identical arguments.
+    let (status, body) = post_json(
+        &mut app,
+        "/api/v1/tools/approve-propose",
+        serde_json::json!({
+            "session_rule": rule,
+            "session_id": "s-ap",
+            "arguments": args,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["success"], serde_json::json!(true), "{body}");
+    assert!(
+        state
+            .propose_cache
+            .contains(&crate::permissions::propose_cache_key("file_write", &args)),
+        "approval must land in the propose cache"
+    );
+
+    // 3) Retry: the gate's cache_hit short-circuits and the write runs.
+    let (status, body) = post_json(
+        &mut app,
+        "/api/v1/tools/execute",
+        serde_json::json!({
+            "session_id": "s-ap",
+            "tool_name": "file_write",
+            "arguments": args,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body["permission_required"].is_null(),
+        "cached approval must not re-ask: {body}"
+    );
+    assert_eq!(body["success"], serde_json::json!(true), "{body}");
+    assert_eq!(
+        std::fs::read_to_string(temp.path().join("approve-propose-e2e.txt")).expect("written"),
+        "allow-once"
+    );
+}
+
+/// Tamper guard: arguments that do not reproduce the rule's short digest are
+/// rejected with 400 and nothing is cached (a client must not be able to use
+/// one propose rule to approve different arguments).
+#[tokio::test]
+async fn approve_propose_rejects_tampered_arguments() {
+    let (state, _temp) = test_app_state_default().await;
+    let state = Arc::new(state);
+    let (_health, mut app) =
+        crate::daemon::routes::create_routers(state.clone(), "test-token".to_string());
+
+    let original_args =
+        serde_json::json!({"path": "orig.txt", "content": "original content"});
+    let rule =
+        crate::permissions::propose_permission_request("file_write", &original_args).session_rule;
+
+    let tampered_args = serde_json::json!({"path": "orig.txt", "content": "tampered"});
+    let (status, _body) = post_json(
+        &mut app,
+        "/api/v1/tools/approve-propose",
+        serde_json::json!({
+            "session_rule": rule,
+            "session_id": "s-ap",
+            "arguments": tampered_args,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        !state
+            .propose_cache
+            .contains(&crate::permissions::propose_cache_key("file_write", &tampered_args)),
+        "a digest mismatch must not populate the cache"
+    );
+}
+
+/// `approve-propose` refuses non-propose rules with 400; `approve_tool` keeps
+/// its own 400-for-propose guard (correct behaviour, unchanged).
+#[tokio::test]
+async fn approve_propose_rejects_non_propose_rule() {
+    let (state, _temp) = test_app_state_default().await;
+    let state = Arc::new(state);
+    let (_health, mut app) =
+        crate::daemon::routes::create_routers(state.clone(), "test-token".to_string());
+
+    let (status, _body) = post_json(
+        &mut app,
+        "/api/v1/tools/approve-propose",
+        serde_json::json!({
+            "session_rule": "tool:file_write",
+            "session_id": "s-ap",
+            "arguments": {},
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        state.propose_cache.is_empty(),
+        "a rejected non-propose rule must not populate the cache"
+    );
+
+    // Malformed propose rules (no tool or no digest segment) are also 400.
+    for rule in ["propose:", "propose:file_write", "propose::", "propose::deadbeef"] {
+        let (status, _body) = post_json(
+            &mut app,
+            "/api/v1/tools/approve-propose",
+            serde_json::json!({
+                "session_rule": rule,
+                "session_id": "s-ap",
+                "arguments": {},
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{rule}");
+    }
+
+    // The existing guard is untouched: propose rules still 400 on /approve.
+    let (status, _body) = post_json(
+        &mut app,
+        "/api/v1/tools/approve",
+        serde_json::json!({"session_rule": "propose:file_write:abcdef0123456789"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
 /// `approve_tool` must refuse to learn `propose:` synthetic rules; ordinary
 /// rules still return 200.
 #[tokio::test]

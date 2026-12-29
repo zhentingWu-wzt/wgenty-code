@@ -1033,6 +1033,34 @@ impl DaemonClient {
         Ok(())
     }
 
+    /// POST /api/v1/tools/approve-propose — one-shot approval for a Propose
+    /// ask on the legacy client-side loop. The daemon recomputes the cache key
+    /// from the rule's tool + these arguments and rejects digest mismatches,
+    /// so `arguments` must be the byte-identical args of the gated call.
+    pub async fn approve_propose(
+        &self,
+        session_rule: &str,
+        session_id: &str,
+        arguments: &serde_json::Value,
+    ) -> anyhow::Result<()> {
+        let url = format!("{}/api/v1/tools/approve-propose", self.base_url);
+        let resp = self
+            .http_tools()
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .json(&serde_json::json!({
+                "session_rule": session_rule,
+                "session_id": session_id,
+                "arguments": arguments,
+            }))
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            anyhow::bail!("approve_propose failed ({})", resp.status());
+        }
+        Ok(())
+    }
+
     /// POST /api/v1/tools/unapprove
     pub async fn unapprove_tool(&self, session_rule: &str) -> anyhow::Result<()> {
         let url = format!("{}/api/v1/tools/unapprove", self.base_url);

@@ -120,6 +120,17 @@ pub struct ApproveToolRequest {
     pub session_rule: String,
 }
 
+/// `POST /api/v1/tools/approve-propose` body: the synthetic `propose:` rule
+/// from a `permission_required` response plus the byte-identical arguments of
+/// the gated call. `session_id` is recorded alongside the cache entry.
+#[derive(Debug, Deserialize)]
+pub struct ApproveProposeToolRequest {
+    pub session_rule: String,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    pub arguments: serde_json::Value,
+}
+
 /// Pending subagent policy-Ask approval (structured).
 #[derive(Debug, Serialize, Clone)]
 pub struct PendingSubagentPermission {

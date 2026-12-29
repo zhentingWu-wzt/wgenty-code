@@ -85,6 +85,26 @@ pub fn propose_permission_request(tool_name: &str, args: &serde_json::Value) -> 
     }
 }
 
+/// Verify that a `propose:{tool}:{short digest}` rule authorises exactly the
+/// call `(tool, args)`: the tool embedded in the rule must match `tool_name`
+/// and the rule's short digest must be a prefix of the recomputed cache key's
+/// digest. This is what stops a client from spending one propose approval on
+/// different arguments (approve-propose endpoint, Critical 2).
+pub fn propose_rule_matches(rule: &str, tool_name: &str, args: &serde_json::Value) -> bool {
+    let Some(rest) = rule.strip_prefix(PROPOSE_RULE_PREFIX) else {
+        return false;
+    };
+    let Some((rule_tool, short_digest)) = rest.rsplit_once(':') else {
+        return false;
+    };
+    if rule_tool != tool_name || short_digest.is_empty() {
+        return false;
+    }
+    let key = cache_key(tool_name, args);
+    let digest = key.rsplit(':').next().unwrap_or("");
+    digest.starts_with(short_digest)
+}
+
 struct CacheEntry {
     session_id: String,
 }
