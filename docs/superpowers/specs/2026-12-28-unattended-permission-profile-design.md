@@ -360,3 +360,42 @@ None after brainstorm. (Original OpenSpec "Open Questions: none" stands.)
   starting fresh" (all projects → Normal) and session records with the value
   are skipped — fail-safe (more restrictive, never auto-approve). Document in
   CHANGELOG.
+
+---
+
+## Appendix A — Implementation Divergence (verify phase, 2026-12-29)
+
+Recorded per comet-verify Step 2b spec-drift option A. These are deliberate, confirmed divergences between the original delta-spec wording / OpenSpec design and the final implementation. All were adjudicated during the task reviews, the final whole-branch reviews, and the verify-phase full verification.
+
+### A1. Cache short-circuit is mode-gated, not rule-gated (Task 3)
+Original design D6 said `propose_cached = propose_ask && cache.contains(key)` (rule-gated). Final: gated on `effective_mode == Propose`. Reason: `propose_gate` returns `Bypass` on a cache hit, so the call falls through to normal policy, which raises an ordinary `path:`/`tool:` Ask (never `propose:`) — a rule-gated check could never match. Adjudicated correct by Task 3's reviewer.
+
+### A2. Cache key is scoped to (root_session_id, session_root), not just process (Task 14 / Flag A)
+Original spec/design said "same daemon process". Final: key = SHA-256(root_session_id ‖ session_root ‖ canonical args). Reason: without scoping, an approval in project A leaked to project B for byte-identical calls (final-review Flag A). Root session + its subagents share (same root_session_id); different sessions/projects/worktrees are isolated. This is narrower than "same daemon process" and is the intended, safer semantics.
+
+### A3. First approval skips policy; identical retry goes through policy (Tasks 3/5)
+Spec scenario "Identical retry is not re-asked" said the retry goes through the same execution path. Final: the FIRST non-read-only call short-circuits policy entirely via `ForceAsk` → synthetic Propose ask; an identical RETRY passes through policy and is answered from the cache at `resolve_ask`'s rule_approved position. Both paths end at guardian/hooks/checkpoint identically; the difference is only whether policy's own Ask is raised first. Behaviour (every non-read-only call requires an approval the first time) is preserved.
+
+### A4. `/tools/execute` applies policy before the gate (Task 5)
+Comment/design said "gate before policy". Final: `execute_tool` computes the policy decision first, then replaces it with the synthetic Propose ask on ForceAsk. The synthetic ask wins regardless, so the ordering is semantically equivalent for Propose enforcement; malformed non-read-only calls may return a parameter error before the gate.
+
+### A5. Reactive approval protocol for legacy client-side loop (Task 12/16)
+The delta spec describes only the ToolPort→bridge→resolve-permission flow. Final adds a reactive protocol for the legacy `agent.client_side_loop` path: `/tools/execute` returns `permission_required` with a synthetic `propose:` rule and registers `session_rule → scoped key`; the client calls `POST /tools/approve-propose` with the original arguments; the endpoint consumes the registered ask (one-shot), requires an exactly-16-hex digest matching the recomputed scoped key, and inserts the approval into the cache; the client retries `/tools/execute`. `approve_tool` rejects `propose:` rules (400). This is an addition, not a contradiction.
+
+### A6. No bridge ⇒ fail-closed deny, not wait (Tasks 10/13)
+CLI headless and headless subagents without a bridge return `approval_unavailable` for non-read-only Propose calls instead of waiting for a human (no bridge to wait on). Matches fix-design F1/F3.
+
+### A7. `/tools/execute` Propose asks do not create a Needs You entry (Task 5)
+The reactive `/tools/execute` path registers its ask in a private map and returns it in the response; it does not go through `PermissionBridge`, so no `NeedsYouKind::Permission` entry is written there. The Needs You `kind == "permission"` spec scenario is covered by the ToolPort/bridge path (which all server-side root/subagent runs use). The legacy client-side-loop endpoint is a deprecated compat path.
+
+### A8. Read-only tools are not unconditionally direct (pre-existing)
+Spec scenario "Read-only tool executes directly" is scoped to the existing path policy: a read-only tool accessing a path OUTSIDE the workspace still raises the ordinary path `Ask` (pre-existing behaviour). Propose does not weaken that boundary. "Directly" means "no Propose-specific escalation".
+
+### A9. TUI entry point is Shift+Tab, not a `/mode` command (Task 7)
+OpenSpec tasks 3.3 mentioned `/mode propose` parsing + locale strings. Final: Propose is added to the Shift+Tab mode cycle (`AgentMode::Propose`); there is no `/mode` slash command in this codebase (only `/plan` exists in `input.rs`), and no locale keys for mode descriptions exist. The task wording was aspirational; the actual, consistent UI affordance is the Shift+Tab cycle. Permission panel hides "Always" for `propose:` rules.
+
+### A10. Subagent cache owner is the child agent id (WARNING, accepted)
+`resolve-permission` writes subagent approvals with owner = the child's `from` (agent_id). `retain_session(root_session_id)` therefore does not prune subagent approvals on root deletion — they persist until FIFO eviction (cap 4096) or restart. Accepted: bounded, in-memory, fail-safe direction (a stale approval only ever re-authorizes a byte-identical call in the same process). Not a correctness or security defect.
+
+### A11. Session root for RLM children now threads the caller's workdir (round-2 follow-up)
+`RlmDelegateTool` previously passed `workdir: None` to the pipeline, so RLM children's scope fell back to the daemon global cwd and mismatched the root's scope (redundant re-asks). Fixed (`ab8f517d`) to pass `context.workdir`.
