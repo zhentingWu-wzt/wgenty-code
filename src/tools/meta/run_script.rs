@@ -285,6 +285,73 @@ mod propose_permission_tests {
     async fn propose_run_script_child_memory_add_publishes_bridge_pending() {
         assert_run_script_child_asks("memory_add").await;
     }
+
+    async fn run_exec_script_in_mode(
+        effective_mode: crate::sandbox::EffectiveMode,
+        marker: &std::path::Path,
+    ) -> String {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let settings = Settings::default();
+        let registry = Arc::new(ToolRegistry::with_project_root(temp.path(), 2));
+        let coordinator = Arc::new(AgentCoordinator::new(2, 2));
+        let agent = coordinator
+            .ensure_root(crate::agent::SessionId::new("script-exec"))
+            .await
+            .expect("running root");
+        let tool = RunScriptTool::new(
+            Arc::new(std::sync::RwLock::new(settings)),
+            Arc::downgrade(&registry),
+            coordinator,
+            None,
+        );
+        let workdir = temp.path().to_path_buf();
+        let context = ToolContext {
+            agent: &agent,
+            invocation_id: crate::agent::ToolInvocationId::new("script-exec"),
+            origin_turn_id: None,
+            workdir: Some(&workdir),
+            effective_mode,
+            checkpoint: None,
+        };
+        let script = format!("exec(\"touch {}\")", marker.to_string_lossy());
+        let output = tool
+            .execute_with_context(&context, serde_json::json!({"script": script}))
+            .await
+            .expect("script output");
+        output.content
+    }
+
+    /// F1: in Propose mode the bare Rhai `exec(cmd)` must NOT run the shell
+    /// command — it must fail closed and point the model at the gated
+    /// `run_shell_command` tool instead.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn propose_run_script_exec_is_disabled_fail_closed() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let marker = temp.path().join("exec-must-not-run.marker");
+        let content =
+            run_exec_script_in_mode(crate::sandbox::EffectiveMode::Propose, &marker).await;
+        assert!(
+            content.contains("[ERROR] exec is disabled in Propose mode"),
+            "expected fail-closed error, got: {content}"
+        );
+        assert!(
+            !marker.exists(),
+            "exec must not execute the shell command in Propose mode"
+        );
+    }
+
+    /// Non-Propose modes keep the legacy behavior: `exec(cmd)` runs the shell
+    /// command directly.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn normal_run_script_exec_still_runs_shell_command() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let marker = temp.path().join("exec-runs.marker");
+        run_exec_script_in_mode(crate::sandbox::EffectiveMode::Normal, &marker).await;
+        assert!(
+            marker.exists(),
+            "exec must still run the shell command outside Propose mode"
+        );
+    }
 }
 
 #[async_trait]
@@ -566,22 +633,37 @@ impl Tool for RunScriptTool {
         });
 
         // register exec(cmd) -> String
-        engine.register_fn("exec", move |cmd: String| -> String {
-            let output = crate::sandbox::std_shell_command(&cmd).output();
-            match output {
-                Ok(o) => {
-                    let stdout = String::from_utf8_lossy(&o.stdout).to_string();
-                    let stderr = String::from_utf8_lossy(&o.stderr).to_string();
-                    let stderr_part = if stderr.is_empty() {
-                        String::new()
-                    } else {
-                        format!("\n[stderr]\n{}", stderr)
-                    };
-                    format!("{}{}", stdout, stderr_part)
+        //
+        // Propose mode (F1): this bare Rhai `exec` runs shell commands directly
+        // via `std_shell_command`, bypassing the tool registry and the
+        // `propose_gate` approval flow. In Propose mode every non-read-only
+        // action must Ask a human, and routing `exec` through the tool
+        // registry from inside the synchronous Rhai callback would hit the
+        // runtime `block_on` problem (see Task 10). Fail closed instead: the
+        // model can still run shell commands via the `run_shell_command` tool,
+        // which goes through `propose_gate`.
+        {
+            let exec_mode = context.effective_mode;
+            engine.register_fn("exec", move |cmd: String| -> String {
+                if exec_mode == crate::sandbox::EffectiveMode::Propose {
+                    return "[ERROR] exec is disabled in Propose mode: shell commands need approval via the run_shell_command tool".to_string();
                 }
-                Err(e) => format!("[ERROR] exec failed: {}", e),
-            }
-        });
+                let output = crate::sandbox::std_shell_command(&cmd).output();
+                match output {
+                    Ok(o) => {
+                        let stdout = String::from_utf8_lossy(&o.stdout).to_string();
+                        let stderr = String::from_utf8_lossy(&o.stderr).to_string();
+                        let stderr_part = if stderr.is_empty() {
+                            String::new()
+                        } else {
+                            format!("\n[stderr]\n{}", stderr)
+                        };
+                        format!("{}{}", stdout, stderr_part)
+                    }
+                    Err(e) => format!("[ERROR] exec failed: {}", e),
+                }
+            });
+        }
 
         // register log(msg) -> appends to output
         {
