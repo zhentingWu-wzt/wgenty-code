@@ -57,10 +57,42 @@ interface RenderCtx {
 /** How a ws-backed turn observation ended. */
 type TurnOutcome = "finished" | "aborted" | "idle" | "stalled";
 
-/** Only daemon-declared terminal events end a turn; stream_error is retryable. */
-function isTerminalEvent(ev: SessionEvent): boolean {
+/** Only daemon-declared terminal events end a turn; stream_error is retryable.
+ *
+ * Exported for unit tests only — NOT a public product API: product code
+ * reaches this through runSessionTurn/observeDaemonRun, which pass it to
+ * awaitTurnOverWs as the `isTerminal` seam. */
+export function isTerminalEvent(ev: SessionEvent): boolean {
   const roundBoundary = ev.kind === "turn_done" && ev.data.finish_reason === "tool_calls";
   return (ev.kind === "turn_done" || ev.kind === "turn_error") && !roundBoundary;
+}
+
+/** Pure render intent for a terminal `turn_error` event — no store, no
+ *  session manager, no side effects, so unit tests can assert the mapping
+ *  directly; `handleEvent` applies this intent to the session store.
+ *
+ *  - `message`: `data.message` (fallback "turn failed") — human-facing text.
+ *  - `reason`: the daemon's machine-readable end marker (`data.reason`,
+ *    mirrored as `stop_reason`) — "cancelled" when the turn was cancelled
+ *    (user Stop / automation abort); null for ordinary failures and on
+ *    older daemons that omit the field. Watchers key on this field, never
+ *    on the message text. Purely additive on the wire.
+ *  - `terminal`: always true — a turn_error ends the turn for the observer
+ *    regardless of reason (isTerminalEvent agrees). */
+export interface TurnErrorIntent {
+  message: string;
+  reason: string | null;
+  terminal: true;
+}
+
+/** Map a `turn_error` SessionEvent to its pure render intent (see
+ *  [`TurnErrorIntent`]). Exported for unit tests only — NOT a public
+ *  product API; `handleEvent` delegates here. */
+export function mapSessionEvent(ev: SessionEvent): TurnErrorIntent {
+  const message = String(ev.data.message ?? "turn failed");
+  const rawReason = ev.data.reason;
+  const reason = typeof rawReason === "string" ? rawReason : null;
+  return { message, reason, terminal: true };
 }
 
 /** After the terminal event, keep the subscription open this long waiting for
@@ -1004,8 +1036,11 @@ function handleEvent(
       break; // finalization handled by the finally block
     }
     case "turn_error": {
-      const message = String(ev.data.message ?? "turn failed");
-      s.setError({ message, kind: "upstream" });
+      // Pure mapping (mapSessionEvent) keeps the reason surface testable;
+      // the terminal behavior is identical for cancelled and ordinary
+      // errors — only the message reaches the store.
+      const intent = mapSessionEvent(ev);
+      s.setError({ message: intent.message, kind: "upstream" });
       s.setAgentPhase({ phase: "error" });
       useSessionManager.getState().setStatus(sessionId, "error");
       break;

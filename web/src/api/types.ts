@@ -708,6 +708,12 @@ export type SessionEventKind =
   | "tool_start"
   | "tool_result"
   | "turn_done"
+  /** Terminal turn failure. `data.message` is the human-facing text. A
+   *  cancelled turn (user Stop / automation abort) ADDITIONALLY carries the
+   *  optional machine-readable `reason` and a mirrored `stop_reason` — both
+   *  "cancelled"; ordinary failures and older daemons omit both keys, so key
+   *  on `data.reason`, never on the message text. Purely additive on the
+   *  wire; `data` stays Record<string, unknown>. */
   | "turn_error"
   /** Non-terminal model/stream error; the daemon may retry or fall back. */
   | "stream_error"
