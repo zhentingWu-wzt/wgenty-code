@@ -130,9 +130,9 @@ pub fn propose_permission_request(
 
 /// Verify that a `propose:{tool}:{short digest}` rule authorises exactly the
 /// call `(tool, args)`: the tool embedded in the rule must match `tool_name`
-/// and the rule's short digest must be a prefix of the recomputed cache key's
-/// digest. This is what stops a client from spending one propose approval on
-/// different arguments (approve-propose endpoint, Critical 2).
+/// and the rule's full 16-hex short digest must match the recomputed cache
+/// key. This is what stops a client from spending one propose approval on
+/// different arguments or supplying a guessable truncated digest.
 pub fn propose_rule_matches(
     scope: &ProposeScope,
     rule: &str,
@@ -145,7 +145,10 @@ pub fn propose_rule_matches(
     let Some((rule_tool, short_digest)) = rest.rsplit_once(':') else {
         return false;
     };
-    if rule_tool != tool_name || short_digest.is_empty() {
+    if rule_tool != tool_name
+        || short_digest.len() != 16
+        || !short_digest.bytes().all(|b| b.is_ascii_hexdigit())
+    {
         return false;
     }
     let key = cache_key_scoped(scope, tool_name, args);
@@ -166,6 +169,10 @@ pub struct ProposeApprovalCache {
     /// `request_id → cache_key` for asks currently pending on the bridge, so
     /// the resolve handler can learn the key without widening the HTTP payload.
     pending_requests: Arc<Mutex<HashMap<String, String>>>,
+    /// Reactive `/tools/execute` asks have no bridge request id. Keep their
+    /// server-issued `session_rule → cache_key` bindings separate from bridge
+    /// requests, whose cancellation guard owns a different lifecycle.
+    pending_execute_asks: Arc<Mutex<HashMap<String, String>>>,
     capacity: usize,
 }
 
@@ -185,6 +192,7 @@ impl ProposeApprovalCache {
             entries: Arc::new(Mutex::new(HashMap::new())),
             order: Arc::new(Mutex::new(VecDeque::new())),
             pending_requests: Arc::new(Mutex::new(HashMap::new())),
+            pending_execute_asks: Arc::new(Mutex::new(HashMap::new())),
             capacity: capacity.max(1),
         }
     }
@@ -268,6 +276,25 @@ impl ProposeApprovalCache {
             .lock()
             .expect("propose cache lock poisoned")
             .remove(request_id)
+    }
+
+    /// Register the full scoped key for a reactive `/tools/execute` ask.
+    /// Repeating the identical gated call refreshes the same synthetic rule;
+    /// approving it consumes the binding exactly once.
+    pub fn register_execute_ask(&self, session_rule: String, key: String) {
+        self.pending_execute_asks
+            .lock()
+            .expect("propose cache lock poisoned")
+            .insert(session_rule, key);
+    }
+
+    /// Atomically consume a reactive ask so a forged or repeated approval
+    /// cannot create an authorization without a server-issued request.
+    pub fn take_execute_ask(&self, session_rule: &str) -> Option<String> {
+        self.pending_execute_asks
+            .lock()
+            .expect("propose cache lock poisoned")
+            .remove(session_rule)
     }
 
     /// Arm a [`ProposeRequestGuard`] for a Propose ask whose request id was
@@ -546,6 +573,67 @@ mod tests {
         assert_eq!(cache.take_request("req-1").as_deref(), Some(k.as_str()));
         assert_eq!(cache.take_request("req-1"), None, "second take is None");
         assert_eq!(cache.take_request("unknown"), None);
+    }
+
+    #[test]
+    fn execute_ask_registry_is_one_shot_and_independent_from_bridge_requests() {
+        let cache = ProposeApprovalCache::new();
+        let key = cache_key("file_write", &serde_json::json!({"path":"x"}));
+        cache.register_execute_ask("propose:file_write:0123456789abcdef".into(), key.clone());
+        cache.register_request("req-1".into(), key.clone());
+
+        assert_eq!(
+            cache
+                .take_execute_ask("propose:file_write:0123456789abcdef")
+                .as_deref(),
+            Some(key.as_str())
+        );
+        assert_eq!(
+            cache.take_execute_ask("propose:file_write:0123456789abcdef"),
+            None,
+            "second take consumes nothing"
+        );
+        assert_eq!(cache.take_execute_ask("unknown"), None);
+        assert_eq!(
+            cache.take_request("req-1").as_deref(),
+            Some(key.as_str()),
+            "consuming an execute ask must not disturb a bridge request"
+        );
+    }
+
+    #[test]
+    fn rule_match_requires_exactly_16_hex_digest_chars() {
+        let scope = ProposeScope::new("session-a", "/project-a");
+        let args = serde_json::json!({"path":"a.txt"});
+        let key = cache_key_scoped(&scope, "file_write", &args);
+        let digest = key.rsplit(':').next().expect("cache key digest");
+
+        assert!(propose_rule_matches(
+            &scope,
+            &format!("propose:file_write:{}", &digest[..16]),
+            "file_write",
+            &args,
+        ));
+        for short_digest in [
+            &digest[..1],
+            &digest[..15],
+            digest,
+            "0123456789abcdeg",
+            "0123456789abcdeF",
+        ] {
+            assert_eq!(
+                propose_rule_matches(
+                    &scope,
+                    &format!("propose:file_write:{short_digest}"),
+                    "file_write",
+                    &args,
+                ),
+                short_digest.len() == 16
+                    && short_digest.bytes().all(|b| b.is_ascii_hexdigit())
+                    && digest.starts_with(short_digest),
+                "unexpected match result for {short_digest:?}"
+            );
+        }
     }
 
     #[test]

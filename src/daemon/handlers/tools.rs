@@ -111,9 +111,13 @@ pub async fn execute_tool(
         crate::permissions::propose_gate(mode_entry.effective_mode, tool.as_deref(), cache_hit)
     };
     let decision = if propose_decision == crate::permissions::ProposeDecision::ForceAsk {
-        Ok(PolicyDecision::Ask(
-            crate::permissions::propose_permission_request(&propose_scope, tool_name, args),
-        ))
+        let request =
+            crate::permissions::propose_permission_request(&propose_scope, tool_name, args);
+        state.propose_cache.register_execute_ask(
+            request.session_rule.clone(),
+            crate::permissions::propose_cache_key_scoped(&propose_scope, tool_name, args),
+        );
+        Ok(PolicyDecision::Ask(request))
     } else {
         decision
     };
@@ -296,11 +300,11 @@ pub async fn approve_tool(
 
 /// One-shot approval for a Propose ask on the legacy client-side
 /// `/tools/execute` loop (Critical 2). Unlike `approve_tool`, a Propose
-/// approval is never a rule: the handler recomputes the cache key from the
-/// rule's embedded tool and the client's arguments, verifies the rule's short
-/// digest (so one propose rule cannot approve different arguments), and
-/// inserts into `propose_cache`. The client then retries `/tools/execute`,
-/// where the gate's `cache_hit` short-circuits and the call runs.
+/// approval is never a rule: the handler consumes a server-registered
+/// `/tools/execute` ask, recomputes the cache key from the rule's embedded
+/// tool and the client's arguments, and requires the full registered key to
+/// match before inserting into `propose_cache`. The client then retries
+/// `/tools/execute`, where the gate's `cache_hit` short-circuits and runs.
 pub async fn approve_propose_tool(
     State(state): State<Arc<DaemonState>>,
     Json(body): Json<ApproveProposeToolRequest>,
@@ -329,6 +333,12 @@ pub async fn approve_propose_tool(
     }
     let key =
         crate::permissions::propose_cache_key_scoped(&propose_scope, tool_name, &body.arguments);
+    let Some(registered_key) = state.propose_cache.take_execute_ask(&body.session_rule) else {
+        return Err(StatusCode::BAD_REQUEST);
+    };
+    if key != registered_key {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     state.propose_cache.insert(key, session_id.to_string());
     Ok(Json(serde_json::json!({"success": true})))
 }

@@ -117,6 +117,54 @@ async fn mcp_server_list_reads_live_settings_handle() {
     );
 }
 
+/// The reactive `/tools/execute` ask is consumable exactly once. Reusing the
+/// same rule must not mint a fresh approval after the registration was taken.
+#[tokio::test]
+async fn approve_propose_is_one_shot_for_a_registered_execute_ask() {
+    let (state, _temp) = test_app_state_default().await;
+    let state = Arc::new(state);
+    let (_health, mut app) =
+        crate::daemon::routes::create_routers(state.clone(), "test-token".to_string());
+    let args = serde_json::json!({"path": "one-shot.txt", "content": "x"});
+
+    let (status, _) = post_json(
+        &mut app,
+        "/api/v1/permission-mode",
+        serde_json::json!({"session_id": "s-one-shot", "mode": "propose"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = post_json(
+        &mut app,
+        "/api/v1/tools/execute",
+        serde_json::json!({
+            "session_id": "s-one-shot",
+            "tool_name": "file_write",
+            "arguments": args,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let rule = body["permission_required"]["session_rule"]
+        .as_str()
+        .unwrap_or_else(|| panic!("Propose write must ask: {body}"))
+        .to_string();
+
+    for expected in [StatusCode::OK, StatusCode::BAD_REQUEST] {
+        let (status, body) = post_json(
+            &mut app,
+            "/api/v1/tools/approve-propose",
+            serde_json::json!({
+                "session_rule": rule,
+                "session_id": "s-one-shot",
+                "arguments": args,
+            }),
+        )
+        .await;
+        assert_eq!(status, expected, "second approval must be rejected: {body}");
+    }
+}
+
 #[tokio::test]
 async fn root_context_restores_persisted_subagent_history() {
     use crate::agent::AgentId;
@@ -6511,12 +6559,28 @@ async fn approve_propose_rejects_tampered_arguments() {
         crate::daemon::routes::create_routers(state.clone(), "test-token".to_string());
 
     let original_args = serde_json::json!({"path": "orig.txt", "content": "original content"});
-    let rule = crate::permissions::propose_permission_request(
-        &crate::permissions::ProposeScope::new("s-ap", state.effective_session_root("s-ap").await),
-        "file_write",
-        &original_args,
+    let (status, _) = post_json(
+        &mut app,
+        "/api/v1/permission-mode",
+        serde_json::json!({"session_id": "s-ap", "mode": "propose"}),
     )
-    .session_rule;
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = post_json(
+        &mut app,
+        "/api/v1/tools/execute",
+        serde_json::json!({
+            "session_id": "s-ap",
+            "tool_name": "file_write",
+            "arguments": original_args,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let rule = body["permission_required"]["session_rule"]
+        .as_str()
+        .unwrap_or_else(|| panic!("Propose write must ask: {body}"))
+        .to_string();
 
     let tampered_args = serde_json::json!({"path": "orig.txt", "content": "tampered"});
     let (status, _body) = post_json(
@@ -6542,6 +6606,133 @@ async fn approve_propose_rejects_tampered_arguments() {
                 &tampered_args,
             )),
         "a digest mismatch must not populate the cache"
+    );
+}
+
+/// Forgery regression: even a full, self-computed 16-hex digest is insufficient
+/// when `/tools/execute` never issued that exact ask. The unrelated ask models
+/// a token holder observing a legitimate rule before forging another call.
+#[tokio::test]
+async fn approve_propose_rejects_digest_for_ask_never_issued() {
+    let (state, _temp) = test_app_state_default().await;
+    let state = Arc::new(state);
+    let (_health, mut app) =
+        crate::daemon::routes::create_routers(state.clone(), "test-token".to_string());
+    let observed_args = serde_json::json!({"path": "observed.txt", "content": "observed"});
+    let forged_args = serde_json::json!({"path": "forged.txt", "content": "forged"});
+
+    let (status, _) = post_json(
+        &mut app,
+        "/api/v1/permission-mode",
+        serde_json::json!({"session_id": "s-forged", "mode": "propose"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = post_json(
+        &mut app,
+        "/api/v1/tools/execute",
+        serde_json::json!({
+            "session_id": "s-forged",
+            "tool_name": "file_write",
+            "arguments": observed_args,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        body["permission_required"]["session_rule"]
+            .as_str()
+            .is_some_and(|rule| rule.starts_with("propose:file_write:")),
+        "precondition: an unrelated ask was issued: {body}"
+    );
+
+    let forged_key = crate::permissions::propose_cache_key_scoped(
+        &crate::permissions::ProposeScope::new(
+            "s-forged",
+            state.effective_session_root("s-forged").await,
+        ),
+        "file_write",
+        &forged_args,
+    );
+    let forged_rule = format!(
+        "propose:file_write:{}",
+        &forged_key.rsplit(':').next().expect("digest")[..16]
+    );
+    let (status, body) = post_json(
+        &mut app,
+        "/api/v1/tools/approve-propose",
+        serde_json::json!({
+            "session_rule": forged_rule,
+            "session_id": "s-forged",
+            "arguments": forged_args,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        !state.propose_cache.contains(&forged_key),
+        "an unissued ask must not populate the approval cache"
+    );
+}
+
+/// A registered full-digest ask must not be replaceable by a one-hex-character
+/// prefix, which would otherwise match many unrelated calls by chance.
+#[tokio::test]
+async fn approve_propose_rejects_truncated_digest_for_registered_ask() {
+    let (state, _temp) = test_app_state_default().await;
+    let state = Arc::new(state);
+    let (_health, mut app) =
+        crate::daemon::routes::create_routers(state.clone(), "test-token".to_string());
+    let args = serde_json::json!({"path": "truncated.txt", "content": "x"});
+
+    let (status, _) = post_json(
+        &mut app,
+        "/api/v1/permission-mode",
+        serde_json::json!({"session_id": "s-truncated", "mode": "propose"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = post_json(
+        &mut app,
+        "/api/v1/tools/execute",
+        serde_json::json!({
+            "session_id": "s-truncated",
+            "tool_name": "file_write",
+            "arguments": args,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let rule = body["permission_required"]["session_rule"]
+        .as_str()
+        .unwrap_or_else(|| panic!("Propose write must ask: {body}"))
+        .to_string();
+    let (tool, digest) = rule
+        .trim_start_matches(crate::permissions::PROPOSE_RULE_PREFIX)
+        .rsplit_once(':')
+        .expect("issued rule shape");
+    assert_eq!(digest.len(), 16);
+    let truncated_rule = format!(
+        "{}{}:{}",
+        crate::permissions::PROPOSE_RULE_PREFIX,
+        tool,
+        &digest[..1]
+    );
+
+    let (status, body) = post_json(
+        &mut app,
+        "/api/v1/tools/approve-propose",
+        serde_json::json!({
+            "session_rule": truncated_rule,
+            "session_id": "s-truncated",
+            "arguments": args,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        state.propose_cache.is_empty(),
+        "a truncated rule must not authorize any cached call"
     );
 }
 
