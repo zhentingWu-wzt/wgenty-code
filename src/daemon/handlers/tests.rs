@@ -6170,6 +6170,108 @@ async fn resolve_permission_still_learns_rule_for_normal_asks_regression() {
     assert!(waiter.await.expect("join"));
 }
 
+/// The pending approval is authoritative: a client cannot turn a real Propose
+/// ask into a persistent rule by forging a non-Propose `session_rule`.
+#[tokio::test]
+async fn resolve_permission_uses_server_propose_classification_despite_forged_rule() {
+    let (state, temp) = test_app_state_default().await;
+    let state = Arc::new(state);
+    let (_health, mut app) =
+        crate::daemon::routes::create_routers(state.clone(), "test-token".to_string());
+
+    let (status, _body) = post_json(
+        &mut app,
+        "/api/v1/permission-mode",
+        serde_json::json!({"session_id": "s-forged-resolve", "mode": "propose"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_rule, request_id, waiter) = drive_propose_root_write(&state, "s-forged-resolve").await;
+
+    let (status, body) = post_json(
+        &mut app,
+        "/api/v1/tools/resolve-permission",
+        serde_json::json!({
+            "request_id": request_id,
+            "approved": true,
+            "always": true,
+            "session_rule": "tool:file_write"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        !state
+            .tool_executor
+            .session_rules_handle()
+            .read()
+            .await
+            .contains("tool:file_write"),
+        "a forged non-Propose rule must not be learned for a Propose ask"
+    );
+    assert!(
+        state
+            .propose_cache
+            .contains(&crate::permissions::propose_cache_key_scoped(
+                &crate::permissions::ProposeScope::new("s-forged-resolve", temp.path()),
+                "file_write",
+                &serde_json::json!({"path": "handler-propose.txt", "content": "x"}),
+            )),
+        "the approval is cached under the server-side pending session"
+    );
+    assert!(waiter.await.expect("join").success);
+}
+
+/// Older clients may omit `session_rule`; the server still learns its own
+/// pending rule for an ordinary `always` approval.
+#[tokio::test]
+async fn resolve_permission_uses_server_rule_when_client_rule_is_omitted() {
+    let (state, _temp) = test_app_state_default().await;
+    let state = Arc::new(state);
+    let (_health, mut app) =
+        crate::daemon::routes::create_routers(state.clone(), "test-token".to_string());
+
+    let approval = crate::teams::permission_bridge::StructuredApproval::policy_ask(
+        "req-normal-omitted-rule",
+        "s-normal-omitted-rule",
+        "file_write",
+        "test",
+        "tool:file_write",
+    );
+    let waiter = tokio::spawn({
+        let bridge = Arc::clone(&state.permission_bridge);
+        async move { bridge.request_indefinite(approval).await }
+    });
+    for _ in 0..200 {
+        if !state.permission_bridge.pending().await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+
+    let (status, body) = post_json(
+        &mut app,
+        "/api/v1/tools/resolve-permission",
+        serde_json::json!({
+            "request_id": "req-normal-omitted-rule",
+            "approved": true,
+            "always": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        state
+            .tool_executor
+            .session_rules_handle()
+            .read()
+            .await
+            .contains("tool:file_write"),
+        "the server-side pending rule must be learned"
+    );
+    assert!(waiter.await.expect("join"));
+}
+
 /// A denied Propose ask forgets the pending key and the waiter resolves
 /// `false`; approving an id whose key was already forgotten must not error.
 #[tokio::test]

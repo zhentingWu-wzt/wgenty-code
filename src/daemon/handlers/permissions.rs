@@ -34,25 +34,24 @@ pub async fn resolve_subagent_permission(
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     use crate::teams::PermissionResolveOutcome as Outcome;
 
-    let propose_rule = body
-        .session_rule
-        .as_deref()
-        .is_some_and(crate::permissions::is_propose_rule);
+    // The server-side pending approval is authoritative. A client must not be
+    // able to reclassify a Propose ask (or choose which rule `always` learns)
+    // by supplying a different `session_rule`. Snapshot before `resolve`,
+    // which removes the pending entry.
+    let pending = state
+        .permission_bridge
+        .pending()
+        .await
+        .into_iter()
+        .find(|a| a.request_id == body.request_id);
+    let propose_rule = pending
+        .as_ref()
+        .is_some_and(|a| crate::permissions::is_propose_rule(&a.session_rule));
     // Propose asks learn into the cache under the asking SESSION: the root
-    // port sets `from = session_id`, which is authoritative
-    // (`ResolveSubagentPermissionRequest` carries no session field). Snapshot
-    // before `resolve` — the pending entry is gone afterwards.
-    let from = if propose_rule {
-        state
-            .permission_bridge
-            .pending()
-            .await
-            .into_iter()
-            .find(|a| a.request_id == body.request_id)
-            .map(|a| a.from)
-    } else {
-        None
-    };
+    // port sets `from = session_id` (`ResolveSubagentPermissionRequest`
+    // carries no session field).
+    let from = pending.as_ref().map(|a| a.from.clone());
+    let server_session_rule = pending.map(|a| a.session_rule);
     match state
         .permission_bridge
         .resolve(&body.request_id, body.approved)
@@ -76,7 +75,7 @@ pub async fn resolve_subagent_permission(
                     // Approve the standing rule only on the FIRST resolution —
                     // a duplicate answer must produce no second effect
                     // (spec §审批).
-                    if let Some(rule) = body.session_rule.clone() {
+                    if let Some(rule) = server_session_rule {
                         state.tool_executor.approve_rule(rule.clone()).await;
                         // deprecated(compat): legacy global rule scope, see Task 12.
                         state.approve_rule("default", rule).await;
