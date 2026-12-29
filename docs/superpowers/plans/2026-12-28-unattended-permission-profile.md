@@ -1872,3 +1872,52 @@ git commit -m "docs(permissions): document Propose mode (settings example, sandb
 **Placeholder scan**：T3/T4/T5 的测试代码引用了 `make_state_with_write_tool`/`clone_port`/`wait_for_pending`/`make_port_with`/`test_app`/`post_json` 等 helper，均已标注"按现有测试模块实际名称替换/内联"，这是对执行者的明确指令而非占位。
 
 **Type consistency**：`propose_cache_key`（mod 导出别名）/ `cache_key`（模块内）在 T2 定义，T3–T5 一致使用 `crate::permissions::propose_cache_key`。`is_propose_rule`、`propose_gate(mode, Option<&dyn Tool>, bool)`、`propose_permission_request(&str, &Value)` 全计划一致。`ProposeApprovalCache::insert(String, String)` 三处调用一致。`resolve_ask` 第三参数 `args: &serde_json::Value` 在 T3/T4 分别声明并使用。
+
+---
+
+# Final Review 修复任务（范围扩展）
+
+修复设计：`docs/superpowers/specs/2026-12-28-unattended-permission-profile-fix-design.md`（F1–F5）。这些任务在整分支 final review 判 BLOCK 后追加，目标是消除 headless 子代理的 Propose 绕过、修复遗留 `/tools/execute` 的 AllowOnce 闭环、封堵 CLI headless、并隔离缓存 key 的跨项目复用。
+
+### Task 10: headless 子代理权限继承（F1）
+
+**Files:** `src/teams/guarding_tool_port.rs`（builder + `SubagentPermissionSeed`）、`src/tools/meta/rlm/mod.rs`、`src/tools/meta/rlm/pipeline.rs`、`src/tools/meta/run_script.rs`、`src/teams/subagent_loop.rs`、`src/daemon/state.rs`、`src/tools/meta/task.rs`（`root_session_id` 注入若需要）
+**Interfaces:** Produces `SubagentPermissionSeed { root_mode, effective_mode, bridge: Option<Arc<PermissionBridge>>, session_rules: Option<Arc<RwLock<HashSet<String>>>>, propose_cache: Option<Arc<ProposeApprovalCache>> }`；`SubagentPermissionContext::{with_inherited_mode, with_bridge, with_session_rules, with_propose_cache}`；`RlmDelegateTool::with_permission_bridge/with_session_rules/with_propose_cache`（RunScript 同）。
+- [ ] **Step 1:** 写失败测试——Propose root 下 RLM/RunScript/fallback 子代理调 `file_write` 与 `memory_add` 必须产生 bridge pending（当前直接 Allow）。
+- [ ] **Step 2:** 实现 builder + seed + 工具字段/注入 + pipeline/RunScript/fallback 穿透。
+- [ ] **Step 3:** 测试转绿；非 Propose 回归；clippy；提交。
+
+### Task 11: RunScript 裸 exec 权限化（F1 收尾）
+
+**Files:** `src/tools/meta/run_script.rs`
+- [ ] **Step 1:** Propose 下 RunScript `exec(cmd)` 不直接执行（禁用并报错，或改走带权限工具路径）。
+- [ ] **Step 2:** 测试 + 提交。
+
+### Task 12: approve-propose 端点 + TUI AllowOnce 接线（F2）
+
+**Files:** `src/daemon/handlers/tools.rs`（新端点）、`src/daemon/mod.rs`（路由）、`src/tui/agent/adapters.rs`、`src/tui/client/*`（`approve_propose` 方法）
+**Interfaces:** `POST /api/v1/tools/approve-propose { session_rule, session_id, arguments }`；服务端校验 `is_propose_rule` + `propose_cache_key(tool, arguments)` 的 digest 前缀与 session_rule 中的短 digest 一致后 `cache.insert`。
+- [ ] **Step 1:** 写失败测试——端到端 AllowOnce 闭环 + 篡改 arguments → 400 + 非 propose → 400。
+- [ ] **Step 2:** 实现端点 + TUI 客户端接线。
+- [ ] **Step 3:** 测试转绿；提交。
+
+### Task 13: CLI headless RegistryToolPort gate（F3）
+
+**Files:** `src/cli/headless_runtime.rs`
+- [ ] **Step 1:** `with_effective_mode(Propose)` 下非只读 deny/Ask、只读直跑的失败测试。
+- [ ] **Step 2:** 加 gate（本地 cache，无 bridge fail-closed）。
+- [ ] **Step 3:** 测试 + 提交。
+
+### Task 14: 缓存 key 加 session scope（F4）
+
+**Files:** `src/permissions/propose.rs`（`ProposeScope` + `cache_key(scope, tool, args)`）、`src/daemon/run_loop.rs`、`src/teams/guarding_tool_port.rs`（`root_session_id` 字段）、`src/daemon/handlers/tools.rs`、`src/tools/meta/task.rs`
+- [ ] **Step 1:** A/B 跨项目同参数不命中 + 同 session 切 worktree 不命中的失败测试。
+- [ ] **Step 2:** 实现 scope 穿透。
+- [ ] **Step 3:** 测试转绿；提交。
+
+### Task 15: 附带项 + spec 补测 + 全量验证（F5）
+
+**Files:** `src/sandbox/policy.rs`（显式 fail_mode 臂）、`src/daemon/handlers/sessions.rs` + `src/daemon/state.rs`（retain_session 接线）、`web/src/features/permissions/PermissionModal.tsx`（Propose 文案）、各测试文件
+- [ ] **Step 1:** spec 补测（Needs You kind==permission、grep 只读、fail_mode_by_mode[propose]、离开 Propose 缓存被忽略）。
+- [ ] **Step 2:** 附带项实现 + 测试。
+- [ ] **Step 3:** 全量验证 + openspec validate；提交。

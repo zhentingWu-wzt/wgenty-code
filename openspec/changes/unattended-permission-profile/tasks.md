@@ -26,3 +26,13 @@
 - [x] 4.1 `cargo fmt` + `cargo clippy --all-targets -- -D warnings` 零 warning；`cargo test -p wgenty_code policy` / `sandbox::policy` / `mode_store` / `run_loop` / `guarding_tool_port` / `handlers` 全绿；`cargo test --all` 全绿；`cd web && npm test` 全绿。验证：命令零 error。
 - [ ] 4.2 手动/脚本场景：session 切 Propose → agent 调 `file_read`（直接执行）→ 调 `file_write`（弹审批，Needs you 出现 `kind == "permission"` 条目）→ 以 `always: true` 批准 → 文件写入且 `/undo` 可见 → 同参数再次 `file_write`（免问）→ 改参数 `file_write`（再次弹审批）→ 切 Normal 后同工具调用不被缓存影响（走规则路径）。验证：每步有观察记录。
 - [x] 4.3 `openspec validate unattended-permission-profile --strict` 通过；`CHANGELOG.md` 新增 `feat(permissions): add Propose mode — read-only by default, per-call approval for writes (identical retries exempt within the process)`。
+
+## 5. Final review 修复（范围扩展，2026-12-28）
+
+- [ ] 5.1 `SubagentPermissionContext` 增加 `with_inherited_mode`/`with_bridge`/`with_session_rules`/`with_propose_cache` builder 与 `SubagentPermissionSeed` 类型；`RlmDelegateTool`/`RunScriptTool` 注入 daemon 的 bridge/session_rules/propose_cache；`run_rlm_pipeline` 与 RunScript 的 `headless()` 调用点继承调用方模式；`SubagentSynthesis` fallback 路径同样继承。Propose 下无 bridge 时 fail-closed。验证：Propose root → RLM/RunScript/fallback 子代理调 `file_write`/`memory_add` 必须 Ask 而非 Allow；root 批准后子代理同参数命中共享 cache；非 Propose 回归不变。
+- [ ] 5.2 RunScript 裸 `exec(cmd)` 改走带权限的工具路径（或 Propose 下禁用裸 exec 并报错）。验证：Propose 下 RunScript `exec("...")` 不直接执行 shell。
+- [ ] 5.3 新增 `POST /api/v1/tools/approve-propose` 一次性批准端点（客户端回传 arguments，服务端用 `propose_cache_key` 重算并校验 digest 前缀匹配 `session_rule`）；TUI client-side loop 的 AllowOnce 分支对 `propose:` 规则改调该端点，不再走 `approve_tool`+`unapprove_tool`。验证：client_side_loop=true + Propose → file_write → AllowOnce → 批准成功、文件写入；篡改 arguments → 400；非 propose 规则 → 400。
+- [ ] 5.4 CLI headless `RegistryToolPort` 增加 `propose_gate`（本地 cache，无 bridge 时 Propose 非只读 fail-closed deny）。验证：`with_effective_mode(Propose)` 下非只读 deny、只读直跑。
+- [ ] 5.5 缓存 key 加 `ProposeScope { root_session_id, session_root }`：`RootToolPort`/`GuardingToolPort`（新增 `root_session_id` 字段）/`execute_tool`/`approve-propose` 全部带 scope；同 root session root+子代理共享，跨 session/跨项目隔离。验证：项目 A 批准 `{"path":"notes.txt"}` → 项目 B 同参数不命中；同 session 切 worktree 不命中。
+- [ ] 5.6 附带项：`default_fail_mode` 显式列臂；`retain_session` 接线到 session 删除与 stale cleanup；spec 补测（Needs You `kind == permission` 端到端、`grep` 只读、`fail_mode_by_mode[propose]`、离开 Propose 后缓存被忽略）；Web `PermissionModal` Propose 分支文案改为"仅相同参数的调用"。
+- [ ] 5.7 全量验证：`cargo fmt` + `cargo clippy --all-targets -D warnings` + `cargo test --lib -- --test-threads=1` + `cd web && npm test` 全绿；4.2 手动场景执行并记录；重新 final review 通过。
