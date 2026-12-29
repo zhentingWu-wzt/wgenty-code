@@ -8260,6 +8260,68 @@ body text\n\
     }
 
     #[tokio::test]
+    async fn propose_root_port_grep_runs_without_ask() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        std::fs::write(temp.path().join("search.txt"), "needle\n").expect("seed file");
+        let (port, bridge, _rules, _cache) = propose_gate_setup(&temp, propose_entry()).await;
+
+        let resp = port
+            .execute(ToolRequest {
+                name: "grep".into(),
+                arguments: serde_json::json!({"path": ".", "pattern": "needle"}),
+                session_id: "test".into(),
+                turn_id: None,
+                invocation_id: None,
+                parallel: false,
+            })
+            .await;
+
+        assert!(bridge.pending().await.is_empty(), "grep must not ask");
+        assert!(resp.success, "{resp:?}");
+        assert!(resp.content.contains("search.txt:1: needle"), "{resp:?}");
+    }
+
+    #[tokio::test]
+    async fn propose_bridge_ask_creates_needs_you_permission_entry() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(crate::daemon::needs_you::NeedsYouStore::new(
+            temp.path().join("needs-you.json"),
+        ));
+        let bridge =
+            Arc::new(PermissionBridge::new(Duration::from_secs(5)).with_sink(store.clone()));
+        let registry = Arc::new(ToolRegistry::with_project_root(temp.path(), 5));
+        let rules = Arc::new(RwLock::new(HashSet::new()));
+        let port = Arc::new(
+            RootToolPort::new_for_test(
+                registry,
+                rules,
+                Arc::clone(&bridge),
+                Some(temp.path().to_path_buf()),
+            )
+            .with_test_permission_entry(propose_entry()),
+        );
+
+        let executing = {
+            let port = Arc::clone(&port);
+            tokio::spawn(async move { port.execute(propose_req("needs-you-propose.txt")).await })
+        };
+        let pending = wait_for_pending(&bridge).await;
+        assert!(pending[0].session_rule.starts_with("propose:file_write:"));
+
+        let entry = store
+            .get_pending(&pending[0].request_id)
+            .expect("Propose ask must be persisted in the Needs You inbox");
+        assert_eq!(
+            entry.kind,
+            crate::teams::needs_you_sink::NeedsYouKind::Permission
+        );
+        assert_eq!(entry.session_id, "test");
+
+        bridge.resolve(&pending[0].request_id, true).await;
+        assert!(executing.await.expect("waiter join").success);
+    }
+
+    #[tokio::test]
     async fn normal_root_port_still_honours_session_rule_regression() {
         // Non-Propose sessions must be byte-for-byte unchanged: the very rule
         // that satisfies `resolve_ask`'s `rule_approved` short-circuit keeps

@@ -174,7 +174,10 @@ impl SandboxPolicyResolver {
             // Unreachable for resolve() when Yolo short-circuits to disabled,
             // kept for documentation / any direct callers of this helper.
             EffectiveMode::Yolo => FailMode::DegradeWithMark,
-            _ => FailMode::HardFail,
+            EffectiveMode::Plan
+            | EffectiveMode::Normal
+            | EffectiveMode::AcceptEdits
+            | EffectiveMode::Propose => FailMode::HardFail,
         }
     }
 
@@ -369,6 +372,18 @@ mod tests {
             .insert(ModeKey::Propose, SandboxLevelSetting::High);
         let p = SandboxPolicyResolver::resolve(EffectiveMode::Propose, &settings, "/tmp/ws");
         assert_eq!(p.level, SecurityLevel::High);
+        assert_eq!(p.source, PolicySource::SettingsOverride);
+    }
+
+    #[test]
+    fn resolve_propose_fail_mode_override() {
+        let mut settings = SandboxSettings::default();
+        settings
+            .fail_mode_by_mode
+            .insert(ModeKey::Propose, FailModeSetting::DegradeWithMark);
+
+        let p = SandboxPolicyResolver::resolve(EffectiveMode::Propose, &settings, "/tmp/ws");
+        assert_eq!(p.fail_mode, FailMode::DegradeWithMark);
         assert_eq!(p.source, PolicySource::SettingsOverride);
     }
 

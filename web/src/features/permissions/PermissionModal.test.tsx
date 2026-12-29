@@ -48,13 +48,21 @@ describe("isProposeRule", () => {
 describe("PermissionModal", () => {
   it("hides the Always button for subagent propose: rules while keeping Allow once and Deny", () => {
     const store = createSessionStore();
-    store.getState().pushSubagentPermission(subagentApproval("propose:file_write:abcdef0123456789"));
+    store
+      .getState()
+      .pushSubagentPermission(subagentApproval("propose:file_write:abcdef0123456789"));
 
     renderModal(store);
 
     expect(screen.getByRole("button", { name: "Allow once" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Deny" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /always/i })).toBeNull();
+    expect(
+      screen.getByText(
+        "Propose mode: approval applies only to this exact call (same arguments) in this session.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Approvals are global/)).toBeNull();
   });
 
   it("hides the Always button for root-tool propose: rules", () => {
@@ -81,6 +89,10 @@ describe("PermissionModal", () => {
 
     const always = screen.getByRole("button", { name: "Always allow" });
     expect(always).toBeInTheDocument();
+    expect(
+      screen.getByText("Approvals are global — they apply to all sessions."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Propose mode: approval applies/)).toBeNull();
     expect(screen.getByRole("button", { name: "Allow once" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Deny" })).toBeInTheDocument();
 

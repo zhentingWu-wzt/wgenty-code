@@ -6376,6 +6376,130 @@ async fn approve_propose_end_to_end_legacy_allow_once_flow() {
     );
 }
 
+/// Leaving Propose must restore Normal's ordinary policy path: a non-read-only
+/// call cannot be auto-approved by the Propose-only cache entry.
+#[tokio::test]
+async fn normal_mode_does_not_use_cached_propose_approval() {
+    let (state, _temp) = test_app_state_default().await;
+    let state = Arc::new(state);
+    let (_health, mut app) =
+        crate::daemon::routes::create_routers(state.clone(), "test-token".to_string());
+    let session_id = "s-normal-after-propose";
+    let args = serde_json::json!({"path": "normal-after-propose.txt", "content": "x"});
+
+    let (status, _) = post_json(
+        &mut app,
+        "/api/v1/permission-mode",
+        serde_json::json!({"session_id": session_id, "mode": "propose"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = post_json(
+        &mut app,
+        "/api/v1/tools/execute",
+        serde_json::json!({
+            "session_id": session_id,
+            "tool_name": "file_write",
+            "arguments": args,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let rule = body["permission_required"]["session_rule"]
+        .as_str()
+        .expect("Propose call must ask")
+        .to_string();
+    let (status, body) = post_json(
+        &mut app,
+        "/api/v1/tools/approve-propose",
+        serde_json::json!({
+            "session_id": session_id,
+            "session_rule": rule,
+            "arguments": args,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, _) = post_json(
+        &mut app,
+        "/api/v1/permission-mode",
+        serde_json::json!({"session_id": session_id, "mode": "normal"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = post_json(
+        &mut app,
+        "/api/v1/tools/execute",
+        serde_json::json!({
+            "session_id": session_id,
+            "tool_name": "file_write",
+            "arguments": args,
+        }),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["success"], serde_json::json!(false), "{body}");
+    let normal_rule = body["permission_required"]["session_rule"]
+        .as_str()
+        .unwrap_or_else(|| panic!("Normal must follow its ordinary Ask path: {body}"));
+    assert!(!normal_rule.starts_with("propose:"), "{normal_rule}");
+    assert!(
+        !state.propose_cache.is_empty(),
+        "the cache need not be cleared; it must be ignored"
+    );
+}
+
+#[tokio::test]
+async fn delete_session_prunes_only_its_propose_approvals() {
+    let (state, _temp) = test_app_state_default().await;
+    let state = Arc::new(state);
+    let key = |session_id: &str| {
+        crate::permissions::propose_cache_key_scoped(
+            &crate::permissions::ProposeScope::new(session_id, state.projects.main_root()),
+            "file_write",
+            &serde_json::json!({"path": "x", "content": "x"}),
+        )
+    };
+    state.propose_cache.insert(key("deleted"), "deleted".into());
+    state.propose_cache.insert(key("kept"), "kept".into());
+
+    let result = delete_session(State(state.clone()), Path("deleted".to_string())).await;
+
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(state.propose_cache.len(), 1);
+    assert!(state.propose_cache.contains(&key("kept")));
+}
+
+#[tokio::test]
+async fn stale_subagent_cleanup_prunes_only_stale_propose_approvals() {
+    let (state, _temp) = test_app_state_default().await;
+    let key = |session_id: &str| {
+        crate::permissions::propose_cache_key_scoped(
+            &crate::permissions::ProposeScope::new(session_id, state.projects.main_root()),
+            "file_write",
+            &serde_json::json!({"path": "x", "content": "x"}),
+        )
+    };
+    state.propose_cache.insert(key("stale"), "stale".into());
+    state.propose_cache.insert(key("live"), "live".into());
+    state.subagent_poll_times.write().await.insert(
+        "stale".into(),
+        std::time::Instant::now() - std::time::Duration::from_secs(2),
+    );
+    state.touch_subagent_session("live").await;
+
+    state
+        .cleanup_stale_subagent_sessions(std::time::Duration::from_secs(1))
+        .await;
+
+    assert!(!state.subagent_poll_times.read().await.contains_key("stale"));
+    assert!(state.subagent_poll_times.read().await.contains_key("live"));
+    assert!(!state.propose_cache.contains(&key("stale")));
+    assert!(state.propose_cache.contains(&key("live")));
+}
+
 /// Tamper guard: arguments that do not reproduce the rule's short digest are
 /// rejected with 400 and nothing is cached (a client must not be able to use
 /// one propose rule to approve different arguments).

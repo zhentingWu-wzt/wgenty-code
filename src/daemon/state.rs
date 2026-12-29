@@ -2367,6 +2367,7 @@ impl DaemonState {
         for sid in &stale {
             poll_times.remove(sid);
             progress.remove(sid);
+            self.propose_cache.retain_session(sid);
         }
 
         if !stale.is_empty() {

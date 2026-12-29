@@ -100,7 +100,9 @@ function ModalShell({
       </p>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-[11px] text-muted-foreground">
-          Approvals are global — they apply to all sessions.
+          {isProposeRule(rule)
+            ? "Propose mode: approval applies only to this exact call (same arguments) in this session."
+            : "Approvals are global — they apply to all sessions."}
         </span>
         <div className="flex flex-wrap gap-2">
           <Button onClick={() => onChoose("allowOnce")}>Allow once</Button>

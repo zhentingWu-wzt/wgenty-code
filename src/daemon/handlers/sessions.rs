@@ -231,7 +231,10 @@ pub async fn delete_session(
         None => state.session_manager.clone(),
     };
     match mgr.delete(&id).await {
-        Ok(()) => Ok(Json(serde_json::json!({"success": true}))),
+        Ok(()) => {
+            state.propose_cache.retain_session(&id);
+            Ok(Json(serde_json::json!({"success": true})))
+        }
         Err(e) => {
             if e.to_string().contains("Invalid session ID") {
                 Err(StatusCode::BAD_REQUEST)
