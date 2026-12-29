@@ -1,16 +1,18 @@
 //! Durable storage for automation definitions and run history.
 //!
 //! Definitions live in a single JSON document ([`AutomationDocument`]) that is
-//! replaced atomically on every write: serialize to a uniquely named temp
-//! file in the same directory, `flush` + `sync_all`, restrict to 0600, then
-//! `rename` over the target. A failed serialize/rename never touches the
-//! previous file. Run history is an append-only JSONL audit log; readers
-//! deduplicate by `run_id`, keeping the last record.
+//! replaced from a uniquely named, flushed temp file in the same directory.
+//! Unix uses atomic rename; Windows uses `MoveFileExW` replacement directly,
+//! without first renaming the old target away. Run history is an append-only
+//! JSONL audit log; readers deduplicate by `run_id`, keeping the last record.
+//! These synchronous filesystem operations are for low-frequency scheduler
+//! control-plane writes and small files, not a hot data path.
 
 use std::collections::{HashMap, HashSet};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock, Weak};
 
 use anyhow::{anyhow, bail, Context};
 use chrono::{DateTime, Utc};
@@ -50,11 +52,67 @@ pub fn restrict_file_0600(path: &Path) -> std::io::Result<()> {
 /// Monotonic source of unique temp file names within a process.
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Write `bytes` to `path` atomically: unique same-directory temp file,
-/// flush + `sync_all`, 0600, then rename. The previous file is left intact
-/// when any earlier step fails. On Windows `rename` cannot replace an
-/// existing destination, so the old file is first moved aside as a `.bak`
-/// backup and restored if the final rename fails.
+/// Locks shared by all store instances for one absolute path in this daemon.
+/// This is deliberately process-local, not a cross-daemon/distributed lock.
+static PATH_LOCKS: OnceLock<std::sync::Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = OnceLock::new();
+
+async fn path_lock(path: &Path) -> tokio::sync::OwnedMutexGuard<()> {
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(path)
+    };
+    let lock = {
+        let locks = PATH_LOCKS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+        let mut locks = locks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        locks.get(&path).and_then(Weak::upgrade).unwrap_or_else(|| {
+            let lock = Arc::new(Mutex::new(()));
+            locks.insert(path.clone(), Arc::downgrade(&lock));
+            lock
+        })
+    };
+    lock.lock_owned().await
+}
+
+fn temp_file_name(parent: &Path, file_name: &str, unique: u64) -> PathBuf {
+    parent.join(format!(
+        ".{file_name}.{}.{}.tmp",
+        std::process::id(),
+        unique
+    ))
+}
+
+/// Exclusively create a fresh temp file, never truncating stale leftovers.
+fn create_temp_file(
+    parent: &Path,
+    file_name: &str,
+    start: u64,
+) -> std::io::Result<(PathBuf, std::fs::File)> {
+    for offset in 0..1024_u64 {
+        let unique = start.wrapping_add(offset);
+        let path = temp_file_name(parent, file_name, unique);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(file) => return Ok((path, file)),
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(std::io::Error::new(
+        ErrorKind::AlreadyExists,
+        format!("could not allocate a fresh temp file for {file_name}"),
+    ))
+}
+
+/// Write `bytes` via a unique same-directory temp file, `flush` + `sync_all`,
+/// 0600, then platform replacement. Earlier failures leave the target intact.
 fn atomic_write(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     let parent = path
         .parent()
@@ -66,15 +124,10 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
         .ok_or_else(|| anyhow!("{} has no file name", path.display()))?
         .to_string_lossy();
     let unique = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp = parent.join(format!(
-        ".{file_name}.{}.{}.tmp",
-        std::process::id(),
-        unique
-    ));
+    let (tmp, mut file) = create_temp_file(parent, &file_name, unique)
+        .with_context(|| format!("create temp file for {}", path.display()))?;
 
     let write_result = (|| -> anyhow::Result<()> {
-        let mut file = std::fs::File::create(&tmp)
-            .with_context(|| format!("create temp file {}", tmp.display()))?;
         file.write_all(bytes)
             .with_context(|| format!("write temp file {}", tmp.display()))?;
         file.flush()
@@ -85,6 +138,7 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
         restrict_file_0600(&tmp)
             .with_context(|| format!("restrict permissions on {}", tmp.display()))?;
         replace_file(&tmp, path)?;
+        sync_parent_dir(parent);
         Ok(())
     })();
 
@@ -94,28 +148,133 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     write_result
 }
 
-/// Rename `tmp` over `path`. Windows cannot rename over an existing
-/// destination, so there the old file is moved to a `.bak` sibling first and
-/// restored if the rename fails, never leaving the target missing.
+/// Best-effort parent directory sync. Directory handles are not supported by
+/// Rust on every platform/filesystem; failure to open/sync one is non-fatal.
+fn sync_parent_dir(parent: &Path) {
+    if let Err(err) = std::fs::File::open(parent).and_then(|dir| dir.sync_all()) {
+        tracing::debug!(path = %parent.display(), %err, "could not sync parent directory");
+    }
+}
+
+#[cfg(windows)]
+fn windows_move_file_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        #[link_name = "MoveFileExW"]
+        fn move_file_ex_w(existing: *const u16, replacement: *const u16, flags: u32) -> i32;
+    }
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+
+    let from: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
+    let to: Vec<u16> = to.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: both UTF-16 buffers are NUL terminated and live for the call.
+    let result = unsafe {
+        move_file_ex_w(
+            from.as_ptr(),
+            to.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if result == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+/// Explicit-backup replacement with checked recovery. Primarily a testable
+/// failure boundary: if restore also fails, the old bytes remain at a unique
+/// `.bak` path and the error explains exactly how to restore them.
+#[cfg(test)]
+fn replace_file_with_rename(
+    tmp: &Path,
+    path: &Path,
+    rename: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> anyhow::Result<()> {
+    let had_previous = match std::fs::symlink_metadata(path) {
+        Ok(_) => true,
+        Err(err) if err.kind() == ErrorKind::NotFound => false,
+        Err(err) => {
+            return Err(err).with_context(|| format!("inspect {}", path.display()));
+        }
+    };
+    if !had_previous {
+        return rename(tmp, path)
+            .with_context(|| format!("rename {} over {}", tmp.display(), path.display()));
+    }
+
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| anyhow!("{} has no file name", path.display()))?
+        .to_string_lossy();
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow!("{} has no parent directory", path.display()))?;
+    let unique = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let backup = parent.join(format!(
+        ".{file_name}.{}.{}.bak",
+        std::process::id(),
+        unique
+    ));
+    rename(path, &backup).with_context(|| {
+        format!(
+            "back up previous file {} to {} before replace",
+            path.display(),
+            backup.display()
+        )
+    })?;
+
+    match rename(tmp, path) {
+        Ok(()) => {
+            if let Err(err) = std::fs::remove_file(&backup) {
+                tracing::warn!(path = %backup.display(), %err, "could not remove replacement backup");
+            }
+            Ok(())
+        }
+        Err(replace_err) => match rename(&backup, path) {
+            Ok(()) => Err(replace_err).with_context(|| {
+                format!(
+                    "replace {} failed; previous file was restored from {}",
+                    path.display(),
+                    backup.display()
+                )
+            }),
+            Err(restore_err) => Err(anyhow!(
+                "replace {} failed: {replace_err}; restore failed: {restore_err}; previous file is preserved at {}; to restore, close other daemon writers and rename {} to {}",
+                path.display(),
+                backup.display(),
+                backup.display(),
+                path.display()
+            )),
+        },
+    }
+}
+
+/// Write and flush one append record. Kept separate from file opening so a
+/// real `Write::write` failure can be exercised without relying on a platform
+/// special device.
+fn write_append_line(mut writer: impl Write, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    writer.write_all(bytes)?;
+    writer.flush().map_err(|err| {
+        std::io::Error::new(
+            err.kind(),
+            format!("flush {} after append: {err}", path.display()),
+        )
+    })
+}
+
+/// Unix uses the platform's atomic rename-over-existing operation. Windows
+/// directly calls `MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH)` rather than
+/// moving the old file away first; real-OS atomicity has not been tested in
+/// this environment.
 fn replace_file(tmp: &Path, path: &Path) -> anyhow::Result<()> {
     #[cfg(windows)]
     {
-        let backup = path.with_extension("bak");
-        let had_previous = path.exists();
-        if had_previous {
-            let _ = std::fs::remove_file(&backup);
-            std::fs::rename(path, &backup).with_context(|| {
-                format!("back up previous file {} before replace", path.display())
-            })?;
-        }
-        if let Err(err) = std::fs::rename(tmp, path) {
-            if had_previous {
-                let _ = std::fs::rename(&backup, path);
-            }
-            return Err(err)
-                .with_context(|| format!("rename {} over {}", tmp.display(), path.display()));
-        }
-        Ok(())
+        windows_move_file_replace(tmp, path)
+            .with_context(|| format!("replace {} with {}", path.display(), tmp.display()))
     }
     #[cfg(not(windows))]
     {
@@ -131,15 +290,11 @@ fn replace_file(tmp: &Path, path: &Path) -> anyhow::Result<()> {
 /// each other's changes.
 pub struct AutomationStore {
     path: PathBuf,
-    write_lock: Mutex<()>,
 }
 
 impl AutomationStore {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self {
-            path: path.into(),
-            write_lock: Mutex::new(()),
-        }
+        Self { path: path.into() }
     }
 
     /// Load and validate the document. Missing files yield an empty document;
@@ -157,6 +312,13 @@ impl AutomationStore {
         };
         let document: AutomationDocument = serde_json::from_slice(&bytes)
             .with_context(|| format!("parse automation definitions {}", self.path.display()))?;
+        if document.version != 1 {
+            bail!(
+                "unsupported automation document version {} in {}; expected version 1",
+                document.version,
+                self.path.display()
+            );
+        }
         // Records may carry serde defaults for `id`/timestamps, so every
         // loaded definition must still pass validation before use; a negative
         // grace must never flow out of the store.
@@ -191,7 +353,7 @@ impl AutomationStore {
         id: &str,
         f: impl FnOnce(&mut Automation),
     ) -> anyhow::Result<Automation> {
-        let _guard = self.write_lock.lock().await;
+        let _guard = path_lock(&self.path).await;
         let mut automations = self.load()?;
         let target = automations
             .iter_mut()
@@ -215,7 +377,7 @@ impl AutomationStore {
     }
 
     pub async fn insert(&self, value: Automation) -> anyhow::Result<Automation> {
-        let _guard = self.write_lock.lock().await;
+        let _guard = path_lock(&self.path).await;
         value
             .validate()
             .with_context(|| format!("automation {} failed validation", value.id))?;
@@ -238,7 +400,7 @@ impl AutomationStore {
     }
 
     pub async fn remove(&self, id: &str) -> anyhow::Result<bool> {
-        let _guard = self.write_lock.lock().await;
+        let _guard = path_lock(&self.path).await;
         let mut automations = self.load()?;
         let before = automations.len();
         automations.retain(|a| a.id != id);
@@ -282,20 +444,16 @@ impl AutomationStore {
 /// file tolerantly: lines that fail to deserialize are warned and skipped.
 pub struct RunLog {
     path: PathBuf,
-    append_lock: Mutex<()>,
 }
 
 impl RunLog {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self {
-            path: path.into(),
-            append_lock: Mutex::new(()),
-        }
+        Self { path: path.into() }
     }
 
-    /// Parse every raw line, skipping (and warning on) bad ones.
+    /// Parse every raw byte line, skipping (and warning on) bad UTF-8/JSON.
     fn read_all(&self) -> anyhow::Result<Vec<RunRecord>> {
-        let contents = match std::fs::read_to_string(&self.path) {
+        let contents = match std::fs::read(&self.path) {
             Ok(contents) => contents,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(Vec::new());
@@ -304,20 +462,47 @@ impl RunLog {
                 return Err(err).with_context(|| format!("read {}", self.path.display()));
             }
         };
-        Ok(Self::parse_lines(contents.lines()))
+        Ok(Self::parse_lines(
+            Self::raw_lines(&contents)
+                .into_iter()
+                .enumerate()
+                .map(|(index, line)| (index + 1, line)),
+        ))
     }
 
-    fn parse_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<RunRecord> {
+    fn raw_lines(bytes: &[u8]) -> Vec<&[u8]> {
+        if bytes.is_empty() {
+            return Vec::new();
+        }
+        let mut lines: Vec<&[u8]> = bytes.split(|byte| *byte == b'\n').collect();
+        if bytes.last() == Some(&b'\n') {
+            lines.pop();
+        }
+        lines
+    }
+
+    fn parse_lines<'a>(lines: impl Iterator<Item = (usize, &'a [u8])>) -> Vec<RunRecord> {
         let mut records = Vec::new();
-        for (index, line) in lines.enumerate() {
-            if line.trim().is_empty() {
+        for (line_number, line) in lines {
+            if line.iter().all(|byte| byte.is_ascii_whitespace()) {
                 continue;
             }
+            let line = match std::str::from_utf8(line) {
+                Ok(line) => line,
+                Err(err) => {
+                    tracing::warn!(
+                        line = line_number,
+                        error = %err,
+                        "skipping non-UTF8 run history line"
+                    );
+                    continue;
+                }
+            };
             match serde_json::from_str::<RunRecord>(line) {
                 Ok(record) => records.push(record),
                 Err(err) => {
                     tracing::warn!(
-                        line = index + 1,
+                        line = line_number,
                         error = %err,
                         "skipping corrupt run history line"
                     );
@@ -339,7 +524,7 @@ impl RunLog {
     /// Append one record as a JSON line. Serialized through `append_lock`,
     /// ends with `\n`, flushes (and syncs) before returning.
     pub async fn append(&self, record: &RunRecord) -> anyhow::Result<()> {
-        let _guard = self.append_lock.lock().await;
+        let _guard = path_lock(&self.path).await;
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("create parent dir for {}", self.path.display()))?;
@@ -354,10 +539,8 @@ impl RunLog {
         restrict_file_0600(&self.path)
             .with_context(|| format!("restrict permissions on {}", self.path.display()))?;
         let mut file = file;
-        file.write_all(line.as_bytes())
+        write_append_line(&mut file, &self.path, line.as_bytes())
             .with_context(|| format!("append to {}", self.path.display()))?;
-        file.flush()
-            .with_context(|| format!("flush {}", self.path.display()))?;
         file.sync_all()
             .with_context(|| format!("sync {}", self.path.display()))?;
         Ok(())
@@ -392,7 +575,7 @@ impl RunLog {
     /// Dedup keys built from the last [`DEDUP_WINDOW_LINES`] raw lines only.
     /// Bad lines inside the window are warned and skipped.
     pub async fn dedup_set(&self) -> anyhow::Result<HashSet<DueKey>> {
-        let contents = match std::fs::read_to_string(&self.path) {
+        let contents = match std::fs::read(&self.path) {
             Ok(contents) => contents,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(HashSet::new());
@@ -401,11 +584,13 @@ impl RunLog {
                 return Err(err).with_context(|| format!("read {}", self.path.display()));
             }
         };
-        let lines: Vec<&str> = contents.lines().collect();
+        let lines = Self::raw_lines(&contents);
+        let start = lines.len().saturating_sub(DEDUP_WINDOW_LINES);
         let window = lines
-            .iter()
-            .skip(lines.len().saturating_sub(DEDUP_WINDOW_LINES))
-            .copied();
+            .into_iter()
+            .enumerate()
+            .skip(start)
+            .map(|(index, line)| (index + 1, line));
         let keys = Self::parse_lines(window)
             .into_iter()
             .map(|record| (record.automation_id, record.scheduled_for))
@@ -485,7 +670,136 @@ mod tests {
         let before = std::fs::read(&path).unwrap();
         let err = AutomationStore::new(&path).list().await.unwrap_err();
         assert!(format!("{err:#}").contains("automations.json"));
+        let write_err = AutomationStore::new(&path)
+            .insert(sample_automation("must-not-be-written"))
+            .await
+            .unwrap_err();
+        assert!(format!("{write_err:#}").contains("automations.json"));
         assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn unsupported_document_version_is_an_error_and_writes_preserve_bytes() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("automations.json");
+        let before = br#"{
+  "version": 2,
+  "automations": [],
+  "future_field": "preserve me exactly"
+}"#;
+        std::fs::write(&path, before).unwrap();
+
+        let store = AutomationStore::new(&path);
+        let err = store.list().await.unwrap_err();
+        let message = format!("{err:#}");
+        assert!(message.contains("automations.json"), "{message}");
+        assert!(message.contains("version 2"), "{message}");
+
+        let write_err = store
+            .insert(sample_automation("must-not-be-written"))
+            .await
+            .unwrap_err();
+        assert!(format!("{write_err:#}").contains("version 2"));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn independent_store_instances_do_not_lose_concurrent_rmw_updates() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("automations.json");
+        let target = sample_automation("standup");
+        let target_id = target.id.clone();
+        let automations = std::iter::once(target)
+            .chain((0..2_000).map(|index| {
+                let mut automation = sample_automation(&format!("padding-{index}"));
+                automation.id = format!("padding-{index}");
+                automation
+            }))
+            .collect();
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&AutomationDocument {
+                version: 1,
+                automations,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+
+        for round in 0..8 {
+            let first = AutomationStore::new(&path);
+            let second = AutomationStore::new(&path);
+            let start = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let first_start = start.clone();
+            let second_start = start.clone();
+            let first_id = target_id.clone();
+            let second_id = target_id.clone();
+            let (first_result, second_result) = tokio::join!(
+                tokio::spawn(async move {
+                    first_start.wait();
+                    first
+                        .update(&first_id, move |automation| {
+                            automation.name = format!("renamed-{round}");
+                        })
+                        .await
+                }),
+                tokio::spawn(async move {
+                    second_start.wait();
+                    second
+                        .update(&second_id, move |automation| {
+                            automation.prompt = format!("new-prompt-{round}");
+                        })
+                        .await
+                }),
+            );
+            first_result.unwrap().unwrap();
+            second_result.unwrap().unwrap();
+
+            let after = AutomationStore::new(&path)
+                .get(&target_id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(after.name, format!("renamed-{round}"));
+            assert_eq!(after.prompt, format!("new-prompt-{round}"));
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn independent_run_log_instances_preserve_all_concurrent_appends() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("runs.jsonl");
+        let first = RunLog::new(&path);
+        let second = RunLog::new(&path);
+        let start = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let first_start = start.clone();
+        let second_start = start.clone();
+        let (first_result, second_result) = tokio::join!(
+            tokio::spawn(async move {
+                first_start.wait();
+                for index in 0..10 {
+                    let mut record =
+                        sample_run("first", "2026-12-29T09:00:00Z", RunStatus::Succeeded);
+                    record.run_id = format!("first-{index}");
+                    first.append(&record).await.unwrap();
+                }
+            }),
+            tokio::spawn(async move {
+                second_start.wait();
+                for index in 0..10 {
+                    let mut record =
+                        sample_run("second", "2026-12-29T10:00:00Z", RunStatus::Succeeded);
+                    record.run_id = format!("second-{index}");
+                    second.append(&record).await.unwrap();
+                }
+            }),
+        );
+        first_result.unwrap();
+        second_result.unwrap();
+
+        let log = RunLog::new(&path);
+        assert_eq!(log.recent("first", 20).await.unwrap().len(), 10);
+        assert_eq!(log.recent("second", 20).await.unwrap().len(), 10);
     }
 
     #[tokio::test]
@@ -583,5 +897,214 @@ mod tests {
             sample_run("recent", "2026-12-29T00:00:00Z", RunStatus::Succeeded).scheduled_for,
         )));
         assert!(!keys.iter().any(|(id, _)| id == "old"));
+    }
+
+    #[tokio::test]
+    async fn invalid_utf8_only_skips_the_corrupt_raw_line() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("runs.jsonl");
+        let first = sample_run("first", "2026-12-28T00:00:00Z", RunStatus::Succeeded);
+        let last = sample_run("last", "2026-12-29T00:00:00Z", RunStatus::Succeeded);
+        let mut bytes = serde_json::to_vec(&first).unwrap();
+        bytes.extend_from_slice(b"\n\xff\xfe_not_utf8\n");
+        bytes.extend_from_slice(&serde_json::to_vec(&last).unwrap());
+        bytes.push(b'\n');
+        std::fs::write(&path, bytes).unwrap();
+
+        let log = RunLog::new(&path);
+        assert_eq!(
+            log.get(&first.run_id).await.unwrap().unwrap().run_id,
+            first.run_id
+        );
+        assert_eq!(
+            log.get(&last.run_id).await.unwrap().unwrap().run_id,
+            last.run_id
+        );
+        let keys = log.dedup_set().await.unwrap();
+        assert!(keys.contains(&(first.automation_id.clone(), first.scheduled_for)));
+        assert!(keys.contains(&(last.automation_id.clone(), last.scheduled_for)));
+    }
+
+    #[tokio::test]
+    async fn dedup_bad_line_warning_uses_the_original_file_line_number() {
+        #[derive(Clone)]
+        struct SharedBuffer(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+        impl std::io::Write for SharedBuffer {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("runs.jsonl");
+        let old = serde_json::to_string(&sample_run(
+            "old",
+            "2026-12-01T00:00:00Z",
+            RunStatus::Succeeded,
+        ))
+        .unwrap();
+        std::fs::write(
+            &path,
+            format!("{old}\n{old}\n{}not-json\n", format!("{old}\n").repeat(999)),
+        )
+        .unwrap();
+        let output = SharedBuffer(Default::default());
+        let captured = output.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .without_time()
+            .with_writer(move || output.clone())
+            .finish();
+        let _subscriber = tracing::subscriber::set_default(subscriber);
+
+        RunLog::new(&path).dedup_set().await.unwrap();
+        let output = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+        assert!(output.contains("line=1002"), "captured logs: {output}");
+    }
+
+    #[tokio::test]
+    async fn recent_sorts_multiple_records_by_scheduled_for_before_limit() {
+        let temp = tempfile::tempdir().unwrap();
+        let log = RunLog::new(temp.path().join("runs.jsonl"));
+        for (run_id, scheduled_for) in [
+            ("oldest", "2026-12-27T00:00:00Z"),
+            ("newest", "2026-12-29T00:00:00Z"),
+            ("middle", "2026-12-28T00:00:00Z"),
+        ] {
+            let mut record = sample_run("a", scheduled_for, RunStatus::Succeeded);
+            record.run_id = run_id.to_string();
+            log.append(&record).await.unwrap();
+        }
+
+        let rows = log.recent("a", 2).await.unwrap();
+        let run_ids: Vec<&str> = rows.iter().map(|row| row.run_id.as_str()).collect();
+        assert_eq!(run_ids, ["newest", "middle"]);
+        assert!(log.recent("a", 0).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn append_open_or_write_failure_is_returned() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("runs.jsonl");
+        std::fs::create_dir(&path).unwrap();
+        let record = sample_run("a", "2026-12-29T00:00:00Z", RunStatus::Running);
+        let err = RunLog::new(&path).append(&record).await.unwrap_err();
+        assert!(format!("{err:#}").contains("runs.jsonl"));
+    }
+
+    #[test]
+    fn temp_creation_does_not_truncate_a_stale_colliding_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let (_first_path, first_file) =
+            create_temp_file(temp.path(), "automations.json", 0).unwrap();
+        drop(first_file);
+        let stale_path = temp_file_name(temp.path(), "automations.json", 1);
+        std::fs::write(&stale_path, b"stale bytes that must survive").unwrap();
+
+        let (_actual_path, actual_file) =
+            create_temp_file(temp.path(), "automations.json", 0).unwrap();
+        drop(actual_file);
+        assert_eq!(
+            std::fs::read(&stale_path).unwrap(),
+            b"stale bytes that must survive"
+        );
+    }
+
+    #[test]
+    fn replacement_failure_restores_the_previous_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("automations.json");
+        let tmp = temp.path().join("new.tmp");
+        std::fs::write(&path, b"old definitions").unwrap();
+        std::fs::write(&tmp, b"new definitions").unwrap();
+
+        let err = replace_file_with_rename(&tmp, &path, |from, to| {
+            if from == tmp && to == path {
+                Err(std::io::Error::other("injected replace failure"))
+            } else {
+                std::fs::rename(from, to)
+            }
+        })
+        .unwrap_err();
+
+        assert!(format!("{err:#}").contains("injected replace failure"));
+        assert_eq!(std::fs::read(&path).unwrap(), b"old definitions");
+        assert_eq!(std::fs::read(&tmp).unwrap(), b"new definitions");
+    }
+
+    #[test]
+    fn restore_failure_preserves_backup_and_actionable_recovery_error() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("automations.json");
+        let tmp = temp.path().join("new.tmp");
+        std::fs::write(&path, b"old definitions").unwrap();
+        std::fs::write(&tmp, b"new definitions").unwrap();
+
+        let err = replace_file_with_rename(&tmp, &path, |from, to| {
+            if to == path {
+                Err(std::io::Error::other("injected destination failure"))
+            } else {
+                std::fs::rename(from, to)
+            }
+        })
+        .unwrap_err();
+
+        let message = format!("{err:#}");
+        let backup = std::fs::read_dir(temp.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|entry| {
+                entry
+                    .extension()
+                    .is_some_and(|extension| extension == "bak")
+            })
+            .expect("backup must be retained");
+        assert_eq!(std::fs::read(&backup).unwrap(), b"old definitions");
+        assert!(message.contains(&backup.display().to_string()), "{message}");
+        assert!(message.contains(&path.display().to_string()), "{message}");
+        assert!(message.contains("rename"), "{message}");
+        assert!(message.contains("restore"), "{message}");
+    }
+
+    #[test]
+    fn backup_rename_failure_leaves_original_and_temp_untouched() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("automations.json");
+        let tmp = temp.path().join("new.tmp");
+        std::fs::write(&path, b"old definitions").unwrap();
+        std::fs::write(&tmp, b"new definitions").unwrap();
+
+        let err = replace_file_with_rename(&tmp, &path, |_from, _to| {
+            Err(std::io::Error::other("injected backup failure"))
+        })
+        .unwrap_err();
+
+        assert!(format!("{err:#}").contains("injected backup failure"));
+        assert_eq!(std::fs::read(&path).unwrap(), b"old definitions");
+        assert_eq!(std::fs::read(&tmp).unwrap(), b"new definitions");
+    }
+
+    #[test]
+    fn append_writer_failure_is_propagated() {
+        struct FailingWriter;
+
+        impl std::io::Write for FailingWriter {
+            fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("injected append write failure"))
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let err = write_append_line(FailingWriter, Path::new("runs.jsonl"), b"{}\n").unwrap_err();
+        assert_eq!(err.to_string(), "injected append write failure");
     }
 }
