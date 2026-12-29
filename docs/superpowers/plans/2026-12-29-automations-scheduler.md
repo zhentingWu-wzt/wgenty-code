@@ -360,7 +360,7 @@ git commit -m "feat(daemon): persist automation definitions and run history"
 - Consumes: 现有 `ProjectRegistry::resolve/main_root`、`SessionManager::save/update_session_record`、`resolve_worktree_path`、`DaemonState::broadcast_global`。
 - 原 axum handlers 仅做 extractor→internal→JSON/status 包装；不引入 HTTP 自调用。
 
-- [ ] **Step 1: 先写 internal metadata 行为失败测试**
+- [x] **Step 1: 先写 internal metadata 行为失败测试**
 
 ```rust
 #[tokio::test]
@@ -380,16 +380,16 @@ async fn create_session_internal_persists_automation_metadata() {
 
 并加 legacy 测试：`create_session(State, Json(CreateSessionRequest{name, project_path}))` 不传 metadata 时得到空 map；普通 create 的 id/name/status/version 行为保持。对 `set_session_mode_internal` 用现有 `set_permission_mode_bumps_session_version_and_keeps_messages` 回归。
 
-- [ ] **Step 2: 运行测试确认 RED**
+- [x] **Step 2: 运行测试确认 RED**
 
 Run: `cargo test -p wgenty_code create_session_internal_persists_automation_metadata -- --nocapture`
 Expected: 函数不存在 FAIL。
 
-- [ ] **Step 3: 最小抽取四个 internal**
+- [x] **Step 3: 最小抽取四个 internal**
 
 `CreateSessionRequest` 增加 `#[serde(default)] pub metadata: HashMap<String,Value>` 只供 trusted server 内部传递；`SessionResponse` 增加可选 metadata 以便现有客户端显示来源。不要从 `origin` 推断或信任外部普通 create 的特权标志，普通客户端仅能传展示 metadata，权限仍由 mode 端点决定。`create_worktree_internal` 返回 canonical 路径，保留非 git 时 400 与 stderr；bind 保持项目根限制；mode 保持现有 upsert/reset/广播，新 internal 只覆盖 `reset=false` 且 mode/effective 明确的调用。
 
-- [ ] **Step 4: 运行现有与新增测试确认 GREEN**
+- [x] **Step 4: 运行现有与新增测试确认 GREEN**
 
 Run: `cargo test -p wgenty_code daemon::handlers::tests -- --nocapture`
 Expected: 全部 PASS。
