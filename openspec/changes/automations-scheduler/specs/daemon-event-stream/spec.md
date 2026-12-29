@@ -21,6 +21,12 @@
 - **WHEN** 一个客户端经 SSE 端点订阅、另一个经 WebSocket 推送通道订阅全局事件
 - **THEN** 两端收到携带相同序号的相同事件序列
 
+#### Scenario: Needs you 变更推送
+
+- **WHEN** 收件箱条目新增、被回答或被清理
+- **THEN** 全部订阅者收到 `NeedsYouChanged` 事件，携带 `id / kind / status / session_id / summary`
+- **AND** 事件序号与其他全局事件共用同一单调序列
+
 #### Scenario: 自动化变更推送
 
 - **WHEN** 自动化被创建/编辑/暂停/恢复/删除，或某 run 状态变化

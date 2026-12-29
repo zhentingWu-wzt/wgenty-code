@@ -145,3 +145,9 @@ automation 的 `permission_mode` SHALL 默认为 `propose`；每个 run 的 sess
 - **WHEN** 对 3 天前失败的 run 执行 Rerun
 - **THEN** 新 run 的 prompt 以补跑说明开头
 - **AND** 新 run 的 `scheduled_for` 等于原 run
+
+#### Scenario: Needs You 自动化结果通知
+
+- **WHEN** `report_to` 为 `needs_you` 或 `both` 的 automation 到达终态
+- **THEN** Needs You 收件箱新增一条 `kind == "automation_result"` 的已完成结果通知，携带 automation id、run id、状态及 session id
+- **AND** 该通知不伪装成等待回答的问题或权限审批，也不替代 session 运行历史
