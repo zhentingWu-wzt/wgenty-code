@@ -151,7 +151,6 @@ fn default_created_by() -> String {
 impl Automation {
     /// Create a new automation with a fresh UUID, UTC timestamps, and
     /// `created_by = "user"`. Safe defaults apply: disabled, Propose mode.
-    #[allow(clippy::too_many_arguments)]
     pub fn new(name: String, when: When, prompt: String, target: Target) -> Self {
         let now = Utc::now();
         Self {
@@ -304,9 +303,19 @@ impl CronSpec {
     /// The latest due instant within `(now - grace, now]`, or `None` when no
     /// due time falls inside the window. Overdue instants older than
     /// `now - grace` are never returned (no catch-up beyond the grace window).
+    /// With `grace = 0` the window collapses to the single instant `now`:
+    /// a firing exactly at `now` is due.
     pub fn latest_due(&self, now: DateTime<Utc>, grace: Duration) -> Option<DateTime<Utc>> {
         let window_start = now - grace;
         let mut latest: Option<DateTime<Utc>> = None;
+        // `next_after(t)` is strictly greater than `t`, so a firing exactly
+        // at `t` is invisible to the scan below. Only the degenerate
+        // zero-width window needs that firing (it sits at `now` itself);
+        // with `grace > 0` a firing exactly at `now - grace` is the open
+        // lower bound and must be excluded.
+        if grace == Duration::zero() && self.next_after(now - Duration::seconds(1)) == Some(now) {
+            latest = Some(now);
+        }
         let mut cursor = window_start;
         while let Some(next) = self.next_after(cursor) {
             if next > now {
@@ -426,5 +435,160 @@ pub(crate) mod tests {
             .next_after(Utc.with_ymd_and_hms(2026, 12, 27, 16, 0, 0).unwrap())
             .unwrap();
         assert_eq!(due, Utc.with_ymd_and_hms(2026, 12, 28, 1, 0, 0).unwrap());
+    }
+
+    /// Every-minute UTC cron firing at second :00 of each minute.
+    /// now = 2026-01-05T10:02:00Z; with grace = 2 minutes the documented
+    /// half-open window is `(now - grace, now]` = (10:00, 10:02].
+    fn minute_spec_window() -> (CronSpec, DateTime<Utc>) {
+        let spec = CronSpec::parse("* * * * *", "UTC").unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 1, 5, 10, 2, 0).unwrap();
+        (spec, now)
+    }
+
+    #[test]
+    fn latest_due_returns_firing_exactly_at_now() {
+        let (spec, now) = minute_spec_window();
+        let due = spec
+            .latest_due(now, Duration::minutes(2))
+            .expect("a firing exactly at now is inside the window");
+        assert_eq!(due, Utc.with_ymd_and_hms(2026, 1, 5, 10, 2, 0).unwrap());
+    }
+
+    #[test]
+    fn latest_due_window_start_is_open() {
+        let (spec, _) = minute_spec_window();
+        // now = 10:00:30, grace = 30s → window (10:00:00, 10:00:30]. The
+        // only nearby firing sits exactly at the open lower bound 10:00:00,
+        // and the next firing (10:01) is in the future, so nothing is due.
+        // A closed lower bound would wrongly return 10:00:00 here.
+        let now = Utc.with_ymd_and_hms(2026, 1, 5, 10, 0, 30).unwrap();
+        assert_eq!(spec.latest_due(now, Duration::seconds(30)), None);
+        // The schedule really does fire exactly at the excluded boundary
+        // 10:00:00 — if `latest_due` ever returns it, the lower bound has
+        // regressed to closed.
+        assert!(fires_at(
+            &spec,
+            Utc.with_ymd_and_hms(2026, 1, 5, 10, 0, 0).unwrap()
+        ));
+        // now = 10:01, grace = 1 min → window (10:00, 10:01]: the 10:00
+        // firing at the open bound is excluded; the latest due is 10:01.
+        let now = Utc.with_ymd_and_hms(2026, 1, 5, 10, 1, 0).unwrap();
+        let due = spec
+            .latest_due(now, Duration::minutes(1))
+            .expect("the firing at now is inside the window");
+        assert_eq!(due, Utc.with_ymd_and_hms(2026, 1, 5, 10, 1, 0).unwrap());
+    }
+
+    #[test]
+    fn latest_due_picks_most_recent_firing_within_window() {
+        let (spec, _) = minute_spec_window();
+        // now = 10:02:30, grace = 2 min → window (10:00:30, 10:02:30]
+        // contains 10:01 and 10:02; the most recent one wins.
+        let now = Utc.with_ymd_and_hms(2026, 1, 5, 10, 2, 30).unwrap();
+        let due = spec
+            .latest_due(now, Duration::minutes(2))
+            .expect("multiple firings fall inside the window");
+        assert_eq!(due, Utc.with_ymd_and_hms(2026, 1, 5, 10, 2, 0).unwrap());
+    }
+
+    #[test]
+    fn latest_due_with_zero_grace_only_matches_a_firing_exactly_at_now() {
+        let (spec, _) = minute_spec_window();
+        // Window (10:01, 10:01] contains exactly the firing at now.
+        let now = Utc.with_ymd_and_hms(2026, 1, 5, 10, 1, 0).unwrap();
+        let due = spec
+            .latest_due(now, Duration::zero())
+            .expect("grace 0 still returns the firing exactly at now");
+        assert_eq!(due, Utc.with_ymd_and_hms(2026, 1, 5, 10, 1, 0).unwrap());
+        // now not on a firing → empty window.
+        let now = Utc.with_ymd_and_hms(2026, 1, 5, 10, 1, 30).unwrap();
+        assert_eq!(spec.latest_due(now, Duration::zero()), None);
+    }
+
+    #[test]
+    fn latest_due_returns_none_when_no_firing_within_window() {
+        // Hourly cron; the last firing (10:00) is older than
+        // now - grace (10:15) and must never be caught up.
+        let spec = CronSpec::parse("0 * * * *", "UTC").unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 1, 5, 10, 45, 0).unwrap();
+        assert_eq!(spec.latest_due(now, Duration::minutes(30)), None);
+    }
+
+    /// Build a minimal valid automation; tests mutate individual fields to
+    /// exercise each negative validation path.
+    fn valid_automation() -> Automation {
+        Automation::new(
+            "standup".to_string(),
+            When::Cron {
+                expr: "0 9 * * 1-5".to_string(),
+                tz: "Asia/Shanghai".to_string(),
+            },
+            "summarize".to_string(),
+            Target::Workspace {
+                path: "/tmp".to_string(),
+            },
+        )
+    }
+
+    /// Whether a cron schedule fires exactly at `instant` (i.e. `instant`
+    /// itself is a scheduled firing, not merely `> instant`).
+    fn fires_at(spec: &CronSpec, instant: DateTime<Utc>) -> bool {
+        spec.next_after(instant - Duration::seconds(1)) == Some(instant)
+    }
+
+    #[test]
+    fn cron_schedule_iterator_is_strictly_after_its_cursor() {
+        // Regression lock for the boundary helper used by `latest_due`:
+        // `next_after(t)` never returns `t` itself, so an inclusive boundary
+        // check must probe `next_after(t - 1s)`.
+        let (spec, _) = minute_spec_window();
+        let firing = Utc.with_ymd_and_hms(2026, 1, 5, 10, 0, 0).unwrap();
+        assert_eq!(spec.next_after(firing), Some(firing + Duration::minutes(1)));
+        assert!(fires_at(&spec, firing));
+        assert!(!fires_at(&spec, firing + Duration::seconds(30)));
+    }
+
+    #[test]
+    fn validate_rejects_empty_name_and_prompt() {
+        // Sanity: the un-mutated fixture is valid.
+        assert!(valid_automation().validate().is_ok());
+        let mut a = valid_automation();
+        a.name = "   ".to_string();
+        let err = a.validate().unwrap_err();
+        assert_eq!(err.field(), "name", "{err:?}");
+        let mut a = valid_automation();
+        a.prompt = String::new();
+        let err = a.validate().unwrap_err();
+        assert_eq!(err.field(), "prompt", "{err:?}");
+    }
+
+    #[test]
+    fn validate_rejects_empty_workspace_path() {
+        let mut a = valid_automation();
+        a.target = Target::Workspace {
+            path: "   ".to_string(),
+        };
+        let err = a.validate().unwrap_err();
+        assert_eq!(err.field(), "target.workspace.path", "{err:?}");
+    }
+
+    #[test]
+    fn validate_rejects_negative_grace() {
+        let mut a = valid_automation();
+        a.missed_run_grace_minutes = -1;
+        let err = a.validate().unwrap_err();
+        assert_eq!(err.field(), "missed_run_grace_minutes", "{err:?}");
+    }
+
+    #[test]
+    fn validate_rejects_zero_precheck_timeout() {
+        let mut a = valid_automation();
+        a.precheck = Some(Precheck {
+            cmd: "git status --porcelain".to_string(),
+            timeout_secs: 0,
+        });
+        let err = a.validate().unwrap_err();
+        assert_eq!(err.field(), "precheck.timeout_secs", "{err:?}");
     }
 }
