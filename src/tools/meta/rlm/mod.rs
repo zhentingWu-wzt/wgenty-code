@@ -275,7 +275,7 @@ impl Tool for RlmDelegateTool {
             Some((self.progress_store.clone(), session_id)),
             Some(root_node_id),
             None,
-            None,
+            context.workdir.map(std::path::Path::to_path_buf),
             self.transcript_store.clone(),
             self.permission_seed_for_context(context),
         )
