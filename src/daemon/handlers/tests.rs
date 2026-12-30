@@ -41,6 +41,87 @@ async fn test_app_state_default() -> (DaemonState, tempfile::TempDir) {
     test_app_state(crate::config::Settings::default()).await
 }
 
+/// Exact production registration sequence, with its otherwise-detached scheduler
+/// handle returned so lifecycle tests can await the loop before checking ownership.
+fn start_automation_scheduler_with_active_handle(
+    state: &Arc<DaemonState>,
+) -> tokio::task::JoinHandle<()> {
+    state.tool_registry.register(Box::new(
+        crate::tools::meta::automation_manage::AutomationManageTool::new(
+            state.automation_service(),
+            Arc::downgrade(state),
+        ),
+    ));
+    crate::daemon::automations::scheduler::spawn_scheduler(state.clone())
+}
+
+#[tokio::test]
+async fn registered_automation_tool_does_not_retain_daemon_state_after_scheduler_stops() {
+    #[derive(Clone)]
+    struct SharedBuffer(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for SharedBuffer {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let (state, _temp) = test_app_state_default().await;
+    let state = Arc::new(state);
+    // Force the real first scheduler tick to return immediately, making this
+    // test independent of disk errors or one-minute timing.
+    std::fs::write(
+        _temp.path().join(".wgenty-code/automations.json"),
+        "{broken",
+    )
+    .unwrap();
+    let output = SharedBuffer(Arc::new(std::sync::Mutex::new(Vec::new())));
+    let captured = output.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .without_time()
+        .with_writer(move || output.clone())
+        .finish();
+    let _subscriber = tracing::subscriber::set_default(subscriber);
+
+    let scheduler = start_automation_scheduler_with_active_handle(&state);
+    let tool = state
+        .tool_registry
+        .get("automation_manage")
+        .expect("real daemon registration must expose the tool");
+    let state_lifetime = Arc::downgrade(&state);
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let logs = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+            if logs.contains("automation scheduler tick failed") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the real scheduler must complete its first tick");
+
+    // notify_one retains a permit even if the scheduler has not reached select!.
+    state.shutdown_notify.notify_one();
+    tokio::time::timeout(std::time::Duration::from_secs(2), scheduler)
+        .await
+        .expect("the active scheduler must release its state on shutdown")
+        .unwrap();
+    drop(state);
+
+    assert!(
+        state_lifetime.upgrade().is_none(),
+        "the registered tool and externally held tool Arc must not retain DaemonState"
+    );
+    drop(tool);
+}
+
 #[tokio::test]
 async fn daemon_registers_automation_manage_tool() {
     let (state, _temp) = test_app_state_default().await;
