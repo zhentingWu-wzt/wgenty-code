@@ -1,4 +1,4 @@
-//! Automation runner — precheck execution and run identity.
+//! Automation runner — precheck execution, target preparation and prompt dispatch.
 //!
 //! This module owns the trusted precheck boundary: a precheck runs through the
 //! daemon's own `ToolExecutor::execute_with_hooks_raw` with a trusted
@@ -7,20 +7,26 @@
 //! `skipped_precheck` run row and never creates a session or submits the
 //! prompt.
 //!
-//! `execute_run` (target resolution, worktree fallback, session creation,
-//! prompt submission) is wired by a later task and consumes the same
-//! [`RunInvocation`] produced here.
+//! Target worktrees are always rebound through the daemon's validated session
+//! administration boundary; prompt submission uses the shared run-loop entry
+//! point and the invocation's pre-allocated run id.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::daemon::automations::model::Automation;
-use crate::daemon::automations::model::{Precheck, RunFlag, RunRecord, RunStatus};
+use crate::daemon::automations::model::{
+    PermissionModeSetting, Precheck, RunFlag, RunRecord, RunStatus, Target,
+};
+use crate::daemon::handlers::{create_session_internal, set_session_mode_internal};
+use crate::daemon::run_loop::{post_run_with_run_id, RunRequest};
+use crate::daemon::session_admin::bind_worktree_internal;
 use crate::daemon::state::DaemonState;
+use crate::daemon::worktrees::{create_worktree_internal, CreateWorktreeRequest};
 use crate::tools::context::{AgentExecutionContext, SessionId, ToolContext, ToolInvocationId};
 use crate::tools::execution::run_shell_command::{
     scope_process_group, ProcessGroupSlot, ProcessTreeTermination,
@@ -45,6 +51,8 @@ pub struct RunInvocation {
     pub run_id: String,
     /// The persisted `running` row. `skipped_precheck` is a legal successor.
     pub record: RunRecord,
+    /// Immutable definition captured when the invocation is prepared.
+    pub automation: Automation,
 }
 
 /// Why a precheck did not pass. `reason` is the audit string stored in the run
@@ -88,7 +96,335 @@ pub async fn prepare_run(
     Ok(RunInvocation {
         run_id: record.run_id.clone(),
         record,
+        automation,
     })
+}
+
+/// A canonical target root and the optional worktree created for this run.
+#[derive(Debug, Clone)]
+pub struct PreparedTarget {
+    pub root: PathBuf,
+    pub explicit_session_id: Option<String>,
+    pub worktree_path: Option<PathBuf>,
+    pub flags: BTreeSet<RunFlag>,
+}
+
+fn resolve_target(state: &DaemonState, automation: &Automation) -> anyhow::Result<PreparedTarget> {
+    match &automation.target {
+        Target::Session { id } => Ok(PreparedTarget {
+            root: state.projects.main_root(),
+            explicit_session_id: Some(id.clone()),
+            worktree_path: None,
+            flags: BTreeSet::new(),
+        }),
+        Target::Workspace { path } => {
+            let root = PathBuf::from(path)
+                .canonicalize()
+                .map_err(|err| anyhow::anyhow!("workspace {path}: {err}"))?;
+            if !root.is_dir() {
+                anyhow::bail!("workspace is not a directory: {path}");
+            }
+            Ok(PreparedTarget {
+                root,
+                explicit_session_id: None,
+                worktree_path: None,
+                flags: BTreeSet::new(),
+            })
+        }
+        Target::Repo {
+            project,
+            worktree: _,
+        } => {
+            let root = if project.is_empty() {
+                state.projects.main_root()
+            } else {
+                state
+                    .projects
+                    .resolve(project)
+                    .ok_or_else(|| anyhow::anyhow!("not a registered project: {project}"))?
+            };
+            Ok(PreparedTarget {
+                root,
+                explicit_session_id: None,
+                worktree_path: None,
+                flags: BTreeSet::new(),
+            })
+        }
+    }
+}
+
+async fn fail_run(state: &DaemonState, record: &RunRecord, error: anyhow::Error) -> anyhow::Error {
+    let mut failed = record.clone();
+    failed.status = RunStatus::Failed;
+    failed.finished_at = Some(Utc::now());
+    failed.note = Some(error.to_string());
+    if let Err(append_error) = state.automation_runs.append(&failed).await {
+        return anyhow::anyhow!("{error:#}; failed to record automation failure: {append_error:#}");
+    }
+    error
+}
+
+async fn prepare_worktree(
+    state: &DaemonState,
+    invocation: &RunInvocation,
+    automation: &Automation,
+    target: &mut PreparedTarget,
+) {
+    let Target::Repo {
+        project,
+        worktree: true,
+    } = &automation.target
+    else {
+        return;
+    };
+    let relative = format!(".wgenty-worktrees/{}/{}", automation.id, invocation.run_id);
+    let branch = format!("automation/{}/{}", automation.id, invocation.run_id);
+    match create_worktree_internal(
+        state,
+        CreateWorktreeRequest {
+            path: relative,
+            branch,
+            project: (!project.is_empty()).then(|| project.clone()),
+        },
+    )
+    .await
+    {
+        Ok(path) => target.worktree_path = Some(path),
+        Err((status, message)) => {
+            tracing::warn!(%status, %message, "automation worktree failed; using main project");
+            target.flags.insert(RunFlag::WorktreeFallback);
+        }
+    }
+}
+
+async fn create_automation_session(
+    state: &DaemonState,
+    invocation: &RunInvocation,
+    automation: &Automation,
+    root: &Path,
+) -> anyhow::Result<crate::context::memory_session::Session> {
+    let mut metadata = std::collections::HashMap::new();
+    metadata.insert("origin".to_string(), serde_json::json!("automation"));
+    metadata.insert(
+        "automation_id".to_string(),
+        serde_json::json!(automation.id),
+    );
+    metadata.insert(
+        "automation_name".to_string(),
+        serde_json::json!(automation.name),
+    );
+    metadata.insert(
+        "triggered_at".to_string(),
+        serde_json::json!(invocation.record.scheduled_for.to_rfc3339()),
+    );
+    let project_path = match &automation.target {
+        Target::Workspace { .. } => {
+            let canonical = root.to_string_lossy();
+            if state.projects.resolve(&canonical).is_none() {
+                state.projects.add(&canonical).map_err(anyhow::Error::msg)?;
+            }
+            Some(canonical.into_owned())
+        }
+        Target::Repo { .. } => Some(root.to_string_lossy().into_owned()),
+        Target::Session { .. } => None,
+    };
+    match create_session_internal(
+        state,
+        Some(&automation.name),
+        project_path.as_deref(),
+        metadata,
+    )
+    .await
+    {
+        Ok(session) => Ok(session),
+        Err((_status, message)) => Err(anyhow::anyhow!(message)),
+    }
+}
+
+/// Execute a previously prepared invocation without minting another run id.
+pub async fn execute_run(
+    state: std::sync::Arc<DaemonState>,
+    invocation: RunInvocation,
+    bypass_precheck: bool,
+    prompt: String,
+) -> anyhow::Result<RunRecord> {
+    let automation = invocation.automation.clone();
+    let mut target = match resolve_target(&state, &automation) {
+        Ok(target) => target,
+        Err(err) => return Err(fail_run(&state, &invocation.record, err).await),
+    };
+    if !bypass_precheck {
+        if let Some(precheck) = &automation.precheck {
+            if let Err(failure) =
+                execute_precheck(&state, &invocation, precheck, &target.root).await
+            {
+                return Err(anyhow::anyhow!(failure.reason));
+            }
+        }
+    }
+
+    prepare_worktree(&state, &invocation, &automation, &mut target).await;
+
+    let reusable = target.explicit_session_id.or_else(|| {
+        (automation.session_policy == crate::daemon::automations::model::SessionPolicy::Reuse)
+            .then(|| automation.last_session_id.clone())
+            .flatten()
+    });
+    let selected = if let Some(id) = reusable {
+        match state.resolve_session(&id).await {
+            Some((_mgr, session)) => Ok(session),
+            None if matches!(automation.target, Target::Session { .. }) => {
+                Err(anyhow::anyhow!("no such session: {id}"))
+            }
+            None => create_automation_session(&state, &invocation, &automation, &target.root).await,
+        }
+    } else {
+        create_automation_session(&state, &invocation, &automation, &target.root).await
+    };
+    let session = match selected {
+        Ok(session) => session,
+        Err(error) => return Err(fail_run(&state, &invocation.record, error).await),
+    };
+
+    let mut record = invocation.record.clone();
+    let mut flags = BTreeSet::new();
+    for flag in &record.flags {
+        flags.insert(*flag);
+    }
+    flags.extend(target.flags);
+    record.set_flags(flags);
+    record.session_id = Some(session.id.clone());
+
+    if let Some(worktree) = target.worktree_path {
+        let branch = format!("automation/{}/{}", automation.id, invocation.run_id);
+        match bind_worktree_internal(&state, &session.id, &worktree.to_string_lossy(), &branch)
+            .await
+        {
+            Ok(bound) => record.worktree_path = Some(bound.worktree.path),
+            Err((_status, message)) => {
+                record.session_id = Some(session.id);
+                return Err(fail_run(&state, &record, anyhow::anyhow!(message)).await);
+            }
+        }
+    }
+
+    let mode = match automation.permission_mode {
+        PermissionModeSetting::Propose => crate::config::RootPermissionMode::Propose,
+        PermissionModeSetting::Normal => crate::config::RootPermissionMode::Normal,
+        PermissionModeSetting::Yolo => crate::config::RootPermissionMode::Yolo,
+    };
+    if let Err((_status, body)) = set_session_mode_internal(&state, &session.id, mode).await {
+        return Err(fail_run(
+            &state,
+            &record,
+            anyhow::anyhow!(body["error"]
+                .as_str()
+                .unwrap_or("set permission mode failed")
+                .to_string()),
+        )
+        .await);
+    }
+
+    let subscription = crate::daemon::run_loop::subscribe_session_events(
+        Some(0),
+        &state.session_buffer(&session.id),
+        &state.session_event_hub,
+    );
+    let submitted = post_run_with_run_id(
+        state.clone(),
+        session.id.clone(),
+        RunRequest {
+            message: prompt,
+            plan_mode: false,
+            queue: true,
+        },
+        Some(invocation.run_id.clone()),
+    )
+    .await;
+    if let Err((status, message)) = submitted {
+        return Err(fail_run(
+            &state,
+            &record,
+            anyhow::anyhow!("prompt submission failed ({status}): {message}"),
+        )
+        .await);
+    }
+
+    if let Err(err) = state
+        .automation_store
+        .set_last_run(
+            &automation.id,
+            invocation.record.started_at,
+            Some(&session.id),
+        )
+        .await
+    {
+        return Err(fail_run(&state, &record, err).await);
+    }
+    state.automation_runs.append(&record).await?;
+    spawn_watcher(state, subscription, record.clone());
+    Ok(record)
+}
+
+fn spawn_watcher(
+    state: std::sync::Arc<DaemonState>,
+    mut subscription: crate::daemon::run_loop::SessionEventSubscription,
+    record: RunRecord,
+) {
+    tokio::spawn(async move {
+        loop {
+            match subscription.live.recv().await {
+                Ok(event) => {
+                    if event.seq <= subscription.seam_seq
+                        || event.session_id != record.session_id.as_deref().unwrap_or_default()
+                        || event.run_id != record.run_id
+                    {
+                        continue;
+                    }
+                    subscription.seam_seq = event.seq;
+                    let status = match event.kind {
+                        crate::daemon::run_loop::SessionEventKind::TurnDone => {
+                            Some(RunStatus::Succeeded)
+                        }
+                        crate::daemon::run_loop::SessionEventKind::TurnError => {
+                            if event.data["reason"] == "cancelled" {
+                                Some(RunStatus::Cancelled)
+                            } else {
+                                Some(RunStatus::Failed)
+                            }
+                        }
+                        _ => None,
+                    };
+                    if let Some(status) = status {
+                        let mut done = record;
+                        done.status = status;
+                        done.finished_at = Some(Utc::now());
+                        if status != RunStatus::Succeeded {
+                            done.note = event.data["message"].as_str().map(str::to_string);
+                        }
+                        if let Err(err) = state.automation_runs.append(&done).await {
+                            tracing::error!(%err, run_id = %done.run_id, "failed to append automation terminal row");
+                        }
+                        return;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                    // Advance to the newest replayable event. Terminal state,
+                    // notifications and timeout policy belong to the follow-up
+                    // watcher task; never attribute another run's event here.
+                    let buffer =
+                        state.session_buffer(record.session_id.as_deref().unwrap_or_default());
+                    let resync = crate::daemon::run_loop::plan_lagged_resync(
+                        record.session_id.as_deref().unwrap_or_default(),
+                        &mut subscription.seam_seq,
+                        &buffer,
+                    );
+                    tracing::warn!(%skipped, latest_seq = subscription.seam_seq, %resync.seq, "automation event watcher lagged");
+                }
+            }
+        }
+    });
 }
 
 /// Append the `skipped_precheck` terminal row for `invocation`.
@@ -246,13 +582,15 @@ thread_local! {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::daemon::automations::model::{Target, When};
+    use crate::context::memory_session::worktree_of;
+    use crate::daemon::automations::model::{PermissionModeSetting, SessionPolicy, Target, When};
     use crate::daemon::automations::store::{AutomationStore, RunLog};
     use crate::runtime::guardian::{Guardian, GuardianConfig};
     use crate::runtime::hooks::{HookAction, HookDefinition, HookEvent, HookManager};
     use crate::state::AppState;
     use crate::tools::executor::ToolExecutor;
     use crate::tools::{Tool, ToolError, ToolOutput};
+    use std::path::PathBuf;
     use std::sync::Arc;
 
     /// Registry-level spy that replaces `run_shell_command` for one test and
@@ -375,6 +713,58 @@ mod tests {
                 path: "/tmp/ws".to_string(),
             },
         )
+    }
+
+    async fn execute_prepared(
+        state: Arc<DaemonState>,
+        automation: Automation,
+        scheduled_for: DateTime<Utc>,
+        flags: BTreeSet<RunFlag>,
+        bypass: bool,
+    ) -> anyhow::Result<RunRecord> {
+        match state.automation_store.get(&automation.id).await? {
+            Some(_) => {
+                state
+                    .automation_store
+                    .update(&automation.id, |stored| {
+                        *stored = automation.clone();
+                    })
+                    .await?;
+            }
+            None => {
+                state.automation_store.insert(automation.clone()).await?;
+            }
+        }
+        let prompt = automation.prompt.clone();
+        let invocation = prepare_run(state.clone(), automation, scheduled_for, flags).await?;
+        execute_run(state, invocation, bypass, prompt).await
+    }
+
+    fn init_git_repo(root: &Path) {
+        let run = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .args(args)
+                .current_dir(root)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+        };
+        run(&["init", "-b", "main"]);
+        run(&["config", "user.email", "automation-test@example.invalid"]);
+        run(&["config", "user.name", "Automation Test"]);
+        std::fs::write(root.join("tracked.txt"), "initial\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-m", "initial"]);
+    }
+
+    fn sample_repo_automation(worktree: bool, policy: SessionPolicy) -> Automation {
+        let mut automation = sample_automation("repo");
+        automation.target = Target::Repo {
+            project: String::new(),
+            worktree,
+        };
+        automation.session_policy = policy;
+        automation
     }
 
     /// Hermetic daemon state with a tempdir-backed automation store and run
@@ -956,6 +1346,534 @@ mod tests {
         assert_eq!(row.flags, vec![RunFlag::Manual]);
         assert!(row.finished_at.is_some());
         assert_eq!(row.note.as_deref(), Some(err.reason.as_str()));
+    }
+
+    #[tokio::test]
+    async fn target_workspace_uses_canonical_directory_and_fresh_creates_each_time() {
+        let (state, _temp) = automation_test_state().await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut automation = sample_automation("workspace");
+        automation.target = Target::Workspace {
+            path: format!("{}/./", dir.path().display()),
+        };
+        let scheduled_for = Utc::now();
+        let first = execute_prepared(
+            state.clone(),
+            automation.clone(),
+            scheduled_for,
+            BTreeSet::new(),
+            true,
+        )
+        .await
+        .unwrap();
+        let second = execute_prepared(state.clone(), automation, Utc::now(), BTreeSet::new(), true)
+            .await
+            .unwrap();
+        assert_ne!(first.session_id, second.session_id);
+        assert_eq!(first.worktree_path, None);
+        let (_, session) = state
+            .resolve_session(first.session_id.as_deref().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            session.project_path.as_deref(),
+            Some(dir.path().canonicalize().unwrap().as_path())
+        );
+        assert_eq!(session.metadata["origin"], "automation");
+        assert_eq!(session.metadata["automation_name"], "workspace");
+        assert_eq!(session.metadata["triggered_at"], scheduled_for.to_rfc3339());
+    }
+
+    #[tokio::test]
+    async fn target_explicit_session_reuse_busy_queues_under_same_run_id() {
+        let (state, _temp) = automation_test_state().await;
+        let existing = create_session_internal(
+            &state,
+            Some("reuse"),
+            None,
+            std::collections::HashMap::new(),
+        )
+        .await
+        .unwrap();
+        let mut automation = sample_repo_automation(false, SessionPolicy::Reuse);
+        automation.target = Target::Session {
+            id: existing.id.clone(),
+        };
+        automation.permission_mode = PermissionModeSetting::Propose;
+        let active = crate::daemon::run_loop::SessionRun {
+            run_id: "previous".into(),
+            cancel: tokio_util::sync::CancellationToken::new(),
+            started_at: std::time::Instant::now(),
+        };
+        state.session_runs.claim(&existing.id, active).unwrap();
+        let record = execute_prepared(state.clone(), automation, Utc::now(), BTreeSet::new(), true)
+            .await
+            .unwrap();
+        assert_eq!(record.session_id.as_deref(), Some(existing.id.as_str()));
+        let queued = state.queued_messages_snapshot(&existing.id).await;
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].run_id, record.run_id);
+        assert_eq!(queued[0].message, "say hi");
+        let (_, session) = state.resolve_session(&existing.id).await.unwrap();
+        assert_eq!(
+            session.permission_override.unwrap().root_mode,
+            crate::config::RootPermissionMode::Propose
+        );
+        assert_eq!(state.session_manager.list().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn target_reuse_prefers_last_session_but_explicit_session_wins() {
+        let (state, _temp) = automation_test_state().await;
+        let previous = create_session_internal(
+            &state,
+            Some("previous"),
+            None,
+            std::collections::HashMap::new(),
+        )
+        .await
+        .unwrap();
+        let explicit = create_session_internal(
+            &state,
+            Some("explicit"),
+            None,
+            std::collections::HashMap::new(),
+        )
+        .await
+        .unwrap();
+        let mut automation = sample_repo_automation(false, SessionPolicy::Reuse);
+        automation.last_session_id = Some(previous.id.clone());
+        let first = execute_prepared(
+            state.clone(),
+            automation.clone(),
+            Utc::now(),
+            BTreeSet::new(),
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.session_id, Some(previous.id));
+
+        automation.target = Target::Session {
+            id: explicit.id.clone(),
+        };
+        let second = execute_prepared(state.clone(), automation, Utc::now(), BTreeSet::new(), true)
+            .await
+            .unwrap();
+        assert_eq!(second.session_id, Some(explicit.id));
+    }
+
+    #[tokio::test]
+    async fn target_fresh_ignores_last_session_and_missing_reuse_session_is_replaced() {
+        let (state, _temp) = automation_test_state().await;
+        let existing = create_session_internal(
+            &state,
+            Some("existing"),
+            None,
+            std::collections::HashMap::new(),
+        )
+        .await
+        .unwrap();
+        let mut automation = sample_repo_automation(false, SessionPolicy::Fresh);
+        automation.last_session_id = Some(existing.id.clone());
+        let fresh = execute_prepared(
+            state.clone(),
+            automation.clone(),
+            Utc::now(),
+            BTreeSet::new(),
+            true,
+        )
+        .await
+        .unwrap();
+        assert_ne!(fresh.session_id, Some(existing.id));
+        let stored = state
+            .automation_store
+            .get(&automation.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.last_session_id, fresh.session_id);
+
+        automation.session_policy = SessionPolicy::Reuse;
+        automation.last_session_id = Some("deleted-session".to_string());
+        let replacement = execute_prepared(
+            state.clone(),
+            automation.clone(),
+            Utc::now(),
+            BTreeSet::new(),
+            true,
+        )
+        .await
+        .unwrap();
+        assert_ne!(replacement.session_id.as_deref(), Some("deleted-session"));
+        let stored = state
+            .automation_store
+            .get(&automation.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.last_session_id, replacement.session_id);
+    }
+
+    #[tokio::test]
+    async fn target_reuse_busy_session_preserves_fifo_and_preallocated_run_ids() {
+        let (state, _temp) = automation_test_state().await;
+        let existing =
+            create_session_internal(&state, Some("fifo"), None, std::collections::HashMap::new())
+                .await
+                .unwrap();
+        let active = crate::daemon::run_loop::SessionRun {
+            run_id: "previous".into(),
+            cancel: tokio_util::sync::CancellationToken::new(),
+            started_at: std::time::Instant::now(),
+        };
+        state.session_runs.claim(&existing.id, active).unwrap();
+        let mut automation = sample_repo_automation(false, SessionPolicy::Reuse);
+        automation.target = Target::Session {
+            id: existing.id.clone(),
+        };
+        let first = execute_prepared(
+            state.clone(),
+            automation.clone(),
+            Utc::now(),
+            BTreeSet::new(),
+            true,
+        )
+        .await
+        .unwrap();
+        let second = execute_prepared(state.clone(), automation, Utc::now(), BTreeSet::new(), true)
+            .await
+            .unwrap();
+        let queued = state.queued_messages_snapshot(&existing.id).await;
+        assert_eq!(queued.len(), 2);
+        assert_eq!(queued[0].run_id, first.run_id);
+        assert_eq!(queued[1].run_id, second.run_id);
+        assert_ne!(first.run_id, second.run_id);
+        assert_eq!(queued[0].message, "say hi");
+        assert_eq!(queued[1].message, "say hi");
+    }
+
+    #[tokio::test]
+    async fn target_missing_directory_and_explicit_session_are_failed_runs() {
+        let (state, _temp) = automation_test_state().await;
+        let mut automation = sample_automation("missing-directory");
+        automation.target = Target::Workspace {
+            path: _temp.path().join("does-not-exist").display().to_string(),
+        };
+        let error = execute_prepared(
+            state.clone(),
+            automation.clone(),
+            Utc::now(),
+            BTreeSet::new(),
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("workspace"));
+        let record = state
+            .automation_runs
+            .recent(&automation.id, 1)
+            .await
+            .unwrap()
+            .remove(0);
+        assert_eq!(record.status, RunStatus::Failed);
+        assert!(record.finished_at.is_some());
+        assert_eq!(record.session_id, None);
+
+        automation.target = Target::Session {
+            id: "missing-session".to_string(),
+        };
+        let error = execute_prepared(
+            state.clone(),
+            automation.clone(),
+            Utc::now(),
+            BTreeSet::new(),
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("no such session"));
+        let record = state
+            .automation_runs
+            .recent(&automation.id, 1)
+            .await
+            .unwrap()
+            .remove(0);
+        assert_eq!(record.status, RunStatus::Failed);
+        assert_eq!(record.session_id, None);
+    }
+
+    #[tokio::test]
+    async fn target_workspace_file_is_rejected_and_recorded_failed() {
+        let (state, _temp) = automation_test_state().await;
+        let file = _temp.path().join("not-a-directory.txt");
+        std::fs::write(&file, "file, not directory").unwrap();
+        let mut automation = sample_automation("workspace-file");
+        automation.target = Target::Workspace {
+            path: file.display().to_string(),
+        };
+        let invocation = prepare_run(state.clone(), automation, Utc::now(), BTreeSet::new())
+            .await
+            .unwrap();
+        let run_id = invocation.run_id.clone();
+        let error = execute_run(
+            state.clone(),
+            invocation,
+            true,
+            "prompt must not run".to_string(),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("directory"));
+        let failed = latest(&state, &run_id).await;
+        assert_eq!(failed.status, RunStatus::Failed);
+        assert!(failed.finished_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn target_failed_precheck_never_creates_a_worktree_or_session() {
+        let (state, _temp) = automation_test_state().await;
+        init_git_repo(_temp.path());
+        let mut automation = sample_repo_automation(true, SessionPolicy::Fresh);
+        automation.precheck = Some(Precheck {
+            cmd: failing_test_command(),
+            timeout_secs: 60,
+        });
+        let automation_id = automation.id.clone();
+        let error = execute_prepared(
+            state.clone(),
+            automation,
+            Utc::now(),
+            BTreeSet::new(),
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("non_zero_exit"));
+        let worktrees = crate::daemon::worktrees::list_worktrees(
+            axum::extract::State(state.clone()),
+            axum::extract::Query(crate::daemon::worktrees::WorktreeProjectQuery { project: None }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(worktrees.0.len(), 1, "only the main worktree may exist");
+        assert_no_session(&state).await;
+        let record = state
+            .automation_runs
+            .recent(&automation_id, 1)
+            .await
+            .unwrap()
+            .remove(0);
+        assert_eq!(record.status, RunStatus::SkippedPrecheck);
+    }
+
+    #[tokio::test]
+    async fn target_precheck_bypass_skips_command_but_not_permission_or_prompt() {
+        let (state, _temp) = automation_test_state().await;
+        let automation = sample_automation("bypass");
+        let mut automation = automation;
+        automation.target = Target::Workspace {
+            path: _temp.path().display().to_string(),
+        };
+        automation.precheck = Some(Precheck {
+            cmd: failing_test_command(),
+            timeout_secs: 60,
+        });
+        let record = execute_prepared(state.clone(), automation, Utc::now(), BTreeSet::new(), true)
+            .await
+            .unwrap();
+        assert_eq!(record.status, RunStatus::Running);
+        let (_, session) = state
+            .resolve_session(record.session_id.as_deref().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            session.permission_override.unwrap().root_mode,
+            crate::config::RootPermissionMode::Propose
+        );
+    }
+
+    #[tokio::test]
+    async fn target_propose_mode_really_requires_file_write_permission() {
+        use axum::{extract::State, Json};
+        let (state, _temp) = automation_test_state().await;
+        let automation = sample_repo_automation(false, SessionPolicy::Fresh);
+        let record = execute_prepared(state.clone(), automation, Utc::now(), BTreeSet::new(), true)
+            .await
+            .unwrap();
+        let session_id = record.session_id.unwrap();
+        let target = _temp.path().join("propose-must-not-write.txt");
+        let Json(response) = crate::daemon::handlers::execute_tool(
+            State(state),
+            Json(crate::daemon::models::ExecuteToolRequest {
+                tool_name: "file_write".into(),
+                arguments: serde_json::json!({"path": target, "content": "blocked"}),
+                session_id: Some(session_id),
+                turn_id: None,
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(response.permission_required.is_some());
+        assert!(!response.success);
+        assert!(!target.exists());
+    }
+
+    #[tokio::test]
+    async fn target_post_run_failure_appends_failed_with_finished_at() {
+        let (state, _temp) = automation_test_state().await;
+        let automation = sample_repo_automation(false, SessionPolicy::Fresh);
+        let automation_id = automation.id.clone();
+        let invocation = prepare_run(state.clone(), automation, Utc::now(), BTreeSet::new())
+            .await
+            .unwrap();
+        let run_id = invocation.run_id.clone();
+        let error = execute_run(state.clone(), invocation, true, String::new())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("message must not be empty"));
+        let record = latest(&state, &run_id).await;
+        assert_eq!(record.status, RunStatus::Failed);
+        assert!(record.finished_at.is_some());
+        assert!(record.session_id.is_some());
+        assert!(record.note.unwrap().contains("message must not be empty"));
+        let rows = state
+            .automation_runs
+            .recent(&automation_id, 10)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn target_replayed_terminal_before_spawn_is_not_lost_or_duplicated() {
+        let (state, _temp) = automation_test_state().await;
+        let automation = sample_repo_automation(false, SessionPolicy::Fresh);
+        let invocation = prepare_run(
+            state.clone(),
+            automation.clone(),
+            Utc::now(),
+            BTreeSet::new(),
+        )
+        .await
+        .unwrap();
+        let run_id = invocation.run_id.clone();
+        let existing = create_session_internal(
+            &state,
+            Some("replay-race"),
+            None,
+            std::collections::HashMap::new(),
+        )
+        .await
+        .unwrap();
+        let mut invocation = invocation;
+        invocation.automation.target = Target::Session {
+            id: existing.id.clone(),
+        };
+        let buffer = state.session_buffer(&existing.id);
+        let subscription = crate::daemon::run_loop::subscribe_session_events(
+            Some(0),
+            &buffer,
+            &state.session_event_hub,
+        );
+        let event = crate::daemon::run_loop::SessionEvent {
+            seq: 1,
+            session_id: existing.id.clone(),
+            run_id: run_id.clone(),
+            kind: crate::daemon::run_loop::SessionEventKind::TurnDone,
+            data: serde_json::json!({"finish_reason": "stop"}),
+        };
+        buffer.write().unwrap().push(event.clone());
+        state.session_event_hub.send(event).unwrap();
+        let mut record = invocation.record.clone();
+        record.session_id = Some(existing.id.clone());
+        spawn_watcher(state.clone(), subscription, record);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let terminal = latest(&state, &run_id).await;
+        assert_eq!(terminal.status, RunStatus::Succeeded);
+        let contents =
+            std::fs::read_to_string(_temp.path().join("automations/runs.jsonl")).unwrap();
+        let succeeded = contents
+            .lines()
+            .filter(|line| line.contains(&run_id) && line.contains("succeeded"))
+            .count();
+        assert_eq!(succeeded, 1, "replay/live seam must not double-finalize");
+    }
+
+    #[tokio::test]
+    async fn target_immediate_terminal_event_is_recorded_under_the_same_run_id() {
+        let (state, _temp) = automation_test_state().await;
+        let automation = sample_repo_automation(false, SessionPolicy::Fresh);
+        let record = execute_prepared(state.clone(), automation, Utc::now(), BTreeSet::new(), true)
+            .await
+            .unwrap();
+        let run_id = record.run_id.clone();
+        let done = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let record = latest(&state, &run_id).await;
+                if record.status != RunStatus::Running {
+                    break record;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the pre-subscribed watcher must observe even an immediate failure");
+        assert_eq!(done.status, RunStatus::Failed);
+        assert_eq!(done.run_id, run_id);
+        assert!(done.finished_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn repo_worktree_branch_and_binding_share_daemon_run_id() {
+        let (state, _temp) = automation_test_state().await;
+        init_git_repo(_temp.path());
+        let automation = sample_repo_automation(true, SessionPolicy::Fresh);
+        let before = Utc::now();
+        let record = execute_prepared(state.clone(), automation, before, BTreeSet::new(), true)
+            .await
+            .unwrap();
+        let run_id = record.run_id.clone();
+        assert_eq!(record.status, RunStatus::Running);
+        let branch = format!("automation/{}/{}", record.automation_id, run_id);
+        let (mgr, session) = state
+            .resolve_session(record.session_id.as_deref().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(session.metadata["origin"], "automation");
+        let wt = worktree_of(&session).unwrap();
+        assert_eq!(wt.branch, branch);
+        assert!(PathBuf::from(&wt.path).exists());
+        assert_eq!(record.worktree_path, Some(wt.path.clone()));
+        drop(mgr);
+    }
+
+    #[tokio::test]
+    async fn repo_worktree_failure_falls_back_to_main_project_without_blocking_prompt() {
+        let (state, _temp) = automation_test_state().await;
+        let automation = sample_repo_automation(true, SessionPolicy::Fresh);
+        let record = execute_prepared(state.clone(), automation, Utc::now(), BTreeSet::new(), true)
+            .await
+            .unwrap();
+        let sessions = state.session_manager.list().await.unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(record.worktree_path, None);
+        assert!(record.flags.contains(&RunFlag::WorktreeFallback));
+        let session_id = record.session_id.as_deref().unwrap();
+        let session = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let (_, session) = state.resolve_session(session_id).await.unwrap();
+                if !session.messages.is_empty() {
+                    break session;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the fallback run must submit its prompt");
+        assert_eq!(session.messages.len(), 1);
+        assert_eq!(session.messages[0].content, "say hi");
+        assert!(worktree_of(&session).is_none());
     }
 
     /// The precheck context is always `EffectiveMode::Normal` with the target
