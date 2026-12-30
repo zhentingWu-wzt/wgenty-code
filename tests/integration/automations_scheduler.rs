@@ -95,6 +95,16 @@ async fn automation_cli_resolves_exact_id_before_unique_name_and_rejects_ambigui
         }),
     )
     .await;
+    let named_like_target_id = create_automation(
+        &daemon,
+        &json!({
+            "name": first.id,
+            "when": {"kind": "now"},
+            "prompt": "name collides with another automation id",
+            "target": {"kind": "workspace", "path": "/tmp"}
+        }),
+    )
+    .await;
 
     let mut out = Vec::new();
     execute_with_client(
@@ -110,6 +120,47 @@ async fn automation_cli_resolves_exact_id_before_unique_name_and_rejects_ambigui
     .expect("exact id wins even when names are ambiguous");
     let shown: Value = serde_json::from_slice(&out).expect("show --json");
     assert_eq!(shown["id"], first.id);
+    out.clear();
+    execute_with_client(
+        AutomationCommands::Edit(EditAutomationArgs {
+            id: first.id.clone(),
+            prompt: Some("exact-id-won".into()),
+            ..sample_cli_edit_args("unused")
+        }),
+        &daemon.client,
+        daemon.base.clone(),
+        &mut out,
+    )
+    .await
+    .expect("an exact id must win over another automation's matching name");
+    let renamed: Automation = daemon
+        .client
+        .get(format!("{}/{}", automations_url(&daemon), first.id))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let name_collision: Automation = daemon
+        .client
+        .get(format!(
+            "{}/{}",
+            automations_url(&daemon),
+            named_like_target_id.id
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(renamed.prompt, "exact-id-won");
+    assert_eq!(name_collision.name, first.id);
+    assert_eq!(
+        name_collision.prompt,
+        "name collides with another automation id"
+    );
 
     for action in [
         AutomationCommands::Pause {
@@ -176,6 +227,197 @@ async fn automation_cli_resolves_exact_id_before_unique_name_and_rejects_ambigui
         .await
         .unwrap();
     assert_eq!(still_there.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn automation_cli_edit_preserves_repo_schedule_and_precheck_fields() {
+    let daemon = spawn_daemon_isolated(|_| {}).await;
+    let project = daemon._temp.path().display().to_string();
+    let created = create_automation(
+        &daemon,
+        &json!({
+            "name": "edit-preservation",
+            "when": {"kind": "cron", "expr": "15 7 * * 1-5", "tz": "Asia/Shanghai"},
+            "prompt": "preserve this prompt",
+            "target": {"kind": "repo", "project": project, "worktree": false},
+            "precheck": {"cmd": "before", "timeout_secs": 17},
+            "missed_run_grace_minutes": 15
+        }),
+    )
+    .await;
+    let url = format!("{}/{}", automations_url(&daemon), created.id);
+    let mut out = Vec::new();
+
+    execute_with_client(
+        AutomationCommands::Edit(EditAutomationArgs {
+            id: created.id.clone(),
+            precheck_cmd: Some("after".into()),
+            ..sample_cli_edit_args("unused")
+        }),
+        &daemon.client,
+        daemon.base.clone(),
+        &mut out,
+    )
+    .await
+    .expect("command-only precheck edit");
+    execute_with_client(
+        AutomationCommands::Edit(EditAutomationArgs {
+            id: created.id.clone(),
+            precheck_timeout_secs: Some(23),
+            ..sample_cli_edit_args("unused")
+        }),
+        &daemon.client,
+        daemon.base.clone(),
+        &mut out,
+    )
+    .await
+    .expect("timeout-only precheck edit");
+    for (worktree, no_worktree) in [(true, false), (false, true)] {
+        execute_with_client(
+            AutomationCommands::Edit(EditAutomationArgs {
+                id: created.id.clone(),
+                worktree,
+                no_worktree,
+                ..sample_cli_edit_args("unused")
+            }),
+            &daemon.client,
+            daemon.base.clone(),
+            &mut out,
+        )
+        .await
+        .expect("worktree-only edit");
+        let after_flag: Automation = daemon
+            .client
+            .get(&url)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&after_flag.target).unwrap()["worktree"],
+            worktree
+        );
+        assert_eq!(after_flag.when, created.when);
+        assert_eq!(after_flag.precheck.as_ref().unwrap().cmd, "after");
+        assert_eq!(after_flag.precheck.as_ref().unwrap().timeout_secs, 23);
+    }
+
+    let edited: Automation = daemon
+        .client
+        .get(&url)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(edited.prompt, "preserve this prompt");
+    assert_eq!(edited.missed_run_grace_minutes, 15);
+    let precheck = edited.precheck.as_ref().expect("edited precheck");
+    assert_eq!(precheck.cmd, "after");
+    assert_eq!(precheck.timeout_secs, 23);
+    assert_eq!(edited.target, created.target);
+    assert_eq!(edited.when, created.when);
+}
+
+#[tokio::test]
+async fn automation_cli_edit_rejects_invalid_worktree_and_cleared_precheck_edits() {
+    let daemon = spawn_daemon_isolated(|_| {}).await;
+    let workspace = daemon._temp.path().display().to_string();
+    let created = create_automation(
+        &daemon,
+        &json!({
+            "name": "edit-errors",
+            "when": {"kind": "now"},
+            "prompt": "unchanged",
+            "target": {"kind": "workspace", "path": workspace},
+            "precheck": {"cmd": "before", "timeout_secs": 17}
+        }),
+    )
+    .await;
+    let mut out = Vec::new();
+    for (worktree, no_worktree) in [(true, false), (false, true)] {
+        let error = execute_with_client(
+            AutomationCommands::Edit(EditAutomationArgs {
+                id: created.id.clone(),
+                worktree,
+                no_worktree,
+                ..sample_cli_edit_args("unused")
+            }),
+            &daemon.client,
+            daemon.base.clone(),
+            &mut out,
+        )
+        .await
+        .expect_err("worktree flags on a workspace must be rejected");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("worktree") && message.contains("repo"),
+            "{message}"
+        );
+    }
+
+    execute_with_client(
+        AutomationCommands::Edit(EditAutomationArgs {
+            id: created.id.clone(),
+            precheck_cmd: Some(String::new()),
+            ..sample_cli_edit_args("unused")
+        }),
+        &daemon.client,
+        daemon.base.clone(),
+        &mut out,
+    )
+    .await
+    .expect("clear precheck");
+    let error = execute_with_client(
+        AutomationCommands::Edit(EditAutomationArgs {
+            id: created.id.clone(),
+            precheck_timeout_secs: Some(23),
+            ..sample_cli_edit_args("unused")
+        }),
+        &daemon.client,
+        daemon.base.clone(),
+        &mut out,
+    )
+    .await
+    .expect_err("a timeout cannot be applied after clearing the precheck");
+    assert!(format!("{error:#}").contains("--precheck-cmd"));
+    let unchanged: Automation = daemon
+        .client
+        .get(format!("{}/{}", automations_url(&daemon), created.id))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(unchanged.target, created.target);
+    assert_eq!(unchanged.precheck, None);
+}
+
+fn sample_cli_edit_args(id: &str) -> EditAutomationArgs {
+    EditAutomationArgs {
+        id: id.into(),
+        name: None,
+        cron: None,
+        every: None,
+        tz: None,
+        prompt: None,
+        project: None,
+        workspace: None,
+        session: None,
+        worktree: false,
+        no_worktree: false,
+        session_policy: None,
+        permission_mode: None,
+        allow_yolo: false,
+        precheck_cmd: None,
+        precheck_timeout_secs: None,
+        grace_minutes: None,
+        report_to: None,
+    }
 }
 
 fn sample_cli_create_args(name: &str, project: String) -> CreateAutomationArgs {

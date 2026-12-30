@@ -109,7 +109,7 @@ pub struct EditAutomationArgs {
     pub allow_yolo: bool,
     #[arg(long)]
     pub precheck_cmd: Option<String>,
-    #[arg(long, requires = "precheck_cmd")]
+    #[arg(long)]
     pub precheck_timeout_secs: Option<u64>,
     #[arg(long, alias = "missed-run-grace-minutes")]
     pub grace_minutes: Option<i64>,
@@ -127,11 +127,21 @@ pub fn every_to_cron(preset: &str) -> anyhow::Result<&'static str> {
 }
 
 /// Authenticated HTTP client for local daemon administration.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct DaemonAdminClient {
     pub base_url: String,
     pub token: String,
     pub http: reqwest::Client,
+}
+
+impl std::fmt::Debug for DaemonAdminClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DaemonAdminClient")
+            .field("base_url", &self.base_url)
+            .field("token", &"REDACTED")
+            .field("http", &self.http)
+            .finish()
+    }
 }
 
 impl DaemonAdminClient {
@@ -549,7 +559,23 @@ fn edit_body(args: &EditAutomationArgs, current: &Value) -> anyhow::Result<Value
         );
     }
     insert_option(&mut body, "prompt", args.prompt.as_deref());
-    if args.project.is_some() || args.workspace.is_some() || args.session.is_some() {
+    if args.project.is_some()
+        || args.workspace.is_some()
+        || args.session.is_some()
+        || args.worktree
+        || args.no_worktree
+    {
+        let current_kind = current["target"]["kind"].as_str();
+        let explicit_target =
+            args.project.is_some() || args.workspace.is_some() || args.session.is_some();
+        let repo_target = if explicit_target {
+            args.project.is_some()
+        } else {
+            current_kind == Some("repo")
+        };
+        if (args.worktree || args.no_worktree) && !repo_target {
+            anyhow::bail!("--worktree/--no-worktree can only edit a repo target");
+        }
         let worktree = if args.worktree {
             Some(true)
         } else if args.no_worktree {
@@ -560,9 +586,21 @@ fn edit_body(args: &EditAutomationArgs, current: &Value) -> anyhow::Result<Value
         body.insert(
             "target".into(),
             target_json(
-                args.project.as_deref(),
-                args.workspace.as_deref(),
-                args.session.as_deref(),
+                args.project.as_deref().or_else(|| {
+                    (!explicit_target && current_kind == Some("repo"))
+                        .then(|| current["target"]["project"].as_str())
+                        .flatten()
+                }),
+                args.workspace.as_deref().or_else(|| {
+                    (!explicit_target && current_kind == Some("workspace"))
+                        .then(|| current["target"]["path"].as_str())
+                        .flatten()
+                }),
+                args.session.as_deref().or_else(|| {
+                    (!explicit_target && current_kind == Some("session"))
+                        .then(|| current["target"]["id"].as_str())
+                        .flatten()
+                }),
                 worktree,
             )?,
         );
@@ -575,11 +613,24 @@ fn edit_body(args: &EditAutomationArgs, current: &Value) -> anyhow::Result<Value
         args.grace_minutes,
         args.allow_yolo,
     );
-    if let Some(command) = &args.precheck_cmd {
-        let precheck = if command.is_empty() {
+    if args.precheck_cmd.is_some() || args.precheck_timeout_secs.is_some() {
+        let precheck = if args.precheck_cmd.as_deref() == Some("") {
             Value::Null
         } else {
-            json!({"cmd": command, "timeout_secs": args.precheck_timeout_secs.unwrap_or(60)})
+            let command = args
+                .precheck_cmd
+                .as_deref()
+                .or_else(|| current["precheck"]["cmd"].as_str())
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "cannot edit precheck timeout without an existing precheck; also provide --precheck-cmd"
+                    )
+                })?;
+            let timeout_secs = args
+                .precheck_timeout_secs
+                .or_else(|| current["precheck"]["timeout_secs"].as_u64())
+                .unwrap_or(60);
+            json!({"cmd": command, "timeout_secs": timeout_secs})
         };
         body.insert("precheck".into(), precheck);
     }
@@ -1091,6 +1142,38 @@ mod tests {
         assert_eq!(requests[13].path, "/api/v1/automations/id-1");
     }
 
+    #[tokio::test]
+    async fn edit_worktree_only_request_body_preserves_current_repo_and_schedule() {
+        let current = automation("id-1", "standup");
+        let list = serde_json::to_string(&json!({"automations": [current.clone()]})).unwrap();
+        let (base, requests, server) = mock_daemon(vec![
+            (200, list),
+            (200, serde_json::to_string(&current).unwrap()),
+            (200, serde_json::to_string(&current).unwrap()),
+        ])
+        .await;
+        let client = client(base);
+        let mut out = Vec::new();
+        super::run_automation(
+            &AutomationCommands::Edit(EditAutomationArgs {
+                no_worktree: true,
+                ..edit_args()
+            }),
+            &client,
+            &mut out,
+        )
+        .await
+        .expect("worktree-only HTTP edit");
+        server.await.unwrap();
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests[2].method, "PATCH");
+        assert_eq!(
+            requests[2].body,
+            json!({"target": {"kind": "repo", "project": "/repo", "worktree": false}})
+        );
+    }
+
     #[test]
     fn edit_schedule_without_timezone_keeps_no_schedule_patch() {
         let mut args = edit_args();
@@ -1101,7 +1184,7 @@ mod tests {
     }
 
     #[test]
-    fn precheck_timeout_without_command_is_rejected() {
+    fn clap_accepts_precheck_timeout_without_command_for_edit() {
         let cli = Cli::try_parse_from([
             "wgenty-code",
             "automation",
@@ -1110,9 +1193,161 @@ mod tests {
             "--precheck-timeout-secs",
             "5",
         ]);
-        assert!(
-            cli.is_err(),
-            "orphan precheck timeout must not clear precheck"
+        let cli = cli.expect("editing only a precheck timeout must parse");
+        let Some(Commands::Automation { action }) = cli.command else {
+            panic!("wrong command")
+        };
+        let AutomationCommands::Edit(args) = *action else {
+            panic!("wrong action")
+        };
+        assert_eq!(args.precheck_cmd, None);
+        assert_eq!(args.precheck_timeout_secs, Some(5));
+    }
+
+    #[test]
+    fn edit_worktree_only_flags_patch_the_current_repo_target() {
+        for (worktree, no_worktree, expected) in [(true, false, true), (false, true, false)] {
+            let args = EditAutomationArgs {
+                worktree,
+                no_worktree,
+                ..edit_args()
+            };
+            let body = super::edit_body(&args, &automation("id-1", "standup"))
+                .expect("worktree-only edit");
+            assert_eq!(
+                body,
+                json!({"target": {"kind": "repo", "project": "/repo", "worktree": expected}})
+            );
+        }
+    }
+
+    #[test]
+    fn edit_explicit_workspace_or_session_target_does_not_inherit_old_kind() {
+        let args = EditAutomationArgs {
+            workspace: Some("/new-workspace".into()),
+            ..edit_args()
+        };
+        let body = super::edit_body(&args, &automation("id-1", "standup"))
+            .expect("switch repo to workspace");
+        assert_eq!(
+            body,
+            json!({"target": {"kind": "workspace", "path": "/new-workspace"}})
+        );
+
+        let mut current = automation("id-1", "standup");
+        current["target"] = json!({"kind": "workspace", "path": "/workspace"});
+        let args = EditAutomationArgs {
+            session: Some("new-session".into()),
+            ..edit_args()
+        };
+        let body = super::edit_body(&args, &current).expect("switch workspace to session");
+        assert_eq!(
+            body,
+            json!({"target": {"kind": "session", "id": "new-session"}})
+        );
+    }
+
+    #[test]
+    fn edit_worktree_flag_applies_to_an_explicit_repo_target() {
+        let mut current = automation("id-1", "standup");
+        current["target"] = json!({"kind": "workspace", "path": "/workspace"});
+        let args = EditAutomationArgs {
+            project: Some("/new-repo".into()),
+            worktree: true,
+            ..edit_args()
+        };
+        let body = super::edit_body(&args, &current).expect("switch workspace to repo worktree");
+        assert_eq!(
+            body,
+            json!({"target": {"kind": "repo", "project": "/new-repo", "worktree": true}})
+        );
+    }
+
+    #[test]
+    fn edit_rejects_worktree_flags_for_non_repo_targets() {
+        for target in [
+            json!({"kind": "workspace", "path": "/workspace"}),
+            json!({"kind": "session", "id": "session-1"}),
+        ] {
+            let mut current = automation("id-1", "standup");
+            current["target"] = target;
+            for (worktree, no_worktree) in [(true, false), (false, true)] {
+                let args = EditAutomationArgs {
+                    worktree,
+                    no_worktree,
+                    ..edit_args()
+                };
+                let error = super::edit_body(&args, &current)
+                    .expect_err("worktree flags must not silently replace a non-repo target");
+                let message = format!("{error:#}");
+                assert!(message.contains("worktree"), "{message}");
+                assert!(message.contains("repo"), "{message}");
+            }
+        }
+    }
+
+    #[test]
+    fn edit_timeout_without_an_existing_precheck_is_actionable() {
+        let args = EditAutomationArgs {
+            precheck_timeout_secs: Some(5),
+            ..edit_args()
+        };
+        let error = super::edit_body(&args, &automation("id-1", "standup"))
+            .expect_err("a cleared precheck cannot receive a timeout-only edit");
+        let message = format!("{error:#}");
+        assert!(message.contains("precheck"), "{message}");
+        assert!(message.contains("--precheck-cmd"), "{message}");
+    }
+
+    #[test]
+    fn daemon_client_debug_redacts_its_token() {
+        let debug = format!("{:?}", client("http://127.0.0.1:1/api/v1".into()));
+        assert!(!debug.contains("test-token"), "{debug}");
+        assert!(debug.contains("REDACTED"), "{debug}");
+    }
+
+    #[tokio::test]
+    async fn edit_precheck_request_bodies_preserve_command_and_timeout() {
+        let mut current = automation("id-1", "standup");
+        current["precheck"] = json!({"cmd": "before", "timeout_secs": 17});
+        let mut updated = current.clone();
+        updated["precheck"] = json!({"cmd": "after", "timeout_secs": 17});
+        let list = serde_json::to_string(&json!({"automations": [current.clone()]})).unwrap();
+        let (base, requests, server) = mock_daemon(vec![
+            (200, list.clone()),
+            (200, serde_json::to_string(&current).unwrap()),
+            (200, serde_json::to_string(&updated).unwrap()),
+            (200, list),
+            (200, serde_json::to_string(&updated).unwrap()),
+            (200, serde_json::to_string(&updated).unwrap()),
+        ])
+        .await;
+        let client = client(base);
+        let mut out = Vec::new();
+        for args in [
+            EditAutomationArgs {
+                precheck_cmd: Some("after".into()),
+                ..edit_args()
+            },
+            EditAutomationArgs {
+                precheck_timeout_secs: Some(23),
+                ..edit_args()
+            },
+        ] {
+            super::run_automation(&AutomationCommands::Edit(args), &client, &mut out)
+                .await
+                .expect("precheck edit");
+        }
+        server.await.unwrap();
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 6);
+        assert_eq!(
+            requests[2].body,
+            json!({"precheck": {"cmd": "after", "timeout_secs": 17}})
+        );
+        assert_eq!(
+            requests[5].body,
+            json!({"precheck": {"cmd": "after", "timeout_secs": 23}})
         );
     }
 
