@@ -154,11 +154,17 @@ fn resolve_target(state: &DaemonState, automation: &Automation) -> anyhow::Resul
 }
 
 async fn fail_run(state: &DaemonState, record: &RunRecord, error: anyhow::Error) -> anyhow::Error {
-    let mut failed = record.clone();
-    failed.status = RunStatus::Failed;
-    failed.finished_at = Some(Utc::now());
-    failed.note = Some(error.to_string());
-    if let Err(append_error) = state.automation_runs.append(&failed).await {
+    let note = error.to_string();
+    if !finish_run(
+        state,
+        &record.automation_id,
+        record,
+        RunStatus::Failed,
+        Some(note),
+    )
+    .await
+    {
+        let append_error = anyhow::anyhow!("terminal persistence was not completed");
         return anyhow::anyhow!("{error:#}; failed to record automation failure: {append_error:#}");
     }
     error
@@ -370,7 +376,7 @@ pub async fn execute_run(
         tracing::error!(%err, run_id = %record.run_id, "failed to append accepted automation running row");
         audit_errors.push(format!("running audit row: {err:#}"));
     }
-    spawn_watcher(state, subscription, record.clone());
+    spawn_run_watcher(state, automation, record.clone(), subscription);
     if audit_errors.is_empty() {
         Ok(record)
     } else {
@@ -387,23 +393,39 @@ async fn append_watched_terminal(
     record: &RunRecord,
     event: crate::daemon::run_loop::SessionEvent,
 ) -> bool {
-    let status = match event.kind {
-        crate::daemon::run_loop::SessionEventKind::TurnDone => RunStatus::Succeeded,
-        crate::daemon::run_loop::SessionEventKind::TurnError => {
-            if event.data["reason"] == "cancelled" {
-                RunStatus::Cancelled
-            } else {
-                RunStatus::Failed
-            }
-        }
-        _ => return false,
+    let Some(status) = map_terminal_event(&event) else {
+        return false;
     };
+    let note = (status != RunStatus::Succeeded)
+        .then(|| event.data["message"].as_str().map(str::to_string))
+        .flatten();
+    finish_run(state, &record.automation_id, record, status, note).await
+}
+
+/// Persist a terminal run before publishing any externally visible success.
+/// Definition metadata and result-notification failures are best effort: the
+/// terminal run row remains the source of truth.
+async fn finish_run(
+    state: &DaemonState,
+    automation_id: &str,
+    record: &RunRecord,
+    status: RunStatus,
+    note: Option<String>,
+) -> bool {
+    if state
+        .automation_runs
+        .get(&record.run_id)
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|existing| existing.status != RunStatus::Running)
+    {
+        return false;
+    }
     let mut done = record.clone();
     done.status = status;
     done.finished_at = Some(Utc::now());
-    if status != RunStatus::Succeeded {
-        done.note = event.data["message"].as_str().map(str::to_string);
-    }
+    done.note = note;
     if let Err(err) = state.automation_runs.append(&done).await {
         tracing::error!(
             err = format!("{err:#}"),
@@ -414,16 +436,109 @@ async fn append_watched_terminal(
             ?done.finished_at,
             "failed to append automation terminal row; manual reconciliation required"
         );
+        return false;
     }
+
+    let finished_at = done.finished_at.expect("terminal timestamp set above");
+    let automation = match state.automation_store.get(automation_id).await {
+        Ok(automation) => automation,
+        Err(err) => {
+            tracing::error!(%err, %automation_id, run_id = %done.run_id, "failed to load automation for terminal reporting");
+            None
+        }
+    };
+    if let Err(err) = state
+        .automation_store
+        .set_last_run(automation_id, finished_at, done.session_id.as_deref())
+        .await
+    {
+        tracing::error!(%err, %automation_id, run_id = %done.run_id, "failed to persist automation terminal metadata");
+    }
+
+    if automation.is_some_and(|automation| {
+        matches!(
+            automation.report_to,
+            crate::daemon::automations::model::ReportTo::NeedsYou
+                | crate::daemon::automations::model::ReportTo::Both
+        )
+    }) {
+        let now = Utc::now();
+        let entry = crate::teams::needs_you_sink::NeedsYouEntry {
+            id: format!("automation-result:{}", done.run_id),
+            kind: crate::teams::needs_you_sink::NeedsYouKind::AutomationResult,
+            session_id: done.session_id.clone().unwrap_or_default(),
+            project: String::new(),
+            summary: format!("Automation {}: {status:?}", automation_id),
+            payload: serde_json::json!({
+                "automation_id": automation_id,
+                "run_id": done.run_id,
+                "status": status,
+                "session_id": done.session_id,
+                "note": done.note,
+            }),
+            status: crate::teams::needs_you_sink::NeedsYouStatus::Resolved,
+            created_at: now,
+            resolved_at: Some(now),
+            resolution: None,
+            delivered_at: Some(now),
+        };
+        let _ = state.needs_you_store.insert_resolved(entry);
+    }
+
+    state.broadcast_global(
+        crate::daemon::global_events::GlobalEventKind::AutomationRunChanged,
+        serde_json::json!({
+            "automation_id": automation_id,
+            "run_id": done.run_id,
+            "status": status,
+            "session_id": done.session_id,
+        }),
+    );
     true
 }
 
-fn spawn_watcher(
+fn map_terminal_event(event: &crate::daemon::run_loop::SessionEvent) -> Option<RunStatus> {
+    match event.kind {
+        crate::daemon::run_loop::SessionEventKind::TurnDone
+            if event.data["finish_reason"] != "tool_calls" =>
+        {
+            Some(RunStatus::Succeeded)
+        }
+        crate::daemon::run_loop::SessionEventKind::TurnError => {
+            if event.data["reason"] == "cancelled" {
+                Some(RunStatus::Cancelled)
+            } else {
+                Some(RunStatus::Failed)
+            }
+        }
+        _ => None,
+    }
+}
+
+fn spawn_run_watcher(
     state: std::sync::Arc<DaemonState>,
-    mut subscription: crate::daemon::run_loop::SessionEventSubscription,
+    automation: Automation,
     record: RunRecord,
+    subscription: crate::daemon::run_loop::SessionEventSubscription,
+) {
+    spawn_run_watcher_with_timeout(
+        state,
+        automation,
+        record,
+        subscription,
+        Duration::from_secs(24 * 60 * 60),
+    );
+}
+
+fn spawn_run_watcher_with_timeout(
+    state: std::sync::Arc<DaemonState>,
+    automation: Automation,
+    record: RunRecord,
+    mut subscription: crate::daemon::run_loop::SessionEventSubscription,
+    timeout: Duration,
 ) {
     tokio::spawn(async move {
+        let deadline = tokio::time::Instant::now() + timeout;
         let replay = match subscription.catch_up {
             crate::daemon::run_loop::CatchUp::Replay(events) => events,
             _ => Vec::new(),
@@ -439,7 +554,19 @@ fn spawn_watcher(
             }
         }
         loop {
-            match subscription.live.recv().await {
+            let next = tokio::time::timeout_at(deadline, subscription.live.recv()).await;
+            if next.is_err() {
+                finish_run(
+                    &state,
+                    &automation.id,
+                    &record,
+                    RunStatus::Failed,
+                    Some("watch timeout".to_string()),
+                )
+                .await;
+                return;
+            }
+            match next.unwrap() {
                 Ok(event) => {
                     if event.seq <= subscription.seam_seq
                         || event.session_id != record.session_id.as_deref().unwrap_or_default()
@@ -454,9 +581,9 @@ fn spawn_watcher(
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
-                    // Advance to the newest replayable event. Terminal state,
-                    // notifications and timeout policy belong to the follow-up
-                    // watcher task; never attribute another run's event here.
+                    // Advance to the newest replayable event. A later matching
+                    // terminal is still accepted only for this session/run;
+                    // otherwise the fixed watch deadline bounds the gap.
                     let buffer =
                         state.session_buffer(record.session_id.as_deref().unwrap_or_default());
                     let resync = crate::daemon::run_loop::plan_lagged_resync(
@@ -486,7 +613,17 @@ async fn record_skipped_precheck(
     record.finished_at = Some(Utc::now());
     record.session_id = None;
     record.note = Some(reason.to_string());
-    state.automation_runs.append(&record).await?;
+    if !finish_run(
+        state,
+        &invocation.automation.id,
+        &invocation.record,
+        RunStatus::SkippedPrecheck,
+        Some(reason.to_string()),
+    )
+    .await
+    {
+        anyhow::bail!("terminal persistence was not completed");
+    }
     Ok(record)
 }
 
@@ -627,11 +764,14 @@ thread_local! {
 mod tests {
     use super::*;
     use crate::context::memory_session::worktree_of;
+    use crate::daemon::automations::model::ReportTo;
     use crate::daemon::automations::model::{PermissionModeSetting, SessionPolicy, Target, When};
     use crate::daemon::automations::store::{AutomationStore, RunLog};
+    use crate::daemon::global_events::GlobalEventKind;
     use crate::runtime::guardian::{Guardian, GuardianConfig};
     use crate::runtime::hooks::{HookAction, HookDefinition, HookEvent, HookManager};
     use crate::state::AppState;
+    use crate::teams::needs_you_sink::{NeedsYouKind, NeedsYouStatus};
     use crate::tools::executor::ToolExecutor;
     use crate::tools::{Tool, ToolError, ToolOutput};
     use std::path::PathBuf;
@@ -1018,6 +1158,358 @@ mod tests {
             .write()
             .unwrap()
             .push(event);
+    }
+
+    fn sample_running_record(run_id: &str, automation_id: &str, session_id: &str) -> RunRecord {
+        RunRecord {
+            run_id: run_id.to_string(),
+            automation_id: automation_id.to_string(),
+            scheduled_for: Utc::now(),
+            started_at: Utc::now(),
+            finished_at: None,
+            status: RunStatus::Running,
+            session_id: Some(session_id.to_string()),
+            worktree_path: None,
+            flags: Vec::new(),
+            note: None,
+        }
+    }
+
+    #[test]
+    fn terminal_mapping_waits_through_tool_rounds_and_distinguishes_cancellation() {
+        let event = |kind, data| crate::daemon::run_loop::SessionEvent {
+            seq: 1,
+            session_id: "s-target".into(),
+            run_id: "target-run".into(),
+            kind,
+            data,
+        };
+        use crate::daemon::run_loop::SessionEventKind;
+        assert_eq!(
+            map_terminal_event(&event(
+                SessionEventKind::TurnDone,
+                serde_json::json!({"finish_reason": "tool_calls"}),
+            )),
+            None,
+            "tool_calls is a round boundary, not the end of the turn"
+        );
+        assert_eq!(
+            map_terminal_event(&event(
+                SessionEventKind::TurnDone,
+                serde_json::json!({"finish_reason": "stop"}),
+            )),
+            Some(RunStatus::Succeeded)
+        );
+        assert_eq!(
+            map_terminal_event(&event(
+                SessionEventKind::TurnError,
+                serde_json::json!({"message": "model failed"}),
+            )),
+            Some(RunStatus::Failed)
+        );
+        assert_eq!(
+            map_terminal_event(&event(
+                SessionEventKind::TurnError,
+                serde_json::json!({"message": "stopped", "reason": "cancelled"}),
+            )),
+            Some(RunStatus::Cancelled)
+        );
+    }
+
+    #[tokio::test]
+    async fn watcher_ignores_other_run_and_maps_terminal_events() {
+        let (state, _temp) = automation_test_state().await;
+        let automation = sample_automation("watch");
+        let record = sample_running_record("target-run", &automation.id, "s-target");
+        let previous = sample_running_record("previous", &automation.id, "s-target");
+        state.automation_runs.append(&record).await.unwrap();
+        state.automation_runs.append(&previous).await.unwrap();
+        let subscription = crate::daemon::run_loop::subscribe_session_events(
+            Some(0),
+            &state.session_buffer("s-target"),
+            &state.session_event_hub,
+        );
+        spawn_run_watcher(state.clone(), automation, record, subscription);
+
+        publish_queued_event(
+            &state,
+            "s-target",
+            "previous",
+            crate::daemon::run_loop::SessionEventKind::TurnError,
+            serde_json::json!({"message": "old"}),
+        );
+        publish_queued_event(
+            &state,
+            "other-session",
+            "target-run",
+            crate::daemon::run_loop::SessionEventKind::TurnError,
+            serde_json::json!({"message": "wrong session"}),
+        );
+        publish_queued_event(
+            &state,
+            "s-target",
+            "target-run",
+            crate::daemon::run_loop::SessionEventKind::TurnDone,
+            serde_json::json!({"finish_reason": "stop"}),
+        );
+
+        let terminal = wait_for_terminal(&state, "target-run").await;
+        assert_eq!(terminal.status, RunStatus::Succeeded);
+        assert_eq!(terminal.session_id.as_deref(), Some("s-target"));
+        assert_eq!(latest(&state, "previous").await.status, RunStatus::Running);
+    }
+
+    #[tokio::test]
+    async fn watcher_records_error_and_cancelled_terminal_notes() {
+        for (run_id, reason, expected, note) in [
+            ("failed-run", None, RunStatus::Failed, "model failed"),
+            (
+                "cancelled-run",
+                Some("cancelled"),
+                RunStatus::Cancelled,
+                "stopped by user",
+            ),
+        ] {
+            let (state, _temp) = automation_test_state().await;
+            let automation = sample_automation(run_id);
+            let record = sample_running_record(run_id, &automation.id, "s-target");
+            state.automation_runs.append(&record).await.unwrap();
+            let subscription = crate::daemon::run_loop::subscribe_session_events(
+                Some(0),
+                &state.session_buffer("s-target"),
+                &state.session_event_hub,
+            );
+            spawn_run_watcher_with_timeout(
+                state.clone(),
+                automation,
+                record,
+                subscription,
+                Duration::from_secs(1),
+            );
+            let mut data = serde_json::json!({"message": note});
+            if let Some(reason) = reason {
+                data["reason"] = serde_json::json!(reason);
+            }
+            publish_queued_event(
+                &state,
+                "s-target",
+                run_id,
+                crate::daemon::run_loop::SessionEventKind::TurnError,
+                data,
+            );
+            let terminal = wait_for_terminal(&state, run_id).await;
+            assert_eq!(terminal.status, expected);
+            assert_eq!(terminal.note.as_deref(), Some(note));
+        }
+    }
+
+    #[tokio::test]
+    async fn watcher_timeout_is_failed() {
+        let (state, _temp) = automation_test_state().await;
+        let automation = sample_automation("watch-timeout");
+        let record = sample_running_record("timeout-run", &automation.id, "s-target");
+        state.automation_runs.append(&record).await.unwrap();
+        let subscription = crate::daemon::run_loop::subscribe_session_events(
+            Some(0),
+            &state.session_buffer("s-target"),
+            &state.session_event_hub,
+        );
+        spawn_run_watcher_with_timeout(
+            state.clone(),
+            automation,
+            record,
+            subscription,
+            Duration::from_millis(25),
+        );
+        let terminal = wait_for_terminal(&state, "timeout-run").await;
+        assert_eq!(terminal.status, RunStatus::Failed);
+        assert_eq!(terminal.note.as_deref(), Some("watch timeout"));
+    }
+
+    async fn finish_sample_run(
+        state: &Arc<DaemonState>,
+        report_to: crate::daemon::automations::model::ReportTo,
+    ) {
+        let mut automation = sample_automation("finish");
+        automation.report_to = report_to;
+        state
+            .automation_store
+            .insert(automation.clone())
+            .await
+            .unwrap();
+        let record = sample_running_record("target-run", &automation.id, "s-target");
+        state.automation_runs.append(&record).await.unwrap();
+        let subscription = crate::daemon::run_loop::subscribe_session_events(
+            Some(0),
+            &state.session_buffer("s-target"),
+            &state.session_event_hub,
+        );
+        spawn_run_watcher(state.clone(), automation, record, subscription);
+        publish_queued_event(
+            state,
+            "s-target",
+            "target-run",
+            crate::daemon::run_loop::SessionEventKind::TurnDone,
+            serde_json::json!({"finish_reason": "stop"}),
+        );
+        let done = wait_for_terminal(state, "target-run").await;
+        assert_eq!(done.status, RunStatus::Succeeded);
+    }
+
+    #[tokio::test]
+    async fn automation_events_share_global_sequence_and_needs_you_is_optional() {
+        let (state, _temp) = automation_test_state().await;
+        let mut rx = state.global_event_hub.subscribe();
+        state.broadcast_global(
+            GlobalEventKind::AutomationChanged,
+            serde_json::json!({"automation_id": "a-1", "action": "created"}),
+        );
+        finish_sample_run(&state, ReportTo::Both).await;
+
+        async fn next(
+            rx: &mut tokio::sync::broadcast::Receiver<crate::daemon::global_events::GlobalEvent>,
+        ) -> crate::daemon::global_events::GlobalEvent {
+            tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                .await
+                .expect("automation must publish its global event")
+                .unwrap()
+        }
+        let first = next(&mut rx).await;
+        let second = next(&mut rx).await;
+        assert_eq!(first.kind, GlobalEventKind::AutomationChanged);
+        assert_eq!(second.kind, GlobalEventKind::AutomationRunChanged);
+        assert_eq!(second.seq, first.seq + 1);
+        assert_eq!(second.data["run_id"], "target-run");
+        assert_eq!(second.data["status"], "succeeded");
+        assert_eq!(second.data["session_id"], "s-target");
+        assert!(second.data["automation_id"].is_string());
+        assert!(state
+            .needs_you_store
+            .snapshot()
+            .iter()
+            .any(|entry| entry.kind == NeedsYouKind::AutomationResult));
+        assert_eq!(
+            latest(&state, "target-run").await.status,
+            RunStatus::Succeeded
+        );
+        let stored = state
+            .automation_store
+            .list()
+            .await
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        assert_eq!(stored.last_session_id.as_deref(), Some("s-target"));
+        assert!(stored.last_run_at.is_some());
+
+        let notifications: Vec<_> = state
+            .needs_you_store
+            .snapshot()
+            .into_iter()
+            .filter(|entry| entry.kind == NeedsYouKind::AutomationResult)
+            .collect();
+        assert_eq!(notifications.len(), 1);
+        let entry = &notifications[0];
+        assert_eq!(entry.status, NeedsYouStatus::Resolved);
+        assert_eq!(entry.payload["run_id"], "target-run");
+        assert_eq!(entry.payload["status"], "succeeded");
+        assert_eq!(entry.payload["session_id"], "s-target");
+        assert!(entry.payload["automation_id"].is_string());
+        assert_eq!(state.needs_you_store.count_pending(), 0);
+        assert!(state
+            .needs_you_store
+            .undelivered_for_session("s-target")
+            .is_empty());
+        assert_eq!(
+            rx.try_recv().unwrap_err(),
+            tokio::sync::broadcast::error::TryRecvError::Empty,
+            "resolved automation results are not NeedsYou question/permission lifecycle events"
+        );
+
+        finish_sample_run(&state, ReportTo::Session).await;
+        assert_eq!(
+            state
+                .needs_you_store
+                .snapshot()
+                .iter()
+                .filter(|entry| entry.kind == NeedsYouKind::AutomationResult)
+                .count(),
+            1,
+            "ReportTo::Session must not add an automation result notification"
+        );
+    }
+
+    #[tokio::test]
+    async fn precheck_skip_uses_report_to_needs_you_without_creating_a_session() {
+        let (state, _temp) = automation_test_state().await;
+        let mut automation = sample_automation("skipped-notification");
+        automation.report_to = ReportTo::NeedsYou;
+        state
+            .automation_store
+            .insert(automation.clone())
+            .await
+            .unwrap();
+        let invocation = prepare_run(state.clone(), automation, Utc::now(), BTreeSet::new())
+            .await
+            .unwrap();
+        let failure = execute_precheck(
+            &state,
+            &invocation,
+            &Precheck {
+                cmd: failing_test_command(),
+                timeout_secs: 30,
+            },
+            _temp.path(),
+        )
+        .await
+        .unwrap_err();
+        let done = latest(&state, &invocation.run_id).await;
+        assert_eq!(done.status, RunStatus::SkippedPrecheck);
+        let notifications = state.needs_you_store.snapshot();
+        assert_eq!(notifications.len(), 1);
+        assert_eq!(notifications[0].kind, NeedsYouKind::AutomationResult);
+        assert_eq!(notifications[0].status, NeedsYouStatus::Resolved);
+        assert_eq!(notifications[0].payload["status"], "skipped_precheck");
+        assert_eq!(notifications[0].payload["note"], failure.reason);
+        assert!(notifications[0].payload["session_id"].is_null());
+        assert_eq!(state.needs_you_store.count_pending(), 0);
+        assert_no_session(&state).await;
+    }
+
+    #[tokio::test]
+    async fn pre_session_failure_uses_terminal_reporting() {
+        let (state, _temp) = automation_test_state().await;
+        let mut automation = sample_automation("failed-notification");
+        automation.report_to = ReportTo::NeedsYou;
+        automation.target = Target::Workspace {
+            path: _temp.path().join("missing").display().to_string(),
+        };
+        state
+            .automation_store
+            .insert(automation.clone())
+            .await
+            .unwrap();
+        let invocation = prepare_run(state.clone(), automation, Utc::now(), BTreeSet::new())
+            .await
+            .unwrap();
+        let error = execute_run(
+            state.clone(),
+            invocation.clone(),
+            true,
+            "must not run".to_string(),
+        )
+        .await
+        .unwrap_err();
+        let entry = state
+            .needs_you_store
+            .snapshot()
+            .into_iter()
+            .find(|entry| entry.kind == NeedsYouKind::AutomationResult)
+            .expect("pre-session terminal failure should notify NeedsYou");
+        assert_eq!(entry.payload["status"], "failed");
+        assert_eq!(entry.payload["note"], error.to_string());
+        assert!(entry.payload["session_id"].is_null());
     }
 
     async fn assert_no_session(state: &DaemonState) {
@@ -2115,7 +2607,12 @@ mod tests {
             })
             .finish();
         let _guard = tracing::subscriber::set_default(subscriber);
-        spawn_watcher(state.clone(), subscription, record);
+        spawn_run_watcher(
+            state.clone(),
+            sample_automation("terminal-log-automation"),
+            record,
+            subscription,
+        );
         publish_queued_terminal(&state, &session_id, &run_id);
         tokio::time::timeout(Duration::from_secs(5), async {
             while !state.automation_runs.terminal_append_failure_was_observed() {
@@ -2432,7 +2929,7 @@ mod tests {
         state.session_event_hub.send(event).unwrap();
         let mut record = invocation.record.clone();
         record.session_id = Some(existing.id.clone());
-        spawn_watcher(state.clone(), subscription, record);
+        spawn_run_watcher(state.clone(), automation, record, subscription);
         tokio::time::sleep(Duration::from_millis(100)).await;
         let terminal = latest(&state, &run_id).await;
         assert_eq!(terminal.status, RunStatus::Succeeded);

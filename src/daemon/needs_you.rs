@@ -174,6 +174,20 @@ impl NeedsYouStore {
         entry
     }
 
+    /// Insert an already-completed, non-interactive result. Returns `false`
+    /// when its stable id was already present, making terminal retries idempotent.
+    /// Results do not publish the question/permission lifecycle event.
+    pub fn insert_resolved(&self, entry: NeedsYouEntry) -> bool {
+        let mut guard = self.inner.write().expect("needs-you store lock");
+        if guard.iter().any(|existing| existing.id == entry.id) {
+            return false;
+        }
+        guard.insert(0, entry);
+        drop(guard);
+        self.persist_locked_inner();
+        true
+    }
+
     /// Record the first human answer for `id`. Returns `false` when the id
     /// is unknown or already resolved (callers map that to 404/409).
     pub fn mark_resolved(&self, id: &str, resolution: serde_json::Value) -> bool {
@@ -235,7 +249,8 @@ impl NeedsYouStore {
             .expect("needs-you store lock")
             .iter()
             .filter(|e| {
-                e.session_id == session_id
+                matches!(e.kind, NeedsYouKind::Question | NeedsYouKind::Permission)
+                    && e.session_id == session_id
                     && e.status == NeedsYouStatus::Resolved
                     && e.delivered_at.is_none()
             })
@@ -620,5 +635,36 @@ mod tests {
         let store = NeedsYouStore::new(&path);
         assert!(store.load().is_err());
         assert_eq!(store.count_pending(), 0);
+    }
+
+    #[test]
+    fn unknown_future_kind_loads_without_becoming_an_agent_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(NEEDS_YOU_FILE);
+        std::fs::write(
+            &path,
+            serde_json::json!({
+                "version": 1,
+                "entries": [{
+                    "id": "future",
+                    "kind": "future_result_kind",
+                    "session_id": "s-future",
+                    "project": "",
+                    "summary": "future entry",
+                    "payload": {"value": 1},
+                    "status": "resolved",
+                    "created_at": "2026-12-27T10:00:00Z",
+                    "resolved_at": "2026-12-27T10:00:00Z"
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let store = NeedsYouStore::new(&path);
+        store
+            .load()
+            .expect("an unknown future kind must not discard the whole inbox");
+        assert_eq!(store.snapshot().len(), 1);
+        assert!(store.undelivered_for_session("s-future").is_empty());
     }
 }

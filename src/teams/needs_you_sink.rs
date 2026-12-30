@@ -22,6 +22,12 @@ pub enum NeedsYouKind {
     /// Subagent policy `Ask` escalated to the user; `payload` is a
     /// serialized `StructuredApproval` (with `command` truncated).
     Permission,
+    /// Terminal automation output; already resolved and never a human decision.
+    AutomationResult,
+    /// Forward-compatible placeholder. Unknown entries remain visible but are
+    /// never interpreted as questions/permissions or injected as human answers.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Lifecycle of an inbox entry. `pending` entries never expire by time.
