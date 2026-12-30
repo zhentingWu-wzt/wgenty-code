@@ -31,7 +31,8 @@ async fn main() -> anyhow::Result<()> {
     let tool_metrics_cmd = matches!(cli.command, Some(Commands::ToolMetrics { .. }));
     let non_agent_cmd = matches!(
         cli.command,
-        Some(Commands::Config { .. })
+        Some(Commands::Automation { .. })
+            | Some(Commands::Config { .. })
             | Some(Commands::Help { .. })
             | Some(Commands::Init { .. })
             | Some(Commands::Update)

@@ -7,6 +7,201 @@
 use chrono::Utc;
 use reqwest::StatusCode;
 use serde_json::{json, Value};
+
+#[tokio::test]
+async fn automation_cli_create_resume_and_list_roundtrip() {
+    let daemon = spawn_daemon_isolated(|_| {}).await;
+    let mut out = Vec::new();
+    execute_with_client(
+        AutomationCommands::Create(sample_cli_create_args(
+            "cli-standup",
+            daemon._temp.path().display().to_string(),
+        )),
+        &daemon.client,
+        daemon.base.clone(),
+        &mut out,
+    )
+    .await
+    .expect("CLI create through the real router");
+    let create_output = String::from_utf8(out.clone()).expect("UTF-8 create output");
+    assert!(
+        create_output.contains("disabled") && create_output.contains("resume"),
+        "create must explain how to enable the automation: {create_output}"
+    );
+
+    execute_with_client(
+        AutomationCommands::Resume {
+            id: "cli-standup".into(),
+        },
+        &daemon.client,
+        daemon.base.clone(),
+        &mut out,
+    )
+    .await
+    .expect("CLI resume by unique name");
+    out.clear();
+    execute_with_client(
+        AutomationCommands::List { json: false },
+        &daemon.client,
+        daemon.base.clone(),
+        &mut out,
+    )
+    .await
+    .expect("CLI list through the real router");
+    let list_output = String::from_utf8(out).expect("UTF-8 list output");
+    assert!(list_output.contains("ENABLED"), "{list_output}");
+    assert!(list_output.contains("true"), "{list_output}");
+
+    let list = daemon
+        .client
+        .get(automations_url(&daemon))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let row = list["automations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|value| value["name"] == "cli-standup")
+        .expect("created automation");
+    assert_eq!(row["enabled"], true);
+    assert_eq!(row["when"]["expr"], "0 9 * * 1-5");
+    assert_eq!(row["missed_run_grace_minutes"], 15);
+}
+
+#[tokio::test]
+async fn automation_cli_resolves_exact_id_before_unique_name_and_rejects_ambiguity() {
+    let daemon = spawn_daemon_isolated(|_| {}).await;
+    let first = create_automation(
+        &daemon,
+        &json!({
+            "name": "duplicate",
+            "when": {"kind": "now"},
+            "prompt": "first",
+            "target": {"kind": "workspace", "path": "/tmp"}
+        }),
+    )
+    .await;
+    let second = create_automation(
+        &daemon,
+        &json!({
+            "name": "duplicate",
+            "when": {"kind": "now"},
+            "prompt": "second",
+            "target": {"kind": "workspace", "path": "/tmp"}
+        }),
+    )
+    .await;
+
+    let mut out = Vec::new();
+    execute_with_client(
+        AutomationCommands::Show {
+            id: first.id.clone(),
+            json: true,
+        },
+        &daemon.client,
+        daemon.base.clone(),
+        &mut out,
+    )
+    .await
+    .expect("exact id wins even when names are ambiguous");
+    let shown: Value = serde_json::from_slice(&out).expect("show --json");
+    assert_eq!(shown["id"], first.id);
+
+    for action in [
+        AutomationCommands::Pause {
+            id: "duplicate".into(),
+        },
+        AutomationCommands::Resume {
+            id: "duplicate".into(),
+        },
+        AutomationCommands::Run {
+            id: "duplicate".into(),
+        },
+        AutomationCommands::Remove {
+            id: "duplicate".into(),
+        },
+        AutomationCommands::Runs {
+            id: "duplicate".into(),
+            limit: 2,
+            json: true,
+        },
+        AutomationCommands::Edit(EditAutomationArgs {
+            id: "duplicate".into(),
+            name: Some("renamed".into()),
+            cron: None,
+            every: None,
+            tz: None,
+            prompt: None,
+            project: None,
+            workspace: None,
+            session: None,
+            worktree: false,
+            no_worktree: false,
+            session_policy: None,
+            permission_mode: None,
+            allow_yolo: false,
+            precheck_cmd: None,
+            precheck_timeout_secs: None,
+            grace_minutes: None,
+            report_to: None,
+        }),
+    ] {
+        let error = execute_with_client(action, &daemon.client, daemon.base.clone(), &mut out)
+            .await
+            .expect_err("ambiguous name must be rejected before mutation");
+        let message = format!("{error:#}");
+        assert!(message.contains("ambiguous"), "{message}");
+        assert!(message.contains("use id"), "{message}");
+    }
+
+    let error = execute_with_client(
+        AutomationCommands::Pause {
+            id: "does-not-exist".into(),
+        },
+        &daemon.client,
+        daemon.base.clone(),
+        &mut out,
+    )
+    .await
+    .expect_err("missing name must fail");
+    assert!(format!("{error:#}").contains("not found"));
+    let still_there = daemon
+        .client
+        .get(format!("{}/{}", automations_url(&daemon), second.id))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(still_there.status(), StatusCode::OK);
+}
+
+fn sample_cli_create_args(name: &str, project: String) -> CreateAutomationArgs {
+    CreateAutomationArgs {
+        name: name.into(),
+        cron: None,
+        every: Some("weekdays".into()),
+        tz: Some("Asia/Shanghai".into()),
+        prompt: "summarize the repository".into(),
+        project: Some(project),
+        workspace: None,
+        session: None,
+        worktree: true,
+        no_worktree: false,
+        session_policy: Some("reuse".into()),
+        permission_mode: None,
+        allow_yolo: false,
+        precheck_cmd: None,
+        precheck_timeout_secs: None,
+        grace_minutes: Some(15),
+        report_to: None,
+    }
+}
+use wgenty_code::cli::automation_admin::{
+    execute_with_client, AutomationCommands, CreateAutomationArgs, EditAutomationArgs,
+};
 use wgenty_code::daemon::automations::model::{
     Automation, PermissionModeSetting, RunFlag, RunRecord, RunStatus,
 };
@@ -204,6 +399,28 @@ async fn http_run_and_static_rerun_route_preserve_audit_fields() {
     assert_eq!(manual.flags, vec![RunFlag::Manual]);
     assert!(manual.scheduled_for >= before && manual.scheduled_for <= after);
 
+    // The accepted Running row is appended asynchronously after the response.
+    // Wait for it before writing Failed: RunLog is append-only and the last
+    // row per run_id wins, so racing this fixture would overwrite Failed.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let current = daemon
+                .state
+                .automation_runs
+                .get(&manual.run_id)
+                .await
+                .expect("read accepted running row");
+            if current.is_some_and(|record| {
+                record.status == RunStatus::Running && record.session_id.is_some()
+            }) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("accepted Running audit row must be persisted");
+
     // Reuse the public RunLog state seam to finish the run as failed. No new
     // production endpoint or executor hook is needed for this fixture.
     let mut failed = manual.clone();
@@ -244,7 +461,7 @@ async fn http_run_and_static_rerun_route_preserve_audit_fields() {
     let history: Vec<RunRecord> = response.json().await.expect("run history JSON");
     assert!(history
         .iter()
-        .any(|record| { record.run_id == failed.run_id && record.status == RunStatus::Failed }));
+        .any(|record| record.run_id == failed.run_id && record.status == RunStatus::Failed));
     assert!(history
         .iter()
         .any(|record| record.run_id == rerun.run_id && record.flags == vec![RunFlag::Rerun]));

@@ -5,6 +5,7 @@
 //! the ratatui terminal UI. No Node.js/npm dependency required.
 
 pub mod args;
+pub mod automation_admin;
 pub mod branding;
 pub mod commands;
 pub mod daemon_admin;
@@ -15,6 +16,7 @@ pub mod tool_metrics;
 pub mod usage;
 
 pub use args::Cli;
+pub use automation_admin::AutomationCommands;
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -142,6 +144,12 @@ pub enum Commands {
     Services {
         #[command(subcommand)]
         action: ServiceCommands,
+    },
+
+    /// Manage scheduled automations through the running daemon
+    Automation {
+        #[command(subcommand)]
+        action: Box<AutomationCommands>,
     },
 
     /// Run an agent
