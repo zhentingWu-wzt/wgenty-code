@@ -15,7 +15,7 @@ use crate::tools::meta::team_message::TeamMessageTool;
 use crate::tools::{CheckpointManager, CheckpointStore, ToolExecutor, ToolRegistry};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::RwLock;
@@ -937,6 +937,8 @@ pub struct DaemonState {
     /// Readers take the latest line per `run_id`, so a run's `running` row is
     /// superseded by its terminal row without rewriting the file.
     pub automation_runs: Arc<crate::daemon::automations::store::RunLog>,
+    /// Process-local one-shot guard for the production scheduler loop.
+    automation_scheduler_started: AtomicBool,
     /// Per-session event sequence counters. `SessionEvent.seq` must be
     /// monotonic per session across runs (client reconnect dedup/resume
     /// contract), so the counter outlives any single run's `DaemonEventSink`.
@@ -1744,6 +1746,7 @@ impl DaemonState {
             session_runs: crate::daemon::run_loop::RunRegistry::new(),
             automation_store,
             automation_runs,
+            automation_scheduler_started: AtomicBool::new(false),
             session_seq_counters: Arc::new(std::sync::RwLock::new(HashMap::new())),
             session_buffers: Arc::new(std::sync::RwLock::new(HashMap::new())),
             shell: Arc::new(crate::daemon::shell::SessionShellManager::new()),
@@ -2154,6 +2157,18 @@ impl DaemonState {
             .write()
             .await
             .allow_continuation(session_id);
+    }
+
+    /// Start exactly one automation loop after the daemon state has its final
+    /// stores. Definition/history failures are contained by each scheduler tick.
+    pub fn start_automation_scheduler(self: &Arc<Self>) {
+        if self
+            .automation_scheduler_started
+            .swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+        let _task = crate::daemon::automations::scheduler::spawn_scheduler(self.clone());
     }
 
     /// Start the daemon-owned continuation scheduler once `DaemonState` is in
