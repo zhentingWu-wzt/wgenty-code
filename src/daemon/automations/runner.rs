@@ -480,6 +480,9 @@ async fn finish_run(
             created_at: now,
             resolved_at: Some(now),
             resolution: None,
+            // Non-interactive results need no agent delivery. This starts the
+            // retention window immediately; it does NOT mean the result was
+            // injected into session history or a turn's input context.
             delivered_at: Some(now),
         };
         let _ = state.needs_you_store.insert_resolved(entry);
@@ -1376,13 +1379,27 @@ mod tests {
         }
         let first = next(&mut rx).await;
         let second = next(&mut rx).await;
+        let third = next(&mut rx).await;
         assert_eq!(first.kind, GlobalEventKind::AutomationChanged);
-        assert_eq!(second.kind, GlobalEventKind::AutomationRunChanged);
+        assert_eq!(second.kind, GlobalEventKind::NeedsYouChanged);
         assert_eq!(second.seq, first.seq + 1);
-        assert_eq!(second.data["run_id"], "target-run");
-        assert_eq!(second.data["status"], "succeeded");
+        assert_eq!(third.kind, GlobalEventKind::AutomationRunChanged);
+        assert_eq!(third.seq, second.seq + 1);
+        assert_eq!(third.data["run_id"], "target-run");
+        assert_eq!(third.data["status"], "succeeded");
+        assert_eq!(third.data["session_id"], "s-target");
+        assert!(third.data["automation_id"].is_string());
+        assert_eq!(second.data["id"], "automation-result:target-run");
+        assert_eq!(second.data["kind"], "automation_result");
+        assert_eq!(second.data["status"], "resolved");
         assert_eq!(second.data["session_id"], "s-target");
-        assert!(second.data["automation_id"].is_string());
+        assert_eq!(
+            second.data["summary"],
+            format!(
+                "Automation {}: Succeeded",
+                third.data["automation_id"].as_str().unwrap()
+            )
+        );
         assert!(state
             .needs_you_store
             .snapshot()
@@ -1421,23 +1438,52 @@ mod tests {
             .needs_you_store
             .undelivered_for_session("s-target")
             .is_empty());
-        assert_eq!(
-            rx.try_recv().unwrap_err(),
-            tokio::sync::broadcast::error::TryRecvError::Empty,
-            "resolved automation results are not NeedsYou question/permission lifecycle events"
-        );
+    }
 
-        finish_sample_run(&state, ReportTo::Session).await;
-        assert_eq!(
-            state
-                .needs_you_store
-                .snapshot()
-                .iter()
-                .filter(|entry| entry.kind == NeedsYouKind::AutomationResult)
-                .count(),
-            1,
-            "ReportTo::Session must not add an automation result notification"
-        );
+    #[tokio::test]
+    async fn report_to_session_persists_real_history_without_result_notifications() {
+        let (state, _temp, _first_started, _release_first, _block_first) =
+            successful_automation_test_state().await;
+        let mut automation = sample_repo_automation(false, SessionPolicy::Fresh);
+        automation.report_to = ReportTo::Session;
+        automation.prompt = "session history survives without notifications".to_string();
+        let session =
+            execute_prepared(state.clone(), automation, Utc::now(), BTreeSet::new(), true)
+                .await
+                .expect("real automation run is accepted");
+        let session_id = session.session_id.expect("automation session id");
+        let terminal = wait_for_terminal(&state, &session.run_id).await;
+        assert_eq!(terminal.status, RunStatus::Succeeded);
+
+        let persisted = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let Some((_, session)) = state.resolve_session(&session_id).await else {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    continue;
+                };
+                if session
+                    .messages
+                    .iter()
+                    .any(|message| message.role == "assistant" && message.content == "done")
+                {
+                    break session;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("real post_run final history save completes");
+        assert!(persisted.messages.iter().any(|message| {
+            message.role == "user"
+                && message
+                    .content
+                    .contains("session history survives without notifications")
+        }));
+        assert!(!state
+            .needs_you_store
+            .snapshot()
+            .iter()
+            .any(|entry| entry.kind == NeedsYouKind::AutomationResult));
     }
 
     #[tokio::test]
@@ -3070,7 +3116,10 @@ mod tests {
         let session_id = record.session_id.as_deref().unwrap();
         let session = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                let (_, session) = state.resolve_session(session_id).await.unwrap();
+                let Some((_, session)) = state.resolve_session(session_id).await else {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    continue;
+                };
                 if !session.messages.is_empty() {
                     break session;
                 }
