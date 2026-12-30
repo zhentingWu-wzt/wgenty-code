@@ -19,6 +19,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
+#[cfg(test)]
+use super::model::RunStatus;
 use super::model::{Automation, RunRecord};
 
 /// Startup dedup key: automation id + the scheduled instant of a run.
@@ -250,6 +252,8 @@ pub struct AutomationStore {
     path: PathBuf,
     #[cfg(test)]
     fail_next_set_last_run: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    block_next_set_last_run: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
 }
 
 impl AutomationStore {
@@ -258,12 +262,21 @@ impl AutomationStore {
             path: path.into(),
             #[cfg(test)]
             fail_next_set_last_run: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            block_next_set_last_run: std::sync::Mutex::new(None),
         }
     }
 
     #[cfg(test)]
     pub fn fail_next_set_last_run(&self) {
         self.fail_next_set_last_run.store(true, Ordering::Release);
+    }
+
+    #[cfg(test)]
+    pub fn block_next_set_last_run(&self) -> tokio::sync::oneshot::Sender<()> {
+        let (release, wait) = tokio::sync::oneshot::channel();
+        *self.block_next_set_last_run.lock().unwrap() = Some(wait);
+        release
     }
 
     /// Load and validate the document. Missing files yield an empty document;
@@ -398,6 +411,12 @@ impl AutomationStore {
         if self.fail_next_set_last_run.swap(false, Ordering::AcqRel) {
             bail!("injected set_last_run failure");
         }
+        #[cfg(test)]
+        let wait = self.block_next_set_last_run.lock().unwrap().take();
+        #[cfg(test)]
+        if let Some(wait) = wait {
+            let _ = wait.await;
+        }
         let session_id = session_id.map(str::to_string);
         self.mutate(id, |a| {
             a.last_run_at = Some(at);
@@ -530,7 +549,9 @@ impl RunLog {
     /// ends with `\n`, flushes (and syncs) before returning.
     pub async fn append(&self, record: &RunRecord) -> anyhow::Result<()> {
         #[cfg(test)]
-        if record.session_id.is_some()
+        if record.status == RunStatus::Running
+            && record.finished_at.is_none()
+            && record.session_id.is_some()
             && self
                 .fail_next_session_running_append
                 .swap(false, Ordering::AcqRel)
@@ -544,7 +565,6 @@ impl RunLog {
                 .fail_next_session_terminal_append
                 .swap(false, Ordering::AcqRel)
         {
-            #[cfg(test)]
             self.terminal_append_failure_observed
                 .store(true, Ordering::Release);
             bail!("injected terminal append failure");
