@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import * as Dialog from "@radix-ui/react-dialog";
 import { Clock3, History, Pencil, Play, Plus, Trash2, X } from "lucide-react";
 import type { DaemonClient } from "../../api/client";
 import type {
@@ -17,6 +18,7 @@ import { Button } from "../../components/ui/button";
 
 interface AutomationFormProps {
   initial?: Automation;
+  client?: DaemonClient;
   onSubmit: (value: AutomationInput | AutomationPatch) => void | Promise<void>;
   onCancel: () => void;
 }
@@ -75,10 +77,12 @@ const fieldClass =
   "w-full rounded-md border border-border bg-background px-2 py-1.5 text-[13px] outline-none focus-visible:border-primary focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50";
 const labelClass = "flex flex-col gap-1 text-[12px] text-muted-foreground";
 
-/** Controlled create/edit form. It builds wire values but never owns HTTP or
- * automation state. Cron and IANA validation remain daemon-authoritative. */
-export function AutomationForm({ initial, onSubmit, onCancel }: AutomationFormProps) {
+/** Controlled create/edit form. It builds wire values but never owns automation
+ * state. Edits GET a fresh baseline before diffing only locally touched fields;
+ * cron and IANA validation remain daemon-authoritative. */
+export function AutomationForm({ initial, client, onSubmit, onCancel }: AutomationFormProps) {
   const [form, setForm] = useState(() => formState(initial));
+  const original = useRef(form);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const update = <K extends keyof FormState>(key: K, value: FormState[K]) =>
@@ -89,7 +93,7 @@ export function AutomationForm({ initial, onSubmit, onCancel }: AutomationFormPr
       setForm((current) => ({ ...current, [key]: value }));
     };
 
-  const submit = (event: FormEvent) => {
+  const submit = async (event: FormEvent) => {
     event.preventDefault();
     setError(null);
     if (!form.name.trim()) return setError("Name is required.");
@@ -136,33 +140,48 @@ export function AutomationForm({ initial, onSubmit, onCancel }: AutomationFormPr
         allow_yolo: form.permissionMode === "yolo" && form.allowYolo,
       };
     } else {
-      const patch: AutomationPatch = {
-        allow_yolo: form.permissionMode === "yolo" && form.allowYolo,
-      };
-      if (form.name.trim() !== initial.name) patch.name = form.name.trim();
-      if (!sameJson(when, initial.when)) patch.when = when;
-      if (form.prompt.trim() !== initial.prompt) patch.prompt = form.prompt.trim();
-      if (!sameJson(target, initial.target)) patch.target = target;
-      if (form.sessionPolicy !== initial.session_policy) patch.session_policy = form.sessionPolicy;
-      if (form.reportTo !== initial.report_to) patch.report_to = form.reportTo;
-      if (form.permissionMode !== initial.permission_mode)
+      const baseline = client ? await client.getAutomation(initial.id) : initial;
+      const changedLocally = (...keys: (keyof FormState)[]) =>
+        keys.some((key) => form[key] !== original.current[key]);
+      const patch: AutomationPatch = {};
+      if (changedLocally("name") && form.name.trim() !== baseline.name)
+        patch.name = form.name.trim();
+      if (changedLocally("cron", "tz") && !sameJson(when, baseline.when)) patch.when = when;
+      if (changedLocally("prompt") && form.prompt.trim() !== baseline.prompt)
+        patch.prompt = form.prompt.trim();
+      if (
+        changedLocally("targetKind", "project", "worktree", "workspacePath", "targetSessionId") &&
+        !sameJson(target, baseline.target)
+      )
+        patch.target = target;
+      if (changedLocally("sessionPolicy") && form.sessionPolicy !== baseline.session_policy)
+        patch.session_policy = form.sessionPolicy;
+      if (changedLocally("reportTo") && form.reportTo !== baseline.report_to)
+        patch.report_to = form.reportTo;
+      if (changedLocally("permissionMode") && form.permissionMode !== baseline.permission_mode) {
         patch.permission_mode = form.permissionMode;
-      if (form.enabled !== initial.enabled) patch.enabled = form.enabled;
-      if (!sameJson(precheck, initial.precheck)) patch.precheck = precheck;
-      if (grace !== initial.missed_run_grace_minutes) patch.missed_run_grace_minutes = grace;
+        if (form.permissionMode === "yolo") patch.allow_yolo = form.allowYolo;
+      }
+      if (changedLocally("enabled") && form.enabled !== baseline.enabled)
+        patch.enabled = form.enabled;
+      if (
+        changedLocally("precheckCommand", "precheckTimeout") &&
+        !sameJson(precheck, baseline.precheck)
+      )
+        patch.precheck = precheck;
+      if (changedLocally("grace") && grace !== baseline.missed_run_grace_minutes)
+        patch.missed_run_grace_minutes = grace;
       value = patch;
     }
 
     setBusy(true);
-    void (async () => {
-      try {
-        await onSubmit(value);
-      } catch (submissionError) {
-        setError(errorText(submissionError));
-      } finally {
-        setBusy(false);
-      }
-    })();
+    try {
+      await onSubmit(value);
+    } catch (submissionError) {
+      setError(errorText(submissionError));
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -446,6 +465,7 @@ export function RunHistory({ automationId, client, onRerun, onOpenSession }: Run
   const [error, setError] = useState<string | null>(null);
   const [busyRun, setBusyRun] = useState<string | null>(null);
   const mounted = useRef(true);
+  const generation = useRef(0);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -454,27 +474,29 @@ export function RunHistory({ automationId, client, onRerun, onOpenSession }: Run
   }, []);
 
   const refresh = useCallback(async () => {
+    const request = ++generation.current;
     try {
       const next = await client.listAutomationRuns(automationId, 100);
-      if (mounted.current) {
+      if (mounted.current && request === generation.current) {
         setHistory({ automationId, records: next });
         setError(null);
       }
     } catch (loadError) {
-      if (mounted.current) setError(errorText(loadError));
+      if (mounted.current && request === generation.current) setError(errorText(loadError));
     }
   }, [automationId, client]);
 
   useEffect(() => {
+    const request = ++generation.current;
     client
       .listAutomationRuns(automationId, 100)
       .then((next) => {
-        if (!mounted.current) return;
+        if (!mounted.current || request !== generation.current) return;
         setHistory({ automationId, records: next });
         setError(null);
       })
       .catch((loadError) => {
-        if (mounted.current) setError(errorText(loadError));
+        if (mounted.current && request === generation.current) setError(errorText(loadError));
       });
     const seen = new Set<number>();
     const unsubscribe = wsChannel.subscribeGlobal((event: GlobalEvent) => {
@@ -487,7 +509,11 @@ export function RunHistory({ automationId, client, onRerun, onOpenSession }: Run
       seen.add(event.seq);
       void refresh();
     });
-    return unsubscribe;
+    const unsubReconnected = wsChannel.onReconnected(() => void refresh());
+    return () => {
+      unsubscribe();
+      unsubReconnected();
+    };
   }, [automationId, client, refresh]);
 
   const rerun = async (record: RunRecord) => {
@@ -602,9 +628,11 @@ export function AutomationsPanel({ client, onOpenSession }: AutomationsPanelProp
   const [showCreate, setShowCreate] = useState(false);
   const [editing, setEditing] = useState<Automation | null>(null);
   const [historyId, setHistoryId] = useState<string | null>(null);
+  const panelContent = useRef<HTMLDivElement>(null);
   const closeHistory = useRef<HTMLButtonElement>(null);
   const historyTrigger = useRef<HTMLButtonElement | null>(null);
   const mounted = useRef(true);
+  const generation = useRef(0);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -612,28 +640,36 @@ export function AutomationsPanel({ client, onOpenSession }: AutomationsPanelProp
     };
   }, []);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (): Promise<string | null> => {
+    const request = ++generation.current;
     try {
       const response = await client.listAutomations();
-      if (mounted.current) {
+      if (mounted.current && request === generation.current) {
         setAutomations(response.automations);
         setError(null);
+        return null;
       }
     } catch (loadError) {
-      if (mounted.current) setError(errorText(loadError));
+      if (mounted.current && request === generation.current) {
+        const message = errorText(loadError);
+        setError(message);
+        return message;
+      }
     }
+    return null;
   }, [client]);
 
   useEffect(() => {
+    const request = ++generation.current;
     client
       .listAutomations()
       .then((response) => {
-        if (!mounted.current) return;
+        if (!mounted.current || request !== generation.current) return;
         setAutomations(response.automations);
         setError(null);
       })
       .catch((loadError) => {
-        if (mounted.current) setError(errorText(loadError));
+        if (mounted.current && request === generation.current) setError(errorText(loadError));
       });
     const seen = new Set<number>();
     const unsubscribe = wsChannel.subscribeGlobal((event: GlobalEvent) => {
@@ -653,20 +689,10 @@ export function AutomationsPanel({ client, onOpenSession }: AutomationsPanelProp
   }, [client, refresh]);
 
   useEffect(() => {
-    if (historyId) closeHistory.current?.focus();
-  }, [historyId]);
-
-  useEffect(() => {
-    if (!historyId) historyTrigger.current?.focus();
-  }, [historyId]);
-
-  useEffect(() => {
-    if (!historyId) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setHistoryId(null);
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
+    const background = panelContent.current;
+    if (!historyId || !background) return;
+    background.setAttribute("inert", "");
+    return () => background.removeAttribute("inert");
   }, [historyId]);
 
   const act = async (id: string, action: () => Promise<unknown>) => {
@@ -674,8 +700,15 @@ export function AutomationsPanel({ client, onOpenSession }: AutomationsPanelProp
     setError(null);
     setNotice(null);
     try {
-      await action();
-      await refresh();
+      const acceptedRunId = (await action()) as string | undefined;
+      if (typeof acceptedRunId === "string" && mounted.current) {
+        setNotice(`Run accepted: ${acceptedRunId}`);
+        const refreshError = await refresh();
+        if (refreshError && mounted.current)
+          setError(`Run ${acceptedRunId} was accepted, but refresh failed: ${refreshError}`);
+      } else {
+        await refresh();
+      }
     } catch (actionError) {
       if (mounted.current) setError(errorText(actionError));
     } finally {
@@ -694,7 +727,7 @@ export function AutomationsPanel({ client, onOpenSession }: AutomationsPanelProp
   const selectedHistory = automations?.find((item) => item.id === historyId);
 
   return (
-    <div className="mx-auto flex w-full max-w-5xl flex-col gap-3 p-3 sm:p-5">
+    <div ref={panelContent} className="mx-auto flex w-full max-w-5xl flex-col gap-3 p-3 sm:p-5">
       <header className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="text-lg font-semibold">Automations</h1>
@@ -750,6 +783,7 @@ export function AutomationsPanel({ client, onOpenSession }: AutomationsPanelProp
       {editing && (
         <AutomationForm
           initial={editing}
+          client={client}
           onSubmit={save}
           onCancel={() => {
             setEditing(null);
@@ -824,7 +858,7 @@ export function AutomationsPanel({ client, onOpenSession }: AutomationsPanelProp
                   onClick={() =>
                     void act(item.id, async () => {
                       const accepted = await client.runAutomation(item.id);
-                      if (mounted.current) setNotice(`Run accepted: ${accepted.run_id}`);
+                      return accepted.run_id;
                     })
                   }
                 >
@@ -878,41 +912,71 @@ export function AutomationsPanel({ client, onOpenSession }: AutomationsPanelProp
           ))}
         </ul>
       )}
-      {selectedHistory && (
-        <div
-          className="fixed inset-0 z-50 flex justify-end bg-background/70 p-2 backdrop-blur-[1px] sm:p-4"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setHistoryId(null);
-          }}
-        >
-          <section
-            role="dialog"
-            aria-modal="true"
-            aria-label={`${selectedHistory.name} run history`}
-            className="flex h-full w-full max-w-lg flex-col gap-3 overflow-y-auto rounded-md border border-border bg-card p-4 shadow-lg"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-[14px] font-semibold">{selectedHistory.name} run history</h2>
-              <Button
-                ref={closeHistory}
-                type="button"
-                size="icon"
-                variant="ghost"
-                aria-label="Close run history"
-                onClick={() => setHistoryId(null)}
-              >
-                <X size={15} />
-              </Button>
-            </div>
-            <RunHistory
-              automationId={selectedHistory.id}
-              client={client}
-              onRerun={(runId) => act(selectedHistory.id, () => client.rerunAutomationRun(runId))}
-              onOpenSession={onOpenSession}
-            />
-          </section>
-        </div>
-      )}
+      <Dialog.Root
+        open={selectedHistory !== undefined}
+        onOpenChange={(open) => {
+          if (!open) setHistoryId(null);
+        }}
+      >
+        {selectedHistory && (
+          <Dialog.Portal>
+            <Dialog.Overlay className="fixed inset-0 z-50 bg-background/70 backdrop-blur-[1px]" />
+            <Dialog.Content
+              aria-modal="true"
+              aria-label={`${selectedHistory.name} run history`}
+              className="fixed inset-y-0 right-0 z-50 m-2 flex w-[calc(100%-1rem)] max-w-lg flex-col gap-3 overflow-y-auto rounded-md border border-border bg-card p-4 shadow-lg sm:m-4"
+              onOpenAutoFocus={(event) => {
+                event.preventDefault();
+                closeHistory.current?.focus();
+              }}
+              onCloseAutoFocus={(event) => {
+                event.preventDefault();
+                historyTrigger.current?.focus();
+              }}
+              onKeyDown={(event) => {
+                if (event.key !== "Tab") return;
+                const focusable = Array.from(
+                  event.currentTarget.querySelectorAll<HTMLElement>(
+                    'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+                  ),
+                );
+                const first = focusable[0];
+                const last = focusable.at(-1);
+                if (!first || !last) return;
+                if (event.shiftKey && document.activeElement === first) {
+                  event.preventDefault();
+                  last.focus();
+                } else if (!event.shiftKey && document.activeElement === last) {
+                  event.preventDefault();
+                  first.focus();
+                }
+              }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <Dialog.Title className="text-[14px] font-semibold">
+                  {selectedHistory.name} run history
+                </Dialog.Title>
+                <Button
+                  ref={closeHistory}
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  aria-label="Close run history"
+                  onClick={() => setHistoryId(null)}
+                >
+                  <X size={15} />
+                </Button>
+              </div>
+              <RunHistory
+                automationId={selectedHistory.id}
+                client={client}
+                onRerun={(runId) => act(selectedHistory.id, () => client.rerunAutomationRun(runId))}
+                onOpenSession={onOpenSession}
+              />
+            </Dialog.Content>
+          </Dialog.Portal>
+        )}
+      </Dialog.Root>
     </div>
   );
 }

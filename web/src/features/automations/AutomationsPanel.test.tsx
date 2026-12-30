@@ -89,7 +89,7 @@ interface AutomationClientStub {
 function automationClientStub(): AutomationClientStub {
   return {
     listAutomations: vi.fn().mockResolvedValue({ automations: [automation()] }),
-    getAutomation: vi.fn(),
+    getAutomation: vi.fn().mockImplementation(async () => automation()),
     createAutomation: vi.fn().mockResolvedValue(automation()),
     patchAutomation: vi.fn().mockResolvedValue(automation()),
     deleteAutomation: vi.fn().mockResolvedValue(undefined),
@@ -104,6 +104,16 @@ function automationClientStub(): AutomationClientStub {
 
 function asClient(stub: AutomationClientStub): DaemonClient {
   return stub as unknown as DaemonClient;
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
 }
 
 async function fillRequiredForm(user: ReturnType<typeof userEvent.setup>) {
@@ -125,6 +135,61 @@ beforeEach(() => {
 });
 
 describe("AutomationsPanel", () => {
+  it("keeps the newest list response when an older request resolves last", async () => {
+    const client = automationClientStub();
+    const first = deferred<{ automations: Automation[] }>();
+    const newest = deferred<{ automations: Automation[] }>();
+    client.listAutomations
+      .mockReset()
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => newest.promise);
+    render(<AutomationsPanel client={asClient(client)} onOpenSession={vi.fn()} />);
+
+    await act(async () => {
+      serverSendGlobal({ seq: 90, kind: "automation_changed", data: { automation_id: "a1" } });
+    });
+    await waitFor(() => expect(client.listAutomations).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      newest.resolve({ automations: [automation({ id: "new", name: "newest schedule" })] });
+      await newest.promise;
+    });
+    expect(await screen.findByText("newest schedule")).toBeInTheDocument();
+
+    await act(async () => {
+      first.resolve({ automations: [automation({ id: "old", name: "stale schedule" })] });
+      await first.promise;
+    });
+    expect(screen.getByText("newest schedule")).toBeInTheDocument();
+    expect(screen.queryByText("stale schedule")).not.toBeInTheDocument();
+  });
+
+  it("ignores an older list failure after a newer refresh succeeds", async () => {
+    const client = automationClientStub();
+    const first = deferred<{ automations: Automation[] }>();
+    const newest = deferred<{ automations: Automation[] }>();
+    client.listAutomations
+      .mockReset()
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => newest.promise);
+    render(<AutomationsPanel client={asClient(client)} onOpenSession={vi.fn()} />);
+
+    await act(async () => {
+      serverSendGlobal({ seq: 91, kind: "automation_changed", data: { automation_id: "a1" } });
+    });
+    await act(async () => {
+      newest.resolve({ automations: [automation({ name: "current" })] });
+      await newest.promise;
+    });
+    expect(await screen.findByText("current")).toBeInTheDocument();
+
+    await act(async () => {
+      first.reject(new Error("stale offline error"));
+      await Promise.resolve();
+    });
+    expect(screen.getByText("current")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
   it("renders daemon fields, performs authoritative actions, and refreshes on deduped events", async () => {
     const user = userEvent.setup();
     const client = automationClientStub();
@@ -146,6 +211,7 @@ describe("AutomationsPanel", () => {
     expect(client.resumeAutomation).toHaveBeenCalledWith("a1");
     await waitFor(() => expect(client.listAutomations).toHaveBeenCalledTimes(2));
     expect(screen.getByRole("button", { name: "Resume standup" })).toBeEnabled();
+    expect(screen.queryByText(/run accepted:/i)).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Run now standup" }));
     expect(client.runAutomation).toHaveBeenCalledWith("a1");
@@ -227,6 +293,59 @@ describe("AutomationsPanel", () => {
     expect(historyTrigger).toHaveFocus();
     await user.click(screen.getByRole("button", { name: "History standup" }));
     expect(await screen.findByRole("dialog", { name: /standup run history/i })).toBeInTheDocument();
+  });
+
+  it("keeps the accepted run notice and explains a following refresh failure", async () => {
+    const user = userEvent.setup();
+    const client = automationClientStub();
+    client.listAutomations
+      .mockResolvedValueOnce({ automations: [automation()] })
+      .mockRejectedValueOnce(new Error("refresh offline"));
+    render(<AutomationsPanel client={asClient(client)} onOpenSession={vi.fn()} />);
+
+    await user.click(await screen.findByRole("button", { name: "Run now standup" }));
+    expect(await screen.findByText(/run accepted: run-new/i)).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /run-new.*accepted.*refresh.*failed.*refresh offline/i,
+    );
+  });
+
+  it("traps Tab within run history and restores the trigger focus on Escape", async () => {
+    const user = userEvent.setup();
+    const client = automationClientStub();
+    render(<AutomationsPanel client={asClient(client)} onOpenSession={vi.fn()} />);
+    const historyTrigger = await screen.findByRole("button", { name: "History standup" });
+    await user.click(historyTrigger);
+
+    const close = screen.getByRole("button", { name: "Close run history" });
+    const rerun = await screen.findByRole("button", { name: "Rerun run run-new" });
+    const session = screen.getByRole("link", { name: "Open session session-1" });
+    expect(close).toHaveFocus();
+    await user.tab();
+    expect(rerun).toHaveFocus();
+    await user.tab();
+    expect(session).toHaveFocus();
+    await user.tab();
+    expect(close).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(session).toHaveFocus();
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(historyTrigger).toHaveFocus();
+  });
+
+  it("makes the panel background inert only while run history is open", async () => {
+    const user = userEvent.setup();
+    const client = automationClientStub();
+    render(<AutomationsPanel client={asClient(client)} onOpenSession={vi.fn()} />);
+    const newAutomation = await screen.findByRole("button", { name: "New automation" });
+    await user.click(screen.getByRole("button", { name: "History standup" }));
+
+    expect(await screen.findByRole("dialog")).toHaveAttribute("aria-modal", "true");
+    expect(newAutomation.closest("[inert]")).not.toBeNull();
+    await user.click(screen.getByRole("button", { name: "Close run history" }));
+    expect(newAutomation.closest("[inert]")).toBeNull();
   });
 
   it("shows concrete load and mutation errors without inventing a new state", async () => {
@@ -317,15 +436,49 @@ describe("AutomationsPanel", () => {
     await user.click(screen.getByRole("button", { name: "Save changes" }));
     expect(client.patchAutomation).toHaveBeenCalledWith("a1", {
       name: "standup updated",
-      allow_yolo: false,
     });
+  });
+
+  it("rebases an open edit onto a fresh GET after another client changes the schedule", async () => {
+    const user = userEvent.setup();
+    const client = automationClientStub();
+    const remote = automation({
+      name: "remote name",
+      prompt: "Remote prompt",
+      when: { kind: "cron", expr: "30 11 * * 2", tz: "UTC" },
+      updated_at: "2026-12-30T00:00:00Z",
+    });
+    client.listAutomations
+      .mockResolvedValueOnce({ automations: [automation()] })
+      .mockResolvedValueOnce({ automations: [remote] })
+      .mockResolvedValue({ automations: [remote] });
+    client.getAutomation.mockResolvedValue(remote);
+    render(<AutomationsPanel client={asClient(client)} onOpenSession={vi.fn()} />);
+    await user.click(await screen.findByRole("button", { name: "Edit standup" }));
+
+    await act(async () => {
+      serverSendGlobal({ seq: 92, kind: "automation_changed", data: { automation_id: "a1" } });
+    });
+    expect(await screen.findByText("remote name")).toBeInTheDocument();
+    await user.clear(screen.getByLabelText("Name"));
+    await user.type(screen.getByLabelText("Name"), "local name");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => expect(client.patchAutomation).toHaveBeenCalled());
+    expect(client.getAutomation).toHaveBeenCalledWith("a1");
+    expect(client.getAutomation.mock.invocationCallOrder[0]).toBeLessThan(
+      client.patchAutomation.mock.invocationCallOrder[0],
+    );
+    expect(client.patchAutomation).toHaveBeenCalledWith("a1", { name: "local name" });
   });
 
   it("supports explicit precheck clearing on edit", async () => {
     const user = userEvent.setup();
     const client = automationClientStub();
+    const existing = automation({ precheck: { cmd: "true", timeout_secs: 60 } });
+    client.getAutomation.mockResolvedValue(existing);
     client.listAutomations.mockResolvedValue({
-      automations: [automation({ precheck: { cmd: "true", timeout_secs: 60 } })],
+      automations: [existing],
     });
     render(<AutomationsPanel client={asClient(client)} onOpenSession={vi.fn()} />);
     await user.click(await screen.findByRole("button", { name: "Edit standup" }));
@@ -333,7 +486,6 @@ describe("AutomationsPanel", () => {
     await user.click(screen.getByRole("button", { name: "Save changes" }));
     expect(client.patchAutomation).toHaveBeenCalledWith("a1", {
       precheck: null,
-      allow_yolo: false,
     });
   });
 
@@ -453,6 +605,104 @@ describe("AutomationForm", () => {
 });
 
 describe("RunHistory", () => {
+  it("keeps the newest history response when an older request resolves last", async () => {
+    const client = automationClientStub();
+    const first = deferred<RunRecord[]>();
+    const newest = deferred<RunRecord[]>();
+    client.listAutomationRuns
+      .mockReset()
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => newest.promise);
+    render(
+      <RunHistory
+        automationId="a1"
+        client={asClient(client)}
+        onRerun={vi.fn()}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    await act(async () => {
+      serverSendGlobal({
+        seq: 93,
+        kind: "automation_run_changed",
+        data: { automation_id: "a1", run_id: "run-new" },
+      });
+    });
+    await act(async () => {
+      newest.resolve([run({ run_id: "latest", status: "succeeded" })]);
+      await newest.promise;
+    });
+    expect(await screen.findByText("succeeded")).toBeInTheDocument();
+
+    await act(async () => {
+      first.resolve([run({ run_id: "stale", status: "failed" })]);
+      await first.promise;
+    });
+    expect(screen.getByText("succeeded")).toBeInTheDocument();
+    expect(screen.queryByText("failed")).not.toBeInTheDocument();
+  });
+
+  it("ignores an older history failure after a newer refresh succeeds", async () => {
+    const client = automationClientStub();
+    const first = deferred<RunRecord[]>();
+    const newest = deferred<RunRecord[]>();
+    client.listAutomationRuns
+      .mockReset()
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => newest.promise);
+    render(
+      <RunHistory
+        automationId="a1"
+        client={asClient(client)}
+        onRerun={vi.fn()}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    await act(async () => {
+      serverSendGlobal({
+        seq: 94,
+        kind: "automation_run_changed",
+        data: { automation_id: "a1", run_id: "run-new" },
+      });
+    });
+    await act(async () => {
+      newest.resolve([run({ run_id: "latest", status: "succeeded" })]);
+      await newest.promise;
+    });
+    expect(await screen.findByText("succeeded")).toBeInTheDocument();
+
+    await act(async () => {
+      first.reject(new Error("stale history error"));
+      await Promise.resolve();
+    });
+    expect(screen.getByText("succeeded")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("reads back the current history after a websocket reconnect", async () => {
+    const client = automationClientStub();
+    client.listAutomationRuns
+      .mockResolvedValueOnce([run({ status: "running", finished_at: null })])
+      .mockResolvedValueOnce([run({ run_id: "after-reconnect", status: "succeeded" })]);
+    render(
+      <RunHistory
+        automationId="a1"
+        client={asClient(client)}
+        onRerun={vi.fn()}
+        onOpenSession={vi.fn()}
+      />,
+    );
+    expect(await screen.findByText("running")).toBeInTheDocument();
+
+    await act(async () => {
+      for (const callback of wsTest.reconnectHandlers) callback();
+    });
+    expect(await screen.findByText("succeeded")).toBeInTheDocument();
+    expect(client.listAutomationRuns).toHaveBeenCalledTimes(2);
+  });
+
   it("shows records and only reruns failed or cancelled daemon runs", async () => {
     const user = userEvent.setup();
     const client = automationClientStub();
