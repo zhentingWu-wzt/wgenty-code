@@ -14,8 +14,8 @@
 
 ## 3. 调度器
 
-- [ ] 3.1 `src/daemon/automations/scheduler.rs`：`spawn_scheduler(state)`：`loop { sleep_until(next_minute_boundary); tick().await }`；`tick`：加载 store 与 `dedup_set`；对每个 enabled Cron 计算 `due_at`（从 `max(last_fired, now - grace)` 起的下一个 `<= now` 的 due）；若 `due_at` 不在 dedup 集合 → 若 `now - due_at <= grace` → `execute_run(flags = if now - due_at > 90s { missed_catchup } else { [] })`，否则记录 `skipped_stale`（新增状态，仅历史不通知）；grace 内多个 due 只取最近一个。`Now` 类型在创建时由 handler 直接调用 `execute_run`，调度器忽略。验证：单测（`tokio::time::pause` 推进）——`*/2` 表达式在 6 分钟内触发 3 次；重启（重建 scheduler 并用同一 store）不重复；grace=120、睡眠 90 分钟后补跑一次且 `missed_catchup`；睡眠 20 小时不补跑。
-- [ ] 3.2 daemon 启动时 `spawn_scheduler`；若 `daemon-service-install` 的唤醒检测存在，唤醒事件触发一次立即 `tick`。验证：集成——daemon 启动后 scheduler 任务存在（日志/状态端点）。
+- [x] 3.1 `src/daemon/automations/scheduler.rs`：`spawn_scheduler(state)`：`loop { sleep_until(next_minute_boundary); tick().await }`；`tick`：加载 store 与 `dedup_set`；对每个 enabled Cron 计算 `due_at`（从 `max(last_fired, now - grace)` 起的下一个 `<= now` 的 due）；若 `due_at` 不在 dedup 集合 → 若 `now - due_at <= grace` → `execute_run(flags = if now - due_at > 90s { missed_catchup } else { [] })`，否则记录 `skipped_stale`（新增状态，仅历史不通知）；grace 内多个 due 只取最近一个。`Now` 类型在创建时由 handler 直接调用 `execute_run`，调度器忽略。验证：单测（`tokio::time::pause` 推进）——`*/2` 表达式在 6 分钟内触发 3 次；重启（重建 scheduler 并用同一 store）不重复；grace=120、睡眠 90 分钟后补跑一次且 `missed_catchup`；睡眠 20 小时不补跑。
+- [x] 3.2 daemon 启动时 `spawn_scheduler`；若 `daemon-service-install` 的唤醒检测存在，唤醒事件触发一次立即 `tick`。验证：集成——daemon 启动后 scheduler 任务存在（日志/状态端点）。
 
 ## 4. API、CLI、工具
 

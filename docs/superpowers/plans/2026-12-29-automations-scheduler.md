@@ -824,7 +824,7 @@ git commit -m "feat(daemon): record automation terminal events and notifications
 - Produces: `spawn_scheduler(state: Arc<DaemonState>) -> JoinHandle<()>`（幂等启动）；`tick_at(now)` 返回本次启动的 run 数；`TickTrigger::{Startup,MinuteBoundary,WakeDetected}` 仅日志标签。
 - `request_tick` 用 `tokio::sync::Notify` coalesce，不允许多个 scheduler loop；running 先落历史后 spawn execute_run。
 
-- [ ] **Step 1: 写 enabled、Now 和重复 tick 失败测试**
+- [x] **Step 1: 写 enabled、Now 和重复 tick 失败测试**
 
 ```rust
 #[tokio::test]
@@ -846,16 +846,16 @@ async fn tick_fires_enabled_even_minutes_and_never_now() {
 
 runner 用 spy 替代昂贵真实 LLM，记录 execute 调用；tick 本身已通过 `prepare_run` 持久化 running，spy 不得再写第二条 running。测试不能等网络。
 
-- [ ] **Step 2: 运行到点测试确认 RED**
+- [x] **Step 2: 运行到点测试确认 RED**
 
 Run: `cargo test -p wgenty_code tick_fires_enabled_even_minutes_and_never_now -- --nocapture`
 Expected: `Scheduler` 未实现 FAIL。
 
-- [ ] **Step 3: 最小实现 tick 与 running 幂等**
+- [x] **Step 3: 最小实现 tick 与 running 幂等**
 
 每个 enabled Cron 独立 try/catch；候选 due 来自 grace 窗口最近一个，若 key 在 dedup 则跳过。非当前 UTC 分钟 due 加 `MissedCatchup`。先 `prepare_run` append `RunRecord(status=running, session_id=None)`，再 spawn `execute_run(invocation, false, automation.prompt.clone())`；执行必须复用 invocation.run_id，不得重复 append running。若 spawn 前 append 失败，记日志并继续下一 automation。
 
-- [ ] **Step 4: 写重启、grace 多 due、超窗和 wake 失败测试**
+- [x] **Step 4: 写重启、grace 多 due、超窗和 wake 失败测试**
 
 ```rust
 #[tokio::test]
@@ -887,16 +887,16 @@ async fn grace_catches_only_latest_and_marks_it() {
 
 补 `*/1` 在 grace 内有多个 due 只选最新；次日（now-due>grace）不补；pause 无 run；单条 malformed cron 或 runner error 不阻断下一 enabled automation；历史含同 key 的任何 running/terminal 状态都 dedup。
 
-- [ ] **Step 5: 运行 grace 测试确认 RED**
+- [x] **Step 5: 运行 grace 测试确认 RED**
 
 Run: `cargo test -p wgenty_code automations::scheduler::tests -- --nocapture`
 Expected: 重启/grace/超窗/pause 断言 FAIL。
 
-- [ ] **Step 6: 实现 loop 和 daemon spawn**
+- [x] **Step 6: 实现 loop 和 daemon spawn**
 
 `spawn` 先 `request_tick()` 再 `sleep_until(next_minute_boundary)`；每轮先 drain notify。用 wall-clock due 计算，不能只用 Tokio Instant 做时区调度；若 minute sleep 延迟超过一个分钟，记 `WakeDetected` 立即 tick。`create_routers` 里只调用一次幂等 `state.start_automation_scheduler()`，现有 test router 会因此启动 scheduler，测试 tempdir 不污染 home。
 
-- [ ] **Step 7: 运行 GREEN 与启动集成测试**
+- [x] **Step 7: 运行 GREEN 与启动集成测试**
 
 Run: `cargo test -p wgenty_code automations::scheduler::tests -- --nocapture`
 Expected: 所有 tick 语义 PASS。
