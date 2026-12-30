@@ -50,6 +50,13 @@ pub struct CreateAutomationRequest {
     pub allow_yolo: bool,
 }
 
+fn deserialize_precheck<'de, D>(deserializer: D) -> Result<Option<Option<Precheck>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::deserialize(deserializer).map(Some)
+}
+
 impl Default for CreateAutomationRequest {
     fn default() -> Self {
         Self {
@@ -89,7 +96,7 @@ pub struct PatchAutomationRequest {
     pub report_to: Option<ReportTo>,
     #[serde(default)]
     pub permission_mode: Option<PermissionModeSetting>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_precheck")]
     pub precheck: Option<Option<Precheck>>,
     #[serde(default)]
     pub missed_run_grace_minutes: Option<i64>,
@@ -324,11 +331,13 @@ impl AutomationService {
 
     async fn set_enabled(&self, id: &str, enabled: bool) -> Result<Automation, ManagementError> {
         self.get(id).await?;
-        let updated = self
-            .store
-            .set_enabled(id, enabled)
-            .await
-            .map_err(ManagementError::internal)?;
+        let updated = self.store.set_enabled(id, enabled).await.map_err(|error| {
+            if error.to_string() == format!("automation {id} not found") {
+                Self::missing(id)
+            } else {
+                ManagementError::internal(error)
+            }
+        })?;
         self.changed(id, if enabled { "resumed" } else { "paused" });
         Ok(updated)
     }
@@ -475,8 +484,10 @@ pub struct RunsQuery {
 
 pub async fn list(
     State(state): State<Arc<DaemonState>>,
-) -> Result<Json<Vec<Automation>>, ManagementError> {
-    Ok(Json(state.automation_service().list().await?))
+) -> Result<Json<serde_json::Value>, ManagementError> {
+    Ok(Json(serde_json::json!({
+        "automations": state.automation_service().list().await?
+    })))
 }
 
 pub async fn create(
@@ -753,6 +764,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn patch_precheck_supports_clear_omit_and_replace() {
+        let (state, _temp) = automation_test_state().await;
+        let service = state.automation_service();
+        let mut create = sample_create_request();
+        create.precheck = Some(Precheck {
+            cmd: "before".to_string(),
+            timeout_secs: 1,
+        });
+        let original = service.create(create, Actor::User).await.unwrap();
+
+        let omitted: PatchAutomationRequest =
+            serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(omitted.precheck, None);
+        let unchanged = service.patch(&original.id, omitted).await.unwrap();
+        assert_eq!(unchanged.precheck, original.precheck);
+
+        let replacement = serde_json::json!({
+            "precheck": {"cmd": "after", "timeout_secs": 2}
+        });
+        let parsed: PatchAutomationRequest = serde_json::from_value(replacement).unwrap();
+        assert!(parsed.precheck.is_some());
+        let replaced = service.patch(&original.id, parsed).await.unwrap();
+        assert_eq!(
+            replaced.precheck,
+            Some(Precheck {
+                cmd: "after".to_string(),
+                timeout_secs: 2,
+            })
+        );
+
+        let clear: PatchAutomationRequest =
+            serde_json::from_value(serde_json::json!({"precheck": null})).unwrap();
+        assert_eq!(clear.precheck, Some(None));
+        let cleared = service.patch(&original.id, clear).await.unwrap();
+        assert_eq!(cleared.precheck, None);
+        assert_eq!(
+            service
+                .store
+                .get(&original.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .precheck,
+            None
+        );
+    }
+
+    #[tokio::test]
     async fn actor_owns_safety_fields_and_definition_events_are_sequenced() {
         let (state, _temp) = automation_test_state().await;
         let service = state.automation_service();
@@ -830,6 +889,29 @@ mod tests {
         ] {
             assert!(matches!(result, Err(ManagementError::NotFound(_))));
         }
+    }
+
+    #[tokio::test]
+    async fn set_enabled_after_store_removal_is_not_found_and_does_not_broadcast() {
+        let (state, _temp) = automation_test_state().await;
+        let service = state.automation_service();
+        let automation = service
+            .create(sample_create_request(), Actor::User)
+            .await
+            .unwrap();
+        assert!(state.automation_store.remove(&automation.id).await.unwrap());
+        let mut events = state.global_event_hub.subscribe();
+
+        let error = service.resume(&automation.id).await.unwrap_err();
+        assert!(matches!(
+            error,
+            ManagementError::NotFound(ref message)
+                if message == &format!("automation {} not found", automation.id)
+        ));
+        assert!(matches!(
+            events.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
     }
 }
 
@@ -1233,16 +1315,17 @@ mod run_and_rest_tests {
             })
             .await
             .unwrap();
-        assert_eq!(
-            client
-                .get(&base)
-                .bearer_auth("secret")
-                .send()
-                .await
-                .unwrap()
-                .status(),
-            reqwest::StatusCode::OK
-        );
+        let listed = client
+            .get(&base)
+            .bearer_auth("secret")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(listed.status(), reqwest::StatusCode::OK);
+        let envelope: serde_json::Value = listed.json().await.unwrap();
+        let automations = envelope["automations"].as_array().unwrap();
+        assert_eq!(automations.len(), 1);
+        assert_eq!(automations[0]["id"], created.id);
         assert_eq!(
             client
                 .get(format!("{base}/{}", created.id))
