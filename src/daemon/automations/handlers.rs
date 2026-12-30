@@ -1,6 +1,6 @@
 //! Automation management service and protected HTTP handlers.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{FromRequest, Path, Query, Request, State};
@@ -179,7 +179,7 @@ fn reject(rejection: JsonRejection) -> String {
 }
 
 pub struct AutomationService {
-    state: Arc<DaemonState>,
+    state: Weak<DaemonState>,
     pub store: Arc<AutomationStore>,
     pub runs: Arc<RunLog>,
 }
@@ -228,7 +228,7 @@ impl AutomationService {
         Self {
             store: state.automation_store.clone(),
             runs: state.automation_runs.clone(),
-            state,
+            state: Arc::downgrade(&state),
         }
     }
 
@@ -237,10 +237,18 @@ impl AutomationService {
     }
 
     fn changed(&self, id: &str, action: &str) {
-        self.state.broadcast_global(
-            GlobalEventKind::AutomationChanged,
-            serde_json::json!({"automation_id": id, "action": action}),
-        );
+        if let Some(state) = self.state.upgrade() {
+            state.broadcast_global(
+                GlobalEventKind::AutomationChanged,
+                serde_json::json!({"automation_id": id, "action": action}),
+            );
+        }
+    }
+
+    fn daemon_state(&self) -> Result<Arc<DaemonState>, ManagementError> {
+        self.state.upgrade().ok_or_else(|| {
+            ManagementError::Internal("automation daemon state is no longer available".into())
+        })
     }
 
     pub async fn list(&self) -> Result<Vec<Automation>, ManagementError> {
@@ -260,6 +268,11 @@ impl AutomationService {
         request: CreateAutomationRequest,
         actor: Actor,
     ) -> Result<Automation, ManagementError> {
+        if actor == Actor::Agent && request.permission_mode == Some(PermissionModeSetting::Yolo) {
+            return Err(ManagementError::BadRequest(
+                "agents may not request permission_mode=yolo; omit it to use propose".into(),
+            ));
+        }
         let mut value = Automation::new(request.name, request.when, request.prompt, request.target);
         value.enabled = match actor {
             Actor::User => request.enabled.unwrap_or(false),
@@ -377,11 +390,11 @@ impl AutomationService {
     }
 
     pub async fn run_now(&self, id: &str) -> Result<RunRecord, ManagementError> {
-        run_now(self.state.clone(), id).await
+        run_now(self.daemon_state()?, id).await
     }
 
     pub async fn rerun(&self, run_id: &str) -> Result<RunRecord, ManagementError> {
-        rerun_run(self.state.clone(), run_id).await
+        rerun_run(self.daemon_state()?, run_id).await
     }
 }
 
@@ -626,6 +639,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn agent_yolo_create_is_rejected_without_writing_a_definition() {
+        let (state, temp) = automation_test_state().await;
+        let mut request = sample_create_request();
+        request.permission_mode = Some(PermissionModeSetting::Yolo);
+        request.allow_yolo = true;
+
+        let error = state
+            .automation_service()
+            .create(request, Actor::Agent)
+            .await
+            .expect_err("the service must reject agent yolo requests");
+        assert!(matches!(error, ManagementError::BadRequest(_)));
+        assert!(state.automation_store.list().await.unwrap().is_empty());
+        assert!(!temp.path().join("automations.json").exists());
+    }
+
+    #[tokio::test]
+    async fn retaining_an_automation_service_does_not_retain_daemon_state() {
+        let (state, _temp) = automation_test_state().await;
+        let service = state.automation_service();
+        let state_lifetime = Arc::downgrade(&state);
+
+        drop(state);
+
+        assert!(
+            state_lifetime.upgrade().is_none(),
+            "an existing AutomationService must not keep DaemonState alive"
+        );
+        drop(service);
+    }
+
+    #[tokio::test]
     async fn create_defaults_disabled_and_yolo_needs_confirmation() {
         let (state, temp) = automation_test_state().await;
         let service = state.automation_service();
@@ -818,8 +863,6 @@ mod tests {
         let mut events = state.global_event_hub.subscribe();
         let mut request = sample_create_request();
         request.enabled = Some(true);
-        request.permission_mode = Some(PermissionModeSetting::Yolo);
-        request.allow_yolo = true;
         let agent = service.create(request, Actor::Agent).await.unwrap();
         assert!(!agent.enabled, "agent cannot create an enabled automation");
         assert_eq!(agent.permission_mode, PermissionModeSetting::Propose);

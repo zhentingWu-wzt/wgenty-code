@@ -51,7 +51,6 @@ impl AutomationManageTool {
             Some(_) => Err(Self::bad_request("`id` must be a string")),
         }
     }
-
     fn map_error(error: ManagementError) -> ToolError {
         let (message, code) = match error {
             ManagementError::BadRequest(message) => (message, "automation_bad_request"),
@@ -139,15 +138,6 @@ impl AutomationManageTool {
         if let Some(object) = automation.as_object_mut() {
             object.remove("session_id");
         }
-        let requested_yolo = automation
-            .get("permission_mode")
-            .and_then(Value::as_str)
-            .is_some_and(|mode| mode == "yolo");
-        if requested_yolo {
-            return Err(Self::bad_request(
-                "agents may not request permission_mode=yolo; omit it to use propose",
-            ));
-        }
         let mut request: CreateAutomationRequest = serde_json::from_value(automation)
             .map_err(|error| Self::bad_request(format!("invalid automation: {error}")))?;
         request.allow_yolo = input
@@ -219,9 +209,6 @@ impl Tool for AutomationManageTool {
 
     async fn execute(&self, input: Value) -> Result<ToolOutput, ToolError> {
         Self::validate_input(&input)?;
-        // A registered tool must not outlive its daemon. No model-supplied
-        // session identity is consulted; the service owns the trusted state.
-        let _state = self.state()?;
         let op = input["op"].as_str().expect("validated operation");
         match op {
             "create" => self.create(&input).await,
@@ -251,6 +238,7 @@ impl Tool for AutomationManageTool {
             }
             "run" => {
                 let id = Self::required_id(&input)?;
+                let _state = self.state()?;
                 let run = self.service.run_now(id).await.map_err(Self::map_error)?;
                 Self::output(json!({"run": run}))
             }
@@ -430,6 +418,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn invalid_cron_from_the_real_service_maps_to_bad_request() {
+        let (state, temp) = automation_test_state().await;
+        let tool = test_tool(&state);
+        let mut automation = sample_create_json();
+        automation["when"]["expr"] = json!("not a cron");
+
+        let error = tool
+            .execute(json!({"op": "create", "automation": automation}))
+            .await
+            .expect_err("the shared service must reject invalid cron");
+        assert_eq!(error.code.as_deref(), Some("automation_bad_request"));
+        assert_eq!(error.exit_code, None);
+        assert!(!temp.path().join("automations.json").exists());
+    }
+
+    #[tokio::test]
+    async fn controlled_store_failure_maps_to_internal_error() {
+        let (state, temp) = automation_test_state().await;
+        let tool = test_tool(&state);
+        let store_path = temp.path().join(".wgenty-code/automations.json");
+        std::fs::create_dir_all(store_path.parent().unwrap()).expect("controlled store parent");
+        std::fs::create_dir(&store_path).expect("controlled store read failure");
+
+        let error = tool
+            .execute(json!({"op": "create", "automation": sample_create_json()}))
+            .await
+            .expect_err("the store failure must reach the tool boundary");
+        assert_eq!(error.code.as_deref(), Some("automation_internal"));
+        assert_eq!(error.exit_code, None);
+        assert!(error.message.contains("automations.json"));
+    }
+
+    #[tokio::test]
     async fn schema_rejects_invalid_operations_and_arguments() {
         let (state, _temp) = automation_test_state().await;
         let tool = test_tool(&state);
@@ -471,7 +492,7 @@ mod tests {
 
     #[tokio::test]
     async fn yolo_agent_create_is_rejected_not_silently_downgraded() {
-        let (state, _temp) = automation_test_state().await;
+        let (state, temp) = automation_test_state().await;
         let tool = test_tool(&state);
         let mut automation = sample_create_json();
         automation["permission_mode"] = json!("yolo");
@@ -482,5 +503,6 @@ mod tests {
         assert_eq!(error.code.as_deref(), Some("automation_bad_request"));
         assert!(error.message.contains("yolo"), "{}", error.message);
         assert!(state.automation_store.list().await.unwrap().is_empty());
+        assert!(!temp.path().join("automations.json").exists());
     }
 }
