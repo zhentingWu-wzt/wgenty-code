@@ -9,6 +9,7 @@
 //! Test names are namespaced by module, e.g. `integration::tools_test::foo`.
 //! `cargo test <name>` still matches by substring.
 
+mod automations_scheduler;
 mod codegraph_mcp_e2e;
 mod comet_integration_test;
 mod daemon_background_continuation;
