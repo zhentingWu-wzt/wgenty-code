@@ -350,6 +350,10 @@ pub async fn execute_run(
         .await);
     }
 
+    // post_run success is the irreversible acceptance boundary: the turn has
+    // either spawned or entered the FIFO. Audit failures cannot roll it back
+    // and must not prevent its real terminal event from being recorded.
+    let mut audit_errors = Vec::new();
     if let Err(err) = state
         .automation_store
         .set_last_run(
@@ -359,11 +363,23 @@ pub async fn execute_run(
         )
         .await
     {
-        return Err(fail_run(&state, &record, err).await);
+        tracing::error!(%err, run_id = %record.run_id, "failed to persist automation last-run metadata after acceptance");
+        audit_errors.push(format!("last-run metadata: {err:#}"));
     }
-    state.automation_runs.append(&record).await?;
+    if let Err(err) = state.automation_runs.append(&record).await {
+        tracing::error!(%err, run_id = %record.run_id, "failed to append accepted automation running row");
+        audit_errors.push(format!("running audit row: {err:#}"));
+    }
     spawn_watcher(state, subscription, record.clone());
-    Ok(record)
+    if audit_errors.is_empty() {
+        Ok(record)
+    } else {
+        Err(anyhow::anyhow!(
+            "automation run {} accepted; audit persistence failed: {}",
+            record.run_id,
+            audit_errors.join("; ")
+        ))
+    }
 }
 
 fn spawn_watcher(
@@ -819,6 +835,55 @@ mod tests {
             .await
             .unwrap()
             .expect("run history row")
+    }
+
+    async fn wait_for_terminal(state: &DaemonState, run_id: &str) -> RunRecord {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let record = latest(state, run_id).await;
+                if record.status != RunStatus::Running {
+                    break record;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("accepted run watcher must publish a terminal row")
+    }
+
+    fn publish_queued_terminal(state: &DaemonState, session_id: &str, run_id: &str) {
+        publish_queued_event(
+            state,
+            session_id,
+            run_id,
+            crate::daemon::run_loop::SessionEventKind::TurnDone,
+            serde_json::json!({"finish_reason": "stop"}),
+        );
+    }
+
+    fn publish_queued_event(
+        state: &DaemonState,
+        session_id: &str,
+        run_id: &str,
+        kind: crate::daemon::run_loop::SessionEventKind,
+        data: serde_json::Value,
+    ) {
+        let seq = state
+            .session_seq_counter(session_id)
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let event = crate::daemon::run_loop::SessionEvent {
+            seq,
+            session_id: session_id.to_string(),
+            run_id: run_id.to_string(),
+            kind,
+            data,
+        };
+        state
+            .session_buffer(session_id)
+            .write()
+            .unwrap()
+            .push(event.clone());
+        let _ = state.session_event_hub.send(event);
     }
 
     async fn assert_no_session(state: &DaemonState) {
@@ -1553,6 +1618,165 @@ mod tests {
         assert_eq!(queued[1].message, "say hi");
     }
 
+    async fn accepted_run_survives_audit_failure(
+        inject_failure: impl FnOnce(&DaemonState),
+        expected_injected_errors: &[&str],
+    ) {
+        let (state, _temp) = automation_test_state().await;
+        let existing = create_session_internal(
+            &state,
+            Some("accepted"),
+            None,
+            std::collections::HashMap::new(),
+        )
+        .await
+        .unwrap();
+        let active = crate::daemon::run_loop::SessionRun {
+            run_id: "previous".into(),
+            cancel: tokio_util::sync::CancellationToken::new(),
+            started_at: std::time::Instant::now(),
+        };
+        state.session_runs.claim(&existing.id, active).unwrap();
+        let mut automation = sample_repo_automation(false, SessionPolicy::Reuse);
+        automation.target = Target::Session {
+            id: existing.id.clone(),
+        };
+        state
+            .automation_store
+            .insert(automation.clone())
+            .await
+            .unwrap();
+        let invocation = prepare_run(state.clone(), automation, Utc::now(), BTreeSet::new())
+            .await
+            .unwrap();
+        let run_id = invocation.run_id.clone();
+        inject_failure(&state);
+
+        // This is the real runner -> post_run_with_run_id -> FIFO acceptance
+        // path. The queued run cannot execute until the preceding claim ends.
+        let submitted = execute_run(state.clone(), invocation, true, "say hi".to_string()).await;
+        let queued = state.queued_messages_snapshot(&existing.id).await;
+        assert_eq!(queued.len(), 1, "post_run must have accepted the prompt");
+        assert_eq!(queued[0].run_id, run_id);
+
+        publish_queued_terminal(&state, &existing.id, &run_id);
+        let terminal = wait_for_terminal(&state, &run_id).await;
+        assert_eq!(
+            terminal.status,
+            RunStatus::Succeeded,
+            "an accepted run must converge to its real terminal state even after audit errors"
+        );
+        assert_eq!(terminal.run_id, run_id);
+        assert_eq!(terminal.session_id.as_deref(), Some(existing.id.as_str()));
+
+        let error = submitted
+            .expect_err("audit errors must remain actionable after the run is accepted")
+            .to_string();
+        assert!(error.contains("accepted"), "{error}");
+        for expected in expected_injected_errors {
+            assert!(error.contains(expected), "{error}");
+        }
+        assert!(error.contains(&run_id), "{error}");
+        let contents =
+            std::fs::read_to_string(_temp.path().join("automations/runs.jsonl")).unwrap();
+        assert!(
+            !contents
+                .lines()
+                .filter(|line| line.contains(&run_id))
+                .any(|line| line.contains("\"status\":\"failed\"")),
+            "an audit failure must not masquerade as prompt submission failure"
+        );
+    }
+
+    #[tokio::test]
+    async fn accepted_run_watches_real_terminal_when_set_last_run_fails() {
+        accepted_run_survives_audit_failure(
+            |state| state.automation_store.fail_next_set_last_run(),
+            &["injected set_last_run failure"],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn accepted_run_watches_real_terminal_when_running_append_fails() {
+        accepted_run_survives_audit_failure(
+            |state| state.automation_runs.fail_next_session_running_append(),
+            &["injected accepted running append failure"],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn accepted_run_watches_real_terminal_and_aggregates_audit_failures() {
+        accepted_run_survives_audit_failure(
+            |state| {
+                state.automation_store.fail_next_set_last_run();
+                state.automation_runs.fail_next_session_running_append();
+            },
+            &[
+                "injected set_last_run failure",
+                "injected accepted running append failure",
+            ],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn accepted_run_terminal_append_failure_does_not_fake_terminal_success() {
+        let (state, _temp) = automation_test_state().await;
+        let existing = create_session_internal(
+            &state,
+            Some("terminal-io"),
+            None,
+            std::collections::HashMap::new(),
+        )
+        .await
+        .unwrap();
+        let active = crate::daemon::run_loop::SessionRun {
+            run_id: "previous".into(),
+            cancel: tokio_util::sync::CancellationToken::new(),
+            started_at: std::time::Instant::now(),
+        };
+        state.session_runs.claim(&existing.id, active).unwrap();
+        let mut automation = sample_repo_automation(false, SessionPolicy::Reuse);
+        automation.target = Target::Session {
+            id: existing.id.clone(),
+        };
+        state.automation_store.insert(automation).await.unwrap();
+        let invocation = prepare_run(
+            state.clone(),
+            state.automation_store.list().await.unwrap().remove(0),
+            Utc::now(),
+            BTreeSet::new(),
+        )
+        .await
+        .unwrap();
+        let run_id = invocation.run_id.clone();
+        state.automation_runs.fail_next_session_terminal_append();
+        execute_run(state.clone(), invocation, true, "say hi".to_string())
+            .await
+            .expect("acceptance and audit persistence both succeed before terminal I/O fails");
+        publish_queued_terminal(&state, &existing.id, &run_id);
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !state.automation_runs.terminal_append_failure_was_observed() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("watcher must consume the injected terminal append failure");
+        assert_eq!(latest(&state, &run_id).await.status, RunStatus::Running);
+        let contents =
+            std::fs::read_to_string(_temp.path().join("automations/runs.jsonl")).unwrap();
+        assert!(
+            !contents
+                .lines()
+                .filter(|line| line.contains(&run_id))
+                .any(|line| line.contains("\"status\":\"succeeded\"")),
+            "a failed terminal append must never leave a fabricated succeeded row"
+        );
+    }
+
     #[tokio::test]
     async fn target_missing_directory_and_explicit_session_are_failed_runs() {
         let (state, _temp) = automation_test_state().await;
@@ -1628,6 +1852,70 @@ mod tests {
         let failed = latest(&state, &run_id).await;
         assert_eq!(failed.status, RunStatus::Failed);
         assert!(failed.finished_at.is_some());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn target_outside_worktree_return_is_rejected_by_bind_before_prompt() {
+        let (state, _temp) = automation_test_state().await;
+        init_git_repo(_temp.path());
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), _temp.path().join(".wgenty-worktrees")).unwrap();
+        let automation = sample_repo_automation(true, SessionPolicy::Fresh);
+        state
+            .automation_store
+            .insert(automation.clone())
+            .await
+            .unwrap();
+        let invocation = prepare_run(state.clone(), automation, Utc::now(), BTreeSet::new())
+            .await
+            .unwrap();
+        let error = execute_run(state.clone(), invocation, true, "must not run".to_string())
+            .await
+            .expect_err("bind must reject the real outside worktree return")
+            .to_string();
+        assert!(error.contains("escapes the project"), "{error}");
+        let sessions = state.session_manager.list().await.unwrap();
+        assert_eq!(sessions.len(), 1);
+        let session_id = sessions[0].id.clone();
+        let (_, session) = state.resolve_session(&session_id).await.unwrap();
+        assert!(session.messages.is_empty());
+        assert!(session.permission_override.is_none());
+        assert!(worktree_of(&session).is_none());
+        assert!(state.queued_messages_snapshot(&session_id).await.is_empty());
+        assert!(state.session_runs.active_run_id(&session_id).is_none());
+    }
+
+    #[tokio::test]
+    async fn target_noncanonical_outside_worktree_is_rejected_by_shared_bind() {
+        let (state, _temp) = automation_test_state().await;
+        let outside = tempfile::tempdir().unwrap();
+        let nested = outside.path().join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        let noncanonical = nested.join("..");
+        let session = create_session_internal(
+            &state,
+            Some("noncanonical-bind"),
+            None,
+            std::collections::HashMap::new(),
+        )
+        .await
+        .unwrap();
+        let error = bind_worktree_internal(
+            &state,
+            &session.id,
+            &noncanonical.to_string_lossy(),
+            "automation/test/run",
+        )
+        .await
+        .expect_err("bind must revalidate even a noncanonical upstream return")
+        .1;
+        assert!(error.contains("escapes the project"), "{error}");
+        let (_, persisted) = state.resolve_session(&session.id).await.unwrap();
+        assert!(persisted.messages.is_empty());
+        assert!(worktree_of(&persisted).is_none());
+        assert!(state.queued_messages_snapshot(&session.id).await.is_empty());
+        assert!(state.session_runs.active_run_id(&session.id).is_none());
     }
 
     #[tokio::test]
@@ -1798,6 +2086,72 @@ mod tests {
             .filter(|line| line.contains(&run_id) && line.contains("succeeded"))
             .count();
         assert_eq!(succeeded, 1, "replay/live seam must not double-finalize");
+    }
+
+    #[tokio::test]
+    async fn target_old_run_replay_and_live_terminals_cannot_finalize_new_run() {
+        let (state, _temp) = automation_test_state().await;
+        let existing = create_session_internal(
+            &state,
+            Some("old-run-isolation"),
+            None,
+            std::collections::HashMap::new(),
+        )
+        .await
+        .unwrap();
+        let active = crate::daemon::run_loop::SessionRun {
+            run_id: "previous".into(),
+            cancel: tokio_util::sync::CancellationToken::new(),
+            started_at: std::time::Instant::now(),
+        };
+        state.session_runs.claim(&existing.id, active).unwrap();
+        let mut automation = sample_repo_automation(false, SessionPolicy::Reuse);
+        automation.target = Target::Session {
+            id: existing.id.clone(),
+        };
+        let old_run_id = "old-run-terminal".to_string();
+        // The old terminal predates the new run's subscription and is present
+        // in its actual replay plan (subscribe_session_events(Some(0), ...)).
+        publish_queued_terminal(&state, &existing.id, &old_run_id);
+        let replay = crate::daemon::run_loop::subscribe_session_events(
+            Some(0),
+            &state.session_buffer(&existing.id),
+            &state.session_event_hub,
+        );
+        assert!(matches!(
+            replay.catch_up,
+            crate::daemon::run_loop::CatchUp::Replay(ref events)
+                if events.iter().any(|event| {
+                    event.run_id == old_run_id
+                        && event.kind == crate::daemon::run_loop::SessionEventKind::TurnDone
+                })
+        ));
+        drop(replay);
+        let record = execute_prepared(state.clone(), automation, Utc::now(), BTreeSet::new(), true)
+            .await
+            .unwrap();
+        let new_run_id = record.run_id.clone();
+        assert_ne!(new_run_id, old_run_id);
+
+        publish_queued_event(
+            &state,
+            &existing.id,
+            &old_run_id,
+            crate::daemon::run_loop::SessionEventKind::TurnError,
+            serde_json::json!({"message": "old failure"}),
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            latest(&state, &new_run_id).await.status,
+            RunStatus::Running,
+            "neither replayed nor live old-run terminal may finalize the new run"
+        );
+
+        publish_queued_terminal(&state, &existing.id, &new_run_id);
+        let terminal = wait_for_terminal(&state, &new_run_id).await;
+        assert_eq!(terminal.status, RunStatus::Succeeded);
+        assert_eq!(terminal.run_id, new_run_id);
+        assert_eq!(terminal.note, None);
     }
 
     #[tokio::test]

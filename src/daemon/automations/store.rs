@@ -248,11 +248,22 @@ fn replace_file(tmp: &Path, path: &Path) -> anyhow::Result<()> {
 /// each other's changes.
 pub struct AutomationStore {
     path: PathBuf,
+    #[cfg(test)]
+    fail_next_set_last_run: std::sync::atomic::AtomicBool,
 }
 
 impl AutomationStore {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+        Self {
+            path: path.into(),
+            #[cfg(test)]
+            fail_next_set_last_run: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn fail_next_set_last_run(&self) {
+        self.fail_next_set_last_run.store(true, Ordering::Release);
     }
 
     /// Load and validate the document. Missing files yield an empty document;
@@ -383,6 +394,10 @@ impl AutomationStore {
         at: DateTime<Utc>,
         session_id: Option<&str>,
     ) -> anyhow::Result<Automation> {
+        #[cfg(test)]
+        if self.fail_next_set_last_run.swap(false, Ordering::AcqRel) {
+            bail!("injected set_last_run failure");
+        }
         let session_id = session_id.map(str::to_string);
         self.mutate(id, |a| {
             a.last_run_at = Some(at);
@@ -402,11 +417,43 @@ impl AutomationStore {
 /// file tolerantly: lines that fail to deserialize are warned and skipped.
 pub struct RunLog {
     path: PathBuf,
+    #[cfg(test)]
+    fail_next_session_running_append: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    fail_next_session_terminal_append: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    terminal_append_failure_observed: std::sync::atomic::AtomicBool,
 }
 
 impl RunLog {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+        Self {
+            path: path.into(),
+            #[cfg(test)]
+            fail_next_session_running_append: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            fail_next_session_terminal_append: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            terminal_append_failure_observed: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn fail_next_session_running_append(&self) {
+        self.fail_next_session_running_append
+            .store(true, Ordering::Release);
+    }
+
+    #[cfg(test)]
+    pub fn fail_next_session_terminal_append(&self) {
+        self.fail_next_session_terminal_append
+            .store(true, Ordering::Release);
+    }
+
+    #[cfg(test)]
+    pub fn terminal_append_failure_was_observed(&self) -> bool {
+        self.terminal_append_failure_observed
+            .load(Ordering::Acquire)
     }
 
     /// Parse every raw byte line, skipping (and warning on) bad UTF-8/JSON.
@@ -482,6 +529,26 @@ impl RunLog {
     /// Append one record as a JSON line. Serialized through `path_lock`,
     /// ends with `\n`, flushes (and syncs) before returning.
     pub async fn append(&self, record: &RunRecord) -> anyhow::Result<()> {
+        #[cfg(test)]
+        if record.session_id.is_some()
+            && self
+                .fail_next_session_running_append
+                .swap(false, Ordering::AcqRel)
+        {
+            bail!("injected accepted running append failure");
+        }
+        #[cfg(test)]
+        if record.finished_at.is_some()
+            && record.session_id.is_some()
+            && self
+                .fail_next_session_terminal_append
+                .swap(false, Ordering::AcqRel)
+        {
+            #[cfg(test)]
+            self.terminal_append_failure_observed
+                .store(true, Ordering::Release);
+            bail!("injected terminal append failure");
+        }
         let _guard = path_lock(&self.path).await;
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)
