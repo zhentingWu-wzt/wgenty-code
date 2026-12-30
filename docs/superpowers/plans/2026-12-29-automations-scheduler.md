@@ -1038,7 +1038,7 @@ git commit -m "feat(daemon): expose protected automation management api"
 - input `{ op: create|list|show|pause|resume|remove|run|runs, id?, run_id?, automation?, allow_yolo? }`；输出 `ToolOutput { output_type:"json", content, metadata }`。
 - Consumes: Task 9 service，actor=`Agent`；不能复刻 cron/yolo 校验。
 
-- [ ] **Step 1: 写工具 create 强制 disabled/agent 和 is_read_only 失败测试**
+- [x] **Step 1: 写工具 create 强制 disabled/agent 和 is_read_only 失败测试**
 
 ```rust
 #[tokio::test]
@@ -1060,16 +1060,16 @@ async fn agent_create_is_always_disabled_and_requires_human_enable() {
 
 create `permission_mode=yolo` 缺 allow_yolo 仍 400 ToolError，证明工具不能绕过 service；schema required 包含 op，run 要 id，runs 要 id，rerun 不在工具 op（spec 工具仅 create/list/show/pause/resume/remove/run/runs）。
 
-- [ ] **Step 2: 运行工具 create 测试确认 RED**
+- [x] **Step 2: 运行工具 create 测试确认 RED**
 
 Run: `cargo test -p wgenty_code agent_create_is_always_disabled_and_requires_human_enable -- --nocapture`
 Expected: tool 未实现 FAIL。
 
-- [ ] **Step 3: 最小实现 create/list/show 与错误映射**
+- [x] **Step 3: 最小实现 create/list/show 与错误映射**
 
 `execute` 将 JSON 反序列化为 service 请求；只读 list/show/runs 仍保持工具整体非只读，避免 mix op 权限绕过。错误 `ToolError { message, code: Some("automation_bad_request"|"automation_not_found"|"automation_conflict"), exit_code:None }`。create 输出 message 明确“已创建但默认关闭，需人工通过 CLI/API/Web 开启”。
 
-- [ ] **Step 4: 写其余 op、注册和 Propose 审批失败测试**
+- [x] **Step 4: 写其余 op、注册和 Propose 审批失败测试**
 
 ```rust
 #[tokio::test]
@@ -1092,13 +1092,13 @@ async fn tool_pause_resume_remove_run_and_runs_share_service() {
 
 Daemon registry 测试 `daemon_registers_automation_manage_tool` 断言 get(name).is_some；Propose 下调用 `/tools/execute` 对 `automation_manage` 返回 `permission_required`，不直接执行写操作；用既有 approval helper 放行后才 create。
 
-- [ ] **Step 5: 运行注册/op 测试确认 RED**
+- [x] **Step 5: 运行注册/op 测试确认 RED**
 
 Run: `cargo test -p wgenty_code tool_pause_resume_remove_run_and_runs_share_service -- --nocapture`
 Run: `cargo test -p wgenty_code daemon_registers_automation_manage_tool -- --nocapture`
 Expected: 工具 op 未实现/未注册 FAIL。
 
-- [ ] **Step 6: 实现所有 op 并仅在 daemon registry 注入**
+- [x] **Step 6: 实现所有 op 并仅在 daemon registry 注入**
 
 不要让全局 `ToolRegistry::with_project_root` 构造 `DaemonState` 循环依赖；在 `DaemonState::new` 的 `Arc::new_cyclic` registry 构建阶段注册持有 `AutomationService` 的工具，service 只依赖路径，执行 run 的 state 通过后续 `with_daemon_state(Weak<DaemonState>)` 注入。若循环约束不划算，可工具构造保存 service + `OnceLock<Weak<DaemonState>>`，路由启动后设置一次；不得 clone 整条 DaemonState。
 
