@@ -1131,7 +1131,7 @@ git commit -m "feat(tools): add agent automation management tool"
 - CLI create/edit 参数：`--name --cron|--every hourly|daily|weekdays --tz --prompt --project --worktree/--no-worktree --workspace --session --session-policy fresh|reuse --permission-mode propose|normal|yolo --allow-yolo --precheck-cmd --precheck-timeout-secs --grace-minutes --report-to session|needs-you|both`。
 - list/show/runs 支持 `--json` 方便自动化验证；id 参数为 String，支持唯一 name 解析。
 
-- [ ] **Step 1: 写 clap 解析与 cron 语法糖失败测试**
+- [x] **Step 1: 写 clap 解析与 cron 语法糖失败测试**
 
 ```rust
 #[test]
@@ -1154,16 +1154,16 @@ fn parses_create_and_maps_presets_to_five_field_cron() {
 
 `--cron` 与 `--every` 冲突；缺 prompt/name/target 组合错误；`--allow-yolo` 不自动把 mode 改 yolo；`--worktree` 与 `--no-worktree` 互斥且默认 worktree=true（安全默认）。
 
-- [ ] **Step 2: 运行 clap 测试确认 RED**
+- [x] **Step 2: 运行 clap 测试确认 RED**
 
 Run: `cargo test -p wgenty_code parses_create_and_maps_presets_to_five_field_cron -- --nocapture`
 Expected: Commands/AutomationCommands 未定义 FAIL。
 
-- [ ] **Step 3: 最小实现 clap 和 preset 转换**
+- [x] **Step 3: 最小实现 clap 和 preset 转换**
 
 在 `Commands` 加 `Automation { #[command(subcommand)] action: AutomationCommands }`；在 args dispatch 调用 `automation_admin::run`，main 把 Automation 纳入 non_agent_cmd，避免管理命令无用初始化 LLM ledger。映射 hourly=`0 * * * *`、daily=`0 9 * * *`、weekdays=`0 9 * * 1-5`，tz 单独传，不在 core 造特殊表达式。
 
-- [ ] **Step 4: 写 HTTP 请求与唯一 name 失败测试**
+- [x] **Step 4: 写 HTTP 请求与唯一 name 失败测试**
 
 用 `tests/integration/daemon_harness.rs` 的真实 router 和 reqwest client：
 
@@ -1184,12 +1184,12 @@ async fn cli_create_resume_and_list_roundtrip() {
 
 插入两个同名 automation，resume by name 返回包含“ambiguous”与“use id”的错误且不发 POST；show/pause/remove/run/runs 同样走统一 `resolve_id`；create JSON 不含 actor 字段；edit 发 PATCH；remove 发 DELETE；`runs --limit 2` 查询字符串正确。
 
-- [ ] **Step 5: 运行 CLI HTTP 测试确认 RED**
+- [x] **Step 5: 运行 CLI HTTP 测试确认 RED**
 
 Run: `cargo test -p wgenty_code --test integration automation_cli -- --nocapture`
 Expected: CLI client/run/resolve_id 未实现 FAIL。
 
-- [ ] **Step 6: 最小实现 HTTP client、所有子命令与错误输出**
+- [x] **Step 6: 最小实现 HTTP client、所有子命令与错误输出**
 
 复用 `read_daemon_token` 和 discovery port；请求 bearer、3s 管理超时、非 2xx 含 response body 的 anyhow context。JSON 输出格式化稳定，table 至少 `ID NAME WHEN ENABLED LAST_RUN CREATED_BY`；list 过滤 name 时必须在唯一匹配后才能 mutate。
 
