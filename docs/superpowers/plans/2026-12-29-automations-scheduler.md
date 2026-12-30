@@ -507,7 +507,7 @@ git commit -m "refactor(daemon): preserve supplied run ids and cancellation reas
 - Test fixture：先用 Task 1/2 的 `RunRecord` 和 `prepare_run` 生成 running invocation，再调用 precheck；这样非零/超时可直接断言历史从 running→skipped_precheck，而不只测试布尔返回。
 - `prepare_run` 在 precheck 前生成 running invocation；`execute_run` 在 precheck 通过前不得创建 session。precheck 通过后进入后续 task 的 worktree/session/run。
 
-- [ ] **Step 1: 写可信 workdir、guardian、非零失败测试**
+- [x] **Step 1: 写可信 workdir、guardian、非零失败测试**
 
 测试使用 tempdir，在 target 放 `cwd.txt`，precheck 为跨平台小命令或临时 shell 脚本；Guardian/hook 测试使用真实 `ToolExecutor`；runner 边界可用 spy 记录 post_run，但 precheck 的安全路径不得 mock 掉 `execute_with_hooks_raw`，不能绕开工具直接调用 shell：
 
@@ -531,12 +531,12 @@ async fn precheck_nonzero_skips_before_session_and_prompt() {
 
 使用 `PreToolUse` hook 返回 `continue_execution=false` 的测试断言 `code=="hook_blocked"` 同样 skipped；另装一个拒绝指定 command 的 Guardian，断言在 spawn 前返回 `guardian_denied`、session/post_run 均为零。然后写 `precheck_guardian_denial_skips_before_spawn`，让 Guardian 对 command 返回 `allowed=false`，断言 `PrecheckFailure.reason`、executor spy 零调用、无 session。增加 `EffectiveMode::Normal` 和 `workdir` 断言，证明 yolo automation 不改变 precheck context。
 
-- [ ] **Step 2: 运行非零测试确认 RED**
+- [x] **Step 2: 运行非零测试确认 RED**
 
 Run: `cargo test -p wgenty_code precheck_nonzero_skips_before_session_and_prompt -- --nocapture`
 Expected: runner/precheck helper 未实现 FAIL。
 
-- [ ] **Step 3: 最小实现 execute_precheck**
+- [x] **Step 3: 最小实现 execute_precheck**
 
 ```rust
 let agent = AgentExecutionContext::root(SessionId::new(format!("automation-precheck:{automation_id}")));
@@ -559,7 +559,7 @@ let result = tokio::time::timeout(Duration::from_secs(precheck.timeout_secs),
 
 处理 timeout/error/非零为 `PrecheckFailure`，不吞错。现有 `execute_with_hooks_raw` 覆盖 hook，但源码证实它不会自行调用 guardian，因此必须先显式 `guardian_check`，并增加 `precheck_guardian_denial_skips_before_spawn` 测试。注意 shell 工具自身 timeout 的最小限制，外层 precheck timeout 必须独立可测试；测试用 `tokio::time::pause/advance` 而非真实等待。
 
-- [ ] **Step 4: 写超时与成功路径失败测试**
+- [x] **Step 4: 写超时与成功路径失败测试**
 
 ```rust
 #[tokio::test(start_paused = true)]
