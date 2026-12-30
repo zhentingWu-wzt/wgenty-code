@@ -44,6 +44,13 @@ pub enum ProcessTreeTermination {
     Failed(String),
 }
 
+/// A signal-0 probe may disarm only when the OS says the group does not exist.
+/// Permission and other probe failures are inconclusive and must not disarm.
+#[cfg(unix)]
+fn process_group_probe_allows_clear(error: &std::io::Error) -> bool {
+    error.raw_os_error() == Some(libc::ESRCH)
+}
+
 impl ProcessGroupSlot {
     /// Record the PGID of the just-spawned child (`pid` is the PGID on Unix).
     fn record(&self, pid: u32) {
@@ -59,9 +66,11 @@ impl ProcessGroupSlot {
         let mut slot = self.0.lock().unwrap_or_else(|p| p.into_inner());
         let Some(pgid) = *slot else { return };
         #[cfg(unix)]
-        // SAFETY: signal 0 only probes existence and delivers no signal. A
-        // failed probe disarms without attempting a destructive group kill.
-        if unsafe { libc::kill(-pgid, 0) } != 0 {
+        // SAFETY: signal 0 only probes existence and delivers no signal. Only
+        // ESRCH proves absence; EPERM and other failures must retain the slot.
+        if unsafe { libc::kill(-pgid, 0) } != 0
+            && process_group_probe_allows_clear(&std::io::Error::last_os_error())
+        {
             *slot = None;
         }
         #[cfg(not(unix))]
@@ -455,6 +464,61 @@ mod tests {
     use crate::tools::context::{AgentExecutionContext, SessionId, ToolInvocationId};
     use serde_json::json;
 
+    #[cfg(unix)]
+    fn process_is_alive(pid: i32) -> bool {
+        // SAFETY: signal 0 only queries process existence.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    #[cfg(unix)]
+    async fn wait_for_exit(pid: i32) {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while process_is_alive(pid) {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("process {pid} did not exit"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn process_group_probe_only_clears_on_esrch() {
+        assert!(process_group_probe_allows_clear(
+            &std::io::Error::from_raw_os_error(libc::ESRCH)
+        ));
+        for error in [libc::EPERM, libc::EIO] {
+            assert!(
+                !process_group_probe_allows_clear(&std::io::Error::from_raw_os_error(error)),
+                "OS error {error} must retain the slot for deadline cleanup"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clear_retains_group_when_probe_returns_eperm() {
+        // Root cannot rely on PGID 1 producing EPERM, so exercise the same
+        // error classification seam without claiming an OS-level EPERM check.
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } == 0 {
+            assert!(!process_group_probe_allows_clear(
+                &std::io::Error::from_raw_os_error(libc::EPERM)
+            ));
+            return;
+        }
+
+        let slot = ProcessGroupSlot::default();
+        slot.record(1);
+        slot.clear_if_not_running();
+        assert_eq!(
+            slot.peek(),
+            Some(1),
+            "a non-root probe of PGID 1 must return EPERM and retain the slot"
+        );
+        // Deliberately never call terminate: this test must not signal init.
+    }
+
     #[test]
     fn combine_output_includes_stderr_when_present() {
         assert_eq!(combine_output("out\n".into(), "".into()), "out\n");
@@ -616,5 +680,139 @@ mod tests {
             ProcessTreeTermination::Signalled(format!("process group {pgid}"))
         );
         let _ = std::fs::remove_file(&worker_file);
+    }
+
+    /// The root shell exits, but its worker remains alive in the same group.
+    /// Completion probing must retain that group so the owner can terminate it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn clear_retains_live_group_and_terminate_cleans_it_up() {
+        let slot = ProcessGroupSlot::default();
+        let mut root = tokio::process::Command::new("sh");
+        root.arg("-c")
+            .arg("echo $$; sleep 30 & echo $!; wait")
+            .process_group(0)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let mut root = root.spawn().expect("spawn root shell");
+        let root_pid = root.id().expect("root pid") as i32;
+        slot.record(root_pid as u32);
+        let mut output = root.stdout.take().expect("captured stdout");
+        use tokio::io::AsyncBufReadExt;
+        let mut lines = tokio::io::BufReader::new(&mut output).lines();
+        assert_eq!(
+            lines.next_line().await.unwrap().unwrap().trim(),
+            root_pid.to_string()
+        );
+        let worker: i32 = lines
+            .next_line()
+            .await
+            .unwrap()
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        drop(lines);
+        drop(output);
+
+        slot.clear_if_not_running();
+        assert_eq!(slot.peek(), Some(root_pid));
+        assert!(process_is_alive(root_pid));
+        assert!(process_is_alive(worker));
+        assert_eq!(
+            unsafe { libc::getpgid(worker) },
+            root_pid,
+            "worker must belong to the retained group"
+        );
+        assert_eq!(
+            slot.terminate(),
+            ProcessTreeTermination::Signalled(format!("process group {root_pid}"))
+        );
+        root.wait().await.expect("reap root shell");
+        wait_for_exit(worker).await;
+        assert!(!process_is_alive(root_pid));
+    }
+
+    /// A group that is already gone is disarmed: later cleanup cannot signal a
+    /// recycled PGID.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn clear_disarms_a_group_that_has_already_disappeared() {
+        let slot = ProcessGroupSlot::default();
+        let mut child = tokio::process::Command::new("sh");
+        child
+            .arg("-c")
+            .arg("exit 0")
+            .process_group(0)
+            .kill_on_drop(true);
+        let mut child = child.spawn().expect("spawn child");
+        let pgid = child.id().expect("child pid");
+        slot.record(pgid);
+        child.wait().await.expect("reap child");
+        slot.clear_if_not_running();
+        assert_eq!(slot.peek(), None);
+        assert_eq!(slot.terminate(), ProcessTreeTermination::NotSpawned);
+    }
+
+    /// Drive the capture lifecycle directly: the root is waited/reaped and both
+    /// pipes reach EOF only after the worker exits. The worker still belongs to
+    /// the live group when `clear_if_not_running` runs and remains terminable.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn captured_root_exit_retains_pipe_owning_worker_for_cleanup() {
+        let slot = ProcessGroupSlot::default();
+        let mut command = tokio::process::Command::new("sh");
+        command
+            .arg("-c")
+            .arg("sleep 30 & echo $!")
+            .process_group(0)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        // The background worker is the root's child and inherits both pipes;
+        // the root does not wait for it.
+        let mut root = command.spawn().expect("spawn captured root");
+        let root_pid = root.id().expect("root pid") as i32;
+        slot.record(root_pid as u32);
+        let stdout = root.stdout.take().expect("take captured stdout");
+        let stderr = root.stderr.take().expect("take captured stderr");
+        let status = root.wait().await.expect("wait for and reap root");
+        assert!(status.success());
+
+        let capture = tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            let mut stdout = stdout;
+            let mut stderr = stderr;
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            let (out_result, err_result) =
+                tokio::join!(stdout.read_to_end(&mut out), stderr.read_to_end(&mut err));
+            out_result.expect("read captured stdout");
+            err_result.expect("read captured stderr");
+            (out, err)
+        });
+        // Pipes are open because the worker owns them. Do not wait for capture
+        // completion before probing and terminating that live group.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!capture.is_finished(), "worker must still hold the pipes");
+        slot.clear_if_not_running();
+        assert_eq!(slot.peek(), Some(root_pid));
+        assert_eq!(
+            slot.terminate(),
+            ProcessTreeTermination::Signalled(format!("process group {root_pid}"))
+        );
+        let (out, err) = tokio::time::timeout(std::time::Duration::from_secs(5), capture)
+            .await
+            .expect("worker exit must close captured pipes")
+            .expect("join capture");
+        let worker: i32 = String::from_utf8(out)
+            .unwrap()
+            .trim()
+            .parse()
+            .expect("worker pid");
+        assert!(err.is_empty());
+        wait_for_exit(worker).await;
+        assert_eq!(slot.peek(), None);
     }
 }
