@@ -7,6 +7,88 @@ use crate::tools::execution::sandbox_exec::{
 };
 use crate::tools::{Tool, ToolError, ToolOutput};
 use async_trait::async_trait;
+use std::sync::{Arc, Mutex};
+
+/// Handle to the process group of a running shell command, shared between the
+/// trusted caller that owns the deadline and this tool.
+///
+/// # Why it exists
+///
+/// `kill_on_drop` only reaches the *direct* child (`sh`, or the sandbox
+/// wrapper). The command the caller actually asked for is usually a
+/// grandchild, so dropping a timed-out future leaves it running reparented to
+/// PID 1. Callers that own an outer deadline (the daemon's automation
+/// precheck) install a slot via [`scope_process_group`]; the tool then:
+///
+/// - puts the direct spawn in its own process group (`process_group(0)`), and
+/// - reports the spawned PGID here (Unix: the child pid *is* the PGID because
+///   every sandbox backend already sets `process_group(0)`),
+///
+/// so the caller can `kill(-pgid, SIGKILL)` the whole tree when its deadline
+/// fires. The slot is cleared once the child has been reaped, which keeps a
+/// normally finished command from ever being signalled (and closes the
+/// pid-reuse window).
+///
+/// Nothing is armed unless a caller explicitly scopes a slot, so the ordinary
+/// `run_shell_command` path is byte-for-byte unchanged.
+#[derive(Clone, Default)]
+pub struct ProcessGroupSlot(Arc<Mutex<Option<i32>>>);
+
+impl ProcessGroupSlot {
+    /// Record the PGID of the just-spawned child (`pid` is the PGID on Unix).
+    fn record(&self, pid: u32) {
+        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = Some(pid as i32);
+    }
+
+    /// Forget the PGID because the child has been reaped.
+    fn clear(&self) {
+        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
+    /// Terminate the whole process group. Returns the PGID that was signalled,
+    /// or `None` when nothing was ever spawned (guardian denial, hook block,
+    /// timeout before spawn, or a platform without process groups).
+    pub fn terminate(&self) -> Option<i32> {
+        let pgid = self.0.lock().unwrap_or_else(|p| p.into_inner()).take()?;
+        #[cfg(unix)]
+        crate::tools::execution::background::kill_process_group(pgid);
+        // Non-Unix has no process-group semantics; `kill_on_drop` on the direct
+        // child remains the only (documented) fallback there.
+        #[cfg(not(unix))]
+        let _ = pgid;
+        Some(pgid)
+    }
+
+    /// The PGID recorded so far, without terminating anything.
+    #[cfg(test)]
+    pub(crate) fn peek(&self) -> Option<i32> {
+        *self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+tokio::task_local! {
+    /// Process-group slot for the in-flight shell call, set only by trusted
+    /// callers through [`scope_process_group`].
+    static PROCESS_GROUP_SLOT: ProcessGroupSlot;
+}
+
+/// Run `future` with `slot` installed as the process-group boundary for every
+/// `run_shell_command` spawn it performs.
+///
+/// This is a task-local (not a global) and is scoped by the caller, so it never
+/// leaks into unrelated concurrent work. Ordinary agent turns never scope a
+/// slot, so their spawns keep the previous behaviour exactly.
+pub fn scope_process_group<F: std::future::Future>(
+    slot: ProcessGroupSlot,
+    future: F,
+) -> impl std::future::Future<Output = F::Output> {
+    PROCESS_GROUP_SLOT.scope(slot, future)
+}
+
+/// The slot installed for the current call, if the caller asked for one.
+fn current_process_group_slot() -> Option<ProcessGroupSlot> {
+    PROCESS_GROUP_SLOT.try_with(Clone::clone).ok()
+}
 
 pub struct RunShellCommandTool {
     sandbox: Option<std::sync::Arc<SandboxManager>>,
@@ -136,8 +218,28 @@ impl RunShellCommandTool {
         // Attempt sandboxed execution when manager present and sandbox enabled.
         if policy.enabled {
             if let Some(ref sb) = self.sandbox {
-                match sb.execute(command, &policy.profile).await {
+                // Every sandbox backend spawns with `process_group(0)` on Unix,
+                // so the child pid *is* the PGID and one `kill(-pgid)` reaches
+                // the whole tree. Reporting it is opt-in (`execute_with_pid`
+                // with `None` is exactly `execute`), so nothing changes for
+                // ordinary agent calls.
+                let pg_slot = current_process_group_slot();
+                // The closure borrows `slot`, which outlives this call.
+                let record = |pid: u32| {
+                    if let Some(slot) = &pg_slot {
+                        slot.record(pid);
+                    }
+                };
+                let on_spawn: &(dyn Fn(u32) + Send + Sync) = &record;
+                match sb
+                    .execute_with_pid(command, &policy.profile, pg_slot.as_ref().map(|_| on_spawn))
+                    .await
+                {
                     Ok(output) => {
+                        // Reaped: the group is no longer ours to signal.
+                        if let Some(slot) = &pg_slot {
+                            slot.clear();
+                        }
                         if output.killed_by_sandbox {
                             return Err(ToolError::with_exit_code(
                                 format!(
@@ -210,14 +312,46 @@ impl RunShellCommandTool {
             policy.fail_mode,
         );
 
-        let output = tokio::time::timeout(std::time::Duration::from_secs(user_timeout), {
-            let mut cmd = shell_command_captured(command);
-            if let Some(dir) = workdir {
-                cmd.current_dir(dir);
+        // `spawn()` + `wait_with_output()` is what `output()` does internally
+        // (same piped stdio, same capture); splitting it is the only way to
+        // learn the PGID before waiting. Only a caller that owns an outer
+        // deadline (the automation precheck) takes that path.
+        let pg_slot = current_process_group_slot();
+        let output = match pg_slot {
+            Some(slot) => {
+                let mut cmd = shell_command_captured(command);
+                if let Some(dir) = workdir {
+                    cmd.current_dir(dir);
+                }
+                // Isolated process group so one `kill(-pgid)` reaches the whole
+                // tree. Ordinary agent calls keep inheriting the daemon's
+                // process group (terminal signal delivery stays as before).
+                #[cfg(unix)]
+                cmd.process_group(0);
+                #[cfg(not(unix))]
+                let _ = &slot;
+
+                tokio::time::timeout(std::time::Duration::from_secs(user_timeout), async move {
+                    let child = cmd.spawn()?;
+                    if let Some(pid) = child.id() {
+                        slot.record(pid);
+                    }
+                    let out = child.wait_with_output().await?;
+                    // Reaped: the group is no longer ours to signal.
+                    slot.clear();
+                    Ok(out)
+                })
+                .await
             }
-            cmd.output()
-        })
-        .await;
+            None => {
+                let mut cmd = shell_command_captured(command);
+                if let Some(dir) = workdir {
+                    cmd.current_dir(dir);
+                }
+                tokio::time::timeout(std::time::Duration::from_secs(user_timeout), cmd.output())
+                    .await
+            }
+        };
 
         match output {
             Ok(Ok(result)) => {
@@ -310,5 +444,121 @@ mod tests {
             out.metadata.get("permission_mode").and_then(|v| v.as_str()),
             Some("yolo")
         );
+    }
+
+    /// Yolo degrades to the direct path, so this is the direct spawn under a
+    /// real `ProcessGroupSlot`.
+    fn direct_context(root: &AgentExecutionContext) -> ToolContext<'_> {
+        ToolContext {
+            agent: root,
+            invocation_id: ToolInvocationId::new("inv"),
+            origin_turn_id: None,
+            workdir: None,
+            effective_mode: EffectiveMode::Yolo,
+            checkpoint: None,
+        }
+    }
+
+    /// A scoped slot makes the direct spawn join its *own* process group (so
+    /// `kill(-pgid)` is meaningful) and report that PGID, and the slot is
+    /// cleared once the child is reaped so a finished command is never
+    /// signalled.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn scoped_slot_records_the_spawned_process_group() {
+        let tool = RunShellCommandTool::new();
+        let root = AgentExecutionContext::root(SessionId::new("test-session"));
+        let ctx = direct_context(&root);
+        let slot = ProcessGroupSlot::default();
+        let out = scope_process_group(
+            slot.clone(),
+            tool.execute_with_context(&ctx, json!({"command": "echo hi"})),
+        )
+        .await
+        .expect("yolo should degrade to direct");
+        assert_eq!(out.content.trim(), "hi");
+        assert_eq!(
+            slot.terminate(),
+            None,
+            "a reaped command must leave no PGID in the slot"
+        );
+    }
+
+    /// Without a scoped slot the direct spawn keeps the inherited process
+    /// group (no isolation, no reporting) — the ordinary agent path.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unscoped_direct_spawn_reports_no_process_group() {
+        let tool = RunShellCommandTool::new();
+        let root = AgentExecutionContext::root(SessionId::new("test-session"));
+        let ctx = direct_context(&root);
+        tool.execute_with_context(&ctx, json!({"command": "echo hi"}))
+            .await
+            .expect("yolo should degrade to direct");
+        assert!(
+            current_process_group_slot().is_none(),
+            "no slot may be installed outside scope_process_group"
+        );
+    }
+
+    /// A cancelled direct spawn must leave a *live, self-owned* process group
+    /// behind so the caller can kill the whole tree.
+    ///
+    /// Both halves matter. Without `process_group(0)` the shell inherits our
+    /// pgid, so `kill(-pgid)` is a no-op and the worker survives — but the
+    /// direct child is already gone by then (`kill_on_drop`), so a naive
+    /// `pgid != getpgrp()` comparison passes vacuously. Observing a real
+    /// *survivor* in that group is what makes this a real check.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancelled_direct_spawn_owns_a_live_process_group() {
+        let tool = RunShellCommandTool::new();
+        let root = AgentExecutionContext::root(SessionId::new("test-session"));
+        let ctx = direct_context(&root);
+        let slot = ProcessGroupSlot::default();
+        // `sh` stays alive in `wait`, and the worker is a real child in the
+        // same process group.
+        let worker_file =
+            std::env::temp_dir().join(format!("wgenty-rsc-worker-{}.pid", std::process::id()));
+        let command = format!("sleep 30 & echo $! > '{}'; wait", worker_file.display());
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            scope_process_group(
+                slot.clone(),
+                tool.execute_with_context(&ctx, json!({"command": command})),
+            ),
+        )
+        .await;
+        assert!(
+            outcome.is_err(),
+            "the command must still be running when the deadline fires"
+        );
+        let pgid = slot
+            .peek()
+            .expect("a cancelled spawn must leave its PGID for the caller to kill");
+
+        // SAFETY: `getpgid`/`getpgrp` only read kernel process state.
+        let own_pgrp = unsafe { libc::getpgrp() };
+        assert_ne!(
+            pgid, own_pgrp,
+            "the precheck spawn must not share the daemon's process group, \
+             otherwise killing it would hit unrelated work"
+        );
+        // The surviving worker must actually be a member of that group.
+        let worker: i32 = std::fs::read_to_string(&worker_file)
+            .expect("worker pid file")
+            .trim()
+            .parse()
+            .expect("worker pid");
+        assert_eq!(
+            // SAFETY: read-only kernel query.
+            unsafe { libc::getpgid(worker) },
+            pgid,
+            "the surviving worker must belong to the spawned process group"
+        );
+
+        // Now the group kill must reach the whole tree.
+        assert_eq!(slot.terminate(), Some(pgid));
+        let _ = std::fs::remove_file(&worker_file);
     }
 }
