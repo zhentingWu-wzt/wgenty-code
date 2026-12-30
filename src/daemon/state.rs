@@ -2162,13 +2162,15 @@ impl DaemonState {
     /// Start exactly one automation loop after the daemon state has its final
     /// stores. Definition/history failures are contained by each scheduler tick.
     pub fn start_automation_scheduler(self: &Arc<Self>) {
-        if self
+        let _task = crate::daemon::automations::scheduler::spawn_scheduler(self.clone());
+    }
+
+    /// Shared by both public scheduler entry points so neither can bypass the
+    /// process-local single-loop guarantee.
+    pub(crate) fn claim_automation_scheduler_start(&self) -> bool {
+        !self
             .automation_scheduler_started
             .swap(true, Ordering::AcqRel)
-        {
-            return;
-        }
-        let _task = crate::daemon::automations::scheduler::spawn_scheduler(self.clone());
     }
 
     /// Start the daemon-owned continuation scheduler once `DaemonState` is in

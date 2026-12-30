@@ -279,18 +279,25 @@ impl AutomationStore {
         release
     }
 
-    /// Load and validate the document. Missing files yield an empty document;
-    /// corrupt JSON or invalid definitions are an error and the file is left
-    /// untouched.
-    fn load(&self) -> anyhow::Result<Vec<Automation>> {
+    fn read_bytes(&self) -> anyhow::Result<Option<Vec<u8>>> {
         let bytes = match std::fs::read(&self.path) {
             Ok(bytes) => bytes,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Vec::new());
+                return Ok(None);
             }
             Err(err) => {
                 return Err(err).with_context(|| format!("read {}", self.path.display()));
             }
+        };
+        Ok(Some(bytes))
+    }
+
+    /// Load and validate the document. Missing files yield an empty document;
+    /// corrupt JSON or invalid definitions are an error and the file is left
+    /// untouched.
+    fn load(&self) -> anyhow::Result<Vec<Automation>> {
+        let Some(bytes) = self.read_bytes()? else {
+            return Ok(Vec::new());
         };
         let document: AutomationDocument = serde_json::from_slice(&bytes)
             .with_context(|| format!("parse automation definitions {}", self.path.display()))?;
@@ -352,6 +359,67 @@ impl AutomationStore {
 
     pub async fn list(&self) -> anyhow::Result<Vec<Automation>> {
         self.load()
+    }
+
+    /// Scheduler-only per-entry fault isolation. Document framing errors stay
+    /// fatal; malformed records are warned about and omitted without rewriting.
+    pub(crate) async fn list_for_scheduling(&self) -> anyhow::Result<Vec<Automation>> {
+        let Some(bytes) = self.read_bytes()? else {
+            return Ok(Vec::new());
+        };
+        let document: serde_json::Value = serde_json::from_slice(&bytes)
+            .with_context(|| format!("parse automation definitions {}", self.path.display()))?;
+        let version = document
+            .get("version")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| {
+                anyhow!(
+                    "invalid or missing automation document version in {}",
+                    self.path.display()
+                )
+            })?;
+        if version != 1 {
+            bail!(
+                "unsupported automation document version {version} in {}; expected version 1",
+                self.path.display()
+            );
+        }
+        let entries = document
+            .get("automations")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| {
+                anyhow!(
+                    "invalid automation definitions {}: automations must be an array",
+                    self.path.display()
+                )
+            })?;
+        let mut automations = Vec::new();
+        for (index, entry) in entries.iter().enumerate() {
+            let parsed = (|| {
+                for field in ["id", "created_at", "updated_at"] {
+                    if entry.get(field).is_none() {
+                        bail!("missing required persisted field {field}");
+                    }
+                }
+                let automation: Automation = serde_json::from_value(entry.clone())
+                    .with_context(|| format!("deserialize automation entry {index}"))?;
+                automation
+                    .validate()
+                    .with_context(|| format!("invalid automation {}", automation.id))?;
+                Ok(automation)
+            })();
+            match parsed {
+                Ok(automation) => automations.push(automation),
+                Err(error) => tracing::warn!(
+                    path = %self.path.display(),
+                    index,
+                    automation_id = entry.get("id").and_then(serde_json::Value::as_str).unwrap_or("<unknown>"),
+                    error = format!("{error:#}"),
+                    "automation scheduler skipped malformed definition"
+                ),
+            }
+        }
+        Ok(automations)
     }
 
     pub async fn get(&self, id: &str) -> anyhow::Result<Option<Automation>> {
@@ -721,6 +789,61 @@ mod tests {
             .unwrap_err();
         assert!(format!("{write_err:#}").contains("automations.json"));
         assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn scheduling_list_skips_only_bad_entries_and_preserves_identity_requirements() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("automations.json");
+        let store = AutomationStore::new(&path);
+        let good = store.insert(sample_automation("good")).await.unwrap();
+        let mut document: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let mut malformed_cron = document["automations"][0].clone();
+        malformed_cron["id"] = serde_json::json!("bad-cron");
+        malformed_cron["when"]["expr"] = serde_json::json!("not a cron");
+        let mut missing_id = document["automations"][0].clone();
+        missing_id["id"] = serde_json::json!("must-not-be-replaced");
+        missing_id.as_object_mut().unwrap().remove("id");
+        let mut missing_created_at = document["automations"][0].clone();
+        missing_created_at["id"] = serde_json::json!("must-not-get-a-new-timestamp");
+        missing_created_at
+            .as_object_mut()
+            .unwrap()
+            .remove("created_at");
+        document["automations"] = serde_json::json!([
+            malformed_cron,
+            missing_id,
+            missing_created_at,
+            document["automations"][0].clone(),
+        ]);
+        std::fs::write(&path, serde_json::to_vec_pretty(&document).unwrap()).unwrap();
+
+        let loaded = store.list_for_scheduling().await.unwrap();
+        assert_eq!(
+            loaded
+                .iter()
+                .map(|automation| automation.id.as_str())
+                .collect::<Vec<_>>(),
+            vec![good.id.as_str()]
+        );
+        assert!(store.list().await.is_err());
+
+        std::fs::write(&path, "{broken").unwrap();
+        let error = store.list_for_scheduling().await.unwrap_err();
+        assert!(format!("{error:#}").contains(&path.display().to_string()));
+        for invalid in [
+            serde_json::json!({"version": 2, "automations": []}),
+            serde_json::json!({"version": 1}),
+            serde_json::json!({"version": 1, "automations": {}}),
+        ] {
+            std::fs::write(&path, serde_json::to_vec(&invalid).unwrap()).unwrap();
+            let error = store.list_for_scheduling().await.unwrap_err();
+            assert!(
+                format!("{error:#}").contains(&path.display().to_string()),
+                "{error:#}"
+            );
+        }
     }
 
     #[tokio::test]

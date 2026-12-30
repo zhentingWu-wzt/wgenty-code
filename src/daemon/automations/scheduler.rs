@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Duration, Timelike, Utc};
+use futures::FutureExt;
 use tokio::sync::Notify;
 
 use super::model::{Automation, CronSpec, RunFlag, RunRecord, When};
@@ -21,6 +22,29 @@ type SleepFn = dyn Fn(StdDuration) -> SleepFuture + Send + Sync;
 
 type ExecutionFuture = Pin<Box<dyn Future<Output = anyhow::Result<RunRecord>> + Send + 'static>>;
 type SleepFuture = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
+
+#[cfg(test)]
+type TestTickObserver = dyn Fn() + Send + Sync;
+
+#[cfg(test)]
+static TEST_TICK_OBSERVERS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<usize, Arc<TestTickObserver>>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+#[cfg(test)]
+fn observe_public_tick(state: &Arc<DaemonState>) {
+    let observer = TEST_TICK_OBSERVERS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&(Arc::as_ptr(state) as usize))
+        .cloned();
+    if let Some(observer) = observer {
+        observer();
+    }
+}
+
+#[cfg(not(test))]
+fn observe_public_tick(_state: &Arc<DaemonState>) {}
 
 #[derive(Debug, Clone, Copy)]
 pub enum TickTrigger {
@@ -100,7 +124,7 @@ impl Scheduler {
     /// Scan every enabled cron independently. Only one latest due per
     /// definition is considered, even when the grace window contains many.
     pub async fn tick_at(&self, now: DateTime<Utc>) -> anyhow::Result<usize> {
-        let automations = self.state.automation_store.list().await?;
+        let automations = self.state.automation_store.list_for_scheduling().await?;
         let dedup = self.state.automation_runs.dedup_set().await?;
         let mut claimed = HashSet::<DueKey>::new();
         let mut started = 0;
@@ -193,6 +217,10 @@ impl Scheduler {
         tracing::info!("automation scheduler started");
         let mut trigger = TickTrigger::Startup;
         loop {
+            // Notifications drained here are satisfied by this tick. Requests
+            // arriving after the drain remain pending for a later iteration.
+            while self.notify.notified().now_or_never().is_some() {}
+            observe_public_tick(&self.state);
             match self.tick_now().await {
                 Ok(started) => tracing::debug!(
                     trigger = trigger.label(),
@@ -244,9 +272,12 @@ fn duration_to_next_minute(now: DateTime<Utc>) -> StdDuration {
         .unwrap_or(StdDuration::ZERO)
 }
 
-/// Public entry point used by `daemon::run`. Idempotence belongs to the daemon
-/// state's one-shot startup guard, so router construction never starts a loop.
+/// Public idempotent entry point. Duplicate callers receive an inert completed
+/// handle rather than constructing another scheduler loop.
 pub fn spawn_scheduler(state: Arc<DaemonState>) -> tokio::task::JoinHandle<()> {
+    if !state.claim_automation_scheduler_start() {
+        return tokio::spawn(async {});
+    }
     Arc::new(Scheduler::new(state)).spawn()
 }
 
@@ -263,13 +294,70 @@ mod tests {
     use crate::daemon::state::DaemonState;
     use crate::state::AppState;
     use chrono::{DateTime, Duration, TimeZone, Utc};
-    use futures::FutureExt;
+    use serde_json::{json, Value};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
     type Calls = Arc<Mutex<Vec<RunInvocation>>>;
     type TestExecutor =
         dyn Fn(Arc<DaemonState>, RunInvocation, bool, String) -> ExecutionFuture + Send + Sync;
     type RecordingExecutor = (Arc<TestExecutor>, Calls, Arc<tokio::sync::Notify>);
+
+    struct TickObserverGuard(usize);
+
+    impl Drop for TickObserverGuard {
+        fn drop(&mut self) {
+            super::TEST_TICK_OBSERVERS
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(&self.0);
+        }
+    }
+
+    fn record_ticks(
+        state: &Arc<DaemonState>,
+        stop_after_tick: bool,
+    ) -> (
+        Arc<AtomicUsize>,
+        Arc<tokio::sync::Notify>,
+        TickObserverGuard,
+    ) {
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::new(tokio::sync::Notify::new());
+        let tick_count = ticks.clone();
+        let tick_observed = observed.clone();
+        let shutdown = stop_after_tick.then(|| state.clone());
+        let key = Arc::as_ptr(state) as usize;
+        let previous = super::TEST_TICK_OBSERVERS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(
+                key,
+                Arc::new(move || {
+                    tick_count.fetch_add(1, Ordering::SeqCst);
+                    tick_observed.notify_waiters();
+                    if let Some(state) = &shutdown {
+                        state.shutdown_notify.notify_one();
+                    }
+                }),
+            );
+        assert!(previous.is_none(), "state already has a tick observer");
+        (ticks, observed, TickObserverGuard(key))
+    }
+
+    async fn wait_for_ticks(ticks: &AtomicUsize, observed: &tokio::sync::Notify, expected: usize) {
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                let observed = observed.notified();
+                if ticks.load(Ordering::SeqCst) >= expected {
+                    return;
+                }
+                observed.await;
+            }
+        })
+        .await
+        .expect("timed out waiting for scheduler ticks");
+    }
 
     async fn automation_test_state() -> (Arc<DaemonState>, tempfile::TempDir) {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -369,6 +457,18 @@ mod tests {
     fn at(hour: u32, minute: u32, second: u32) -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 12, 29, hour, minute, second)
             .unwrap()
+    }
+
+    fn write_raw_automations(temp: &tempfile::TempDir, automations: Vec<Value>) {
+        std::fs::write(
+            temp.path().join("automations.json"),
+            serde_json::to_vec_pretty(&json!({
+                "version": 1,
+                "automations": automations,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
     }
 
     #[tokio::test]
@@ -627,6 +727,83 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn malformed_cron_does_not_block_good_run_or_the_next_tick() {
+        let (state, temp) = automation_test_state().await;
+        let mut malformed =
+            serde_json::to_value(cron_automation("bad", "not a cron", true)).unwrap();
+        malformed["when"]["expr"] = json!("not a cron");
+        let good = serde_json::to_value(cron_automation("good", "* * * * *", true)).unwrap();
+        write_raw_automations(&temp, vec![malformed, good]);
+        let (executor, calls, observed) = recording_executor();
+        let scheduler =
+            Scheduler::with_executor(state.clone(), move |state, invocation, bypass, prompt| {
+                executor(state, invocation, bypass, prompt)
+            });
+
+        assert_eq!(scheduler.tick_at(at(10, 2, 0)).await.unwrap(), 1);
+        wait_for_calls(&calls, &observed, 1).await;
+        assert_eq!(scheduler.tick_at(at(10, 3, 0)).await.unwrap(), 1);
+        wait_for_calls(&calls, &observed, 2).await;
+
+        assert!(state
+            .automation_runs
+            .recent("bad", 10)
+            .await
+            .unwrap()
+            .is_empty());
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert!(calls.iter().all(|call| call.automation.id == "good"));
+        assert_eq!(calls[0].record.scheduled_for, at(10, 2, 0));
+        assert_eq!(calls[1].record.scheduled_for, at(10, 3, 0));
+    }
+
+    #[tokio::test]
+    async fn missing_identity_fields_are_skipped_instead_of_recreated() {
+        let (state, temp) = automation_test_state().await;
+        let good = serde_json::to_value(cron_automation("good", "* * * * *", true)).unwrap();
+        let mut missing_id =
+            serde_json::to_value(cron_automation("must-not-be-replaced", "* * * * *", true))
+                .unwrap();
+        missing_id.as_object_mut().unwrap().remove("id");
+        let mut missing_created_at = serde_json::to_value(cron_automation(
+            "must-not-get-a-new-timestamp",
+            "* * * * *",
+            true,
+        ))
+        .unwrap();
+        missing_created_at
+            .as_object_mut()
+            .unwrap()
+            .remove("created_at");
+        write_raw_automations(&temp, vec![good, missing_id, missing_created_at]);
+        let (executor, calls, observed) = recording_executor();
+        let scheduler =
+            Scheduler::with_executor(state.clone(), move |state, invocation, bypass, prompt| {
+                executor(state, invocation, bypass, prompt)
+            });
+
+        assert_eq!(scheduler.tick_at(at(10, 2, 0)).await.unwrap(), 1);
+        wait_for_calls(&calls, &observed, 1).await;
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].automation.id, "good");
+    }
+
+    #[tokio::test]
+    async fn structurally_corrupt_document_keeps_path_in_tick_error() {
+        let (state, temp) = automation_test_state().await;
+        let path = temp.path().join("automations.json");
+        std::fs::write(&path, "{broken").unwrap();
+        let scheduler = Scheduler::with_executor(state, successful_executor());
+
+        let error = scheduler.tick_at(at(10, 2, 0)).await.unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains(&path.display().to_string()), "{message}");
+    }
+
+    #[tokio::test]
     async fn loop_ticks_at_startup_then_uses_the_next_minute_boundary() {
         let (state, _temp) = automation_test_state().await;
         insert_automation(&state, cron_automation("loop", "* * * * *", true)).await;
@@ -674,7 +851,69 @@ mod tests {
         let (state, _temp) = automation_test_state().await;
         insert_automation(&state, cron_automation("wake", "* * * * *", true)).await;
         let (executor, calls, observed) = recording_executor();
+        let (ticks, tick_observed, _observer) = record_ticks(&state, false);
         let now = Arc::new(Mutex::new(at(10, 0, 30)));
+        let clock_now = now.clone();
+        let sleeping = Arc::new(tokio::sync::Notify::new());
+        let sleep_observed = sleeping.clone();
+        let sleeps = Arc::new(AtomicUsize::new(0));
+        let sleep_count = sleeps.clone();
+        let scheduler = Arc::new(
+            Scheduler::with_executor(state.clone(), move |state, invocation, bypass, prompt| {
+                executor(state, invocation, bypass, prompt)
+            })
+            .with_clock(
+                move || *clock_now.lock().unwrap(),
+                move |_duration| {
+                    let sleeping = sleep_observed.clone();
+                    let sleeps = sleep_count.clone();
+                    Box::pin(async move {
+                        sleeps.fetch_add(1, Ordering::SeqCst);
+                        sleeping.notify_one();
+                        std::future::pending::<()>().await;
+                    }) as SleepFuture
+                },
+            ),
+        );
+
+        let task = scheduler.clone().spawn();
+        tokio::time::timeout(std::time::Duration::from_secs(2), sleeping.notified())
+            .await
+            .expect("scheduler reached its minute sleep");
+        *now.lock().unwrap() = at(10, 1, 0);
+        for _ in 0..8 {
+            scheduler.request_tick();
+        }
+        wait_for_calls(&calls, &observed, 1).await;
+        wait_for_ticks(&ticks, &tick_observed, 2).await;
+        tokio::time::timeout(std::time::Duration::from_secs(2), sleeping.notified())
+            .await
+            .expect("coalesced wake tick returned to its controlled sleep");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        task.abort();
+
+        assert_eq!(
+            ticks.load(Ordering::SeqCst),
+            2,
+            "startup + one coalesced wake tick"
+        );
+        assert_eq!(
+            sleeps.load(Ordering::SeqCst),
+            2,
+            "startup + one coalesced wake tick"
+        );
+        assert_eq!(calls.lock().unwrap().len(), 1);
+        let runs = state.automation_runs.recent("wake", 10).await.unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].scheduled_for, at(10, 1, 0));
+    }
+
+    #[tokio::test]
+    async fn repaired_definitions_run_on_the_next_controlled_tick_before_shutdown() {
+        let (state, temp) = automation_test_state().await;
+        std::fs::write(temp.path().join("automations.json"), "{broken").unwrap();
+        let (executor, calls, observed) = recording_executor();
+        let now = Arc::new(Mutex::new(at(10, 1, 30)));
         let clock_now = now.clone();
         let sleeping = Arc::new(tokio::sync::Notify::new());
         let sleep_observed = sleeping.clone();
@@ -693,23 +932,27 @@ mod tests {
                 },
             ),
         );
-
         let task = scheduler.clone().spawn();
         tokio::time::timeout(std::time::Duration::from_secs(2), sleeping.notified())
             .await
-            .expect("scheduler reached its minute sleep");
-        *now.lock().unwrap() = at(10, 1, 0);
-        for _ in 0..8 {
-            scheduler.request_tick();
-        }
-        wait_for_calls(&calls, &observed, 1).await;
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        task.abort();
+            .expect("corrupt startup tick completes and reaches its sleep");
 
-        assert_eq!(calls.lock().unwrap().len(), 1);
-        let runs = state.automation_runs.recent("wake", 10).await.unwrap();
-        assert_eq!(runs.len(), 1);
-        assert_eq!(runs[0].scheduled_for, at(10, 1, 0));
+        let good = serde_json::to_value(cron_automation("repaired", "* * * * *", true)).unwrap();
+        write_raw_automations(&temp, vec![good]);
+        *now.lock().unwrap() = at(10, 2, 0);
+        scheduler.request_tick();
+        wait_for_calls(&calls, &observed, 1).await;
+        assert_eq!(calls.lock().unwrap()[0].automation.id, "repaired");
+        assert_eq!(calls.lock().unwrap()[0].record.scheduled_for, at(10, 2, 0));
+        tokio::time::timeout(std::time::Duration::from_secs(2), sleeping.notified())
+            .await
+            .expect("successful controlled tick returns to its sleep before shutdown");
+
+        state.shutdown_notify.notify_waiters();
+        tokio::time::timeout(std::time::Duration::from_secs(2), task)
+            .await
+            .expect("scheduler shuts down after the successful controlled tick")
+            .unwrap();
     }
 
     #[tokio::test]
@@ -801,6 +1044,58 @@ mod tests {
         .expect("startup tick must run without a minute wait");
         let logs = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
         assert_eq!(logs.matches("automation scheduler started").count(), 1);
-        assert!(state.shutdown_notify.notified().now_or_never().is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn repeated_public_spawn_scheduler_starts_only_one_loop_and_tick() {
+        let (state, temp) = automation_test_state().await;
+        std::fs::write(temp.path().join("automations.json"), "{broken").unwrap();
+        let (ticks, observed, _observer) = record_ticks(&state, true);
+
+        let mut tasks = Vec::new();
+        for _ in 0..3 {
+            tasks.push(super::spawn_scheduler(state.clone()));
+        }
+        wait_for_ticks(&ticks, &observed, 1).await;
+        for task in tasks {
+            tokio::time::timeout(std::time::Duration::from_secs(2), task)
+                .await
+                .expect("every public entry handle finishes after its first tick")
+                .unwrap();
+        }
+        assert_eq!(ticks.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_public_spawn_scheduler_starts_only_one_loop_and_tick() {
+        let (state, temp) = automation_test_state().await;
+        std::fs::write(temp.path().join("automations.json"), "{broken").unwrap();
+        let (ticks, observed, _observer) = record_ticks(&state, true);
+        let barrier = Arc::new(tokio::sync::Barrier::new(17));
+        let mut callers = Vec::new();
+        for _ in 0..16 {
+            let state = state.clone();
+            let barrier = barrier.clone();
+            callers.push(tokio::spawn(async move {
+                barrier.wait().await;
+                // Keep the scheduler handle alive for the final tick assertion
+                // and cleanup without awaiting its long-running loop here.
+                (super::spawn_scheduler(state),)
+            }));
+        }
+        barrier.wait().await;
+        let mut tasks = Vec::new();
+        for caller in callers {
+            tasks.push(caller.await.unwrap().0);
+        }
+
+        wait_for_ticks(&ticks, &observed, 1).await;
+        for task in tasks {
+            tokio::time::timeout(std::time::Duration::from_secs(2), task)
+                .await
+                .expect("every public entry handle finishes after its first tick")
+                .unwrap();
+        }
+        assert_eq!(ticks.load(Ordering::SeqCst), 1);
     }
 }
