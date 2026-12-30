@@ -301,6 +301,17 @@ impl AutomationStore {
         };
         let document: AutomationDocument = serde_json::from_slice(&bytes)
             .with_context(|| format!("parse automation definitions {}", self.path.display()))?;
+        let framing: serde_json::Value = serde_json::from_slice(&bytes)
+            .with_context(|| format!("parse automation definitions {}", self.path.display()))?;
+        if !framing
+            .get("automations")
+            .is_some_and(serde_json::Value::is_array)
+        {
+            bail!(
+                "invalid automation definitions {}: automations must be an array",
+                self.path.display()
+            );
+        }
         if document.version != 1 {
             bail!(
                 "unsupported automation document version {} in {}; expected version 1",
@@ -811,10 +822,21 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("created_at");
+        let mut missing_updated_at = document["automations"][0].clone();
+        missing_updated_at["id"] = serde_json::json!("must-not-get-an-update-timestamp");
+        missing_updated_at
+            .as_object_mut()
+            .unwrap()
+            .remove("updated_at");
+        let mut invalid_target = document["automations"][0].clone();
+        invalid_target["id"] = serde_json::json!("must-not-get-a-default-target");
+        invalid_target["target"] = serde_json::json!({"kind": "invalid_target"});
         document["automations"] = serde_json::json!([
             malformed_cron,
             missing_id,
             missing_created_at,
+            missing_updated_at,
+            invalid_target,
             document["automations"][0].clone(),
         ]);
         std::fs::write(&path, serde_json::to_vec_pretty(&document).unwrap()).unwrap();
@@ -843,6 +865,64 @@ mod tests {
                 format!("{error:#}").contains(&path.display().to_string()),
                 "{error:#}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn document_errors_preserve_bytes_across_strict_reads_and_writes() {
+        for (label, contents) in [
+            ("malformed JSON", "{broken".as_bytes()),
+            (
+                "unsupported version",
+                br#"{"version":2,"automations":[],"preserve":"bytes"}"#,
+            ),
+            (
+                "missing automations",
+                br#"{"version":1,"preserve":"bytes"}"#,
+            ),
+            (
+                "non-array automations",
+                br#"{"version":1,"automations":{},"preserve":"bytes"}"#,
+            ),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join("automations.json");
+            std::fs::write(&path, contents).unwrap();
+            let before = std::fs::read(&path).unwrap();
+            let store = AutomationStore::new(&path);
+
+            assert!(store.list().await.is_err(), "{label}: strict list");
+            assert!(
+                store.list_for_scheduling().await.is_err(),
+                "{label}: scheduling list"
+            );
+            assert!(
+                store
+                    .insert(sample_automation("must-not-write"))
+                    .await
+                    .is_err(),
+                "{label}: insert"
+            );
+            assert!(
+                store
+                    .update("missing", |automation| automation.enabled = true)
+                    .await
+                    .is_err(),
+                "{label}: update"
+            );
+            assert!(store.remove("missing").await.is_err(), "{label}: remove");
+            assert!(
+                store.set_enabled("missing", true).await.is_err(),
+                "{label}: set_enabled"
+            );
+            assert!(
+                store
+                    .set_last_run("missing", Utc::now(), None)
+                    .await
+                    .is_err(),
+                "{label}: set_last_run"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), before, "{label}");
         }
     }
 

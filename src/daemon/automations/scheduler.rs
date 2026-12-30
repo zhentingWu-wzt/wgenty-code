@@ -23,6 +23,18 @@ type SleepFn = dyn Fn(StdDuration) -> SleepFuture + Send + Sync;
 type ExecutionFuture = Pin<Box<dyn Future<Output = anyhow::Result<RunRecord>> + Send + 'static>>;
 type SleepFuture = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 
+/// Holds the state-owned active-loop claim until the loop future is dropped.
+pub(crate) struct AutomationSchedulerActiveGuard {
+    pub(crate) active: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for AutomationSchedulerActiveGuard {
+    fn drop(&mut self) {
+        self.active
+            .store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
 #[cfg(test)]
 type TestTickObserver = dyn Fn() + Send + Sync;
 
@@ -275,10 +287,13 @@ fn duration_to_next_minute(now: DateTime<Utc>) -> StdDuration {
 /// Public idempotent entry point. Duplicate callers receive an inert completed
 /// handle rather than constructing another scheduler loop.
 pub fn spawn_scheduler(state: Arc<DaemonState>) -> tokio::task::JoinHandle<()> {
-    if !state.claim_automation_scheduler_start() {
+    let Some(active) = state.claim_automation_scheduler_start() else {
         return tokio::spawn(async {});
-    }
-    Arc::new(Scheduler::new(state)).spawn()
+    };
+    tokio::spawn(async move {
+        let _active = active;
+        Arc::new(Scheduler::new(state)).run_loop().await;
+    })
 }
 
 #[cfg(test)]
@@ -1097,5 +1112,72 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(ticks.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn public_spawn_restarts_with_a_new_tick_after_the_old_loop_exits() {
+        let (state, temp) = automation_test_state().await;
+        std::fs::write(temp.path().join("automations.json"), "{broken").unwrap();
+        let (ticks, observed, _observer) = record_ticks(&state, true);
+
+        let first = super::spawn_scheduler(state.clone());
+        wait_for_ticks(&ticks, &observed, 1).await;
+        tokio::time::timeout(std::time::Duration::from_secs(2), first)
+            .await
+            .expect("first scheduler exits after its observed shutdown")
+            .unwrap();
+        assert_eq!(ticks.load(Ordering::SeqCst), 1);
+
+        let second = super::spawn_scheduler(state.clone());
+        wait_for_ticks(&ticks, &observed, 2).await;
+        tokio::time::timeout(std::time::Duration::from_secs(2), second)
+            .await
+            .expect("restarted scheduler exits after its observed shutdown")
+            .unwrap();
+        assert_eq!(ticks.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn public_spawn_restarts_with_a_new_tick_after_the_old_loop_panics() {
+        let (state, temp) = automation_test_state().await;
+        std::fs::write(temp.path().join("automations.json"), "{broken").unwrap();
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::new(tokio::sync::Notify::new());
+        let tick_count = ticks.clone();
+        let tick_observed = observed.clone();
+        let shutdown = state.clone();
+        let key = Arc::as_ptr(&state) as usize;
+        let previous = super::TEST_TICK_OBSERVERS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(
+                key,
+                Arc::new(move || {
+                    let tick = tick_count.fetch_add(1, Ordering::SeqCst) + 1;
+                    tick_observed.notify_waiters();
+                    if tick == 1 {
+                        panic!("injected scheduler loop panic");
+                    }
+                    shutdown.shutdown_notify.notify_one();
+                }),
+            );
+        assert!(previous.is_none(), "state already has a tick observer");
+        let _observer = TickObserverGuard(key);
+
+        let first = super::spawn_scheduler(state.clone());
+        let error = tokio::time::timeout(std::time::Duration::from_secs(2), first)
+            .await
+            .expect("panicked scheduler handle completes")
+            .unwrap_err();
+        assert!(error.is_panic());
+        assert_eq!(ticks.load(Ordering::SeqCst), 1);
+
+        let second = super::spawn_scheduler(state.clone());
+        wait_for_ticks(&ticks, &observed, 2).await;
+        tokio::time::timeout(std::time::Duration::from_secs(2), second)
+            .await
+            .expect("scheduler restarted after panic exits on shutdown")
+            .unwrap();
+        assert_eq!(ticks.load(Ordering::SeqCst), 2);
     }
 }

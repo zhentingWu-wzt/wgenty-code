@@ -937,8 +937,8 @@ pub struct DaemonState {
     /// Readers take the latest line per `run_id`, so a run's `running` row is
     /// superseded by its terminal row without rewriting the file.
     pub automation_runs: Arc<crate::daemon::automations::store::RunLog>,
-    /// Process-local one-shot guard for the production scheduler loop.
-    automation_scheduler_started: AtomicBool,
+    /// Process-local claim for the single active production scheduler loop.
+    automation_scheduler_started: Arc<AtomicBool>,
     /// Per-session event sequence counters. `SessionEvent.seq` must be
     /// monotonic per session across runs (client reconnect dedup/resume
     /// contract), so the counter outlives any single run's `DaemonEventSink`.
@@ -1490,7 +1490,11 @@ impl DaemonState {
                 match crate::transcript::SubagentTranscriptStore::open(&db_path) {
                     Ok(store) => Some(std::sync::Arc::new(store)),
                     Err(e) => {
-                        tracing::warn!("Failed to open transcript store at {}: {}. Running without persistence.", db_path.display(), e);
+                        tracing::warn!(
+                            "Failed to open transcript store at {}: {}. Running without persistence.",
+                            db_path.display(),
+                            e
+                        );
                         None
                     }
                 }
@@ -1746,7 +1750,7 @@ impl DaemonState {
             session_runs: crate::daemon::run_loop::RunRegistry::new(),
             automation_store,
             automation_runs,
-            automation_scheduler_started: AtomicBool::new(false),
+            automation_scheduler_started: Arc::new(AtomicBool::new(false)),
             session_seq_counters: Arc::new(std::sync::RwLock::new(HashMap::new())),
             session_buffers: Arc::new(std::sync::RwLock::new(HashMap::new())),
             shell: Arc::new(crate::daemon::shell::SessionShellManager::new()),
@@ -2166,11 +2170,22 @@ impl DaemonState {
     }
 
     /// Shared by both public scheduler entry points so neither can bypass the
-    /// process-local single-loop guarantee.
-    pub(crate) fn claim_automation_scheduler_start(&self) -> bool {
-        !self
+    /// process-local single-loop guarantee. The returned guard releases the
+    /// claim only when the spawned loop future exits or unwinds.
+    pub(crate) fn claim_automation_scheduler_start(
+        &self,
+    ) -> Option<crate::daemon::automations::scheduler::AutomationSchedulerActiveGuard> {
+        if self
             .automation_scheduler_started
             .swap(true, Ordering::AcqRel)
+        {
+            return None;
+        }
+        Some(
+            crate::daemon::automations::scheduler::AutomationSchedulerActiveGuard {
+                active: self.automation_scheduler_started.clone(),
+            },
+        )
     }
 
     /// Start the daemon-owned continuation scheduler once `DaemonState` is in
