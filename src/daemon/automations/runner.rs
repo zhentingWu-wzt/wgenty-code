@@ -2472,6 +2472,99 @@ mod tests {
         .await;
     }
 
+    /// Deleting a definition while its run is still finishing must never
+    /// resurrect it: the real FIFO terminal still lands in history, and
+    /// `set_last_run` against the removed definition only logs an error.
+    #[tokio::test]
+    async fn accepted_fifo_real_terminal_after_delete_keeps_definition_deleted() {
+        let (state, _temp, first_started, release_first, block_first) =
+            successful_automation_test_state().await;
+        block_first.store(true, std::sync::atomic::Ordering::SeqCst);
+        let existing = create_session_internal(
+            &state,
+            Some("delete-fifo"),
+            None,
+            std::collections::HashMap::new(),
+        )
+        .await
+        .unwrap();
+        assert!(post_run_with_run_id(
+            state.clone(),
+            existing.id.clone(),
+            RunRequest {
+                message: "hold the run slot".to_string(),
+                plan_mode: false,
+                queue: false,
+            },
+            Some("previous-real-run".to_string()),
+        )
+        .await
+        .is_ok());
+        tokio::time::timeout(Duration::from_secs(5), first_started.notified())
+            .await
+            .expect("previous run reaches the local upstream");
+
+        let mut automation = sample_repo_automation(false, SessionPolicy::Fresh);
+        automation.target = Target::Session {
+            id: existing.id.clone(),
+        };
+        state
+            .automation_store
+            .insert(automation.clone())
+            .await
+            .unwrap();
+        let invocation = prepare_run(
+            state.clone(),
+            automation.clone(),
+            Utc::now(),
+            BTreeSet::new(),
+        )
+        .await
+        .unwrap();
+        let run_id = invocation.run_id.clone();
+        execute_run(state.clone(), invocation, true, "say hi".to_string())
+            .await
+            .expect("automation run is accepted into the FIFO");
+        assert_eq!(state.queued_messages_snapshot(&existing.id).await.len(), 1);
+        state
+            .automation_service()
+            .delete(&automation.id)
+            .await
+            .expect("definition is deleted while its run is still queued");
+        assert!(state
+            .automation_store
+            .get(&automation.id)
+            .await
+            .unwrap()
+            .is_none());
+
+        // No synthetic event: the real continuation drains the FIFO and the
+        // watcher publishes the terminal row for the deleted definition.
+        release_first.notify_one();
+        let terminal = wait_for_terminal(&state, &run_id).await;
+        assert_eq!(terminal.status, RunStatus::Succeeded);
+        assert_eq!(terminal.automation_id, automation.id);
+        assert!(
+            state
+                .automation_store
+                .get(&automation.id)
+                .await
+                .unwrap()
+                .is_none(),
+            "set_last_run must not resurrect a deleted definition"
+        );
+        assert!(
+            !state
+                .automation_store
+                .list()
+                .await
+                .unwrap()
+                .iter()
+                .any(|candidate| candidate.id == automation.id),
+            "the definition file must stay free of the deleted entry"
+        );
+    }
+
     #[tokio::test]
     async fn accepted_run_terminal_during_metadata_audit_is_not_lost() {
         let (state, _temp, _first_started, _release_first, _block_first) =

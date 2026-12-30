@@ -992,6 +992,13 @@ pub struct DaemonState {
 }
 
 impl DaemonState {
+    /// Shared management boundary for REST and trusted in-process callers.
+    pub fn automation_service(
+        self: &Arc<Self>,
+    ) -> crate::daemon::automations::handlers::AutomationService {
+        crate::daemon::automations::handlers::AutomationService::new(self.clone())
+    }
+
     /// Record the startup-generated bearer token for in-handler auth
     /// (WebSocket query-token path). Called once after `generate_api_token`.
     pub fn set_api_token(&self, token: String) {
