@@ -22,7 +22,9 @@ use crate::daemon::automations::model::Automation;
 use crate::daemon::automations::model::{Precheck, RunFlag, RunRecord, RunStatus};
 use crate::daemon::state::DaemonState;
 use crate::tools::context::{AgentExecutionContext, SessionId, ToolContext, ToolInvocationId};
-use crate::tools::execution::run_shell_command::{scope_process_group, ProcessGroupSlot};
+use crate::tools::execution::run_shell_command::{
+    scope_process_group, ProcessGroupSlot, ProcessTreeTermination,
+};
 
 /// Tool name used for every precheck invocation. Prechecks are always shell
 /// commands — an automation definition can never route its precheck through a
@@ -197,10 +199,16 @@ pub async fn execute_precheck(
             // Dropping the future above only reached the direct child; finish
             // the job by signalling the whole process group this precheck
             // spawned. `terminate()` is a no-op when nothing was spawned.
-            let terminated = process_group.terminate();
+            let termination = process_group.terminate();
             let mut reason = format!("precheck timeout after {}s", precheck.timeout_secs);
-            if let Some(pgid) = terminated {
-                reason.push_str(&format!("; terminated process group {pgid}"));
+            match termination {
+                ProcessTreeTermination::NotSpawned => {}
+                ProcessTreeTermination::Terminated(target) => {
+                    reason.push_str(&format!("; terminated {target}"));
+                }
+                ProcessTreeTermination::Failed(target) => {
+                    reason.push_str(&format!("; process tree cleanup failed: {target}"));
+                }
             }
             skip(state, invocation, reason).await
         }

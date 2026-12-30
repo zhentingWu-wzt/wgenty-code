@@ -34,6 +34,14 @@ use std::sync::{Arc, Mutex};
 #[derive(Clone, Default)]
 pub struct ProcessGroupSlot(Arc<Mutex<Option<i32>>>);
 
+/// The actual result of requesting command-tree termination.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProcessTreeTermination {
+    NotSpawned,
+    Terminated(String),
+    Failed(String),
+}
+
 impl ProcessGroupSlot {
     /// Record the PGID of the just-spawned child (`pid` is the PGID on Unix).
     fn record(&self, pid: u32) {
@@ -48,15 +56,28 @@ impl ProcessGroupSlot {
     /// Terminate the whole process group. Returns the PGID that was signalled,
     /// or `None` when nothing was ever spawned (guardian denial, hook block,
     /// timeout before spawn, or a platform without process groups).
-    pub fn terminate(&self) -> Option<i32> {
-        let pgid = self.0.lock().unwrap_or_else(|p| p.into_inner()).take()?;
+    pub fn terminate(&self) -> ProcessTreeTermination {
+        let Some(pgid) = self.0.lock().unwrap_or_else(|p| p.into_inner()).take() else {
+            return ProcessTreeTermination::NotSpawned;
+        };
         #[cfg(unix)]
-        crate::tools::execution::background::kill_process_group(pgid);
-        // Non-Unix has no process-group semantics; `kill_on_drop` on the direct
-        // child remains the only (documented) fallback there.
+        {
+            match crate::tools::execution::background::kill_process_group(pgid) {
+                Ok(()) => ProcessTreeTermination::Terminated(format!("process group {pgid}")),
+                Err(error) => {
+                    ProcessTreeTermination::Failed(format!("process group {pgid}: {error}"))
+                }
+            }
+        }
+        // Windows process-tree cleanup is intentionally deferred. Dropping the
+        // child still requests direct-child termination through kill_on_drop,
+        // but descendants may survive; never claim the tree was terminated.
         #[cfg(not(unix))]
-        let _ = pgid;
-        Some(pgid)
+        {
+            ProcessTreeTermination::Failed(format!(
+                "process {pgid}: Windows process-tree cleanup unsupported; only direct-child termination requested"
+            ))
+        }
     }
 
     /// The PGID recorded so far, without terminating anything.
@@ -75,9 +96,9 @@ tokio::task_local! {
 /// Run `future` with `slot` installed as the process-group boundary for every
 /// `run_shell_command` spawn it performs.
 ///
-/// This is a task-local (not a global) and is scoped by the caller, so it never
-/// leaks into unrelated concurrent work. Ordinary agent turns never scope a
-/// slot, so their spawns keep the previous behaviour exactly.
+/// This task-local is scoped to the current future. It does not automatically
+/// propagate through `tokio::spawn`; a moved execution must explicitly carry
+/// the slot into the spawned future.
 pub fn scope_process_group<F: std::future::Future>(
     slot: ProcessGroupSlot,
     future: F,
@@ -479,7 +500,7 @@ mod tests {
         assert_eq!(out.content.trim(), "hi");
         assert_eq!(
             slot.terminate(),
-            None,
+            ProcessTreeTermination::NotSpawned,
             "a reaped command must leave no PGID in the slot"
         );
     }
@@ -558,7 +579,10 @@ mod tests {
         );
 
         // Now the group kill must reach the whole tree.
-        assert_eq!(slot.terminate(), Some(pgid));
+        assert_eq!(
+            slot.terminate(),
+            ProcessTreeTermination::Terminated(format!("process group {pgid}"))
+        );
         let _ = std::fs::remove_file(&worker_file);
     }
 }
