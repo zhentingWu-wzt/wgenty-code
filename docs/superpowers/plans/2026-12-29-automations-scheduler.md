@@ -612,7 +612,7 @@ git commit -m "feat(daemon): run automation prechecks through trusted tools"
 - Produces: `PreparedTarget { root: PathBuf, explicit_session_id: Option<String>, worktree_path: Option<PathBuf>, flags: BTreeSet<RunFlag> }`；`prepare_run(...)` 只生成并持久化 running `RunInvocation`，`execute_run(invocation,bypass,prompt)` 复用它并 spawn watcher；二者不得重复 mint id 或重复 append running。
 - `prepare_run` 在任何工作开始前 mint daemon run UUID，用它生成 running 记录；后续 worktree 分支、post_run 与 watcher 全用 `invocation.run_id`，不得 post_run 后换 id。
 
-- [ ] **Step 1: 写 Repo worktree 成功和回退失败测试**
+- [x] **Step 1: 写 Repo worktree 成功和回退失败测试**
 
 ```rust
 #[tokio::test]
@@ -636,16 +636,16 @@ async fn repo_worktree_branch_and_binding_share_daemon_run_id() {
 
 worktree 失败测试注册一个非 git tempdir project，断言主项目 path 被采用、`record.flags.contains(RunFlag::WorktreeFallback)`、仍只有一个 session、fallback 不阻断 prompt。成功测试初始化真实临时 git repo（已有 `init_git_repo` 测试 helper 可复用），避免 mock 丢失 git 语义。
 
-- [ ] **Step 2: 运行 worktree 测试确认 RED**
+- [x] **Step 2: 运行 worktree 测试确认 RED**
 
 Run: `cargo test -p wgenty_code repo_worktree_branch_and_binding_share_daemon_run_id -- --nocapture`
 Expected: `execute_run`/目标准备未实现 FAIL。
 
-- [ ] **Step 3: 最小实现目标准备与 Fresh**
+- [x] **Step 3: 最小实现目标准备与 Fresh**
 
 顺序严格：`prepare_run` mint id 并落 running → 解析主目录 → precheck → Repo+worktree 创建（失败降级）→ Fresh `create_session_internal` → bind worktree → mode → 先以 `subscribe_session_events(Some(0), ...)` 建立 replay/live watcher → `post_run_with_run_id(queue=true)` → spawn 已过滤目标 run_id 的 watcher。post_run 前建立 replay 订阅消除竞态；watcher 只处理 invocation.run_id。若 precheck 失败，追加 skipped_precheck；若 post_run 失败/queue full，追加 failed 并返回 Err，不留下永远 running。
 
-- [ ] **Step 4: 写 Workspace、显式 Session、Reuse queue 和 permission 失败测试**
+- [x] **Step 4: 写 Workspace、显式 Session、Reuse queue 和 permission 失败测试**
 
 ```rust
 #[tokio::test]
@@ -683,12 +683,12 @@ async fn workspace_uses_canonical_directory_and_fresh_creates_each_time() {
 
 另加 spy 断言 `queue=true`；Fresh 不复用 `last_session_id`，Reuse 若 last_session 已删除则创建并更新 `last_session_id`；显式 `Target::Session` 永远复用指定 id。默认 Propose 的审批语义由 Task 4/现有 permission 测试加一条 `execute_tool(file_write)` 返回 `permission_required`，而非只断言 enum。
 
-- [ ] **Step 5: 运行目标与 queue 测试确认 RED**
+- [x] **Step 5: 运行目标与 queue 测试确认 RED**
 
 Run: `cargo test -p wgenty_code automations::runner::tests::target -- --nocapture`
 Expected: Reuse/Workspace/Fresh 行为 FAIL。
 
-- [ ] **Step 6: 最小实现 Reuse/Workspace 与 mode**
+- [x] **Step 6: 最小实现 Reuse/Workspace 与 mode**
 
 统一 `select_session`：显式 Session 优先；否则 Fresh 创建；Reuse 先 `automation.last_session_id` 并 `resolve_session` 验证，失效才创建。Repo/Workspace 下新 session metadata 传 `origin/automation_id/automation_name/triggered_at`。权限 mode 在 post_run 之前设置，映射 `PermissionModeSetting::{Propose,Normal,Yolo} -> RootPermissionMode`。目录必须存在且可 canonicalize，错误进入 failed 历史。
 
