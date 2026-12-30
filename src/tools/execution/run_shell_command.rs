@@ -25,12 +25,13 @@ use std::sync::{Arc, Mutex};
 ///   every sandbox backend already sets `process_group(0)`),
 ///
 /// so the caller can `kill(-pgid, SIGKILL)` the whole tree when its deadline
-/// fires. The slot is cleared once the child has been reaped, which keeps a
-/// normally finished command from ever being signalled (and closes the
-/// pid-reuse window).
+/// fires. Captured output keeps the slot alive until stdout/stderr reach EOF:
+/// reaping only the direct child is not proof that its descendants exited.
+/// Before disarming, the slot checks that the group no longer exists rather
+/// than retaining ownership of a potentially reusable PGID.
 ///
 /// Nothing is armed unless a caller explicitly scopes a slot, so the ordinary
-/// `run_shell_command` path is byte-for-byte unchanged.
+/// `run_shell_command` path is behaviourally unchanged.
 #[derive(Clone, Default)]
 pub struct ProcessGroupSlot(Arc<Mutex<Option<i32>>>);
 
@@ -38,7 +39,8 @@ pub struct ProcessGroupSlot(Arc<Mutex<Option<i32>>>);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProcessTreeTermination {
     NotSpawned,
-    Terminated(String),
+    Signalled(String),
+    NotRunning(String),
     Failed(String),
 }
 
@@ -48,14 +50,31 @@ impl ProcessGroupSlot {
         *self.0.lock().unwrap_or_else(|p| p.into_inner()) = Some(pid as i32);
     }
 
-    /// Forget the PGID because the child has been reaped.
-    fn clear(&self) {
-        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    /// Disarm after captured execution has finished only when this process
+    /// group is actually gone. A reaped direct child may leave descendants
+    /// holding stdout/stderr open, which the outer deadline must still kill.
+    /// Checking liveness while holding the slot lock prevents the normal
+    /// completion path from racing the deadline between its check and signal.
+    fn clear_if_not_running(&self) {
+        let mut slot = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(pgid) = *slot else { return };
+        #[cfg(unix)]
+        // SAFETY: signal 0 only probes existence and delivers no signal. A
+        // failed probe disarms without attempting a destructive group kill.
+        if unsafe { libc::kill(-pgid, 0) } != 0 {
+            *slot = None;
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = pgid;
+            *slot = None;
+        }
     }
 
-    /// Terminate the whole process group. Returns the PGID that was signalled,
-    /// or `None` when nothing was ever spawned (guardian denial, hook block,
-    /// timeout before spawn, or a platform without process groups).
+    /// Signal the whole process group and report the actual OS outcome. A
+    /// successful signal is not confirmation that every member has exited.
+    /// `NotSpawned` means no PGID remains to manage (for example, guardian
+    /// denial, hook block, timeout before spawn, or a fully reaped group).
     pub fn terminate(&self) -> ProcessTreeTermination {
         let Some(pgid) = self.0.lock().unwrap_or_else(|p| p.into_inner()).take() else {
             return ProcessTreeTermination::NotSpawned;
@@ -63,7 +82,10 @@ impl ProcessGroupSlot {
         #[cfg(unix)]
         {
             match crate::tools::execution::background::kill_process_group(pgid) {
-                Ok(()) => ProcessTreeTermination::Terminated(format!("process group {pgid}")),
+                Ok(()) => ProcessTreeTermination::Signalled(format!("process group {pgid}")),
+                Err(error) if error.raw_os_error() == Some(libc::ESRCH) => {
+                    ProcessTreeTermination::NotRunning(format!("process group {pgid}"))
+                }
                 Err(error) => {
                     ProcessTreeTermination::Failed(format!("process group {pgid}: {error}"))
                 }
@@ -109,6 +131,15 @@ pub fn scope_process_group<F: std::future::Future>(
 /// The slot installed for the current call, if the caller asked for one.
 fn current_process_group_slot() -> Option<ProcessGroupSlot> {
     PROCESS_GROUP_SLOT.try_with(Clone::clone).ok()
+}
+
+/// Install a test process-group outcome through the same task-local boundary
+/// used by the production shell tool.
+#[cfg(test)]
+pub(crate) fn record_scoped_process_group_for_test(pgid: i32) {
+    current_process_group_slot()
+        .expect("test must run inside scope_process_group")
+        .record(pgid as u32);
 }
 
 pub struct RunShellCommandTool {
@@ -257,9 +288,10 @@ impl RunShellCommandTool {
                     .await
                 {
                     Ok(output) => {
-                        // Reaped: the group is no longer ours to signal.
+                        // EOF and the direct child's status do not prove that
+                        // every descendant exited; disarm only if none remain.
                         if let Some(slot) = &pg_slot {
-                            slot.clear();
+                            slot.clear_if_not_running();
                         }
                         if output.killed_by_sandbox {
                             return Err(ToolError::with_exit_code(
@@ -358,8 +390,9 @@ impl RunShellCommandTool {
                         slot.record(pid);
                     }
                     let out = child.wait_with_output().await?;
-                    // Reaped: the group is no longer ours to signal.
-                    slot.clear();
+                    // As above, preserve the group if descendants outlived the
+                    // direct child and still need deadline management.
+                    slot.clear_if_not_running();
                     Ok(out)
                 })
                 .await
@@ -481,9 +514,8 @@ mod tests {
     }
 
     /// A scoped slot makes the direct spawn join its *own* process group (so
-    /// `kill(-pgid)` is meaningful) and report that PGID, and the slot is
-    /// cleared once the child is reaped so a finished command is never
-    /// signalled.
+    /// `kill(-pgid)` is meaningful) and report that PGID. Once the whole group
+    /// has been reaped, the slot disarms without sending a signal.
     #[cfg(unix)]
     #[tokio::test]
     async fn scoped_slot_records_the_spawned_process_group() {
@@ -581,7 +613,7 @@ mod tests {
         // Now the group kill must reach the whole tree.
         assert_eq!(
             slot.terminate(),
-            ProcessTreeTermination::Terminated(format!("process group {pgid}"))
+            ProcessTreeTermination::Signalled(format!("process group {pgid}"))
         );
         let _ = std::fs::remove_file(&worker_file);
     }

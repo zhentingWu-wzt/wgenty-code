@@ -120,13 +120,15 @@ fn record_pgid(_slot: &Arc<std::sync::Mutex<Option<i32>>>, _pid: Option<u32>) {}
 /// `process_group(0)`，所以直接子进程是新的进程组组长（PGID == 子进程 PID），
 /// 向 `-pgid` 发信号即可带走整棵树。
 ///
-/// `pub(crate)`：`run_shell_command` 的可信进程组执行边界复用同一套语义，
-/// 避免出现第二份略有差异的 kill 实现。
+/// 返回真实 OS 结果：`Ok(())` 只表示 SIGKILL 已发给该组，不表示所有成员已
+/// 退出；`ESRCH` 由 precheck 映射为 `not_running`，其他错误仍须如实上抛。
+/// `pub(crate)`：`run_shell_command` 的可信进程组执行边界复用同一套实现。
 ///
 /// 安全性说明：`libc::kill` 是 unsafe 的外部 C 调用。这里保证：
 /// - `pgid > 0`，且不等于本进程所在进程组（`getpgrp()`），所以既不会向自身
 ///   进程组发信号，也不会用到 `kill` 的非法/广播语义（pid 参数 <= 0 的特例）；
-/// - 调用方只在任务尚未 `is_finished()` 时调用，尽量避开 PGID 被系统复用的窗口。
+/// - background 调用方只在任务尚未 `is_finished()` 时调用；precheck 在完成
+///   捕获后只于进程组仍存在时保留 PGID，并避免对正常消失组事后发信号。
 #[cfg(unix)]
 pub(crate) fn kill_process_group(pgid: i32) -> Result<(), std::io::Error> {
     if pgid <= 0 {
@@ -143,7 +145,7 @@ pub(crate) fn kill_process_group(pgid: i32) -> Result<(), std::io::Error> {
             "refusing to signal the daemon's own process group",
         ));
     }
-    // SAFETY: 见函数级说明——只针对自己 child 的进程组，且已排除自身进程组。
+    // SAFETY: 见函数级说明——只针对记录的独立进程组，且已排除自身进程组。
     let rc = unsafe { libc::kill(-pgid, libc::SIGKILL) };
     if rc == 0 {
         Ok(())

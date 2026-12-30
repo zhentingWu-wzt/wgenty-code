@@ -161,9 +161,9 @@ pub async fn execute_precheck(
     }
 
     // Trusted execution boundary for the process tree. The slot is what makes
-    // the outer timeout below actually *terminate* the command: without it the
-    // dropped future only `kill_on_drop`s the direct child (`sh` / the sandbox
-    // wrapper) and the real command survives reparented to PID 1.
+    // the outer timeout below actually signals the command's process group:
+    // without it the dropped future only `kill_on_drop`s the direct child
+    // (`sh` / the sandbox wrapper), allowing descendants to be reparented.
     let process_group = ProcessGroupSlot::default();
     // Outer wall-clock timeout, independent of the shell tool's own minimum
     // limit. `args.timeout` is *not* the effective limit: the tool floors it at
@@ -196,16 +196,19 @@ pub async fn execute_precheck(
             .await
         }
         Err(_elapsed) => {
-            // Dropping the future above only reached the direct child; finish
-            // the job by signalling the whole process group this precheck
-            // spawned. `terminate()` is a no-op when nothing was spawned.
+            // Dropping the future may kill only the direct child, and it can
+            // already be a zombie awaiting reaping. Signal any recorded group
+            // as well; a successful return confirms delivery, not group exit.
             let termination = process_group.terminate();
             let mut reason = format!("precheck timeout after {}s", precheck.timeout_secs);
             match termination {
                 ProcessTreeTermination::NotSpawned => {}
-                ProcessTreeTermination::Terminated(target) => {
-                    reason.push_str(&format!("; terminated {target}"));
+                ProcessTreeTermination::Signalled(target) => {
+                    reason.push_str(&format!("; signalled {target}"));
                 }
+                ProcessTreeTermination::NotRunning(target) => reason.push_str(&format!(
+                    "; {target} not_running (no live members; normally already reaped)"
+                )),
                 ProcessTreeTermination::Failed(target) => {
                     reason.push_str(&format!("; process tree cleanup failed: {target}"));
                 }
@@ -259,6 +262,42 @@ mod tests {
     /// only the tool itself is swapped through the public `ToolRegistry::register`
     /// DI point, so the production code needs no test-only observation seam.
     struct ContextSpyTool;
+
+    /// Leaves a chosen PGID in the production precheck slot and then stays
+    /// alive until the real outer deadline drops this tool future.
+    #[cfg(unix)]
+    struct PrecheckProcessGroupTool(i32);
+
+    #[cfg(unix)]
+    #[async_trait::async_trait]
+    impl Tool for PrecheckProcessGroupTool {
+        fn name(&self) -> &str {
+            PRECHECK_TOOL
+        }
+
+        fn description(&self) -> &str {
+            "exercises precheck process-group cleanup outcomes"
+        }
+
+        fn input_schema(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object"})
+        }
+
+        async fn execute(&self, _input: serde_json::Value) -> Result<ToolOutput, ToolError> {
+            unreachable!("execute_with_context is overridden")
+        }
+
+        async fn execute_with_context(
+            &self,
+            _context: &ToolContext<'_>,
+            _input: serde_json::Value,
+        ) -> Result<ToolOutput, ToolError> {
+            crate::tools::execution::run_shell_command::record_scoped_process_group_for_test(
+                self.0,
+            );
+            std::future::pending().await
+        }
+    }
 
     #[async_trait::async_trait]
     impl Tool for ContextSpyTool {
@@ -421,6 +460,152 @@ mod tests {
         assert_eq!(row.status, RunStatus::Running);
         assert_eq!(row.session_id, None);
         assert_no_session(&state).await;
+    }
+
+    #[cfg(unix)]
+    async fn precheck_timeout_with_process_group(pgid: i32) -> (PrecheckFailure, RunRecord) {
+        let (state, _temp) = automation_test_state().await;
+        state
+            .tool_registry
+            .register(Box::new(PrecheckProcessGroupTool(pgid)));
+        let dir = tempfile::tempdir().unwrap();
+        let invocation = prepared(state.clone(), sample_automation("cleanup-audit")).await;
+        let pending = Precheck {
+            cmd: "unused by process-group test tool".to_string(),
+            timeout_secs: 1,
+        };
+        let failure = tokio::time::timeout(
+            Duration::from_secs(10),
+            execute_precheck(&state, &invocation, &pending, dir.path()),
+        )
+        .await
+        .expect("the real precheck deadline must fire")
+        .unwrap_err();
+        let row = latest(&state, &invocation.run_id).await;
+        assert_eq!(row.status, RunStatus::SkippedPrecheck);
+        assert_eq!(row.note.as_deref(), Some(failure.reason.as_str()));
+        assert_no_session(&state).await;
+        (failure, row)
+    }
+
+    /// An OS error must remain a failed cleanup, never a successful tree exit.
+    /// The daemon's own PGID deterministically exercises the safety error
+    /// without sending a signal to this test process or any of its children.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn precheck_timeout_does_not_claim_failed_cleanup_succeeded() {
+        // SAFETY: `getpgrp` only reads this process's process-group id.
+        let own_pgid = unsafe { libc::getpgrp() };
+        let (failure, row) = precheck_timeout_with_process_group(own_pgid).await;
+        let expected = format!(
+            "precheck timeout after 1s; process tree cleanup failed: process group {own_pgid}: refusing to signal the daemon's own process group"
+        );
+        assert_eq!(failure.reason, expected);
+        assert_eq!(row.note.as_deref(), Some(expected.as_str()));
+    }
+
+    /// The root shell can exit while a background worker still owns the
+    /// captured stdout/stderr pipes. Reaping that root must not disarm cleanup:
+    /// the outer deadline still has to reach the live worker's process group.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn precheck_timeout_kills_worker_after_root_shell_exits() {
+        let (state, _temp) = automation_test_state().await;
+        let dir = tempfile::tempdir().unwrap();
+        let invocation = prepared(state.clone(), sample_automation("orphaned-worker")).await;
+        let pending = Precheck {
+            cmd: "echo $$ > shell.pid; sleep 30 & echo $! > worker.pid".to_string(),
+            timeout_secs: 2,
+        };
+        let state_for_run = state.clone();
+        let invocation_for_run = invocation.clone();
+        let run_dir = dir.path().to_path_buf();
+        let mut run = tokio::spawn(async move {
+            execute_precheck(&state_for_run, &invocation_for_run, &pending, &run_dir).await
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !dir.path().join("shell.pid").exists() || !dir.path().join("worker.pid").exists()
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the real shell and worker must write their pids");
+        let shell_pid = read_pid(dir.path(), "shell.pid");
+        let worker_pid = read_pid(dir.path(), "worker.pid");
+        assert!(
+            wait_until_dead(shell_pid).await,
+            "the root shell (pid {shell_pid}) must be reaped before the deadline"
+        );
+        assert!(
+            process_alive(worker_pid),
+            "the pipe-owning worker (pid {worker_pid}) must still be alive after the root is reaped"
+        );
+        let failure = tokio::time::timeout(Duration::from_secs(15), &mut run)
+            .await
+            .expect("the precheck deadline must fire while the worker owns the pipes")
+            .expect("the real precheck task must not panic")
+            .expect_err("a live pipe-owning worker cannot pass the precheck");
+        assert!(
+            failure.reason.contains("signalled process group")
+                || failure.reason.contains("not_running"),
+            "cleanup outcome must be explicit, got: {}",
+            failure.reason
+        );
+        assert!(
+            !failure.reason.contains("terminated process group"),
+            "signal delivery must not be described as confirmed exit: {}",
+            failure.reason
+        );
+        assert!(
+            wait_until_dead(shell_pid).await,
+            "the root shell (pid {shell_pid}) must remain reaped"
+        );
+        assert!(
+            wait_until_dead(worker_pid).await,
+            "the pipe-owning worker (pid {worker_pid}) must die at the precheck deadline"
+        );
+        let row = latest(&state, &invocation.run_id).await;
+        assert_eq!(row.status, RunStatus::SkippedPrecheck);
+        assert_eq!(row.note.as_deref(), Some(failure.reason.as_str()));
+        assert_no_session(&state).await;
+    }
+
+    /// `kill(-pgid)` returning zero proves only signal delivery. The precheck
+    /// must not claim that it observed every group member exit.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn precheck_timeout_reports_signal_delivery_not_confirmed_exit() {
+        let mut command = std::process::Command::new("sleep");
+        command.arg("30");
+        use std::os::unix::process::CommandExt as _;
+        command.process_group(0);
+        let mut process = command.spawn().expect("spawn real process-group leader");
+        let pgid = i32::try_from(process.id()).expect("pid fits i32");
+        use futures::FutureExt as _;
+        let result = std::panic::AssertUnwindSafe(precheck_timeout_with_process_group(pgid))
+            .catch_unwind()
+            .await;
+        let _ = process.kill();
+        let _ = process.wait();
+        let (failure, row) = result.expect("precheck itself must not panic");
+        let expected = format!("precheck timeout after 1s; signalled process group {pgid}");
+        assert_eq!(failure.reason, expected);
+        assert_eq!(row.note.as_deref(), Some(expected.as_str()));
+    }
+
+    /// ESRCH means the group has already disappeared. It is not evidence that
+    /// this deadline killed it, but it is also not a failed tree cleanup.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn precheck_timeout_reports_esrch_as_not_running() {
+        let missing_pgid = i32::MAX;
+        let (failure, row) = precheck_timeout_with_process_group(missing_pgid).await;
+        let expected = format!(
+            "precheck timeout after 1s; process group {missing_pgid} not_running (no live members; normally already reaped)"
+        );
+        assert_eq!(failure.reason, expected);
+        assert_eq!(row.note.as_deref(), Some(expected.as_str()));
     }
 
     /// A non-zero precheck exit is `skipped_precheck`, with no session and no
