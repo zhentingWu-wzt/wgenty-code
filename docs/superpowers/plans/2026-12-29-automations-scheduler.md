@@ -924,7 +924,7 @@ git commit -m "feat(daemon): schedule enabled automations with missed-run grace"
 - Routes：`GET/POST /api/v1/automations`；`GET/PATCH/DELETE /api/v1/automations/:id`；`POST /:id/run|pause|resume`；`GET /:id/runs?limit=`；`POST /api/v1/automations/runs/:run_id/rerun`。全在 protected router 的 auth layer 之前注册。
 - Rerun prompt 由 `rerun_prompt` 统一构造；Run now 与 Rerun 都是异步返回 running record，状态由 watcher 更新。
 
-- [ ] **Step 1: 写 CRUD、PATCH 合并和 yolo 双确认失败测试**
+- [x] **Step 1: 写 CRUD、PATCH 合并和 yolo 双确认失败测试**
 
 直接调用 service 与 router 双层断言，至少覆盖：
 
@@ -962,16 +962,16 @@ async fn patch_validates_merged_definition_before_write() {
 
 还要断言 invalid create 不创建文件，create `enabled` 省略=false；PATCH 改回 yolo 时必须本次 `allow_yolo=true`，即使旧定义已经 yolo，也不能用 PATCH 自动绕过。
 
-- [ ] **Step 2: 运行 CRUD/yolo 测试确认 RED**
+- [x] **Step 2: 运行 CRUD/yolo 测试确认 RED**
 
 Run: `cargo test -p wgenty_code automations::handlers::tests::create -- --nocapture`
 Expected: service/request 类型未实现 FAIL。
 
-- [ ] **Step 3: 最小实现 service 与 CRUD handlers**
+- [x] **Step 3: 最小实现 service 与 CRUD handlers**
 
 统一 `validate_for_actor(req, actor)`：agent 强制 actor 安全字段，user 默认 disabled；不允许 API `created_by` 覆盖。service 内先构造/合并完整 `Automation`，validate 后再 store insert/update。delete 只删定义；runs 在删除后仍可由 RunLog 按 run id 读取，普通 `:id/runs` 对不存在定义 404。`limit` 默认 200，0 返回空，超 1000 钳制 1000。
 
-- [ ] **Step 4: 写 Run now、Rerun 和 REST auth 失败测试**
+- [x] **Step 4: 写 Run now、Rerun 和 REST auth 失败测试**
 
 ```rust
 #[tokio::test]
@@ -999,13 +999,13 @@ async fn manual_run_bypasses_precheck_and_rerun_preserves_schedule() {
 
 补 cancelled 可 rerun，running/succeeded/skipped_precheck 返回 409，unknown run 404，delete 后历史仍存在；REST 无 token/wrong token →401，合法 token CRUD→2xx；`GET runs` 明确断言 `scheduled_for` 降序；create/edit/pause/resume/delete/run/rerun 事件 data 和 seq 递增。
 
-- [ ] **Step 5: 运行 Run/Rerun/auth 测试确认 RED**
+- [x] **Step 5: 运行 Run/Rerun/auth 测试确认 RED**
 
 Run: `cargo test -p wgenty_code automations::handlers::tests::manual -- --nocapture`
 Run: `cargo test -p wgenty_code --test integration automations_scheduler -- --nocapture`
 Expected: Run now/Rerun/REST 行为 FAIL。
 
-- [ ] **Step 6: 最小实现 run/rerun 与 REST**
+- [x] **Step 6: 最小实现 run/rerun 与 REST**
 
 Run now 无论 disabled 都允许手动执行，scheduled_for=Utc::now、flags={manual}、bypass=true。Rerun 从原 run 找 automation 和 scheduled_for，flags={rerun}（不必继承 manual/missed flags），bypass=true。新建 run id，不覆盖原历史。路由 `.route("/api/v1/automations/runs/:run_id/rerun", post(...))` 必须放在 `/:id` 不会吞掉的位置；axum 静态段优先仍需集成测试验证。
 
