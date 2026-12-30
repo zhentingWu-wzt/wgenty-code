@@ -722,7 +722,7 @@ git commit -m "feat(daemon): execute automation runs through existing sessions"
 - Global data：`AutomationChanged { automation_id, action }`、`AutomationRunChanged { automation_id, run_id, status, session_id }`；enum 仍是 serde snake_case。
 - Needs You：`NeedsYouKind::AutomationResult`，payload `{ automation_id, run_id, status, note }`；`ReportTo::{NeedsYou,Both}` 在成功/失败/取消/跳过终态创建结果通知，Session/Both 均有 session 历史；precheck skip 没有 session，若 `ReportTo::Session` 仅写历史即可。
 
-- [ ] **Step 1: 写终态映射与 run_id 隔离失败测试**
+- [x] **Step 1: 写终态映射与 run_id 隔离失败测试**
 
 构造共享 broadcast hub，两个不同 run 的事件按不同 seq 发送，目标 watcher 必须忽略 previous：
 
@@ -744,16 +744,16 @@ async fn watcher_ignores_other_run_and_maps_terminal_events() {
 
 `TurnError {reason:"cancelled"}` → cancelled；普通 TurnError → failed；`TurnDone(tool_calls)` 不得提前结束（沿用 TUI 对 round boundary 的语义）。Session A 的事件即使同 run_id 也不能完成 Session B watcher。
 
-- [ ] **Step 2: 运行 watcher 测试确认 RED**
+- [x] **Step 2: 运行 watcher 测试确认 RED**
 
 Run: `cargo test -p wgenty_code watcher_ignores_other_run_and_maps_terminal_events -- --nocapture`
 Expected: watcher/map/finalizer 未实现 FAIL。
 
-- [ ] **Step 3: 最小实现 watcher 与 24h 超时**
+- [x] **Step 3: 最小实现 watcher 与 24h 超时**
 
 订阅必须在 post_run 之前建立，使用 `subscribe_session_events(Some(0), buffer, hub)`；先重放 CatchUp 再处理 live，且按 `(session_id,run_id,seq)` 去重（replay 与 live seam 都可能重复）。这样即使 post_run 立即完成也不会丢终态。循环 `timeout_at(start+24h, next_event)` 处理 Lagged/Closed。终态 append 同 run id 新行、set_last_run、广播；重复终态幂等，不得重复 NeedsYou/AutomationRunChanged。`watch timeout` note 精确，普通 error note 保留 message，data.kind == "sleep_interrupted" 时 note 追加 `"; kind=sleep_interrupted"`，普通错误保留原 message。
 
-- [ ] **Step 4: 写 24h 超时、全局事件与 ReportTo 失败测试**
+- [x] **Step 4: 写 24h 超时、全局事件与 ReportTo 失败测试**
 
 ```rust
 #[tokio::test(start_paused = true)]
@@ -790,7 +790,7 @@ Run: `cargo test -p wgenty_code watcher_timeout_is_failed -- --nocapture`
 Run: `cargo test -p wgenty_code automation_events_share_global_sequence_and_needs_you_is_optional -- --nocapture`
 Expected: timeout/global/report_to 行为 FAIL。
 
-- [ ] **Step 6: 最小实现事件和 Needs You kind**
+- [x] **Step 6: 最小实现事件和 Needs You kind**
 
 `DaemonState::new` 从 `app_state.paths.config_dir` 构造 `AutomationStore::new(config_dir.join("automations.json"))` 和 `RunLog::new(config_dir.join("automations/runs.jsonl"))`，不要在每次请求重建丢锁。NeedsYou 新 kind 更新 UI 类型可保留未知 kind 容忍，payload 不需要人工 resolve。finish 先持久化再广播；append 失败记录 error，不广播成功。
 
