@@ -2174,6 +2174,16 @@ impl DaemonState {
     /// final stores. Definition/history failures are contained by each tick;
     /// an exited or cancelled loop releases its claim for a later restart.
     pub fn start_automation_scheduler(self: &Arc<Self>) {
+        // AutomationService owns an Arc<DaemonState>, so this daemon-only tool
+        // is registered at the existing post-Arc startup/router seam rather
+        // than in ToolRegistry::with_project_root. Both the service and the
+        // weak handle point at this exact state and its shared stores.
+        self.tool_registry.register(Box::new(
+            crate::tools::meta::automation_manage::AutomationManageTool::new(
+                self.automation_service(),
+                Arc::downgrade(self),
+            ),
+        ));
         let _task = crate::daemon::automations::scheduler::spawn_scheduler(self.clone());
     }
 

@@ -42,6 +42,132 @@ async fn test_app_state_default() -> (DaemonState, tempfile::TempDir) {
 }
 
 #[tokio::test]
+async fn daemon_registers_automation_manage_tool() {
+    let (state, _temp) = test_app_state_default().await;
+    let state = Arc::new(state);
+    // This is the existing post-Arc daemon assembly seam used by both daemon
+    // startup and router construction. Ordinary CLI ToolRegistry::new never
+    // needs or constructs DaemonState.
+    state.start_automation_scheduler();
+    let tool = state
+        .tool_registry
+        .get("automation_manage")
+        .expect("daemon-only automation management tool");
+    assert!(!tool.is_read_only());
+    assert!(crate::tools::ToolRegistry::new()
+        .get("automation_manage")
+        .is_none());
+
+    let (_health, mut app) =
+        crate::daemon::routes::create_routers(state.clone(), "test-token".to_string());
+    let (status, body) = get_json(&mut app, "/api/v1/tools").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let info = body["tools"]
+        .as_array()
+        .and_then(|tools| {
+            tools
+                .iter()
+                .find(|tool| tool["name"] == "automation_manage")
+        })
+        .expect("automation_manage must be present in daemon tool listing");
+    assert_eq!(info["is_read_only"], false);
+    assert_eq!(info["input_schema"]["required"], serde_json::json!(["op"]));
+    assert_eq!(info["input_schema"]["additionalProperties"], false);
+    assert_eq!(
+        info["input_schema"]["properties"]["op"]["enum"],
+        serde_json::json!(["create", "list", "show", "pause", "resume", "remove", "run", "runs"])
+    );
+}
+
+#[tokio::test]
+async fn automation_manage_propose_create_requires_approval_then_uses_shared_service() {
+    let (state, temp) = test_app_state_default().await;
+    let state = Arc::new(state);
+    let (_health, mut app) =
+        crate::daemon::routes::create_routers(state.clone(), "test-token".to_string());
+    let session_id = "s-automation-manage";
+    let (status, body) = post_json(
+        &mut app,
+        "/api/v1/permission-mode",
+        serde_json::json!({"session_id": session_id, "mode": "propose"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let args = serde_json::json!({
+        "op": "create",
+        "automation": {
+            "name": "approval-gated automation",
+            "when": {"kind": "now"},
+            "prompt": "summarize",
+            "target": {"kind": "workspace", "path": temp.path()},
+            "enabled": true,
+            "session_id": "forged-model-session"
+        }
+    });
+    let (status, body) = post_json(
+        &mut app,
+        "/api/v1/tools/execute",
+        serde_json::json!({
+            "session_id": session_id,
+            "tool_name": "automation_manage",
+            "arguments": args,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["success"], false);
+    let rule = body["permission_required"]["session_rule"]
+        .as_str()
+        .unwrap_or_else(|| panic!("Propose must gate the write: {body}"))
+        .to_string();
+    assert!(rule.starts_with("propose:automation_manage:"), "{rule}");
+    assert!(
+        state.automation_store.list().await.unwrap().is_empty(),
+        "approval gate must run before the tool mutates the shared store"
+    );
+
+    let (status, body) = post_json(
+        &mut app,
+        "/api/v1/tools/approve-propose",
+        serde_json::json!({
+            "session_id": session_id,
+            "session_rule": rule,
+            "arguments": args,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) = post_json(
+        &mut app,
+        "/api/v1/tools/execute",
+        serde_json::json!({
+            "session_id": session_id,
+            "tool_name": "automation_manage",
+            "arguments": args,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["permission_required"].is_null(), "{body}");
+    assert_eq!(body["success"], true, "{body}");
+    let content: serde_json::Value =
+        serde_json::from_str(body["content"].as_str().expect("tool JSON content"))
+            .expect("nested automation tool output");
+    let id = content["automation"]["id"].as_str().expect("created id");
+    assert_eq!(content["automation"]["enabled"], false);
+    assert_eq!(content["automation"]["created_by"], "agent");
+    let stored = state
+        .automation_service()
+        .get(id)
+        .await
+        .expect("same shared service observes tool create");
+    assert!(!stored.enabled);
+    assert_eq!(stored.created_by, "agent");
+}
+
+#[tokio::test]
 async fn daemon_registers_contextual_work_graph_tools() {
     use crate::config::Settings;
 

@@ -1,4 +1,5 @@
 pub mod ask_user_question;
+pub mod automation_manage;
 pub mod compact;
 pub mod dismiss_codegraph_guidance;
 pub mod load_skill;
