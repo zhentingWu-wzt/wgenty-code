@@ -374,6 +374,50 @@ mod tests {
         .expect("timed out waiting for scheduler ticks");
     }
 
+    fn record_gated_ticks(
+        state: &Arc<DaemonState>,
+    ) -> (
+        Arc<AtomicUsize>,
+        Arc<tokio::sync::Notify>,
+        std::sync::mpsc::Sender<()>,
+        TickObserverGuard,
+    ) {
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::new(tokio::sync::Notify::new());
+        let (release, wait) = std::sync::mpsc::channel();
+        let wait = Mutex::new(wait);
+        let tick_count = ticks.clone();
+        let tick_observed = observed.clone();
+        let key = Arc::as_ptr(state) as usize;
+        let previous = super::TEST_TICK_OBSERVERS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(
+                key,
+                Arc::new(move || {
+                    let tick = tick_count.fetch_add(1, Ordering::SeqCst) + 1;
+                    tick_observed.notify_waiters();
+                    if tick == 1 {
+                        // The loop cannot leave its first tick until the test has
+                        // finished every spawn and its active-loop assertions.
+                        wait.lock().unwrap().recv().unwrap();
+                    }
+                }),
+            );
+        assert!(previous.is_none(), "state already has a tick observer");
+        (ticks, observed, release, TickObserverGuard(key))
+    }
+
+    async fn shutdown_scheduler(state: &DaemonState, task: tokio::task::JoinHandle<()>) {
+        // notify_one stores a permit if the loop has not reached its next wait;
+        // unlike notify_waiters this cannot lose shutdown at the tick boundary.
+        state.shutdown_notify.notify_one();
+        tokio::time::timeout(std::time::Duration::from_secs(2), task)
+            .await
+            .expect("scheduler exits after controlled assertions")
+            .unwrap();
+    }
+
     async fn automation_test_state() -> (Arc<DaemonState>, tempfile::TempDir) {
         let temp = tempfile::tempdir().expect("tempdir");
         let mut settings = crate::config::Settings::default();
@@ -1062,30 +1106,77 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn embedded_router_starts_one_immediate_scheduler_tick() {
+        let (state, temp) = automation_test_state().await;
+        std::fs::write(temp.path().join("automations.json"), "{broken").unwrap();
+        let (ticks, observed, _observer) = record_ticks(&state, false);
+
+        let routers = crate::daemon::routes::create_routers(state.clone(), "test".to_string());
+        wait_for_ticks(&ticks, &observed, 1).await;
+
+        // The startup tick is observed before its tick I/O necessarily finishes;
+        // a stored permit also covers shutdown before the next wait is registered.
+        assert_eq!(ticks.load(Ordering::SeqCst), 1);
+        state.shutdown_notify.notify_one();
+        drop(routers);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn repeated_routers_and_daemon_entry_do_not_add_a_scheduler_tick() {
+        let (state, temp) = automation_test_state().await;
+        std::fs::write(temp.path().join("automations.json"), "{broken").unwrap();
+        let (ticks, observed, release, _observer) = record_gated_ticks(&state);
+
+        let mut routers = vec![crate::daemon::routes::create_routers(
+            state.clone(),
+            "test".to_string(),
+        )];
+        wait_for_ticks(&ticks, &observed, 1).await;
+        for _ in 0..3 {
+            routers.push(crate::daemon::routes::create_routers(
+                state.clone(),
+                "test".to_string(),
+            ));
+        }
+        state.start_automation_scheduler();
+
+        assert_eq!(ticks.load(Ordering::SeqCst), 1);
+        release.send(()).unwrap();
+        state.shutdown_notify.notify_one();
+        drop(routers);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn repeated_public_spawn_scheduler_starts_only_one_loop_and_tick() {
         let (state, temp) = automation_test_state().await;
         std::fs::write(temp.path().join("automations.json"), "{broken").unwrap();
-        let (ticks, observed, _observer) = record_ticks(&state, true);
+        let (ticks, observed, release, _observer) = record_gated_ticks(&state);
 
-        let mut tasks = Vec::new();
-        for _ in 0..3 {
-            tasks.push(super::spawn_scheduler(state.clone()));
-        }
+        // Complete every public spawn while the sole loop is blocked in tick I/O.
+        let mut tasks = vec![
+            super::spawn_scheduler(state.clone()),
+            super::spawn_scheduler(state.clone()),
+            super::spawn_scheduler(state.clone()),
+        ];
         wait_for_ticks(&ticks, &observed, 1).await;
-        for task in tasks {
-            tokio::time::timeout(std::time::Duration::from_secs(2), task)
+        assert_eq!(ticks.load(Ordering::SeqCst), 1);
+        let (active, inert) = tasks.split_first_mut().unwrap();
+        assert!(!active.is_finished(), "winning loop stayed active");
+        for duplicate in inert {
+            tokio::time::timeout(std::time::Duration::from_secs(2), duplicate)
                 .await
-                .expect("every public entry handle finishes after its first tick")
+                .expect("inert duplicate handle finishes")
                 .unwrap();
         }
-        assert_eq!(ticks.load(Ordering::SeqCst), 1);
+        release.send(()).unwrap();
+        shutdown_scheduler(&state, tasks.swap_remove(0)).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_public_spawn_scheduler_starts_only_one_loop_and_tick() {
         let (state, temp) = automation_test_state().await;
         std::fs::write(temp.path().join("automations.json"), "{broken").unwrap();
-        let (ticks, observed, _observer) = record_ticks(&state, true);
+        let (ticks, observed, release, _observer) = record_gated_ticks(&state);
         let barrier = Arc::new(tokio::sync::Barrier::new(17));
         let mut callers = Vec::new();
         for _ in 0..16 {
@@ -1105,13 +1196,25 @@ mod tests {
         }
 
         wait_for_ticks(&ticks, &observed, 1).await;
-        for task in tasks {
-            tokio::time::timeout(std::time::Duration::from_secs(2), task)
-                .await
-                .expect("every public entry handle finishes after its first tick")
-                .unwrap();
-        }
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while tasks.iter().filter(|task| !task.is_finished()).count() > 1 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("all inert concurrent handles finish while the loop is gated");
         assert_eq!(ticks.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            tasks.iter().filter(|task| !task.is_finished()).count(),
+            1,
+            "all concurrent callers completed before the sole loop was stopped"
+        );
+        let active = tasks
+            .into_iter()
+            .find(|task| !task.is_finished())
+            .expect("one active scheduler handle");
+        release.send(()).unwrap();
+        shutdown_scheduler(&state, active).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1135,6 +1238,29 @@ mod tests {
             .expect("restarted scheduler exits after its observed shutdown")
             .unwrap();
         assert_eq!(ticks.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn public_spawn_restarts_with_a_new_tick_after_abort_drops_the_old_future() {
+        let (state, temp) = automation_test_state().await;
+        std::fs::write(temp.path().join("automations.json"), "{broken").unwrap();
+        let (ticks, observed, _observer) = record_ticks(&state, false);
+
+        let first = super::spawn_scheduler(state.clone());
+        wait_for_ticks(&ticks, &observed, 1).await;
+        first.abort();
+        let error = tokio::time::timeout(std::time::Duration::from_secs(2), first)
+            .await
+            .expect("aborted scheduler handle completes")
+            .unwrap_err();
+        assert!(error.is_cancelled());
+
+        let second = super::spawn_scheduler(state.clone());
+        wait_for_ticks(&ticks, &observed, 2).await;
+        // shutdown_scheduler retains the permit even when this observer tick
+        // has not yet reached the loop's next shutdown waiter.
+        assert_eq!(ticks.load(Ordering::SeqCst), 2);
+        shutdown_scheduler(&state, second).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -2163,8 +2163,9 @@ impl DaemonState {
             .allow_continuation(session_id);
     }
 
-    /// Start exactly one automation loop after the daemon state has its final
-    /// stores. Definition/history failures are contained by each scheduler tick.
+    /// Start at most one active automation loop after the daemon state has its
+    /// final stores. Definition/history failures are contained by each tick;
+    /// an exited or cancelled loop releases its claim for a later restart.
     pub fn start_automation_scheduler(self: &Arc<Self>) {
         let _task = crate::daemon::automations::scheduler::spawn_scheduler(self.clone());
     }
