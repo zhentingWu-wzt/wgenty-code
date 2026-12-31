@@ -371,7 +371,7 @@ git commit -m "feat(connectors): add optional tokio-tungstenite behind connector
 
 > `identity.rs` 的 `check()` 需要 `InboundMessage`。为让本任务独立编译，`InboundMessage` 在 Task 1.2 就先落 `context.rs` 的**纯数据类型**（`InboundMessage` + `ChannelRef`），`handle_inbound`/`ConnectorContext` 在 Task 1.3 加入。所以本任务的 `Files` 实际是 4 个新建文件：`identity.rs`、`session_map.rs`、`audit.rs`、`context.rs`（仅两个数据结构）。
 
-- [ ] **Step 1: 写 IdentityMap 失败测试（空拒 / 用户不在列表 / `"*"` / DM 不查 chat / 显示名回退）**
+- [x] **Step 1: 写 IdentityMap 失败测试（空拒 / 用户不在列表 / `"*"` / DM 不查 chat / 显示名回退）**
 
 ```rust
 // src/daemon/connectors/identity.rs 尾部
@@ -423,12 +423,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: 运行确认 RED**
+- [x] **Step 2: 运行确认 RED**
 
 Run: `cargo test -p wgenty_code connectors::identity -- --nocapture`
 Expected: 编译失败（`IdentityMap`/`Allow`/`connectors` 模块不存在）。这是 RED，不得先写空实现让测试通过。
 
-- [ ] **Step 3: 落地 `context.rs` 两个数据结构 + `identity.rs` 实现**
+- [x] **Step 3: 落地 `context.rs` 两个数据结构 + `identity.rs` 实现**
 
 `context.rs` 本步只放：
 
@@ -492,7 +492,7 @@ impl IdentityMap {
 Run: `cargo test -p wgenty_code connectors::identity -- --nocapture`
 Expected: 4 个测试 PASS。
 
-- [ ] **Step 4: 写 SessionMap 失败测试（0600 / 往返 / 重启 load / 坏文件不覆盖 / 反查取最近 / `/new` 覆盖）**
+- [x] **Step 4: 写 SessionMap 失败测试（0600 / 往返 / 重启 load / 坏文件不覆盖 / 反查取最近 / `/new` 覆盖）**
 
 ```rust
 #[tokio::test]
@@ -551,12 +551,12 @@ async fn dm_key_omits_thread_and_by_session_picks_most_recent() {
 }
 ```
 
-- [ ] **Step 5: 运行确认 RED**
+- [x] **Step 5: 运行确认 RED**
 
 Run: `cargo test -p wgenty_code connectors::session_map -- --nocapture`
 Expected: 编译失败（`SessionMap`/`SessionMapEntry` 未定义）。
 
-- [ ] **Step 6: 实现 SessionMap（原子写 + 0600 + 坏文件容错）**
+- [x] **Step 6: 实现 SessionMap（原子写 + 0600 + 坏文件容错）**
 
 实现要点（逐条照做）：
 - 磁盘形状：`{ "version": 1, "sessions": { "<key>": SessionMapEntry, ... } }`；反序列化未知字段容忍（`#[serde(default)]` 于 `sessions`）。
@@ -568,7 +568,7 @@ Expected: 编译失败（`SessionMap`/`SessionMapEntry` 未定义）。
 Run: `cargo test -p wgenty_code connectors::session_map -- --nocapture`
 Expected: 3 个测试全 PASS。
 
-- [ ] **Step 7: 写 ConnectorAudit 失败测试（0600 / 尾读顺序 / 坏行跳过 / 原文不落盘）**
+- [x] **Step 7: 写 ConnectorAudit 失败测试（0600 / 尾读顺序 / 坏行跳过 / 原文不落盘）**
 
 ```rust
 #[tokio::test]
@@ -614,7 +614,7 @@ async fn audit_read_last_skips_bad_lines() {
 }
 ```
 
-- [ ] **Step 8: 运行确认 RED → 实现 → GREEN**
+- [x] **Step 8: 运行确认 RED → 实现 → GREEN**
 
 Run: `cargo test -p wgenty_code connectors::audit -- --nocapture`（先确认 RED：`ConnectorAudit` 未定义）。
 
@@ -627,7 +627,7 @@ Run: `cargo test -p wgenty_code connectors:: -- --nocapture`
 Run: `cargo fmt --all`
 Expected: identity(4) + session_map(3) + audit(2) 全 PASS。
 
-- [ ] **Step 9: Commit**
+- [x] **Step 9: Commit**
 
 ```bash
 git add src/daemon/mod.rs src/daemon/connectors/mod.rs src/daemon/connectors/identity.rs \
