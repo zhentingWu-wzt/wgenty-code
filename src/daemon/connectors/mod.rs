@@ -8,6 +8,7 @@
 
 pub mod audit;
 pub mod cards;
+pub mod chunk;
 pub mod context;
 #[cfg(feature = "connector-feishu")]
 pub mod feishu;
