@@ -39,6 +39,13 @@
 - **WHEN** TUI/Web 打开一个由 connector 创建的 session
 - **THEN** 历史与事件正常加载
 - **AND** 界面显示其来源为 connector（平台名 + chat 标识）
+- **AND** 来源标识来自 `metadata.origin = "connector:<platform>"` 与 `connector_chat` 字段，未识别该 metadata 的旧客户端 SHALL 仍能正常展示与操作
+
+#### Scenario: 自动化 session 可被现有客户端打开
+
+- **WHEN** TUI/Web 打开一个由自动化创建的 session
+- **THEN** 历史与事件正常加载
+- **AND** 界面显示其来源为自动化（名称 + 触发时间）
 
 #### Scenario: 关闭 connector 行为不变
 

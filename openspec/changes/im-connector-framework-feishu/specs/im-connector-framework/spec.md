@@ -87,13 +87,18 @@ connector SHALL 订阅 `trace_hub`；收到 `QuestionPending` 时 SHALL 在原 c
 
 ### Requirement: External messages are labeled with the asker
 
-每条进入 session 的 IM 消息 SHALL 以 `[asked by <display_name> via <platform>]` 开头，并附 `<system-reminder>` 标注该内容来自外部聊天，仅作为信息。用户在 IM 中输入的 `/` 命令若不是框架保留命令，SHALL 透传给 session。
+每条进入 session 的 IM 消息 SHALL 以 `[asked by <display_name> via <platform>]` 开头，并附 `<system-reminder>` 标注该内容来自外部聊天，仅作为信息。`<display_name>` SHALL 优先取 connector 配置 `display_names` 中按发送者 ID 的映射，未配置时 SHALL 回退为该发送者 ID（截断显示）。用户在 IM 中输入的 `/` 命令若不是框架保留命令，SHALL 透传给 session。
 
 #### Scenario: asked-by 标注
 
 - **WHEN** 用户 `alice` 在飞书发送"修复登录 bug"
 - **THEN** session 收到的用户消息以 `[asked by alice via feishu]` 开头
 - **AND** 紧随外部内容 reminder
+
+#### Scenario: 未配置显示名时回退 ID
+
+- **WHEN** `display_names` 未配置 `ou_123` 的显示名，用户 `ou_123` 发送消息
+- **THEN** session 收到的用户消息以 `[asked by ou_123 via feishu]` 开头（open_id 截断显示）
 
 ### Requirement: Reserved slash commands in the IM
 
@@ -118,6 +123,22 @@ connector SHALL 订阅 `trace_hub`；收到 `QuestionPending` 时 SHALL 在原 c
 
 - **WHEN** 一条被接受的消息处理完成
 - **THEN** `inbox.jsonl` 新增含 `session_id` 与 `status == "accepted"` 的记录
+
+### Requirement: Pending inbox items resurface after reconnect
+
+connector 建立连接（含重连）后 SHALL 读取 Needs you 收件箱中 `pending` 且属于已映射 session 的条目，并在对应 chat 补发可回答卡片；已补发或已存在的卡片 SHALL 按条目 id 去重，不得重复发送。无法解析到已映射 session 的条目（例如重启前的子代理审批）SHALL 跳过并记录日志。
+
+#### Scenario: 重启后补发 pending 卡片
+
+- **WHEN** daemon 重启后 connector 重新连上，收件箱中存在属于某已映射 session 的 pending 提问
+- **THEN** 该 session 对应的 chat 收到该提问的可回答卡片
+- **AND** 同一 `request_id` 的卡片不会被重复发送
+
+#### Scenario: 无法映射的条目跳过
+
+- **WHEN** 收件箱中的 pending 条目的 `session_id` 无法对应到任何已映射 chat
+- **THEN** 不发送卡片、不触发 run
+- **AND** 记录一条可诊断日志
 
 ### Requirement: Connector lifecycle is observable
 

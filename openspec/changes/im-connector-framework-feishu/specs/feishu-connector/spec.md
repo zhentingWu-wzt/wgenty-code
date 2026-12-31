@@ -57,6 +57,32 @@
 - **THEN** connector 调用 `POST /interactions/<request_id>/resolve` 携带选项 B 的值
 - **AND** 卡片更新为"已回答：B"
 
+### Requirement: Bot identity is resolved for mention detection
+
+connector SHALL 在启动时以应用凭证向飞书 `bot/v3/info` 获取并缓存机器人自身的 `open_id`，用于判定群聊消息是否 @机器人。获取失败 SHALL NOT 阻断连接，但 SHALL 记录告警并降级为「消息含 mention 即视为 @机器人」的宽松判定。
+
+#### Scenario: 自动获取 bot open_id
+
+- **WHEN** connector 启动且凭证有效
+- **THEN** connector 缓存 bot 的 `open_id`
+- **AND** 群聊消息仅在 `mentions[].id.open_id` 等于该 `open_id` 时视为 @机器人
+
+#### Scenario: 获取失败降级
+
+- **WHEN** `bot/v3/info` 请求失败
+- **THEN** connector 仍建立长连接并记录告警
+- **AND** 群聊消息按「存在任何 mention 即视为 @机器人」处理
+
+### Requirement: Multi-select questions use a form submission
+
+多选提问卡片 SHALL 以表单形式提供多选控件与提交按钮；提交后 SHALL 把选中项按 `", "` 拼接作为答案 resolve 该提问，并把卡片更新为已回答。
+
+#### Scenario: 多选提交
+
+- **WHEN** 多选提问卡片中用户勾选 JSON 与 YAML 并提交
+- **THEN** connector 以 `"JSON, YAML"` 调用提问 resolve
+- **AND** 卡片更新为已回答
+
 ### Requirement: Reconnect with backoff
 
 长连接断开时 connector SHALL 以指数退避重连（初始 1s，上限 60s，成功后重置）；`reconnects` 计数经 `connector status` 可见。飞书要求的心跳/ping SHALL 按协议发送，超时未收到 pong 视为断开。
