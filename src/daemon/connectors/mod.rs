@@ -9,6 +9,8 @@
 pub mod audit;
 pub mod cards;
 pub mod context;
+#[cfg(feature = "connector-feishu")]
+pub mod feishu;
 pub mod identity;
 pub mod session_map;
 
