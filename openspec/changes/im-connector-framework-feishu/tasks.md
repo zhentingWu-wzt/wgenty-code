@@ -16,7 +16,7 @@
 
 ## 3. CLI 与 Web
 
-- [ ] 3.1 `src/cli/connector_admin.rs` + `args.rs` `Commands::Connector { status|enable|disable }`（走 `GET/PUT /api/v1/connectors/feishu`，daemon 新增该受保护端点：返回 `enabled/connected/last_event_at/reconnects`，PUT 切换 `enabled` 并热启停 connector 任务）。验证：`cargo check`；集成——`status` 显示 `not enabled`，`enable` 后显示 `connecting/connected`（假服务器）。
+- [x] 3.1 `src/cli/connector_admin.rs` + `args.rs` `Commands::Connector { status|enable|disable }`（走 `GET/PUT /api/v1/connectors/feishu`，daemon 新增该受保护端点：返回 `enabled/connected/last_event_at/reconnects`，PUT 切换 `enabled` 并热启停 connector 任务）。验证：`cargo check`；集成——`status` 显示 `not enabled`，`enable` 后显示 `connecting/connected`（假服务器）。
 - [ ] 3.2 Web：`features/connectors/ConnectorPanel.tsx`（状态、最近 20 条审计、enable 开关）；`api/client.ts` 新端点与类型。验证：vitest——渲染状态、切换开关调用 PUT。
 
 ## 4. 验证与文档

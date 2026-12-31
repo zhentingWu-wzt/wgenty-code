@@ -2730,7 +2730,7 @@ pub async fn execute_with_client(action: ConnectorCommands, client: &reqwest::Cl
     base: String, out: &mut dyn std::io::Write) -> anyhow::Result<()>;
 ```
 
-- [ ] **Step 1: 写 HTTP 端点失败测试（鉴权 + 未知平台 + PUT 落盘热启停 + audit limit）**
+- [x] **Step 1: 写 HTTP 端点失败测试（鉴权 + 未知平台 + PUT 落盘热启停 + audit limit）**
 
 放 `src/daemon/connectors/handlers.rs` 的 `#[cfg(test)] mod tests`（直接用 router 调用，范式同 `src/daemon/automations/handlers.rs`）；集成断言放 `tests/integration/connectors.rs`：
 
@@ -2779,12 +2779,12 @@ async fn connectors_endpoints_require_bearer_and_put_enable_reconciles() {
 
 > 集成测试里 `Settings::load_from_disk()` 读 `WGENTY_HOME`，而 `spawn_daemon_isolated` 只注入 `AppPaths.config_dir` 不设 `WGENTY_HOME`。**不要**在测试里读真实磁盘：改为断言 `d.state.settings_handle.read().unwrap().integrations.connectors.feishu.enabled == true`（handler 会更新 live handle），并单独用 `tempfile` + `Settings::config_path()` 的路径断言（或在 handler 实现里取 `state.app_state.paths.config_dir.join("settings.json")` 之外的磁盘路径 —— **决定**：PUT handler 用 `Settings::load_from_disk()`/`save()`（与 `update_config` 一致），测试只断言 live handle + `connect` 结果，不读盘）。把上面的 `disk` 断言删掉即可。
 
-- [ ] **Step 2: 运行确认 RED**
+- [x] **Step 2: 运行确认 RED**
 
 Run: `cargo test -p wgenty_code --test integration connectors_endpoints -- --nocapture`
 Expected: 404（路由不存在）或编译失败。
 
-- [ ] **Step 3: 实现 handlers + 路由**
+- [x] **Step 3: 实现 handlers + 路由**
 
 `put_connector` 实现（严格按 design §HTTP）：
 
@@ -2855,7 +2855,7 @@ pub async fn put_connector(
 Run: `cargo test -p wgenty_code --test integration connectors_endpoints -- --nocapture`
 Expected: PASS。
 
-- [ ] **Step 4: 写 CLI clap 解析失败测试**
+- [x] **Step 4: 写 CLI clap 解析失败测试**
 
 ```rust
 #[cfg(test)]
@@ -2883,7 +2883,7 @@ mod tests {
 }
 ```
 
-- [ ] **Step 5: 运行确认 RED → 实现 clap 与 dispatch → GREEN**
+- [x] **Step 5: 运行确认 RED → 实现 clap 与 dispatch → GREEN**
 
 实现要点：
 - `src/cli/mod.rs`：`pub mod connector_admin;` + `pub use connector_admin::ConnectorCommands;`；`Commands` 里在 `Automation { .. }` 之后加：
@@ -2915,7 +2915,7 @@ Run: `cargo test -p wgenty_code connector_admin -- --nocapture`
 Run: `cargo check 2>&1 | tail -5`
 Expected: clap 测试 4 个断言 PASS；`cargo check` 零 error（含 `main.rs` 的 `non_agent_cmd` 编译）。
 
-- [ ] **Step 6: 写 CLI 集成测试（status → enable → 显示 connecting/connected）**
+- [x] **Step 6: 写 CLI 集成测试（status → enable → 显示 connecting/connected）**
 
 ```rust
 #[tokio::test]
@@ -2953,7 +2953,7 @@ async fn connector_cli_status_and_enable_roundtrip() {
 Run: `cargo test -p wgenty_code --test integration connector_cli -- --nocapture`
 Expected: PASS。
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add src/daemon/connectors/handlers.rs src/daemon/connectors/mod.rs src/daemon/routes.rs \
