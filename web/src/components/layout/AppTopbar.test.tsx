@@ -6,7 +6,46 @@ import { useUiStore } from "../../state/uiStore";
 
 describe("AppTopbar", () => {
   beforeEach(() => {
-    useUiStore.setState({ theme: "system", leftCollapsed: false, rightPanel: null, usagePageOpen: false });
+    useUiStore.setState({
+      theme: "system",
+      leftCollapsed: false,
+      rightPanel: null,
+      usagePageOpen: false,
+      toolMetricsPageOpen: false,
+      automationsPageOpen: false,
+    });
+  });
+
+  it("opens automations and closes the other global pages", async () => {
+    useUiStore.setState({ usagePageOpen: true, toolMetricsPageOpen: false });
+    render(<AppTopbar />);
+
+    await userEvent.click(screen.getByTitle("Automations"));
+
+    expect(useUiStore.getState().automationsPageOpen).toBe(true);
+    expect(useUiStore.getState().usagePageOpen).toBe(false);
+    expect(useUiStore.getState().toolMetricsPageOpen).toBe(false);
+
+    await userEvent.click(screen.getByTitle("Usage statistics"));
+    expect(useUiStore.getState().automationsPageOpen).toBe(false);
+    expect(useUiStore.getState().usagePageOpen).toBe(true);
+
+    await userEvent.click(screen.getByTitle("Tool-call monitoring"));
+    expect(useUiStore.getState().automationsPageOpen).toBe(false);
+    expect(useUiStore.getState().usagePageOpen).toBe(false);
+    expect(useUiStore.getState().toolMetricsPageOpen).toBe(true);
+  });
+
+  it("closes automations from the same topbar entry", async () => {
+    render(<AppTopbar />);
+    const entry = screen.getByTitle("Automations");
+
+    await userEvent.click(entry);
+    expect(entry).toHaveAttribute("aria-pressed", "true");
+    await userEvent.click(entry);
+
+    expect(useUiStore.getState().automationsPageOpen).toBe(false);
+    expect(entry).toHaveAttribute("aria-pressed", "false");
   });
 
   it("renders brand and toggles left sidebar via uiStore", async () => {

@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DaemonClient, resolveDaemonDirect } from "./client";
+import { DaemonClient, DaemonError, resolveDaemonDirect } from "./client";
+import type { AutomationInput, AutomationPatch } from "./types";
 
 function mockFetch(payload: unknown, status = 200) {
-  const spy = vi.fn(async (input: RequestInfo | URL) => {
+  const spy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    void init;
     // authedFetch 会先探 /__daemon-info：404 让 resolveDaemonDirect 走 DEV→null，
     // 保证后续断言里 calls[0] 仍是 API 调用本身。
     if (String(input) === "/__daemon-info") return new Response("not found", { status: 404 });
@@ -218,6 +220,136 @@ function apiCall(spy: { mock: { calls: unknown[][] } }) {
   expect(call, "expected an API fetch call").toBeTruthy();
   return call as [string, { method?: string; body?: string }];
 }
+
+describe("DaemonClient automation endpoints", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  it("lists the automations envelope and gets an encoded id", async () => {
+    const spy = mockFetch({ automations: [{ id: "a/1", name: "standup" }] });
+    const client = new DaemonClient();
+    expect(await client.listAutomations()).toEqual({
+      automations: [{ id: "a/1", name: "standup" }],
+    });
+    expect(apiCall(spy)[0]).toBe("/api/v1/automations");
+    await client.getAutomation("a/1");
+    expect(spy.mock.calls.map((call) => String(call[0]))).toContain("/api/v1/automations/a%2F1");
+  });
+
+  it("creates with the complete wire body without forcing enabled", async () => {
+    const spy = mockFetch({ id: "a1" }, 201);
+    const input: AutomationInput = {
+      name: "release check",
+      when: { kind: "cron", expr: "0 9 * * 1-5", tz: "Asia/Shanghai" },
+      prompt: "Summarize the release",
+      target: { kind: "repo", project: "/repo", worktree: true },
+      session_policy: "fresh",
+      report_to: "both",
+      permission_mode: "propose",
+      precheck: null,
+      missed_run_grace_minutes: 15,
+      allow_yolo: false,
+    };
+    await new DaemonClient().createAutomation(input);
+    const [url, init] = apiCall(spy);
+    expect(url).toBe("/api/v1/automations");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(init.body as string)).toEqual(input);
+    expect(JSON.parse(init.body as string)).not.toHaveProperty("enabled");
+
+    await new DaemonClient().createAutomation({
+      ...input,
+      enabled: false,
+      permission_mode: "yolo",
+      allow_yolo: true,
+    });
+    const bodies = spy.mock.calls
+      .filter((call) => String(call[0]) === "/api/v1/automations")
+      .map((call) => JSON.parse(String(call[1]?.body)));
+    expect(bodies[1]).toMatchObject({ enabled: false, allow_yolo: true });
+  });
+
+  it("patches only supplied fields, including explicit null precheck", async () => {
+    const spy = mockFetch({ id: "a 1" });
+    const patch: AutomationPatch = {
+      when: { kind: "now" },
+      target: { kind: "workspace", path: "/tmp/work" },
+      precheck: null,
+      enabled: true,
+      missed_run_grace_minutes: 0,
+    };
+    await new DaemonClient().patchAutomation("a 1", patch);
+    const [url, init] = apiCall(spy);
+    expect(url).toBe("/api/v1/automations/a%201");
+    expect(init.method).toBe("PATCH");
+    expect(JSON.parse(init.body as string)).toEqual(patch);
+  });
+
+  it("uses pause, resume, run, delete and rerun routes with encoded ids", async () => {
+    const calls: { url: string; init?: RequestInit }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input) === "/__daemon-info") return new Response("not found", { status: 404 });
+        calls.push({ url: String(input), init });
+        return init?.method === "DELETE"
+          ? new Response(null, { status: 204 })
+          : Response.json({ id: "a/1", run_id: "run/1" });
+      }),
+    );
+    const client = new DaemonClient("http://daemon/api/v1");
+    await client.pauseAutomation("a/1");
+    await client.resumeAutomation("a/1");
+    await client.runAutomation("a/1");
+    expect(await client.deleteAutomation("a/1")).toBeUndefined();
+    await client.rerunAutomationRun("run/1");
+    expect(calls.map((call) => new URL(call.url).pathname)).toEqual([
+      "/api/v1/automations/a%2F1/pause",
+      "/api/v1/automations/a%2F1/resume",
+      "/api/v1/automations/a%2F1/run",
+      "/api/v1/automations/a%2F1",
+      "/api/v1/automations/runs/run%2F1/rerun",
+    ]);
+    expect(calls.map((call) => call.init?.method)).toEqual([
+      "POST",
+      "POST",
+      "POST",
+      "DELETE",
+      "POST",
+    ]);
+  });
+
+  it("gets run history with an encoded id and optional limit", async () => {
+    const spy = mockFetch([]);
+    const client = new DaemonClient();
+    expect(await client.listAutomationRuns("a/1")).toEqual([]);
+    expect(apiCall(spy)[0]).toBe("/api/v1/automations/a%2F1/runs");
+    await client.listAutomationRuns("a/1", 2);
+    expect(spy.mock.calls.map((call) => String(call[0]))).toContain(
+      "/api/v1/automations/a%2F1/runs?limit=2",
+    );
+  });
+
+  it("preserves a non-JSON daemon error body and status", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) =>
+        String(input) === "/__daemon-info"
+          ? new Response("not found", { status: 404 })
+          : new Response("when.expr: invalid cron", {
+              status: 400,
+              headers: { "content-type": "text/plain" },
+            }),
+      ),
+    );
+    const failure = await new DaemonClient().runAutomation("a1").catch((error) => error);
+    expect(failure).toBeInstanceOf(DaemonError);
+    expect(failure.status).toBe(400);
+    expect(failure.message).toBe("when.expr: invalid cron");
+  });
+});
 
 function jsonResponse(payload: unknown, status = 200) {
   return new Response(JSON.stringify(payload), {

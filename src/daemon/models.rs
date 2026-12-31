@@ -4,6 +4,7 @@ use crate::api::ChatMessage;
 use crate::config::agent::RootPermissionMode;
 use crate::context::memory_session::SessionMessage;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 // ── Health ───────────────────────────────────────────────────────────────────
 
@@ -396,6 +397,39 @@ pub struct SessionResponse {
     pub ui_messages: Vec<crate::context::SessionUiMessage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<WorktreeRef>,
+    /// Display-only session metadata (e.g. automation `origin` /
+    /// `automation_name`) so clients can show where a session came from.
+    /// Absent when the session carries no displayable metadata. Reserved
+    /// daemon-owned keys (see [`is_reserved_session_metadata_key`]) are
+    /// never echoed here — the worktree binding has its own typed field.
+    /// Nothing here is authoritative for permissions: that is
+    /// `permission_override`, which only the permission-mode endpoint writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<HashMap<String, serde_json::Value>>,
+}
+
+/// Session metadata keys the daemon itself owns and reads as **authority**:
+/// `worktree` is the persisted binding that `effective_session_root` (and
+/// the permission policy rooted there) resolves as the session's execution
+/// root, and `auto_compaction` is the persisted request view the run loop
+/// replays. Both are written only by their owning internal paths —
+/// `bind_worktree_internal` (which validates the project root) and the
+/// compaction save — never by a session create, HTTP or in-process.
+///
+/// Splitting these out is what keeps a client's display metadata from
+/// becoming a root authority: before this list existed, `POST /sessions`
+/// copied `body.metadata` verbatim, so a client could bind its own session
+/// to a directory outside the project and forge the model's request view.
+pub const RESERVED_SESSION_METADATA_KEYS: &[&str] = &[
+    "worktree",
+    crate::context::memory_session::AUTO_COMPACTION_METADATA_KEY,
+];
+
+/// Whether `key` is a daemon-owned session metadata key (see
+/// [`RESERVED_SESSION_METADATA_KEYS`]). Reserved keys are stripped from every
+/// create path and never echoed to clients.
+pub fn is_reserved_session_metadata_key(key: &str) -> bool {
+    RESERVED_SESSION_METADATA_KEYS.contains(&key)
 }
 
 #[derive(Debug, Deserialize)]
@@ -406,6 +440,19 @@ pub struct CreateSessionRequest {
     /// registered one). `None` = main project (legacy behavior).
     #[serde(default)]
     pub project_path: Option<String>,
+    /// Display-only metadata stored on the session (`origin`,
+    /// `automation_name`, ...). Trusted server internals use it to tag
+    /// automation sessions; an ordinary client may also send it, but it is
+    /// never read for authorization — a client-supplied `origin` grants
+    /// nothing. Permission changes go through the permission-mode endpoint.
+    ///
+    /// Reserved daemon-owned keys (see [`RESERVED_SESSION_METADATA_KEYS`])
+    /// are **stripped, not stored**: the worktree binding and the compaction
+    /// view are never client-writable. They are ignored rather than rejected
+    /// so a client that sends an unknown-but-harmless map still gets its
+    /// session (the reserved keys simply have no effect).
+    #[serde(default)]
+    pub metadata: HashMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]

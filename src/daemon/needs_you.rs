@@ -174,6 +174,28 @@ impl NeedsYouStore {
         entry
     }
 
+    /// Insert an already-completed, non-interactive result. Returns `false`
+    /// when its stable id was already present, making terminal retries idempotent.
+    /// A successful insertion publishes the same resolved lifecycle event as
+    /// every other newly inserted inbox entry; duplicates publish nothing.
+    pub fn insert_resolved(&self, entry: NeedsYouEntry) -> bool {
+        let mut guard = self.inner.write().expect("needs-you store lock");
+        if guard.iter().any(|existing| existing.id == entry.id) {
+            return false;
+        }
+        guard.insert(0, entry.clone());
+        drop(guard);
+        self.persist_locked_inner();
+        self.publish(
+            &entry.id,
+            entry.kind,
+            "resolved",
+            &entry.session_id,
+            &entry.summary,
+        );
+        true
+    }
+
     /// Record the first human answer for `id`. Returns `false` when the id
     /// is unknown or already resolved (callers map that to 404/409).
     pub fn mark_resolved(&self, id: &str, resolution: serde_json::Value) -> bool {
@@ -235,7 +257,8 @@ impl NeedsYouStore {
             .expect("needs-you store lock")
             .iter()
             .filter(|e| {
-                e.session_id == session_id
+                matches!(e.kind, NeedsYouKind::Question | NeedsYouKind::Permission)
+                    && e.session_id == session_id
                     && e.status == NeedsYouStatus::Resolved
                     && e.delivered_at.is_none()
             })
@@ -588,6 +611,40 @@ mod tests {
     }
 
     #[test]
+    fn insert_resolved_publishes_result_lifecycle_once() {
+        let (_dir, path) = temp_path();
+        let hub = new_global_event_hub();
+        let store = NeedsYouStore::new(&path);
+        store.with_event_bus(NeedsYouEventBus::new(
+            hub.clone(),
+            Arc::new(AtomicU64::new(41)),
+        ));
+        let mut rx = hub.subscribe();
+        let mut result = entry("automation-result:run-7", NeedsYouKind::AutomationResult);
+        result.status = NeedsYouStatus::Resolved;
+        result.resolved_at = Some(Utc::now());
+        result.delivered_at = result.resolved_at;
+
+        assert!(store.insert_resolved(result.clone()));
+        let published = rx.try_recv().expect("resolved result event");
+        assert_eq!(published.seq, 41);
+        assert_eq!(published.kind, GlobalEventKind::NeedsYouChanged);
+        assert_eq!(published.data["id"], result.id);
+        assert_eq!(published.data["kind"], "automation_result");
+        assert_eq!(published.data["status"], "resolved");
+        assert_eq!(published.data["session_id"], result.session_id);
+        assert_eq!(published.data["summary"], result.summary);
+        assert_eq!(store.get(&result.id), Some(result.clone()));
+
+        assert!(!store.insert_resolved(result));
+        assert_eq!(
+            rx.try_recv().unwrap_err(),
+            tokio::sync::broadcast::error::TryRecvError::Empty,
+            "a duplicate insert must not publish another lifecycle event"
+        );
+    }
+
+    #[test]
     fn prune_publishes_pruned_events() {
         let (_dir, path) = temp_path();
         let hub = new_global_event_hub();
@@ -620,5 +677,36 @@ mod tests {
         let store = NeedsYouStore::new(&path);
         assert!(store.load().is_err());
         assert_eq!(store.count_pending(), 0);
+    }
+
+    #[test]
+    fn unknown_future_kind_loads_without_becoming_an_agent_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(NEEDS_YOU_FILE);
+        std::fs::write(
+            &path,
+            serde_json::json!({
+                "version": 1,
+                "entries": [{
+                    "id": "future",
+                    "kind": "future_result_kind",
+                    "session_id": "s-future",
+                    "project": "",
+                    "summary": "future entry",
+                    "payload": {"value": 1},
+                    "status": "resolved",
+                    "created_at": "2026-12-27T10:00:00Z",
+                    "resolved_at": "2026-12-27T10:00:00Z"
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let store = NeedsYouStore::new(&path);
+        store
+            .load()
+            .expect("an unknown future kind must not discard the whole inbox");
+        assert_eq!(store.snapshot().len(), 1);
+        assert!(store.undelivered_for_session("s-future").is_empty());
     }
 }

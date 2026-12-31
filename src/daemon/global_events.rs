@@ -40,6 +40,10 @@ pub enum GlobalEventKind {
     /// Needs you inbox entry added / answered / pruned (`needs-you-core`).
     /// Payload: `{ id, kind, status: pending|resolved|pruned, session_id, summary }`.
     NeedsYouChanged,
+    /// Automation definition lifecycle, published by the definition API.
+    AutomationChanged,
+    /// A persisted automation terminal run result.
+    AutomationRunChanged,
 }
 
 pub type GlobalEventHub = tokio::sync::broadcast::Sender<GlobalEvent>;

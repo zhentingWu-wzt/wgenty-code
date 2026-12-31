@@ -14,6 +14,11 @@
 import type {
   AddMcpServerRequest,
   AgentDirectoryResponse,
+  Automation,
+  AutomationInput,
+  AutomationListResponse,
+  AutomationPatch,
+  RunRecord,
   CheckpointInfo,
   CheckpointDiff,
   ConfigResponse,
@@ -323,6 +328,77 @@ export class DaemonClient {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ session_id: sessionId, reset: true }),
+      }),
+    );
+  }
+
+  // ── Automations ─────────────────────────────────────────────────────────────
+
+  private automationUrl(id: string, suffix = ""): string {
+    return `${this.base}/automations/${encodeURIComponent(id)}${suffix}`;
+  }
+
+  async listAutomations(): Promise<AutomationListResponse> {
+    return jsonOrThrow(await this.authedFetch(`${this.base}/automations`));
+  }
+
+  async getAutomation(id: string): Promise<Automation> {
+    return jsonOrThrow(await this.authedFetch(this.automationUrl(id)));
+  }
+
+  async createAutomation(input: AutomationInput): Promise<Automation> {
+    return jsonOrThrow(
+      await this.authedFetch(`${this.base}/automations`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(input),
+      }),
+    );
+  }
+
+  async patchAutomation(id: string, patch: AutomationPatch): Promise<Automation> {
+    return jsonOrThrow(
+      await this.authedFetch(this.automationUrl(id), {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(patch),
+      }),
+    );
+  }
+
+  async deleteAutomation(id: string): Promise<void> {
+    return jsonOrThrow(
+      await this.authedFetch(this.automationUrl(id), {
+        method: "DELETE",
+      }),
+    );
+  }
+
+  async runAutomation(id: string): Promise<RunRecord> {
+    return jsonOrThrow(await this.authedFetch(this.automationUrl(id, "/run"), { method: "POST" }));
+  }
+
+  async pauseAutomation(id: string): Promise<Automation> {
+    return jsonOrThrow(
+      await this.authedFetch(this.automationUrl(id, "/pause"), { method: "POST" }),
+    );
+  }
+
+  async resumeAutomation(id: string): Promise<Automation> {
+    return jsonOrThrow(
+      await this.authedFetch(this.automationUrl(id, "/resume"), { method: "POST" }),
+    );
+  }
+
+  async listAutomationRuns(id: string, limit?: number): Promise<RunRecord[]> {
+    const query = limit === undefined ? "" : `?limit=${encodeURIComponent(String(limit))}`;
+    return jsonOrThrow(await this.authedFetch(this.automationUrl(id, `/runs${query}`)));
+  }
+
+  async rerunAutomationRun(runId: string): Promise<RunRecord> {
+    return jsonOrThrow(
+      await this.authedFetch(`${this.base}/automations/runs/${encodeURIComponent(runId)}/rerun`, {
+        method: "POST",
       }),
     );
   }
@@ -1066,11 +1142,14 @@ export class DaemonClient {
    *  when `generation` is omitted). Idempotent. */
   async postShellCancel(sessionId: string, generation?: number): Promise<void> {
     await jsonOrThrow(
-      await this.authedFetch(`${this.base}/sessions/${encodeURIComponent(sessionId)}/shell/cancel`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ generation: generation ?? null }),
-      }),
+      await this.authedFetch(
+        `${this.base}/sessions/${encodeURIComponent(sessionId)}/shell/cancel`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ generation: generation ?? null }),
+        },
+      ),
     );
   }
 

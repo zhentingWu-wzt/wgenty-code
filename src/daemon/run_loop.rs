@@ -240,9 +240,13 @@ impl DaemonEventSink {
     /// Publish the terminal failure for a run whose execution has already
     /// ended. In-flight StreamErrors remain non-terminal notices.
     fn publish_turn_error(&self, message: impl Into<String>) {
+        self.publish_turn_error_with_reason(message, None);
+    }
+
+    fn publish_turn_error_with_reason(&self, message: impl Into<String>, reason: Option<&str>) {
         self.publish(
             SessionEventKind::TurnError,
-            serde_json::json!({ "message": message.into() }),
+            terminal_error_data(&message.into(), reason),
         );
     }
 
@@ -300,6 +304,21 @@ pub(crate) fn publish_session_event(
         .expect("session buffer lock poisoned")
         .push(event.clone());
     event
+}
+
+/// Terminal `TurnError` payload. `reason` is present ONLY on the
+/// cancellation path (`Some("cancelled")`), so `data.reason == "cancelled"`
+/// is a machine-readable marker watchers key on — never the message text.
+/// `stop_reason` mirrors the Stop-hook vocabulary (`stop_hook_context`) so the
+/// event and the hook agree on how the turn ended. Ordinary failures carry
+/// `message` alone: no `reason`, no `stop_reason`.
+fn terminal_error_data(message: &str, reason: Option<&str>) -> serde_json::Value {
+    let mut data = serde_json::json!({ "message": message });
+    if let Some(reason) = reason {
+        data["reason"] = serde_json::json!(reason);
+        data["stop_reason"] = serde_json::json!(reason);
+    }
+    data
 }
 
 impl EventSink for DaemonEventSink {
@@ -2061,10 +2080,31 @@ pub(crate) async fn post_subagent_retry(
 /// carried by every SessionEvent of that run. 409 only when `queue=false`
 /// collides with an active run; 429 when the queue is at
 /// `MESSAGE_QUEUE_MAX_DEPTH`.
+///
+/// Axum extractor wrapper: HTTP callers never reserve an id, so it passes
+/// `None` and a UUID is minted inside [`post_run_with_run_id`].
 pub(crate) async fn post_run(
     State(state): State<Arc<DaemonState>>,
     Path(id): Path<String>,
     Json(body): Json<RunRequest>,
+) -> Result<(StatusCode, Json<RunResponse>), (StatusCode, String)> {
+    post_run_with_run_id(state, id, body, None).await
+}
+
+/// [`post_run`] without the extractors, plus a caller-reserved run id.
+///
+/// `run_id = Some(id)` makes `id` the turn's identity on BOTH paths — the
+/// immediate claim and the busy-queue entry (which the scheduler later
+/// starts under the same id, never re-minting one) — so a caller that
+/// subscribes to events on `id` before dispatch (the automation runner's
+/// watcher) observes the whole turn. `None` mints a UUID, exactly as the
+/// HTTP wrapper always did. Validation and workflow slash-command routing
+/// run in the original order before any id is involved.
+pub(crate) async fn post_run_with_run_id(
+    state: Arc<DaemonState>,
+    id: String,
+    body: RunRequest,
+    run_id: Option<String>,
 ) -> Result<(StatusCode, Json<RunResponse>), (StatusCode, String)> {
     if body.message.trim().is_empty() {
         return Err((
@@ -2100,7 +2140,7 @@ pub(crate) async fn post_run(
         body.message.clone()
     };
 
-    let run_id = Uuid::new_v4().to_string();
+    let run_id = run_id.unwrap_or_else(|| Uuid::new_v4().to_string());
     let cancel = CancellationToken::new();
     let run = SessionRun {
         run_id: run_id.clone(),
@@ -2115,7 +2155,7 @@ pub(crate) async fn post_run(
             ));
         }
         let queued = state
-            .enqueue_message(&id, message, body.plan_mode)
+            .enqueue_message_with_run_id(&id, message, body.plan_mode, Some(run_id))
             .await
             .map_err(|_| {
                 (
@@ -3439,7 +3479,7 @@ async fn run_session_turn(
     tokio::select! {
         biased;
         _ = &mut cancelled => {
-            sink.publish_turn_error("run cancelled");
+            sink.publish_turn_error_with_reason("run cancelled", Some("cancelled"));
             stop_reason = "cancelled";
         }
         result = &mut loop_future => {
@@ -6356,6 +6396,483 @@ body text\n\
             .enqueue_message("session-b", "ok".to_string(), false)
             .await
             .is_ok());
+    }
+
+    // ── POST /run: reserved run identity (automations scheduler) ────────
+
+    /// Persist a bare session (no project) so POST /run resolves it.
+    async fn save_test_session(state: &Arc<DaemonState>, id: &str) {
+        state
+            .session_manager
+            .save(&crate::context::memory_session::Session::with_id(id, None))
+            .await
+            .expect("save test session");
+    }
+
+    /// Poll the session replay buffer until `pred` holds over its events;
+    /// panics after 10s so a run that never reaches the expected state fails
+    /// loudly instead of hanging the suite.
+    async fn wait_for_buffer_events(
+        state: &Arc<DaemonState>,
+        session_id: &str,
+        pred: impl Fn(&[SessionEvent]) -> bool,
+    ) -> Vec<SessionEvent> {
+        let buffer = state.session_buffer(session_id);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let events: Vec<SessionEvent> = buffer
+                .read()
+                .expect("buffer lock")
+                .events_after(0)
+                .cloned()
+                .collect();
+            if pred(&events) {
+                return events;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for session events"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// A busy session (claim held by `test_run("busy")`) with `session_id`
+    /// persisted — the precondition of every queued-path test. The temp
+    /// root is kept for the process lifetime (same as
+    /// `continuation_test_state`) so the on-disk session store outlives the
+    /// helper.
+    async fn busy_session_state(session_id: &str) -> Arc<DaemonState> {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.keep();
+        let mut settings = crate::config::Settings::default();
+        settings.storage.working_dir = root.clone();
+        settings
+            .integrations
+            .codegraph
+            .dismissed_paths
+            .push(root.clone());
+        let app = crate::state::AppState::with_paths(
+            settings,
+            crate::utils::AppPaths {
+                config_dir: root.join(".wgenty-code"),
+            },
+        );
+        let state = Arc::new(DaemonState::new(app).await);
+        save_test_session(&state, session_id).await;
+        state
+            .session_runs
+            .claim(session_id, test_run("busy"))
+            .expect("claim the busy run");
+        state
+    }
+
+    /// A caller that reserved its own run id (the automation runner mints it
+    /// before dispatch so its watcher can filter on it) must get that exact
+    /// id back for a queued turn — and the scheduler must start the turn
+    /// under the same id rather than minting a new one.
+    #[tokio::test]
+    async fn queued_post_run_preserves_supplied_run_id() {
+        let state = busy_session_state("s-auto").await;
+        let (status, Json(resp)) = post_run_with_run_id(
+            Arc::clone(&state),
+            "s-auto".into(),
+            RunRequest {
+                message: "hello".into(),
+                plan_mode: false,
+                queue: true,
+            },
+            Some("daemon-auto-run".into()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, StatusCode::ACCEPTED);
+        assert_eq!(resp.run_id, "daemon-auto-run");
+        assert!(resp.queued);
+        assert_eq!(resp.queue_position, Some(1));
+        assert!(resp.message_id.is_some());
+        assert_eq!(
+            state.queued_head_run_id("s-auto").await.as_deref(),
+            Some("daemon-auto-run")
+        );
+
+        // The scheduler claims the run slot under the reserved id — the id
+        // is never re-minted between enqueue and start.
+        state.session_runs.finish("s-auto", "busy");
+        let continuation = prepare_message_continuation(&state, "s-auto")
+            .await
+            .expect("queued message continues once the slot frees");
+        assert_eq!(continuation.run_id, "daemon-auto-run");
+        assert_eq!(continuation.message, "hello");
+        assert_eq!(
+            state.session_runs.active_run_id("s-auto").as_deref(),
+            Some("daemon-auto-run")
+        );
+    }
+
+    /// Scripted local chat upstream for daemon-turn tests. `Hangs` holds every
+    /// streaming response open forever (the cancel token wins the `select!`);
+    /// `Fails` streams one content delta then a provider `error` chunk, so the
+    /// loop ends in `run failed: …`. Non-stream (compaction) requests get a
+    /// benign completion.
+    #[derive(Clone, Copy)]
+    enum ScriptedUpstream {
+        Hangs,
+        Fails,
+    }
+
+    /// Daemon state whose main model points at a local scripted upstream, with
+    /// `session_id` persisted under the temp project, so a spawned turn
+    /// terminates (or hangs) deterministically without touching the network.
+    async fn scripted_upstream_state(
+        session_id: &str,
+        upstream: ScriptedUpstream,
+    ) -> (Arc<DaemonState>, tempfile::TempDir) {
+        use axum::response::IntoResponse;
+
+        async fn chat_handler(
+            axum::extract::State(upstream): axum::extract::State<ScriptedUpstream>,
+            axum::Json(body): axum::Json<serde_json::Value>,
+        ) -> axum::response::Response {
+            let stream = body
+                .get("stream")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if !stream {
+                return axum::Json(serde_json::json!({
+                    "id": "resp-1",
+                    "object": "chat.completion",
+                    "created": 0,
+                    "model": "test-model",
+                    "choices": [{
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "{}"},
+                        "finish_reason": "stop"
+                    }],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+                }))
+                .into_response();
+            }
+            match upstream {
+                ScriptedUpstream::Hangs => {
+                    let chunk = "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"test-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"think\"},\"finish_reason\":null}]}\n\n";
+                    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<
+                        Result<axum::body::Bytes, std::convert::Infallible>,
+                    >();
+                    let _ = tx.send(Ok(axum::body::Bytes::from_static(chunk.as_bytes())));
+                    // Leak `tx`: the client sees one chunk then an idle
+                    // stream (no [DONE], no EOF) forever, so the run parks
+                    // and the cancel token wins.
+                    std::mem::forget(tx);
+                    axum::response::Response::builder()
+                        .header("content-type", "text/event-stream")
+                        .body(axum::body::Body::from_stream(
+                            tokio_stream::wrappers::UnboundedReceiverStream::new(rx),
+                        ))
+                        .expect("hanging sse response")
+                }
+                ScriptedUpstream::Fails => {
+                    let sse = concat!(
+                        "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"test-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"},\"finish_reason\":null}]}\n\n",
+                        "data: {\"error\":{\"message\":\"unexpected EOF\",\"type\":\"server_error\",\"code\":\"internal_server_error\"}}\n\n",
+                        "data: [DONE]\n\n",
+                    );
+                    ([("content-type", "text/event-stream")], sse.to_string()).into_response()
+                }
+            }
+        }
+
+        let app = axum::Router::new()
+            .route("/v1/chat/completions", axum::routing::post(chat_handler))
+            .with_state(upstream);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let _server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut settings = crate::config::Settings::default();
+        settings.storage.working_dir = temp.path().to_path_buf();
+        settings.models.main.name = "test-model".to_string();
+        settings.models.main.base_url = Some(format!("http://{address}/v1"));
+        settings.models.main.api_key = Some("test-key".to_string());
+        settings.models.main.provider = Some("openai".to_string());
+        settings.models.transport.max_tokens = 100;
+        settings.models.transport.streaming = true;
+        settings.agent.stream_max_retries = 0;
+        // Keep the stream wait bounded but long enough for a cancel.
+        settings.agent.stream_idle_timeout_secs = 30;
+        let app = crate::state::AppState::with_paths(
+            settings,
+            crate::utils::AppPaths {
+                config_dir: temp.path().join(".wgenty-code"),
+            },
+        );
+        let state = Arc::new(DaemonState::new(app).await);
+        state
+            .session_manager
+            .save(
+                &crate::context::memory_session::Session::with_id(session_id, None)
+                    .with_project(temp.path().to_path_buf()),
+            )
+            .await
+            .expect("save test session");
+        (state, temp)
+    }
+
+    /// On an idle session the reserved id is both the response's `run_id` and
+    /// the `run_id` every SessionEvent of the started turn carries, so a
+    /// watcher subscribed on that id sees the whole turn.
+    #[tokio::test]
+    async fn immediate_post_run_uses_supplied_run_id_for_response_and_events() {
+        let (state, _temp) = scripted_upstream_state("s-auto", ScriptedUpstream::Fails).await;
+        let (status, Json(resp)) = post_run_with_run_id(
+            Arc::clone(&state),
+            "s-auto".into(),
+            RunRequest {
+                message: "hello".into(),
+                plan_mode: false,
+                queue: true,
+            },
+            Some("daemon-auto-run".into()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, StatusCode::ACCEPTED);
+        assert_eq!(resp.run_id, "daemon-auto-run");
+        assert!(!resp.queued);
+        assert_eq!(resp.queue_position, None);
+        assert_eq!(resp.message_id, None);
+        assert_eq!(
+            state.session_runs.active_run_id("s-auto").as_deref(),
+            Some("daemon-auto-run")
+        );
+
+        let events = wait_for_buffer_events(&state, "s-auto", |events| {
+            events.iter().any(|e| e.kind == SessionEventKind::TurnError)
+        })
+        .await;
+        assert!(!events.is_empty());
+        assert!(
+            events.iter().all(|e| e.run_id == "daemon-auto-run"),
+            "every event of the started turn must carry the reserved run id, got {:?}",
+            events
+                .iter()
+                .map(|e| (e.seq, e.run_id.clone()))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// The HTTP wrapper supplies no id: a queued turn still gets a freshly
+    /// minted UUID (queue defaults to true — the serde default is covered by
+    /// `run_request_queue_defaults_true_and_reads_false`).
+    #[tokio::test]
+    async fn post_run_without_supplied_id_mints_a_fresh_uuid_for_queued_turn() {
+        let state = busy_session_state("s-plain").await;
+        let (status, Json(resp)) = post_run(
+            State(Arc::clone(&state)),
+            Path("s-plain".into()),
+            Json(RunRequest {
+                message: "hello".into(),
+                plan_mode: false,
+                queue: true,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, StatusCode::ACCEPTED);
+        assert!(resp.queued, "busy session parks the message");
+        assert_ne!(resp.run_id, "busy");
+        assert!(
+            Uuid::parse_str(&resp.run_id).is_ok(),
+            "wrapper mints a UUID run id, got {:?}",
+            resp.run_id
+        );
+        assert_eq!(resp.queue_position, Some(1));
+        assert!(resp.message_id.is_some());
+        assert_eq!(
+            state.queued_head_run_id("s-plain").await.as_deref(),
+            Some(resp.run_id.as_str())
+        );
+    }
+
+    /// `queue=false` on a busy session keeps the legacy 409 — with a supplied
+    /// id nothing is enqueued under it and the active claim is untouched.
+    #[tokio::test]
+    async fn post_run_queue_false_on_busy_session_keeps_409() {
+        let state = busy_session_state("s-auto").await;
+        let err = post_run_with_run_id(
+            Arc::clone(&state),
+            "s-auto".into(),
+            RunRequest {
+                message: "hello".into(),
+                plan_mode: false,
+                queue: false,
+            },
+            Some("daemon-auto-run".into()),
+        )
+        .await
+        .expect_err("queue=false on a busy session must 409");
+        assert_eq!(err.0, StatusCode::CONFLICT);
+        assert_eq!(err.1, "session s-auto already has an active run");
+        assert!(state.queued_head_run_id("s-auto").await.is_none());
+        assert_eq!(
+            state.session_runs.active_run_id("s-auto").as_deref(),
+            Some("busy")
+        );
+    }
+
+    /// A full queue keeps 429 with the supplied id reserved for nothing.
+    #[tokio::test]
+    async fn post_run_full_queue_keeps_429() {
+        let state = busy_session_state("s-auto").await;
+        for i in 0..MESSAGE_QUEUE_MAX_DEPTH {
+            state
+                .enqueue_message("s-auto", format!("msg {i}"), false)
+                .await
+                .expect("within capacity");
+        }
+        let err = post_run_with_run_id(
+            Arc::clone(&state),
+            "s-auto".into(),
+            RunRequest {
+                message: "overflow".into(),
+                plan_mode: false,
+                queue: true,
+            },
+            Some("daemon-auto-run".into()),
+        )
+        .await
+        .expect_err("full queue must 429");
+        assert_eq!(err.0, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            err.1,
+            format!("session s-auto message queue full (max {MESSAGE_QUEUE_MAX_DEPTH})")
+        );
+        assert_eq!(
+            state.message_queue_depth("s-auto").await,
+            MESSAGE_QUEUE_MAX_DEPTH
+        );
+        assert_ne!(
+            state.queued_head_run_id("s-auto").await.as_deref(),
+            Some("daemon-auto-run")
+        );
+    }
+
+    // ── POST /run: cancellation terminal state (automations scheduler) ──
+
+    /// The automation watcher distinguishes "cancelled" from "failed" by a
+    /// machine-readable `data.reason`, never by message text.
+    #[test]
+    fn cancellation_error_carries_machine_reason() {
+        let data = terminal_error_data("run cancelled", Some("cancelled"));
+        assert_eq!(data["reason"], "cancelled");
+        assert_eq!(data["message"], "run cancelled");
+        // `stop_reason` mirrors the Stop-hook vocabulary so the event and the
+        // hook agree on how the turn ended.
+        assert_eq!(data["stop_reason"], "cancelled");
+        let ordinary = terminal_error_data("run failed: provider", None);
+        assert!(ordinary.get("reason").is_none());
+        assert!(ordinary.get("stop_reason").is_none());
+        assert_eq!(
+            ordinary,
+            serde_json::json!({ "message": "run failed: provider" })
+        );
+    }
+
+    /// Drive a real turn against the hanging upstream, cancel it mid-loop,
+    /// and return the session's events (so callers can assert the terminal
+    /// TurnError). Shared by the cancelled / provider-failure tests below.
+    async fn run_until_cancelled_then_collect(session_id: &'static str) -> Vec<SessionEvent> {
+        let (state, _temp) = scripted_upstream_state(session_id, ScriptedUpstream::Hangs).await;
+        let cancel = CancellationToken::new();
+        let cancel_for_turn = cancel.clone();
+        let state_for_turn = Arc::clone(&state);
+        let handle = tokio::spawn(async move {
+            run_session_turn(
+                &state_for_turn,
+                session_id,
+                "run-cancel",
+                "hello".to_string(),
+                false,
+                cancel_for_turn,
+            )
+            .await
+        });
+        // Wait until the run is inside the loop AND has not yet published a
+        // terminal TurnDone — only then is the loop guaranteed to still be
+        // in flight when we cancel.
+        wait_for_buffer_events(&state, session_id, |events| {
+            let saw_delta = events
+                .iter()
+                .any(|e| e.kind == SessionEventKind::ContentDelta);
+            let saw_turn_done = events.iter().any(|e| e.kind == SessionEventKind::TurnDone);
+            saw_delta && !saw_turn_done
+        })
+        .await;
+        cancel.cancel();
+        let _ = handle.await.expect("turn task completes");
+        wait_for_buffer_events(&state, session_id, |events| {
+            events.iter().any(|e| e.kind == SessionEventKind::TurnError)
+        })
+        .await
+    }
+
+    /// A cancelled run publishes exactly one terminal TurnError carrying
+    /// `reason: "cancelled"` (and `stop_reason: "cancelled"`) on the
+    /// cancelled run's id — the marker the automation watcher keys on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelled_turn_publishes_turn_error_with_cancel_reason() {
+        let events = run_until_cancelled_then_collect("s-cancel").await;
+        let turn_errors: Vec<&SessionEvent> = events
+            .iter()
+            .filter(|e| e.kind == SessionEventKind::TurnError)
+            .collect();
+        assert_eq!(turn_errors.len(), 1, "exactly one terminal turn_error");
+        let error = turn_errors[0];
+        assert_eq!(error.run_id, "run-cancel");
+        assert_eq!(error.data["message"], "run cancelled");
+        assert_eq!(error.data["reason"], "cancelled");
+        assert_eq!(error.data["stop_reason"], "cancelled");
+        // The wire kind is unchanged — no new variant was introduced.
+        assert_eq!(
+            serde_json::to_value(SessionEventKind::TurnError).unwrap(),
+            serde_json::json!("turn_error")
+        );
+    }
+
+    /// A provider failure is NOT a cancellation: its TurnError carries the
+    /// `run failed: …` message and no `reason` / `stop_reason` field.
+    #[tokio::test]
+    async fn provider_failed_turn_publishes_turn_error_without_cancel_reason() {
+        let (state, _temp) = scripted_upstream_state("s-fail", ScriptedUpstream::Fails).await;
+        run_session_turn(
+            &state,
+            "s-fail",
+            "run-fail",
+            "hello".to_string(),
+            false,
+            CancellationToken::new(),
+        )
+        .await;
+        let events = wait_for_buffer_events(&state, "s-fail", |events| {
+            events.iter().any(|e| e.kind == SessionEventKind::TurnError)
+        })
+        .await;
+        let turn_errors: Vec<&SessionEvent> = events
+            .iter()
+            .filter(|e| e.kind == SessionEventKind::TurnError)
+            .collect();
+        assert_eq!(turn_errors.len(), 1, "exactly one terminal turn_error");
+        let error = turn_errors[0];
+        let message = error.data["message"].as_str().expect("message is a string");
+        assert!(
+            message.starts_with("run failed:"),
+            "provider failure keeps the run failed message, got {message:?}"
+        );
+        assert!(error.data.get("reason").is_none(), "not a cancellation");
+        assert!(error.data.get("stop_reason").is_none());
     }
 
     // ── POST /sessions/:id/compact (user-initiated compaction) ───────────

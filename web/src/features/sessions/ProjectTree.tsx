@@ -13,12 +13,11 @@ import {
 } from "lucide-react";
 import type { DaemonClient } from "../../api/client";
 import type { ProjectInfo, SessionInfo, WorktreeInfo } from "../../api/types";
-import { sessionMessagesToDisplay } from "../../agent/sessionLoad";
-import { loadSessionUsage } from "../../agent/sessionUsage";
 import { cn } from "../../lib/utils";
 import { useSessionManager, type SessionEntry } from "../../state/sessionManager";
 import { NewSessionModal, type NewSessionPreset } from "./NewSessionModal";
 import { NewTaskModal } from "./NewTaskModal";
+import { openDaemonSession } from "./openSession";
 
 /**
  * Project tree — the LeftSidebar's unified hierarchy:
@@ -354,26 +353,12 @@ export function ProjectTree({
 
   /** Open a daemon session from a "Show more" list: same restore path the
    *  right-rail Sessions panel uses (load full history, create local entry). */
-  const openDaemonSession = async (info: SessionInfo) => {
-    const [full, usage] = await Promise.all([
-      client.loadSession(info.id).catch(() => null),
-      loadSessionUsage(client, info.id),
-    ]);
-    if (!full) {
+  const openSavedSession = async (info: SessionInfo) => {
+    const opened = await openDaemonSession(client, info);
+    if (!opened) {
       setError(`Failed to open session "${info.name ?? info.id}"`);
       return;
     }
-    useSessionManager.getState().createLocalSession(info.name ?? "Session", {
-      id: info.id,
-      daemonId: info.id,
-      projectPath: info.project_path ?? null,
-      ...(info.worktree ? { worktree: info.worktree } : {}),
-    });
-    const store = useSessionManager.getState().entries[info.id]?.store;
-    for (const dm of sessionMessagesToDisplay(full.messages ?? [])) {
-      store?.getState().pushLoadedMessage(dm);
-    }
-    if (usage) store?.getState().setSessionUsage(usage);
   };
 
   // ── Session actions ────────────────────────────────────────────────────────
@@ -547,7 +532,7 @@ export function ProjectTree({
                   Detached scratch space for sessions without a project
                 </div>
                 {renderSessions(sessionsIn(p, null))}
-                <MoreSessions sessions={moreSessionsIn(p, null)} onOpen={openDaemonSession} />
+                <MoreSessions sessions={moreSessionsIn(p, null)} onOpen={openSavedSession} />
               </>
             ) : (
               <>
@@ -571,7 +556,7 @@ export function ProjectTree({
                   }
                 >
                   {renderSessions(sessionsIn(p, null))}
-                  <MoreSessions sessions={moreSessionsIn(p, null)} onOpen={openDaemonSession} />
+                  <MoreSessions sessions={moreSessionsIn(p, null)} onOpen={openSavedSession} />
                 </TreeNode>
 
                 {/* One task node per linked worktree. */}
@@ -612,7 +597,7 @@ export function ProjectTree({
                     }
                   >
                     {renderSessions(sessionsIn(p, w))}
-                    <MoreSessions sessions={moreSessionsIn(p, w)} onOpen={openDaemonSession} />
+                    <MoreSessions sessions={moreSessionsIn(p, w)} onOpen={openSavedSession} />
                   </TreeNode>
                 ))}
               </>

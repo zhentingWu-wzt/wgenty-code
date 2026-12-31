@@ -11,6 +11,7 @@
 pub const DEFAULT_PORT: u16 = 8371;
 
 pub mod auth;
+pub mod automations;
 pub mod catalog;
 pub mod change_artifacts;
 pub(crate) mod fs;
@@ -64,6 +65,9 @@ pub async fn run(
     // Settings watcher：MCP 配置指纹变化 → reload_mcp（热重载）。
     // 必须在 Arc 构造后调用（回调经 Weak 升级拿 state）。
     daemon_state.start_settings_watcher();
+    // Cron scheduling is daemon-owned, never router-owned: embedded routers
+    // and repeated router construction must not start duplicate loops.
+    daemon_state.start_automation_scheduler();
 
     // Recover persisted sessions as lightweight index entries so the
     // `list_sessions` API returns historical sessions quickly. Full message

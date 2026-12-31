@@ -22,6 +22,12 @@ pub enum NeedsYouKind {
     /// Subagent policy `Ask` escalated to the user; `payload` is a
     /// serialized `StructuredApproval` (with `command` truncated).
     Permission,
+    /// Terminal automation output; already resolved and never a human decision.
+    AutomationResult,
+    /// Forward-compatible placeholder. Unknown entries remain visible but are
+    /// never interpreted as questions/permissions or injected as human answers.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Lifecycle of an inbox entry. `pending` entries never expire by time.
@@ -55,7 +61,10 @@ pub struct NeedsYouEntry {
     /// When the agent actually saw the answer (injected into a turn's input
     /// context). `None` while resolved-but-undelivered: such entries never
     /// expire and never count toward retention. `#[serde(default)]` keeps
-    /// files written before this field loadable.
+    /// files written before this field loadable. Non-interactive automation
+    /// results need no agent delivery and are immediately retention-eligible;
+    /// their timestamp does not imply injection into a session. Question and
+    /// permission delivery semantics are unchanged.
     #[serde(default)]
     pub delivered_at: Option<DateTime<Utc>>,
 }

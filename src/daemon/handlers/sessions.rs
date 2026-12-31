@@ -68,12 +68,57 @@ pub async fn list_sessions(
     ))
 }
 
-pub async fn create_session(
-    State(state): State<Arc<DaemonState>>,
-    Json(body): Json<CreateSessionRequest>,
-) -> Result<Json<SessionResponse>, (StatusCode, String)> {
+/// Map a stored [`Session`] to its API response shape (shared by the create,
+/// get and update handlers). Metadata is exposed only for display; empty
+/// maps are omitted so legacy clients see an unchanged payload.
+pub(super) fn session_response(s: crate::context::memory_session::Session) -> SessionResponse {
+    SessionResponse {
+        worktree: crate::context::memory_session::worktree_of(&s).map(|w| WorktreeRef {
+            path: w.path,
+            branch: w.branch,
+        }),
+        id: s.id,
+        name: s.name,
+        created_at: s.created_at.to_rfc3339(),
+        updated_at: s.updated_at.to_rfc3339(),
+        version: s.version,
+        messages: s.messages,
+        ui_messages: s.ui_messages,
+        // Reserved keys are internal state, not display data: the worktree
+        // binding travels in the typed `worktree` field and the compaction
+        // view is never a client concern. Echoing them would hand a client
+        // the exact shape it needs to forge them next time.
+        metadata: {
+            let display: HashMap<String, serde_json::Value> = s
+                .metadata
+                .iter()
+                .filter(|(key, _)| !is_reserved_session_metadata_key(key))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            (!display.is_empty()).then_some(display)
+        },
+    }
+}
+
+/// Create a session in the owning project's store (default: main project)
+/// with the given display metadata. Shared by `POST /sessions` and trusted
+/// in-process callers (automations); returns the persisted session so the
+/// caller can continue without re-reading.
+///
+/// Reserved daemon-owned metadata keys are stripped here — the single choke
+/// point both create paths share — so neither a client nor an in-process
+/// caller can mint a worktree binding or a compaction view. Those have
+/// exactly one authority each: `bind_worktree_internal` (project-root
+/// validated) and the run loop's compaction save. The returned session
+/// carries exactly the metadata that was persisted.
+pub(crate) async fn create_session_internal(
+    state: &DaemonState,
+    name: Option<&str>,
+    project_path: Option<&str>,
+    metadata: HashMap<String, serde_json::Value>,
+) -> Result<crate::context::memory_session::Session, (StatusCode, String)> {
     // Route to the owning project's session store (default: main project).
-    let root = match &body.project_path {
+    let root = match project_path {
         Some(p) => state.projects.resolve(p).ok_or((
             StatusCode::BAD_REQUEST,
             format!("not a registered project: {p}"),
@@ -81,25 +126,46 @@ pub async fn create_session(
         None => state.projects.main_root(),
     };
     let mgr = state.session_manager_for_project(&root).await;
-    let session =
-        crate::context::memory_session::Session::new(body.name.as_deref()).with_project(root);
+    let mut session = crate::context::memory_session::Session::new(name).with_project(root);
+
+    // Strip (never store) the daemon-owned keys. Both the HTTP handler and
+    // trusted in-process callers funnel through here, so this is the one
+    // place the boundary needs to be enforced.
+    let mut reserved = Vec::new();
+    let mut display = HashMap::new();
+    for (key, value) in metadata {
+        if is_reserved_session_metadata_key(&key) {
+            reserved.push(key);
+        } else {
+            display.insert(key, value);
+        }
+    }
+    if !reserved.is_empty() {
+        tracing::warn!(
+            keys = ?reserved,
+            "ignoring reserved session metadata keys on create; worktree bindings come from the bind endpoint and the compaction view from the run loop"
+        );
+    }
+    session.metadata = display;
+
     mgr.save(&session)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(session)
+}
 
-    Ok(Json(SessionResponse {
-        worktree: crate::context::memory_session::worktree_of(&session).map(|w| WorktreeRef {
-            path: w.path,
-            branch: w.branch,
-        }),
-        id: session.id,
-        name: session.name,
-        created_at: session.created_at.to_rfc3339(),
-        updated_at: session.updated_at.to_rfc3339(),
-        version: session.version,
-        messages: session.messages,
-        ui_messages: session.ui_messages,
-    }))
+pub async fn create_session(
+    State(state): State<Arc<DaemonState>>,
+    Json(body): Json<CreateSessionRequest>,
+) -> Result<Json<SessionResponse>, (StatusCode, String)> {
+    let session = create_session_internal(
+        &state,
+        body.name.as_deref(),
+        body.project_path.as_deref(),
+        body.metadata,
+    )
+    .await?;
+    Ok(Json(session_response(session)))
 }
 
 pub async fn get_session(
@@ -111,19 +177,7 @@ pub async fn get_session(
         .await
         .ok_or(StatusCode::NOT_FOUND)?;
 
-    Ok(Json(SessionResponse {
-        worktree: crate::context::memory_session::worktree_of(&session).map(|w| WorktreeRef {
-            path: w.path,
-            branch: w.branch,
-        }),
-        id: session.id,
-        name: session.name,
-        created_at: session.created_at.to_rfc3339(),
-        updated_at: session.updated_at.to_rfc3339(),
-        version: session.version,
-        messages: session.messages,
-        ui_messages: session.ui_messages,
-    }))
+    Ok(Json(session_response(session)))
 }
 
 pub async fn update_session(
@@ -204,19 +258,7 @@ pub async fn update_session(
         )
     })?;
 
-    Ok(Json(SessionResponse {
-        worktree: crate::context::memory_session::worktree_of(&session).map(|w| WorktreeRef {
-            path: w.path,
-            branch: w.branch,
-        }),
-        id: session.id,
-        name: session.name,
-        created_at: session.created_at.to_rfc3339(),
-        updated_at: session.updated_at.to_rfc3339(),
-        version: session.version,
-        messages: session.messages,
-        ui_messages: session.ui_messages,
-    }))
+    Ok(Json(session_response(session)))
 }
 
 pub async fn delete_session(

@@ -2,11 +2,9 @@ import { useCallback, useEffect, useState } from "react";
 import { Archive, ArchiveRestore, Search, Trash2 } from "lucide-react";
 import type { DaemonClient } from "../../api/client";
 import type { SessionInfo } from "../../api/types";
-import { sessionMessagesToDisplay } from "../../agent/sessionLoad";
-import { loadSessionUsage } from "../../agent/sessionUsage";
-import { useSessionManager } from "../../state/sessionManager";
 import { useUiStore } from "../../state/uiStore";
 import { RailSection } from "../sessions/RailSection";
+import { openDaemonSession } from "../sessions/openSession";
 
 /**
  * 右栏 Sessions 面板：已保存的 daemon 会话列表，支持搜索/打开/归档/删除。
@@ -56,35 +54,8 @@ export function SessionsPanel({ client }: { client: DaemonClient }) {
   }, [searchQuery, client, refresh]);
 
   const openSession = async (info: SessionInfo) => {
-    // Already open? Just focus it.
-    const existing = Object.values(useSessionManager.getState().entries).find(
-      (e) => e.daemonId === info.id,
-    );
-    if (existing) {
-      useSessionManager.getState().setActive(existing.id);
-      void loadSessionUsage(client, info.id).then((usage) => {
-        if (usage) existing.store.getState().setSessionUsage(usage);
-      });
-      useUiStore.getState().setRightPanel(null);
-      return;
-    }
-    const [full, usage] = await Promise.all([
-      client.loadSession(info.id).catch(() => null),
-      loadSessionUsage(client, info.id),
-    ]);
-    if (!full) return; // daemon down → stay put, don't open an empty entry
-    const m = useSessionManager.getState();
-    const localId = m.createLocalSession(info.name ?? "Session", {
-      id: info.id,
-      daemonId: info.id,
-      projectPath: info.project_path ?? null,
-      ...(info.worktree ? { worktree: info.worktree } : {}),
-    });
-    const store = useSessionManager.getState().entries[localId].store;
-    for (const dm of sessionMessagesToDisplay(full.messages ?? [])) {
-      store.getState().pushLoadedMessage(dm);
-    }
-    if (usage) store.getState().setSessionUsage(usage);
+    const opened = await openDaemonSession(client, info);
+    if (!opened) return; // daemon down → stay put, don't open an empty entry
     useUiStore.getState().setRightPanel(null);
   };
 

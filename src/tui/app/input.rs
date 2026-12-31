@@ -87,6 +87,13 @@ impl App {
             let client = self.daemon_client.clone();
             let history = self.conversation_history.clone();
             let event_tx = self.event_tx.clone();
+            // A failed cancel restores this very same session, so its origin
+            // must be replayed with the history: `metadata: None` there would
+            // mean "no metadata supplied" and drop the badge.
+            let origin_metadata = self
+                .session_origin
+                .as_ref()
+                .map(crate::tui::app::SessionOrigin::metadata);
             tokio::spawn(async move {
                 let old_history = {
                     let mut h = history.lock().await;
@@ -112,6 +119,7 @@ impl App {
                     let _ = event_tx.send(AppEvent::HistoryLoaded {
                         messages: old_history,
                         ui_messages: old_ui_messages,
+                        metadata: origin_metadata,
                     });
                     let _ = event_tx.send(AppEvent::SessionClearFailed {
                         suppress_phase_updates: previous_suppress_phase_updates,
@@ -813,6 +821,86 @@ mod tests {
         assert_eq!(capture.creations.load(Ordering::SeqCst), 0);
         assert!(app.server_side_turn_active);
         assert!(app.pending_inputs.is_empty());
+
+        server.abort();
+    }
+
+    /// `/clear` failing to cancel must restore the same automation session it
+    /// was on, so its origin badge has to survive the failed reset. The
+    /// restore path replays `HistoryLoaded { metadata: None }`, which means
+    /// "no metadata supplied by this event", not "the session lost its origin".
+    #[tokio::test]
+    async fn failed_clear_keeps_automation_origin_badge() {
+        let capture = ClearCapture {
+            reject_cancel: true,
+            ..ClearCapture::default()
+        };
+        let router = Router::new()
+            .route("/api/v1/sessions", post(create_cleared_session))
+            .route("/api/v1/sessions/:id", put(accept_save))
+            .route("/api/v1/sessions/:id/cancel", post(capture_cancel))
+            .with_state(capture.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind failed-clear origin server");
+        let address = listener
+            .local_addr()
+            .expect("failed-clear origin server address");
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router)
+                .await
+                .expect("serve failed-clear origin server");
+        });
+        let settings: SettingsHandle = Arc::new(RwLock::new(Settings::default()));
+        let mut app = App::new(
+            DaemonClient::new(format!("http://{address}")),
+            "automation-session".to_string(),
+            settings,
+        );
+        app.session_origin = Some(crate::tui::app::SessionOrigin {
+            automation_name: "standup".to_string(),
+            triggered_at: Some("2026-12-29T09:00:00Z".to_string()),
+        });
+        app.committed_messages.push(UIMessage {
+            role: MessageRole::User,
+            content: "scheduled run".to_string(),
+            tool_name: None,
+            tool_args: None,
+            content_collapsed: false,
+            tool_collapsed: false,
+            tool_running: false,
+            diff_data: None,
+            tool_metadata: None,
+        });
+        app.server_side_loop = true;
+        app.server_side_turn_active = true;
+
+        app.submit_input("/clear".to_string());
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !app
+                .committed_messages
+                .iter()
+                .any(|message| message.content.contains("无法取消当前会话"))
+            {
+                let event = app
+                    .event_rx
+                    .recv()
+                    .await
+                    .expect("app event channel remains open");
+                app.handle_event(event).await;
+            }
+        })
+        .await
+        .expect("cancel failure must restore the old session");
+        assert_eq!(app.session_id, "automation-session");
+        assert_eq!(
+            app.session_origin
+                .as_ref()
+                .map(crate::tui::app::SessionOrigin::label),
+            Some("Automation · standup · 12/29 09:00".to_string()),
+            "the restored session is the same automation session"
+        );
 
         server.abort();
     }

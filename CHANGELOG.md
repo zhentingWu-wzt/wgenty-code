@@ -9,6 +9,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `feat(daemon): automation scheduler with cron, precheck, missed-run grace and run history`
+
+  **自动化调度（daemon）**：在 daemon 内交付可持久化的 cron 自动化，按计划或手动触发
+  一个 prompt 在目标工作区无人值守运行，并让 CLI、受保护的 HTTP API、Web 面板与 agent
+  工具共享同一条管理、执行与历史路径。
+
+  - 定义持久化在 `~/.wgenty-code/automations.json`（0600，临时文件 + rename 原子替换），
+    运行历史 append-only 写入 `~/.wgenty-code/automations/runs.jsonl`（0600）；**新建默认
+    `enabled=false`**、**默认权限 `propose`**、**默认新建 per-run 分支 worktree**
+    （`automation/<automation_id>/<daemon_run_id>`），三者缺一不可。`yolo` 必须同请求
+    带 `allow_yolo=true` 双字段确认，且 precheck 永远是 guardian/hook/sandbox 检查过的
+    Normal 模式。
+  - 单 tokio 调度器每分钟 tick，以 `(automation_id, due_at_utc)` 对持久化历史去重，
+    **daemon 重启后不重复触发**；错过窗口内只补最近一个 due 并标记 `missed_catchup`，
+    超出 grace 不补；`Now` 不被周期 tick 扫描。
+  - precheck 经 daemon 自身 `ToolExecutor` 在目标目录执行，非零退出/超时/拒绝/hook 拦截
+    一律记 `skipped_precheck`，**不创建 session、不发送 prompt**；`Run now` 与 `Rerun`
+    绕过 precheck（分别加 `manual` / `rerun`）。`Rerun` 仅接受 `failed|cancelled`，保留
+    原 `scheduled_for`，prompt 首行严格为 `本次为补跑，原计划时间为 <scheduled_for>`。
+  - 终态由该 run 自己的 session 事件决定（`TurnDone` → `succeeded`、`TurnError` →
+    `failed`、取消 → `cancelled`，24h 未终态 → `failed` + `note: "watch timeout"`）。
+    `report_to` 可选 `needs_you`/`both`，只追加一条已完成的 `automation_result` 通知，
+    绝不替代或伪造 session 历史与权限审批。
+  - 新增 REST 端点：`GET/POST /api/v1/automations`、`GET/PATCH/DELETE /:id`、
+    `POST /:id/run|pause|resume`、`GET /:id/runs?limit=`、
+    `POST /api/v1/automations/runs/:run_id/rerun`（静态路径先于 `/:id` 注册），全部位于
+    受保护路由（401 鉴权）；错误映射 400/404/409/500；变更发布全局事件
+    `automation_changed` / `automation_run_changed`。
+  - 新增 `automation_manage` agent 工具：`create` 强制 `enabled=false` 与
+    `created_by="agent"`，并拒绝 `permission_mode=yolo`。
+  - 新增 CLI：`wgenty-code automation list|show|create|edit|run|pause|resume|remove|runs`，
+    `--every hourly|daily|weekdays` 是五字段 cron 的语法糖，`--tz` 必须为 IANA 名称；
+    名称解析必须唯一，重名时明确报错并要求 id。
+  - 新增 Web `#/automations` 全局页（列表、启用开关、创建/编辑、Run now、历史抽屉）与
+    自动化 session 来源展示（`Automation: <name> · <triggered_at>`，未知 metadata 安全
+    忽略）。
+  - 非目标：事件/webhook 触发、跨主机、项目级定义文件、RRULE、Windows 进程树清理（已知
+    限制，本次明确不做）。
+  - 文档：`docs/AUTOMATIONS.md`（CLI 用法与安全默认）与 `docs/API.md` 的 Automations API
+    章节。
+
 - `feat(permissions)`: add `Propose` mode — read-only tools run directly, every
   non-read-only call waits for a human; approvals cover byte-identical retries
   within the daemon process and are never persisted as rules. Rollback note: a

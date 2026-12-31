@@ -4,6 +4,7 @@
 //! routes while keeping `GET /api/v1/health` public.
 
 use crate::daemon::auth;
+use crate::daemon::automations;
 use crate::daemon::fs;
 use crate::daemon::global_events;
 use crate::daemon::handlers;
@@ -75,6 +76,7 @@ pub(crate) fn agent_routes() -> Router<Arc<DaemonState>> {
 
 /// Return `(health_router, protected_router)` so callers can layer differently.
 pub fn create_routers(state: Arc<DaemonState>, api_token: String) -> (Router, Router) {
+    state.start_automation_scheduler();
     state.start_background_continuation_scheduler();
     let health = Router::new()
         .route("/api/v1/health", get(handlers::health))
@@ -92,6 +94,38 @@ pub fn create_routers(state: Arc<DaemonState>, api_token: String) -> (Router, Ro
     let activity_state = state.clone();
 
     let protected = Router::new()
+        // Automation management. Static run-history routes precede `/:id` so
+        // `/automations/runs/:run_id/rerun` can never be parsed as an id.
+        .route(
+            "/api/v1/automations/runs/:run_id/rerun",
+            post(automations::handlers::rerun),
+        )
+        .route(
+            "/api/v1/automations",
+            get(automations::handlers::list).post(automations::handlers::create),
+        )
+        .route(
+            "/api/v1/automations/:id/run",
+            post(automations::handlers::run),
+        )
+        .route(
+            "/api/v1/automations/:id/pause",
+            post(automations::handlers::pause),
+        )
+        .route(
+            "/api/v1/automations/:id/resume",
+            post(automations::handlers::resume),
+        )
+        .route(
+            "/api/v1/automations/:id/runs",
+            get(automations::handlers::runs),
+        )
+        .route(
+            "/api/v1/automations/:id",
+            get(automations::handlers::get)
+                .patch(automations::handlers::patch)
+                .delete(automations::handlers::delete),
+        )
         // Config
         .route(
             "/api/v1/config",

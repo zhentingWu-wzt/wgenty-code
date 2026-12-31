@@ -83,7 +83,8 @@ Envelope `{seq, kind, data}`; `seq` is monotonic across the daemon process
 and is **not** resumable after a restart. Arrival order is not guaranteed to
 equal `seq` order with concurrent publishers — clients must sort/dedup by
 `seq`. Kinds: `todos_changed`, `background_result`, `mode_changed`,
-`model_changed`, `task_group_result`, `config_changed`, `needs_you_changed`.
+`model_changed`, `task_group_result`, `config_changed`, `needs_you_changed`,
+`automation_changed`, `automation_run_changed`.
 
 There is no replay: on (re)connect or after lag, realign via the plain GET
 endpoints (`GET /api/v1/todos`, `GET /api/v1/background/results`, ...).
@@ -227,6 +228,170 @@ Permission modes and approved session rules are scoped per session
 (project root): entries set for one session are not visible via
 `GET /api/v1/permission-mode?session_id=` of another session. Server-side
 callers must always pass `session_id` (omitting it is a 400).
+
+### Automations API
+
+Cron-scheduled prompts with durable definitions, run history, precheck and a
+drift-free scheduler. All routes are on the **protected router** — every one
+requires `Authorization: Bearer <token>` (a missing or wrong token is a `401`
+before the handler runs). User-facing guide: `docs/AUTOMATIONS.md`.
+
+| Method | Path | Success | Body / result |
+|:--|:--|:--|:--|
+| `GET` | `/api/v1/automations` | `200` | `{"automations": [Automation, …]}` |
+| `POST` | `/api/v1/automations` | `201` | the created `Automation` |
+| `GET` | `/api/v1/automations/:id` | `200` | one `Automation` |
+| `PATCH` | `/api/v1/automations/:id` | `200` | the updated `Automation` |
+| `DELETE` | `/api/v1/automations/:id` | `204` | *(empty body)* |
+| `POST` | `/api/v1/automations/:id/run` | `202` | the `running` `RunRecord` |
+| `POST` | `/api/v1/automations/:id/pause` | `200` | the `Automation` (`enabled: false`) |
+| `POST` | `/api/v1/automations/:id/resume` | `200` | the `Automation` (`enabled: true`) |
+| `GET` | `/api/v1/automations/:id/runs?limit=N` | `200` | `[RunRecord, …]`, `scheduled_for` desc (`limit` default 200, max 1000) |
+| `POST` | `/api/v1/automations/runs/:run_id/rerun` | `202` | the new `running` `RunRecord` |
+
+`/api/v1/automations/runs/:run_id/rerun` is registered before `/:id`, so the
+static rerun path is never captured as an automation id.
+
+#### `Automation`
+
+```json
+{
+  "id": "6f3a…", "name": "standup",
+  "when": {"kind": "cron", "expr": "0 9 * * 1-5", "tz": "Asia/Shanghai"},
+  "prompt": "summarize yesterday's commits",
+  "target": {"kind": "repo", "project": "/repo", "worktree": true},
+  "session_policy": "fresh", "report_to": "session",
+  "permission_mode": "propose", "enabled": false,
+  "precheck": {"cmd": "git status --porcelain --quiet", "timeout_secs": 60},
+  "missed_run_grace_minutes": 15,
+  "last_run_at": null, "last_session_id": null,
+  "created_at": "2026-12-29T01:00:00Z", "updated_at": "2026-12-29T01:00:00Z",
+  "created_by": "user"
+}
+```
+
+`when` is either `{"kind":"cron","expr":"<5-field>","tz":"<IANA>"}` or
+`{"kind":"now"}` (a one-shot never scanned by the periodic tick). `target` is
+`repo` (`project`, `worktree`), `workspace` (`path`) or `session` (`id`).
+`session_policy` is `fresh | reuse`; `report_to` is `session | needs_you | both`;
+`permission_mode` is `propose | normal | yolo`.
+
+#### Create / patch request
+
+```bash
+curl -sS -X POST http://127.0.0.1:8371/api/v1/automations \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{
+    "name": "standup",
+    "when": {"kind":"cron","expr":"0 9 * * 1-5","tz":"Asia/Shanghai"},
+    "prompt": "summarize yesterday'"'"'s commits",
+    "target": {"kind":"repo","project":"/repo","worktree":true},
+    "missed_run_grace_minutes": 15,
+    "precheck": {"cmd":"git status --porcelain --quiet","timeout_secs":60}
+  }'
+# 201 Created
+# {"id":"6f3a…","name":"standup",…,"enabled":false,"permission_mode":"propose",…}
+```
+
+Create accepts `name`, `when`, `prompt`, `target`, and optionally `enabled`,
+`session_policy`, `report_to`, `permission_mode`, `precheck`,
+`missed_run_grace_minutes` and `allow_yolo`. Server-owned fields —
+`id`, `created_by`, `created_at`, `last_run_at`, `last_session_id`, `runs` —
+are **not** request fields: sending them is a `400`
+(`deny_unknown_fields`). `PATCH` accepts the same optional fields; `precheck:
+null` clears the precheck. `enabled` defaults to `false` and `permission_mode`
+to `propose` on create. `permission_mode: "yolo"` requires `allow_yolo: true` in
+the same request (also on PATCH, evaluated against the merged definition).
+
+#### Run record
+
+```json
+{
+  "run_id": "b61a…", "automation_id": "6f3a…",
+  "scheduled_for": "2026-12-29T01:00:00Z",
+  "started_at": "2026-12-29T01:00:02Z",
+  "finished_at": "2026-12-29T01:00:41Z",
+  "status": "succeeded",
+  "session_id": "540b…", "worktree_path": "/repo/.wgenty-worktrees/6f3a…/b61a…",
+  "flags": [], "note": null
+}
+```
+
+`status` ∈ `running | succeeded | failed | skipped_precheck | cancelled`.
+`flags` ⊆ `worktree_fallback | missed_catchup | manual | rerun`. `note` carries
+the failure/precheck reason, or `"watch timeout"` when a run's terminal event
+never arrived within 24 h.
+
+#### Pause / resume / delete
+
+```bash
+curl -sS -X POST .../api/v1/automations/6f3a…/resume -H "Authorization: Bearer $TOKEN"
+# 200 {"id":"6f3a…","enabled":true,…}
+curl -sS -X POST .../api/v1/automations/6f3a…/pause -H "Authorization: Bearer $TOKEN"
+# 200 {"id":"6f3a…","enabled":false,…}
+curl -sS -X DELETE .../api/v1/automations/6f3a… -H "Authorization: Bearer $TOKEN"
+# 204
+```
+
+`DELETE` removes the definition only; the run history (append-only
+`runs.jsonl`) is kept and `GET /:id/runs` for a removed definition is `404`.
+
+#### Run now / rerun
+
+```bash
+curl -sS -X POST .../api/v1/automations/6f3a…/run -H "Authorization: Bearer $TOKEN"
+# 202 {"run_id":"…","status":"running","flags":["manual"],…}
+
+curl -sS -X POST .../api/v1/automations/runs/<failed_run_id>/rerun \
+  -H "Authorization: Bearer $TOKEN"
+# 202 {"run_id":"<new>","status":"running","flags":["rerun"],
+#      "scheduled_for":"<original>",…}
+```
+
+`run` bypasses the precheck and stamps `manual`. `rerun` only accepts a
+`failed` or `cancelled` run (`409` otherwise), keeps the original
+`scheduled_for`, prefixes the prompt with
+`本次为补跑，原计划时间为 <scheduled_for>` + a blank line, and returns a fresh
+`run_id`.
+
+#### Error responses
+
+Every error is JSON `{"error": "<message>"}`.
+
+| Status | When |
+|:--|:--|
+| `400` | Invalid cron/tz/name/prompt/target; a server-owned field (`id`, `created_by`, `runs`, `last_run_at`, …) in the body; a malformed body; `permission_mode: "yolo"` without `allow_yolo: true`; a yolo agent call. **Nothing is written** for a rejected create/patch. |
+| `401` | Missing or wrong bearer token on any automation route. The body is the middleware's plain-text `unauthorized: missing or invalid bearer token` (not JSON), like every other protected route. |
+| `404` | Unknown automation id; an unknown run id on rerun. |
+| `409` | `rerun` for a run that is not `failed` / `cancelled`. |
+| `429` | Only `POST /api/v1/sessions/:id/run` (the session FIFO is full, max 8) — an automation's queued prompt never surfaces a `429` to its caller: `run` returns `202` before the prompt is dispatched, and a full target FIFO is recorded as a `failed` run (`note` names `message queue full`). |
+| `500` | The definitions file is unreadable or corrupt (the message names the path), or persistence failed. The file is never silently replaced. |
+
+#### Global events
+
+Automation mutations publish on `GET /api/v1/events` (live-only, no replay;
+realign via the GET endpoints), sharing the daemon-wide `seq`:
+
+| `kind` | `data` |
+|:--|:--|
+| `automation_changed` | `{automation_id, action}` — `action` is `created`, `updated`, `paused`, `resumed`, `deleted`, `run`, `rerun` (plus `run_id`, and `source_run_id` on rerun) |
+| `automation_run_changed` | `{automation_id, run_id, status, session_id}` — published when a run reaches a terminal status |
+
+A `report_to` of `needs_you`/`both` also publishes a `needs_you_changed` event
+for the resolved `automation_result` inbox entry before
+`automation_run_changed`.
+
+#### Files
+
+| Path | Content | Perms |
+|:--|:--|:--|
+| `~/.wgenty-code/automations.json` | `{"version":1,"automations":[…]}` — atomically replaced on every write | `0600` |
+| `~/.wgenty-code/automations/runs.jsonl` | Append-only run history, one JSON record per line; last line per `run_id` wins | `0600` |
+
+`~/.wgenty-code` is the daemon's `AppPaths.config_dir` (the `WGENTY_HOME`
+override / `$HOME` stand-in in tests). A missing file means empty
+definitions/history; a corrupt definitions file is a `500` that never
+overwrites it; a corrupt history line is skipped with a warning.
 
 ### Daemon discovery file
 

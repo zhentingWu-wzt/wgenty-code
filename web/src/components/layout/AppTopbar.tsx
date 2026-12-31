@@ -1,4 +1,13 @@
-import { Activity, BarChart3, Monitor, Moon, PanelLeft, PanelRight, Sun } from "lucide-react";
+import {
+  Activity,
+  BarChart3,
+  CalendarClock,
+  Monitor,
+  Moon,
+  PanelLeft,
+  PanelRight,
+  Sun,
+} from "lucide-react";
 import { useUiStore } from "../../state/uiStore";
 import type { ThemeMode } from "../../lib/theme";
 import { Button } from "../ui/button";
@@ -21,6 +30,8 @@ export function AppTopbar() {
   const toggleUsagePage = useUiStore((s) => s.toggleUsagePage);
   const toolMetricsPageOpen = useUiStore((s) => s.toolMetricsPageOpen);
   const toggleToolMetricsPage = useUiStore((s) => s.toggleToolMetricsPage);
+  const automationsPageOpen = useUiStore((s) => s.automationsPageOpen);
+  const toggleAutomationsPage = useUiStore((s) => s.toggleAutomationsPage);
 
   return (
     <header className="flex h-10 shrink-0 items-center gap-1 border-b border-border bg-background px-2">
@@ -29,6 +40,15 @@ export function AppTopbar() {
       </Button>
       <span className="ml-1 text-[13px] font-semibold">wgenty-code</span>
       <div className="flex-1" />
+      <Button
+        variant="ghost"
+        size="icon"
+        onClick={toggleAutomationsPage}
+        title="Automations"
+        aria-pressed={automationsPageOpen}
+      >
+        <CalendarClock size={15} />
+      </Button>
       <Button
         variant="ghost"
         size="icon"
@@ -50,7 +70,13 @@ export function AppTopbar() {
       <DropdownMenu.Root>
         <DropdownMenu.Trigger asChild>
           <Button variant="ghost" size="icon" title="Theme">
-            {theme === "dark" ? <Moon size={15} /> : theme === "light" ? <Sun size={15} /> : <Monitor size={15} />}
+            {theme === "dark" ? (
+              <Moon size={15} />
+            ) : theme === "light" ? (
+              <Sun size={15} />
+            ) : (
+              <Monitor size={15} />
+            )}
           </Button>
         </DropdownMenu.Trigger>
         <DropdownMenu.Content align="end">

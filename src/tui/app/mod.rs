@@ -14,6 +14,87 @@ pub use types::*;
 use crate::api::ChatMessage;
 use crate::context::TurnRecord;
 use crate::prompts::{self, AssembledInstructions, PromptContext};
+
+/// Display-only origin decoded from a loaded session's optional metadata.
+/// Unknown metadata never populates this; interactive sessions stay unchanged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionOrigin {
+    pub automation_name: String,
+    pub triggered_at: Option<String>,
+}
+
+impl SessionOrigin {
+    fn from_metadata(
+        metadata: &std::collections::HashMap<String, serde_json::Value>,
+    ) -> Option<Self> {
+        if metadata.get("origin").and_then(|value| value.as_str()) != Some("automation") {
+            return None;
+        }
+        let string = |key: &str| {
+            metadata
+                .get(key)
+                .and_then(|value| value.as_str())
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        };
+        Some(Self {
+            automation_name: string("automation_name")
+                .or_else(|| string("automation_id"))
+                // Empty = unnamed automation; `label()` renders the bare
+                // "Automation" badge, matching the Web.
+                .unwrap_or_default(),
+            triggered_at: string("triggered_at"),
+        })
+    }
+
+    pub fn label(&self) -> String {
+        let mut label = "Automation".to_string();
+        if !self.automation_name.is_empty() {
+            label.push_str(" · ");
+            label.push_str(&self.automation_name);
+        }
+        if let Some(timestamp) = &self.triggered_at {
+            label.push_str(" · ");
+            label.push_str(&format_triggered_at(timestamp));
+        }
+        label
+    }
+
+    /// Metadata sufficient to rebuild this origin. Used when the TUI replays a
+    /// `HistoryLoaded` for the very same session (e.g. a failed `/clear`),
+    /// where `metadata: None` means "this event carries no metadata", not
+    /// "the session has no origin".
+    pub fn metadata(&self) -> std::collections::HashMap<String, serde_json::Value> {
+        let mut metadata = std::collections::HashMap::new();
+        metadata.insert("origin".to_string(), serde_json::json!("automation"));
+        metadata.insert(
+            "automation_name".to_string(),
+            serde_json::json!(self.automation_name),
+        );
+        if let Some(triggered_at) = &self.triggered_at {
+            metadata.insert("triggered_at".to_string(), serde_json::json!(triggered_at));
+        }
+        metadata
+    }
+}
+
+/// Compact `MM/DD HH:MM` form of an ISO timestamp, matching the Web title.
+///
+/// `triggered_at` comes from daemon metadata, so it is untrusted: a value that
+/// is not plain ASCII, or shorter than the fixed-width ISO prefix, is shown
+/// verbatim rather than sliced into a panic (or inside a multi-byte char).
+fn format_triggered_at(timestamp: &str) -> String {
+    if timestamp.is_ascii() && timestamp.len() >= 16 {
+        format!(
+            "{}/{} {}",
+            &timestamp[5..7],
+            &timestamp[8..10],
+            &timestamp[11..16]
+        )
+    } else {
+        timestamp.to_string()
+    }
+}
 use crate::runtime::command::CommandRouter;
 use crate::runtime::context::ContextAssembler;
 use crate::runtime::hooks::HookManager;
@@ -121,6 +202,7 @@ pub struct App {
     suppress_phase_updates: bool,
     pub session_id: String,
     pub session_name: String,
+    pub session_origin: Option<SessionOrigin>,
     pub last_tool_name: Option<String>,
     pub last_abort_reason: Option<TurnAbortReason>,
     pub scroll_offset: u16,
@@ -470,6 +552,7 @@ impl App {
             suppress_phase_updates: false,
             session_id,
             session_name: "New Session".to_string(),
+            session_origin: None,
             last_tool_name: None,
             last_abort_reason: None,
             scroll_offset: 0,
@@ -674,6 +757,9 @@ impl App {
     fn adopt_session_after_reset(&mut self, id: String, name: String) {
         self.session_id = id.clone();
         self.session_name = name;
+        // Origin belongs to the selected session and is filled by its full
+        // response; never leak the previous session's badge during a switch.
+        self.session_origin = None;
         // Cumulative usage belongs to the old session; keeping it would let
         // the monotonic update guard display the previous session's totals.
         self.session_usage = None;
@@ -1189,6 +1275,51 @@ fn parse_yaml_list(text: &str, key: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
+    /// Daemon session metadata is untrusted input: a non-ASCII or too-short
+    /// `triggered_at` must degrade to a readable label instead of panicking
+    /// inside string indexing.
+    #[test]
+    fn session_origin_label_tolerates_malformed_triggered_at() {
+        let origin = SessionOrigin {
+            automation_name: "standup".to_string(),
+            triggered_at: Some("２０２６年１２月２９日９时".to_string()),
+        };
+        let label = origin.label();
+        assert!(label.contains("Automation · standup"), "label: {label}");
+
+        let ascii = SessionOrigin {
+            automation_name: "standup".to_string(),
+            triggered_at: Some("2026-12-29T09:00:00Z".to_string()),
+        };
+        assert_eq!(
+            ascii.label(),
+            "Automation · standup · 12/29 09:00",
+            "well-formed timestamps keep the compact MM/DD HH:MM form"
+        );
+    }
+
+    /// Short / empty / missing `triggered_at` values must never produce a
+    /// half-sliced label, and unknown origins stay ordinary sessions.
+    #[test]
+    fn session_origin_from_metadata_is_lenient_and_safe() {
+        let mut metadata = std::collections::HashMap::new();
+        metadata.insert("origin".to_string(), serde_json::json!("automation"));
+        metadata.insert("triggered_at".to_string(), serde_json::json!("2026-12"));
+        let origin = SessionOrigin::from_metadata(&metadata).expect("automation origin");
+        // No automation_name / automation_id: the Web renders a bare
+        // "Automation"; the TUI must not invent the placeholder name
+        // "automation" next to it.
+        assert_eq!(origin.label(), "Automation · 2026-12");
+
+        let mut interactive = std::collections::HashMap::new();
+        interactive.insert("origin".to_string(), serde_json::json!("interactive"));
+        assert!(SessionOrigin::from_metadata(&interactive).is_none());
+
+        let mut future = std::collections::HashMap::new();
+        future.insert("future_only".to_string(), serde_json::json!(true));
+        assert!(SessionOrigin::from_metadata(&future).is_none());
+    }
+
     #[test]
     fn format_memory_type_returns_human_readable_labels() {
         use crate::context::MemoryType;
@@ -1286,6 +1417,52 @@ mod tests {
         assert!(App::server_side_loop_from_settings(&settings));
         settings.agent.client_side_loop = true;
         assert!(!App::server_side_loop_from_settings(&settings));
+    }
+
+    /// The automations scheduler must not change the TUI's dual loop: a
+    /// freshly built `App` still defaults to server-side, `client_side_loop`
+    /// still selects the client-side loop, and `/server-side` still toggles at
+    /// runtime in both directions.
+    #[tokio::test]
+    async fn automation_change_does_not_change_tui_loop_defaults() {
+        use crate::config::watcher::SettingsHandle;
+        use crate::tui::client::DaemonClient;
+        use std::sync::{Arc, RwLock};
+
+        let settings_handle = |client_side: Option<bool>| -> SettingsHandle {
+            let mut settings = crate::config::Settings::default();
+            if let Some(value) = client_side {
+                settings.agent.client_side_loop = value;
+            }
+            Arc::new(RwLock::new(settings))
+        };
+
+        let default = App::new(
+            DaemonClient::new("http://localhost:0".to_string()),
+            "tui-default".to_string(),
+            settings_handle(None),
+        );
+        assert!(
+            default.server_side_loop,
+            "server-side loop stays the default"
+        );
+
+        let client_side = App::new(
+            DaemonClient::new("http://localhost:0".to_string()),
+            "tui-client".to_string(),
+            settings_handle(Some(true)),
+        );
+        assert!(
+            !client_side.server_side_loop,
+            "client_side_loop=true still selects the client-side loop"
+        );
+
+        // `/server-side` toggles the loop both ways, unchanged.
+        let mut toggled = default;
+        toggled.submit_input("/server-side".to_string());
+        assert!(!toggled.server_side_loop, "/server-side turns it OFF");
+        toggled.submit_input("/server-side".to_string());
+        assert!(toggled.server_side_loop, "/server-side turns it back ON");
     }
 }
 

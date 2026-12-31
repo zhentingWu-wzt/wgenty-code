@@ -15,7 +15,7 @@ use crate::tools::meta::team_message::TeamMessageTool;
 use crate::tools::{CheckpointManager, CheckpointStore, ToolExecutor, ToolRegistry};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::RwLock;
@@ -495,11 +495,17 @@ struct MessageInbox {
 pub struct MessageQueueFull;
 
 impl MessageInbox {
+    /// Park `message` behind the active run. `run_id` is the id the
+    /// submitting POST /run already returned to its client (automation
+    /// callers reserve it up front so their watcher can filter on it);
+    /// `None` mints a fresh UUID. The scheduler starts the turn under this
+    /// exact id — see [`MessageInbox::head_run_id`].
     fn enqueue(
         &mut self,
         session_id: &str,
         message: String,
         plan_mode: bool,
+        run_id: Option<String>,
     ) -> Result<QueuedMessage, MessageQueueFull> {
         let session = self.by_session.entry(session_id.to_string()).or_default();
         if session.pending.len() >= MESSAGE_QUEUE_MAX_DEPTH {
@@ -509,7 +515,7 @@ impl MessageInbox {
             message_id: uuid::Uuid::new_v4().to_string(),
             message,
             plan_mode,
-            run_id: uuid::Uuid::new_v4().to_string(),
+            run_id: run_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
             status: QueuedStatus::Pending,
         };
         session.pending.push_back(queued.clone());
@@ -923,6 +929,16 @@ pub struct DaemonState {
     /// One active server-side run per session (claim registry). Enforces the
     /// 409 on `POST /sessions/:id/run` and the update_session run lock.
     pub session_runs: crate::daemon::run_loop::RunRegistry,
+    /// Persisted automation definitions (`<config>/automations.json`). Shared
+    /// so every read-modify-write goes through one in-process lock; tests may
+    /// point it at a tempdir-backed store.
+    pub automation_store: Arc<crate::daemon::automations::store::AutomationStore>,
+    /// Append-only automation run history (`<config>/automations/runs.jsonl`).
+    /// Readers take the latest line per `run_id`, so a run's `running` row is
+    /// superseded by its terminal row without rewriting the file.
+    pub automation_runs: Arc<crate::daemon::automations::store::RunLog>,
+    /// Process-local claim for the single active production scheduler loop.
+    automation_scheduler_started: Arc<AtomicBool>,
     /// Per-session event sequence counters. `SessionEvent.seq` must be
     /// monotonic per session across runs (client reconnect dedup/resume
     /// contract), so the counter outlives any single run's `DaemonEventSink`.
@@ -976,6 +992,13 @@ pub struct DaemonState {
 }
 
 impl DaemonState {
+    /// Shared management boundary for REST and trusted in-process callers.
+    pub fn automation_service(
+        self: &Arc<Self>,
+    ) -> crate::daemon::automations::handlers::AutomationService {
+        crate::daemon::automations::handlers::AutomationService::new(self.clone())
+    }
+
     /// Record the startup-generated bearer token for in-handler auth
     /// (WebSocket query-token path). Called once after `generate_api_token`.
     pub fn set_api_token(&self, token: String) {
@@ -1474,7 +1497,11 @@ impl DaemonState {
                 match crate::transcript::SubagentTranscriptStore::open(&db_path) {
                     Ok(store) => Some(std::sync::Arc::new(store)),
                     Err(e) => {
-                        tracing::warn!("Failed to open transcript store at {}: {}. Running without persistence.", db_path.display(), e);
+                        tracing::warn!(
+                            "Failed to open transcript store at {}: {}. Running without persistence.",
+                            db_path.display(),
+                            e
+                        );
                         None
                     }
                 }
@@ -1666,6 +1693,19 @@ impl DaemonState {
         // 启动点（daemon::run、tui::spawn_embedded_daemon）在 Arc 构造后
         // 调用；测试构造的 DaemonState 不启动 watcher，保持 hermetic。
 
+        // Automation definitions + run history live under the injected config
+        // dir, resolved before `app_state` is moved into the struct below.
+        let automation_store = Arc::new(crate::daemon::automations::store::AutomationStore::new(
+            app_state.paths.config_dir.join("automations.json"),
+        ));
+        let automation_runs = Arc::new(crate::daemon::automations::store::RunLog::new(
+            app_state
+                .paths
+                .config_dir
+                .join("automations")
+                .join("runs.jsonl"),
+        ));
+
         Self {
             app_state,
             settings_handle,
@@ -1715,6 +1755,9 @@ impl DaemonState {
             global_event_hub,
             global_seq_counter,
             session_runs: crate::daemon::run_loop::RunRegistry::new(),
+            automation_store,
+            automation_runs,
+            automation_scheduler_started: Arc::new(AtomicBool::new(false)),
             session_seq_counters: Arc::new(std::sync::RwLock::new(HashMap::new())),
             session_buffers: Arc::new(std::sync::RwLock::new(HashMap::new())),
             shell: Arc::new(crate::daemon::shell::SessionShellManager::new()),
@@ -1994,16 +2037,32 @@ impl DaemonState {
 
     // ── Queued user messages (run-slot busy → FIFO, drained by scheduler) ──
 
+    /// Queue a message under a freshly minted run id (the plain HTTP path).
     pub(crate) async fn enqueue_message(
         &self,
         session_id: &str,
         message: String,
         plan_mode: bool,
     ) -> Result<QueuedMessage, MessageQueueFull> {
+        self.enqueue_message_with_run_id(session_id, message, plan_mode, None)
+            .await
+    }
+
+    /// Queue a message under `run_id` — the id the submitting POST /run
+    /// already returned to its client (`None` mints a UUID). The scheduler
+    /// pairs this with [`Self::queued_head_run_id`] / [`Self::claim_queued_message`]
+    /// so the started turn keeps the id the client subscribed on.
+    pub(crate) async fn enqueue_message_with_run_id(
+        &self,
+        session_id: &str,
+        message: String,
+        plan_mode: bool,
+        run_id: Option<String>,
+    ) -> Result<QueuedMessage, MessageQueueFull> {
         self.message_inbox
             .write()
             .await
-            .enqueue(session_id, message, plan_mode)
+            .enqueue(session_id, message, plan_mode, run_id)
     }
 
     pub async fn queued_messages_snapshot(&self, session_id: &str) -> Vec<QueuedMessage> {
@@ -2109,6 +2168,44 @@ impl DaemonState {
             .write()
             .await
             .allow_continuation(session_id);
+    }
+
+    /// Start at most one active automation loop after the daemon state has its
+    /// final stores. Definition/history failures are contained by each tick;
+    /// an exited or cancelled loop releases its claim for a later restart.
+    pub fn start_automation_scheduler(self: &Arc<Self>) {
+        // Both AutomationService and AutomationManageTool keep only Weak state
+        // handles (plus shared stores), so registry ownership cannot form a
+        // state -> registry -> tool -> service -> state cycle. Register this
+        // daemon-only tool at the post-Arc startup/router seam, not in
+        // ToolRegistry::with_project_root. The scheduler's Arc belongs solely
+        // to its spawned loop and is dropped when that loop exits.
+        self.tool_registry.register(Box::new(
+            crate::tools::meta::automation_manage::AutomationManageTool::new(
+                self.automation_service(),
+                Arc::downgrade(self),
+            ),
+        ));
+        let _task = crate::daemon::automations::scheduler::spawn_scheduler(self.clone());
+    }
+
+    /// Shared by both public scheduler entry points so neither can bypass the
+    /// process-local single-loop guarantee. The returned guard releases the
+    /// claim only when the spawned loop future exits or unwinds.
+    pub(crate) fn claim_automation_scheduler_start(
+        &self,
+    ) -> Option<crate::daemon::automations::scheduler::AutomationSchedulerActiveGuard> {
+        if self
+            .automation_scheduler_started
+            .swap(true, Ordering::AcqRel)
+        {
+            return None;
+        }
+        Some(
+            crate::daemon::automations::scheduler::AutomationSchedulerActiveGuard {
+                active: self.automation_scheduler_started.clone(),
+            },
+        )
     }
 
     /// Start the daemon-owned continuation scheduler once `DaemonState` is in

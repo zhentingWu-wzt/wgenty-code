@@ -5,6 +5,8 @@ import {
   awaitTurnOverWs,
   compactSessionTurn,
   ensureDaemonSessionId,
+  isTerminalEvent,
+  mapSessionEvent,
   runSessionTurn,
   stopSessionShellCommands,
   stopSessionTurn,
@@ -458,6 +460,60 @@ describe("runSessionTurn (server-side observer)", () => {
     expect(entry.status).toBe("error");
     expect(entry.store.getState().lastError?.kind).toBe("upstream");
     expect(entry.store.getState().lastError?.message).toContain("upstream rejected");
+  });
+
+  it("run_error_distinguishes_cancel_reason_without_changing_terminal_behavior", async () => {
+    // 1. Pure helpers (no store side effects): a cancelled turn_error is
+    //    still a daemon-declared terminal event, and mapSessionEvent surfaces
+    //    the daemon's machine-readable reason — the automations watcher keys
+    //    on data.reason (mirrored as stop_reason), never on message text.
+    //    Ordinary failures carry no reason and must not throw.
+    expect(
+      isTerminalEvent(
+        makeEvent(1, "turn_error", { message: "run cancelled", reason: "cancelled" }),
+      ),
+    ).toBe(true);
+    const cancelled = mapSessionEvent(
+      makeEvent(2, "turn_error", {
+        message: "run cancelled",
+        reason: "cancelled",
+        stop_reason: "cancelled",
+      }),
+    );
+    expect(cancelled).toMatchObject({
+      message: "run cancelled",
+      reason: "cancelled",
+      terminal: true,
+    });
+    const ordinaryEvent = makeEvent(3, "turn_error", { message: "run failed: provider" });
+    expect(() => mapSessionEvent(ordinaryEvent)).not.toThrow();
+    expect(mapSessionEvent(ordinaryEvent)).toMatchObject({
+      message: "run failed: provider",
+      reason: null,
+      terminal: true,
+    });
+
+    // 2. Behavioral regression through runSessionTurn (not just the pure
+    //    helpers): a cancelled turn_error still lands in the error terminal
+    //    state and releases the running gate — the additive reason/stop_reason
+    //    fields change nothing client-side.
+    const client = fakeClient({
+      events: [
+        makeEvent(4, "turn_error", {
+          message: "run cancelled",
+          reason: "cancelled",
+          stop_reason: "cancelled",
+        }),
+      ],
+    });
+    const id = useSessionManager.getState().createLocalSession("s1");
+    await runSessionTurn(client as unknown as DaemonClient, id, "stop me");
+
+    const entry = useSessionManager.getState().entries[id];
+    expect(entry.status).toBe("error");
+    expect(entry.store.getState().lastError?.kind).toBe("upstream");
+    expect(entry.store.getState().lastError?.message).toContain("run cancelled");
+    expect(entry.store.getState().isRunning).toBe(false);
   });
 
   it("a recoverable stream error does not end the turn or block the answer", async () => {

@@ -3,6 +3,10 @@ import { FileMinus, FileText, Network, Workflow, X } from "lucide-react";
 import { useSessionManager, type SessionStatus } from "../../state/sessionManager";
 import { useUiStore } from "../../state/uiStore";
 import { cn } from "../../lib/utils";
+import {
+  formatAutomationTriggeredAt,
+  getAutomationSessionOrigin,
+} from "../../features/sessions/openSession";
 
 const STATUS_DOT: Record<SessionStatus, string> = {
   running: "bg-primary",
@@ -33,6 +37,7 @@ export function SessionTabBar() {
   const previewTabs = useUiStore((s) => s.previewTabs);
   const diffTabs = useUiStore((s) => s.diffTabs);
   const activeTabId = useUiStore((s) => s.activeTabId);
+  const sessionOriginsRevision = useUiStore((s) => s.sessionOriginsRevision);
   const dragId = useRef<string | null>(null);
 
   const activate = (id: string) => {
@@ -78,7 +83,11 @@ export function SessionTabBar() {
   if (openTabs.length === 0) return null;
 
   return (
-    <div className="flex h-9 shrink-0 items-stretch border-b border-border bg-sidebar">
+    // `min-h-9` rather than a fixed `h-9`: an origin tab carries a second
+    // line (name + trigger time) and the strip below is `overflow-x-auto`,
+    // which clips the vertical axis too. A fixed bar height would hide the
+    // origin row entirely.
+    <div className="flex min-h-9 shrink-0 items-stretch border-b border-border bg-sidebar">
       <div className="flex min-w-0 flex-1 items-end gap-0.5 overflow-x-auto px-1">
         {openTabs.map((id) => {
           const isSubagent = id.startsWith(SUBAGENT_PREFIX);
@@ -97,6 +106,10 @@ export function SessionTabBar() {
             : null;
           const diffLabel = diffMeta ? diffMeta.relPath.split("/").pop() || diffMeta.relPath : null;
           const title = isWorkgraph ? "Work Graph" : (meta?.label ?? entry?.name ?? id);
+          // Read the revision so an origin hydrated after its entry appears
+          // refreshes the real title area too.
+          void sessionOriginsRevision;
+          const origin = entry ? getAutomationSessionOrigin(entry.id) : null;
           return (
             <div
               key={id}
@@ -115,7 +128,8 @@ export function SessionTabBar() {
                 dragId.current = null;
               }}
               className={cn(
-                "group flex h-8 max-w-40 cursor-pointer items-center gap-1.5 rounded-t-md border border-b-0 border-transparent px-2.5 text-[12px]",
+                "group flex min-h-8 max-w-40 cursor-pointer items-center gap-1.5 rounded-t-md border border-b-0 border-transparent px-2.5 text-[12px]",
+                origin && "min-h-12 max-w-80 shrink-0 py-1",
                 active
                   ? "border-border bg-background text-foreground"
                   : "text-muted-foreground hover:bg-accent",
@@ -141,12 +155,34 @@ export function SessionTabBar() {
                   )}
                 />
               )}
-              <span
-                className="truncate"
-                title={previewMeta ? previewMeta.relPath : diffMeta ? diffMeta.relPath : undefined}
+              <div
+                className={cn(
+                  "flex min-w-0 max-w-full items-center gap-1.5",
+                  origin && "flex-col items-start gap-0.5",
+                )}
               >
-                {previewLabel ?? diffLabel ?? title}
-              </span>
+                <span
+                  className="truncate"
+                  title={
+                    previewMeta ? previewMeta.relPath : diffMeta ? diffMeta.relPath : undefined
+                  }
+                >
+                  {previewLabel ?? diffLabel ?? title}
+                </span>
+                {origin && (
+                  <span
+                    aria-label={`${origin.label.replace(" · ", " ")} session origin`}
+                    className="max-w-full truncate text-[10px] leading-none text-primary"
+                  >
+                    {origin.label}
+                    {origin.triggeredAt && (
+                      <time dateTime={origin.triggeredAt}>
+                        {` · ${formatAutomationTriggeredAt(origin.triggeredAt)}`}
+                      </time>
+                    )}
+                  </span>
+                )}
+              </div>
               <button
                 type="button"
                 data-close

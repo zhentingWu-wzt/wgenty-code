@@ -336,7 +336,10 @@ export type RouteSource = "explicit" | "type_default" | "scored" | "classified" 
  *  `TierUnavailable(ModelTier)` 是带参数的 enum variant，serde 默认外部标签
  *  形态为 `{"tier_unavailable":"heavy"}`。 */
 export type FallbackReason =
-  | "routing_disabled" | "no_tier_models" | "borderline" | "classifier_failed"
+  | "routing_disabled"
+  | "no_tier_models"
+  | "borderline"
+  | "classifier_failed"
   | "cross_provider_return"
   | { tier_unavailable: ModelTier };
 
@@ -569,6 +572,86 @@ export interface ResetSessionModelResponse {
   session_id: string;
 }
 
+// ── Automations ─────────────────────────────────────────────────────────────
+
+/** Mirrors the Rust `When` internally-tagged enum. Cron expressions have five
+ * fields and `tz` is an IANA timezone; the daemon remains the validator. */
+export type AutomationWhen = { kind: "cron"; expr: string; tz: string } | { kind: "now" };
+
+/** Mirrors the Rust `Target` internally-tagged enum. */
+export type AutomationTarget =
+  | { kind: "repo"; project: string; worktree: boolean }
+  | { kind: "workspace"; path: string }
+  | { kind: "session"; id: string };
+
+export type AutomationSessionPolicy = "fresh" | "reuse";
+export type AutomationReportTo = "session" | "needs_you" | "both";
+export type AutomationPermissionMode = "normal" | "propose" | "yolo";
+
+export interface AutomationPrecheck {
+  cmd: string;
+  timeout_secs: number;
+}
+
+export interface Automation {
+  id: string;
+  name: string;
+  when: AutomationWhen;
+  prompt: string;
+  target: AutomationTarget;
+  session_policy: AutomationSessionPolicy;
+  report_to: AutomationReportTo;
+  permission_mode: AutomationPermissionMode;
+  enabled: boolean;
+  precheck: AutomationPrecheck | null;
+  missed_run_grace_minutes: number;
+  last_run_at: string | null;
+  created_at: string;
+  updated_at: string;
+  created_by: string;
+  last_session_id: string | null;
+}
+
+export interface AutomationListResponse {
+  automations: Automation[];
+}
+
+/** POST /automations request. Omitted optional fields retain daemon defaults. */
+export interface AutomationInput {
+  name: string;
+  when: AutomationWhen;
+  prompt: string;
+  target: AutomationTarget;
+  enabled?: boolean;
+  session_policy?: AutomationSessionPolicy;
+  report_to?: AutomationReportTo;
+  permission_mode?: AutomationPermissionMode;
+  precheck?: AutomationPrecheck | null;
+  missed_run_grace_minutes?: number;
+  allow_yolo?: boolean;
+}
+
+/** PATCH /automations/:id request. `precheck: null` explicitly clears it. */
+export type AutomationPatch = Partial<AutomationInput>;
+
+export type RunStatus = "running" | "succeeded" | "failed" | "skipped_precheck" | "cancelled";
+export type RunFlag = "worktree_fallback" | "missed_catchup" | "manual" | "rerun";
+
+/** Automation run log record. `run_id` identifies this daemon run; it is not
+ * the automation definition id (`automation_id`) or a session id. */
+export interface RunRecord {
+  run_id: string;
+  automation_id: string;
+  scheduled_for: string;
+  started_at: string;
+  finished_at: string | null;
+  status: RunStatus;
+  session_id: string | null;
+  worktree_path: string | null;
+  flags: RunFlag[];
+  note: string | null;
+}
+
 // ── Sessions ─────────────────────────────────────────────────────────────────
 
 /** A session's worktree binding (project → worktree → session, N:1). */
@@ -607,6 +690,8 @@ export interface SessionResponse {
   updated_at: string;
   messages: SessionMessage[];
   ui_messages: unknown[];
+  /** Optional daemon-owned provenance (including automation source details). */
+  metadata?: Record<string, unknown>;
 }
 
 export interface CreateSessionRequest {
@@ -708,6 +793,12 @@ export type SessionEventKind =
   | "tool_start"
   | "tool_result"
   | "turn_done"
+  /** Terminal turn failure. `data.message` is the human-facing text. A
+   *  cancelled turn (user Stop / automation abort) ADDITIONALLY carries the
+   *  optional machine-readable `reason` and a mirrored `stop_reason` — both
+   *  "cancelled"; ordinary failures and older daemons omit both keys, so key
+   *  on `data.reason`, never on the message text. Purely additive on the
+   *  wire; `data` stays Record<string, unknown>. */
   | "turn_error"
   /** Non-terminal model/stream error; the daemon may retry or fall back. */
   | "stream_error"
@@ -1134,12 +1225,7 @@ export interface WorkGraphUnitDto {
 export interface WorkGraphAuditEventDto {
   node_id: string;
   attempt: number;
-  kind:
-    | "profile_resolved"
-    | "anchor_completed"
-    | "route_selected"
-    | "adapted"
-    | "decomposed";
+  kind: "profile_resolved" | "anchor_completed" | "route_selected" | "adapted" | "decomposed";
   anchor: "compile" | "test" | "verify" | null;
   route: string | null;
   /** Verification profile label ("rust" | "python" | …), snake_case. */

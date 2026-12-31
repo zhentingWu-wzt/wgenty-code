@@ -1074,7 +1074,30 @@ impl AgentCoordinator {
                 }
                 Ok(())
             }
-            Err(error) => Err(error.into()),
+            // The group was already claimed/removed or cancelled. Its
+            // delivery is done (or discarded with the generation), so this
+            // late terminal result has nowhere left to go. Dropping the
+            // mapping and succeeding keeps `finish_child` from failing and
+            // stops `force_record_child_result` from logging a false
+            // "group may remain blocked" error. Log the drop so a successful
+            // child that the parent saw as a timeout placeholder stays
+            // diagnosable.
+            Err(TaskGroupError::GroupNotFound { .. }) => {
+                tracing::debug!(
+                    child_id = %child.agent_id,
+                    group_id = %group_id.as_str(),
+                    status = ?terminal.to_child_status(),
+                    "late child terminal dropped: task group already claimed or removed"
+                );
+                self.child_groups.write().await.remove(&child_key);
+                Ok(())
+            }
+            Err(error) => {
+                // Keep the mapping lifecycle uniform across every terminal
+                // path: a failed record must not leak the child->group entry.
+                self.child_groups.write().await.remove(&child_key);
+                Err(error.into())
+            }
         }
     }
 
@@ -3092,6 +3115,95 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(delivery.results[0].status, ChildTerminalStatus::Cancelled);
+    }
+
+    #[tokio::test]
+    async fn finish_child_after_group_expiry_delivers_real_completed_result() {
+        let coordinator = test_coordinator(4, 3);
+        let root = coordinator.ensure_root(SessionId::new("s")).await.unwrap();
+        let group = coordinator
+            .create_root_task_group(&root, "turn-1", Instant::now() - Duration::from_secs(1))
+            .await
+            .unwrap();
+        let child = coordinator
+            .reserve_child_in_group(&root, SpawnChildRequest::new("work"), group)
+            .await
+            .unwrap();
+
+        // Force the sweep that used to stamp a synthetic timeout.
+        let _ = coordinator
+            .task_groups
+            .expire_due_groups(Instant::now())
+            .await
+            .unwrap();
+
+        // The child actually completed successfully after the sweep.
+        coordinator
+            .finish_child(&child.context, ChildTerminal::completed("work done"))
+            .await
+            .unwrap();
+
+        let delivery = coordinator
+            .claim_ready_root_group(&root, 0)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(delivery.results.len(), 1);
+        assert_eq!(
+            delivery.results[0].status,
+            ChildTerminalStatus::Completed,
+            "a successful child must not be delivered as a timeout"
+        );
+        assert_eq!(delivery.results[0].summary, "work done");
+        assert!(delivery.results[0].error_code.is_none());
+    }
+
+    #[tokio::test]
+    async fn finish_child_after_group_claimed_is_not_an_error() {
+        let coordinator = test_coordinator(4, 3);
+        let root = coordinator.ensure_root(SessionId::new("s")).await.unwrap();
+        let group = coordinator
+            .create_root_task_group(&root, "turn-1", Instant::now() + Duration::from_secs(30))
+            .await
+            .unwrap();
+        let child = coordinator
+            .reserve_child_in_group(&root, SpawnChildRequest::new("work"), group)
+            .await
+            .unwrap();
+
+        // Sweep + claim remove the group from the store before the child
+        // terminal lands.
+        let _ = coordinator
+            .task_groups
+            .expire_due_groups(Instant::now() + Duration::from_secs(60))
+            .await
+            .unwrap();
+        let first = coordinator
+            .claim_ready_root_group(&root, 0)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.results[0].status, ChildTerminalStatus::Failed);
+        assert_eq!(first.results[0].error_code.as_deref(), Some("timeout"));
+
+        coordinator
+            .finish_child(&child.context, ChildTerminal::completed("late"))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            coordinator.child_group_count().await,
+            0,
+            "a late terminal must drop the child->group mapping"
+        );
+        assert!(
+            coordinator
+                .claim_ready_root_group(&root, 0)
+                .await
+                .unwrap()
+                .is_none(),
+            "a claimed group must not be resurrected by a late terminal"
+        );
     }
 
     #[tokio::test]

@@ -1269,6 +1269,29 @@ mod tests {
         assert!(matches!(&apps[1], AppEvent::ServerTurnTerminated));
     }
 
+    /// A cancelled turn (user Stop / automation abort) carries the daemon's
+    /// machine-readable `reason` + mirrored `stop_reason` next to `message`.
+    /// The mapping must stay the ORDINARY terminal pair — StreamError(message)
+    /// + ServerTurnTerminated — never keying on the "run cancelled" text.
+    ///
+    /// The extra keys are additive and ignored (wire-compatible), so the
+    /// ordinary `turn_error_maps` semantics above are unchanged here too.
+    #[test]
+    fn turn_error_with_cancelled_reason_maps_to_ordinary_termination() {
+        let apps = session_event_to_app_events(ev(
+            14,
+            SessionEventKind::TurnError,
+            serde_json::json!({
+                "message": "run cancelled",
+                "reason": "cancelled",
+                "stop_reason": "cancelled"
+            }),
+        ));
+        assert_eq!(apps.len(), 2);
+        assert!(matches!(&apps[0], AppEvent::StreamError(m) if m == "run cancelled"));
+        assert!(matches!(&apps[1], AppEvent::ServerTurnTerminated));
+    }
+
     #[test]
     fn stream_error_does_not_terminate_server_turn() {
         let apps = session_event_to_app_events(ev(

@@ -60,6 +60,12 @@ interface UiState {
   usagePageOpen: boolean;
   /** 工具调用监控页（成功率 / 延迟 / 失败原因），与 usage 页互斥。 */
   toolMetricsPageOpen: boolean;
+  /** 自动化调度全局页；与 usage / tool metrics 页互斥。 */
+  automationsPageOpen: boolean;
+  /** Session origin metadata lives beside entries; this revision makes its
+   * asynchronous hydration visible to tab-title subscribers. */
+  sessionOriginsRevision: number;
+  bumpSessionOriginsRevision: () => void;
   /** 聊天区右上角计划胶囊用户偏好（展开/折叠），由 TodoPill 切换。 */
   todoPillExpanded: boolean;
   /** 派生布局事实：胶囊展开且有计划内容时为 true，聊天 <main> 据此右让位。
@@ -74,6 +80,8 @@ interface UiState {
   toggleUsagePage: () => void;
   setToolMetricsPageOpen: (open: boolean) => void;
   toggleToolMetricsPage: () => void;
+  setAutomationsPageOpen: (open: boolean) => void;
+  toggleAutomationsPage: () => void;
   /** 点已激活的图标 = 收起右栏；点其他图标 = 切换面板。 */
   toggleRightPanel: (p: RightPanelId) => void;
   setTodoPillExpanded: (expanded: boolean) => void;
@@ -118,6 +126,10 @@ export const useUiStore = create<UiState>((set) => ({
   rightPanel: null,
   usagePageOpen: false,
   toolMetricsPageOpen: false,
+  automationsPageOpen: false,
+  sessionOriginsRevision: 0,
+  bumpSessionOriginsRevision: () =>
+    set((state) => ({ sessionOriginsRevision: state.sessionOriginsRevision + 1 })),
   todoPillExpanded: true,
   todoPillOverlay: false,
 
@@ -128,12 +140,39 @@ export const useUiStore = create<UiState>((set) => ({
   toggleLeft: () => set((s) => ({ leftCollapsed: !s.leftCollapsed })),
   setLeftWidth: (w) => set({ leftWidth: Math.min(400, Math.max(180, Math.round(w))) }),
   setRightPanel: (rightPanel) => set({ rightPanel }),
-  setUsagePageOpen: (usagePageOpen) => set({ usagePageOpen }),
+  setUsagePageOpen: (usagePageOpen) =>
+    set({
+      usagePageOpen,
+      ...(usagePageOpen ? { toolMetricsPageOpen: false, automationsPageOpen: false } : {}),
+    }),
   toggleUsagePage: () =>
-    set((s) => ({ usagePageOpen: !s.usagePageOpen, toolMetricsPageOpen: false })),
-  setToolMetricsPageOpen: (toolMetricsPageOpen) => set({ toolMetricsPageOpen }),
+    set((s) => ({
+      usagePageOpen: !s.usagePageOpen,
+      toolMetricsPageOpen: false,
+      automationsPageOpen: false,
+    })),
+  setToolMetricsPageOpen: (toolMetricsPageOpen) =>
+    set({
+      toolMetricsPageOpen,
+      ...(toolMetricsPageOpen ? { usagePageOpen: false, automationsPageOpen: false } : {}),
+    }),
   toggleToolMetricsPage: () =>
-    set((s) => ({ toolMetricsPageOpen: !s.toolMetricsPageOpen, usagePageOpen: false })),
+    set((s) => ({
+      toolMetricsPageOpen: !s.toolMetricsPageOpen,
+      usagePageOpen: false,
+      automationsPageOpen: false,
+    })),
+  setAutomationsPageOpen: (automationsPageOpen) =>
+    set({
+      automationsPageOpen,
+      ...(automationsPageOpen ? { usagePageOpen: false, toolMetricsPageOpen: false } : {}),
+    }),
+  toggleAutomationsPage: () =>
+    set((s) => ({
+      automationsPageOpen: !s.automationsPageOpen,
+      usagePageOpen: false,
+      toolMetricsPageOpen: false,
+    })),
   toggleRightPanel: (p) => set((s) => ({ rightPanel: s.rightPanel === p ? null : p })),
   setTodoPillExpanded: (expanded) => set({ todoPillExpanded: expanded }),
   setTodoPillOverlay: (overlay) => set({ todoPillOverlay: overlay }),

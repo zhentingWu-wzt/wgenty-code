@@ -65,6 +65,9 @@ impl Cli {
             Some(super::Commands::Services { action }) => {
                 self.run_services(state, action).await?;
             }
+            Some(super::Commands::Automation { action }) => {
+                super::automation_admin::run(action).await?;
+            }
             Some(super::Commands::Agent { agent_type, prompt }) => {
                 self.run_agent(state, agent_type, prompt).await?;
             }
