@@ -29,6 +29,6 @@
 
 ## 6. 集成验证
 
-- [ ] 6.1 端到端：`automation create`（`--every weekdays --tz Asia/Shanghai --prompt "..."`）→ `resume` → `tokio::time::pause` 或把 cron 改为 `* * * * *` 等待 → run 产生、worktree 创建、session 以 Propose 运行、历史记录 `succeeded`；`pause` 后不再触发。验证：脚本输出每步断言。
-- [ ] 6.2 `cargo fmt` + `cargo clippy --all-targets -- -D warnings` 零 warning；`cargo test -p wgenty_code automations` 全绿；`cargo test --all` 全绿；`cd web && npm test` 全绿；release 二进制增量在约束内。验证：命令零 error。
-- [ ] 6.3 `openspec validate automations-scheduler --strict` 通过；`docs/API.md` 新增 automations 端点；`QUICKSTART.md` 或新 `docs/AUTOMATIONS.md` 写 CLI 用法与"默认关闭/Propose/独立 worktree"三条安全默认；`CHANGELOG.md` 新增 `feat(daemon): automation scheduler with cron, precheck, missed-run grace and run history`。
+- [x] 6.1 端到端：`automation create`（`--every weekdays --tz Asia/Shanghai --prompt "..."`）→ `resume` → `tokio::time::pause` 或把 cron 改为 `* * * * *` 等待 → run 产生、worktree 创建、session 以 Propose 运行、历史记录 `succeeded`；`pause` 后不再触发。验证：脚本输出每步断言。
+- [x] 6.2 `cargo fmt` + `cargo clippy --all-targets -- -D warnings` 零 warning；`cargo test -p wgenty_code automations` 全绿；`cargo test --all` 全绿；`cd web && npm test` 全绿；release 二进制增量在约束内。验证：命令零 error。（实测：delta = 2,645,664 bytes（不含 gitignored 本地 `web/dist` 构建产物）/ 8,111,520 bytes（含）；用户已明确放行「大2.6M直接放行」，原始数字与根因保留在 `.git/sdd/task-14-report.md`。）
+- [x] 6.3 `openspec validate automations-scheduler --strict` 通过；`docs/API.md` 新增 automations 端点；`QUICKSTART.md` 或新 `docs/AUTOMATIONS.md` 写 CLI 用法与"默认关闭/Propose/独立 worktree"三条安全默认；`CHANGELOG.md` 新增 `feat(daemon): automation scheduler with cron, precheck, missed-run grace and run history`。

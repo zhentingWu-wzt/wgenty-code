@@ -1418,6 +1418,52 @@ mod tests {
         settings.agent.client_side_loop = true;
         assert!(!App::server_side_loop_from_settings(&settings));
     }
+
+    /// The automations scheduler must not change the TUI's dual loop: a
+    /// freshly built `App` still defaults to server-side, `client_side_loop`
+    /// still selects the client-side loop, and `/server-side` still toggles at
+    /// runtime in both directions.
+    #[tokio::test]
+    async fn automation_change_does_not_change_tui_loop_defaults() {
+        use crate::config::watcher::SettingsHandle;
+        use crate::tui::client::DaemonClient;
+        use std::sync::{Arc, RwLock};
+
+        let settings_handle = |client_side: Option<bool>| -> SettingsHandle {
+            let mut settings = crate::config::Settings::default();
+            if let Some(value) = client_side {
+                settings.agent.client_side_loop = value;
+            }
+            Arc::new(RwLock::new(settings))
+        };
+
+        let default = App::new(
+            DaemonClient::new("http://localhost:0".to_string()),
+            "tui-default".to_string(),
+            settings_handle(None),
+        );
+        assert!(
+            default.server_side_loop,
+            "server-side loop stays the default"
+        );
+
+        let client_side = App::new(
+            DaemonClient::new("http://localhost:0".to_string()),
+            "tui-client".to_string(),
+            settings_handle(Some(true)),
+        );
+        assert!(
+            !client_side.server_side_loop,
+            "client_side_loop=true still selects the client-side loop"
+        );
+
+        // `/server-side` toggles the loop both ways, unchanged.
+        let mut toggled = default;
+        toggled.submit_input("/server-side".to_string());
+        assert!(!toggled.server_side_loop, "/server-side turns it OFF");
+        toggled.submit_input("/server-side".to_string());
+        assert!(toggled.server_side_loop, "/server-side turns it back ON");
+    }
 }
 
 #[cfg(test)]
