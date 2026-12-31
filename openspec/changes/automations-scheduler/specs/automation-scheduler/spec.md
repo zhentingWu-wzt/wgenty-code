@@ -28,6 +28,12 @@
 - **THEN** 创建请求返回 400 并指出字段
 - **AND** 不写入文件
 
+#### Scenario: Now 创建即触发一次
+
+- **WHEN** 创建一条 `when: { kind: "now" }` 的 automation
+- **THEN** 创建成功后立即产生一条 run（`scheduled_for` 为创建时刻，无 `manual` flag）
+- **AND** 周期 tick 不会再次触发该 automation
+
 ### Requirement: Scheduler fires enabled automations on time
 
 daemon SHALL 运行一个每分钟 tick 的调度任务；对每条 `enabled` 的 Cron automation，当当前 tick 覆盖其到期时刻时 SHALL 创建一个 run 并执行。同一 automation 的同一到期时刻 SHALL 只产生一个 run（幂等，daemon 重启后不重复）。

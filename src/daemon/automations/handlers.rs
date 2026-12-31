@@ -1,5 +1,6 @@
 //! Automation management service and protected HTTP handlers.
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Weak};
 
 use axum::extract::rejection::JsonRejection;
@@ -110,6 +111,17 @@ pub enum ManagementError {
     NotFound(String),
     Conflict(String),
     Internal(String),
+}
+
+impl std::fmt::Display for ManagementError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BadRequest(message)
+            | Self::NotFound(message)
+            | Self::Conflict(message)
+            | Self::Internal(message) => f.write_str(message),
+        }
+    }
 }
 
 impl ManagementError {
@@ -299,6 +311,42 @@ impl AutomationService {
             .await
             .map_err(ManagementError::internal)?;
         self.changed(&created.id, "created");
+        if created.when == When::Now {
+            // Spec: a `Now` automation fires immediately once after creation
+            // and is never scanned by the periodic tick. The definition is
+            // already persisted, so a failure to start the run must not turn
+            // the create into an error (nor roll back the definition) — log
+            // it and still return the created automation.
+            match self.daemon_state() {
+                Ok(state) => {
+                    let prompt = created.prompt.clone();
+                    let prepared =
+                        prepare_run(state.clone(), created.clone(), Utc::now(), BTreeSet::new())
+                            .await;
+                    match prepared {
+                        Ok(invocation) => {
+                            if let Err(error) = execute_prepared(state, invocation, prompt).await {
+                                tracing::warn!(
+                                    automation_id = %created.id,
+                                    error = %error,
+                                    "failed to start the initial run for a Now automation"
+                                );
+                            }
+                        }
+                        Err(error) => tracing::warn!(
+                            automation_id = %created.id,
+                            error = %error,
+                            "failed to prepare the initial run for a Now automation"
+                        ),
+                    }
+                }
+                Err(error) => tracing::warn!(
+                    automation_id = %created.id,
+                    error = %error,
+                    "daemon state unavailable; skipped the initial run for a Now automation"
+                ),
+            }
+        }
         Ok(created)
     }
 
@@ -337,13 +385,35 @@ impl AutomationService {
         if let Some(error) = failure.lock().unwrap().take() {
             return Err(error);
         }
-        let updated = updated.map_err(ManagementError::internal)?;
+        // The definition may have been deleted between the preview read and
+        // the locked update; answer 404 like `set_enabled` instead of 500.
+        let updated = updated.map_err(|error| {
+            if error.to_string() == format!("automation {id} not found") {
+                Self::missing(id)
+            } else {
+                ManagementError::internal(error)
+            }
+        })?;
         self.changed(id, "updated");
         Ok(updated)
     }
 
-    async fn set_enabled(&self, id: &str, enabled: bool) -> Result<Automation, ManagementError> {
+    async fn set_enabled(
+        &self,
+        id: &str,
+        enabled: bool,
+        actor: Actor,
+    ) -> Result<Automation, ManagementError> {
+        // Look up first so a missing id still answers 404 rather than 400.
         self.get(id).await?;
+        // Enabling is a human decision: an agent may pause, but must not
+        // flip an automation back to enabled (mirrors the create rule that
+        // agent-created automations start disabled).
+        if enabled && actor == Actor::Agent {
+            return Err(ManagementError::BadRequest(
+                "agents may not enable an automation; a human must resume it".into(),
+            ));
+        }
         let updated = self.store.set_enabled(id, enabled).await.map_err(|error| {
             if error.to_string() == format!("automation {id} not found") {
                 Self::missing(id)
@@ -355,12 +425,12 @@ impl AutomationService {
         Ok(updated)
     }
 
-    pub async fn pause(&self, id: &str) -> Result<Automation, ManagementError> {
-        self.set_enabled(id, false).await
+    pub async fn pause(&self, id: &str, actor: Actor) -> Result<Automation, ManagementError> {
+        self.set_enabled(id, false, actor).await
     }
 
-    pub async fn resume(&self, id: &str) -> Result<Automation, ManagementError> {
-        self.set_enabled(id, true).await
+    pub async fn resume(&self, id: &str, actor: Actor) -> Result<Automation, ManagementError> {
+        self.set_enabled(id, true, actor).await
     }
 
     pub async fn delete(&self, id: &str) -> Result<Automation, ManagementError> {
@@ -545,14 +615,18 @@ pub async fn pause(
     State(state): State<Arc<DaemonState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Automation>, ManagementError> {
-    Ok(Json(state.automation_service().pause(&id).await?))
+    Ok(Json(
+        state.automation_service().pause(&id, Actor::User).await?,
+    ))
 }
 
 pub async fn resume(
     State(state): State<Arc<DaemonState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Automation>, ManagementError> {
-    Ok(Json(state.automation_service().resume(&id).await?))
+    Ok(Json(
+        state.automation_service().resume(&id, Actor::User).await?,
+    ))
 }
 
 pub async fn runs(
@@ -589,7 +663,7 @@ pub async fn rerun(
 mod tests {
     use super::{Actor, CreateAutomationRequest, ManagementError, PatchAutomationRequest};
     use crate::daemon::automations::model::{
-        PermissionModeSetting, Precheck, RunRecord, RunStatus, SessionPolicy, Target, When,
+        PermissionModeSetting, Precheck, RunFlag, RunRecord, RunStatus, SessionPolicy, Target, When,
     };
     use crate::daemon::automations::store::{AutomationStore, RunLog};
     use crate::daemon::global_events::GlobalEventKind;
@@ -857,6 +931,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn agent_cannot_resume_an_automation() {
+        let (state, _temp) = automation_test_state().await;
+        let service = state.automation_service();
+        let automation = service
+            .create(sample_create_request(), Actor::User)
+            .await
+            .unwrap();
+        assert!(!automation.enabled);
+
+        let error = service
+            .resume(&automation.id, Actor::Agent)
+            .await
+            .expect_err("agents must not be able to enable an automation");
+        assert!(matches!(error, ManagementError::BadRequest(_)));
+        assert!(
+            !service.get(&automation.id).await.unwrap().enabled,
+            "a rejected agent resume must not flip enabled"
+        );
+
+        // A human may still enable it.
+        let enabled = service.resume(&automation.id, Actor::User).await.unwrap();
+        assert!(enabled.enabled);
+    }
+
+    #[tokio::test]
     async fn actor_owns_safety_fields_and_definition_events_are_sequenced() {
         let (state, _temp) = automation_test_state().await;
         let service = state.automation_service();
@@ -871,9 +970,9 @@ mod tests {
             "source comes from Actor, not JSON"
         );
 
-        let enabled = service.resume(&agent.id).await.unwrap();
+        let enabled = service.resume(&agent.id, Actor::User).await.unwrap();
         assert!(enabled.enabled);
-        let paused = service.pause(&agent.id).await.unwrap();
+        let paused = service.pause(&agent.id, Actor::User).await.unwrap();
         assert!(!paused.enabled);
         let deleted = service.delete(&agent.id).await.unwrap();
         assert_eq!(deleted.id, agent.id);
@@ -927,11 +1026,46 @@ mod tests {
         );
         for result in [
             service.get("missing").await.map(|_| ()),
-            service.pause("missing").await.map(|_| ()),
+            service.pause("missing", Actor::User).await.map(|_| ()),
             service.delete("missing").await.map(|_| ()),
         ] {
             assert!(matches!(result, Err(ManagementError::NotFound(_))));
         }
+    }
+
+    #[tokio::test]
+    async fn creating_a_now_automation_fires_once() {
+        let (state, _temp) = automation_test_state().await;
+        let service = state.automation_service();
+        let mut request = sample_create_request();
+        request.when = When::Now;
+        let created = service.create(request, Actor::User).await.unwrap();
+        assert_eq!(created.when, When::Now);
+
+        // The spec says `Now` fires immediately once after creation. The
+        // handler is not required to run it synchronously, so poll briefly
+        // for the running row the run path appends.
+        let runs = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let runs = state
+                    .automation_runs
+                    .recent(&created.id, 10)
+                    .await
+                    .unwrap_or_default();
+                if !runs.is_empty() {
+                    return runs;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("creating a Now automation must start one run");
+        assert_eq!(runs.len(), 1);
+        assert_ne!(
+            runs[0].flags,
+            vec![RunFlag::Manual],
+            "a Now creation run is scheduled, not a manual run"
+        );
     }
 
     #[tokio::test]
@@ -945,7 +1079,10 @@ mod tests {
         assert!(state.automation_store.remove(&automation.id).await.unwrap());
         let mut events = state.global_event_hub.subscribe();
 
-        let error = service.resume(&automation.id).await.unwrap_err();
+        let error = service
+            .resume(&automation.id, Actor::User)
+            .await
+            .unwrap_err();
         assert!(matches!(
             error,
             ManagementError::NotFound(ref message)
@@ -1336,7 +1473,7 @@ mod run_and_rest_tests {
             .post(&base)
             .bearer_auth("secret")
             .json(&serde_json::json!({
-                "name": "rest-now", "when": {"kind": "now"}, "prompt": "rest prompt",
+                "name": "rest-now", "when": {"kind": "cron", "expr": "0 9 * * *", "tz": "UTC"}, "prompt": "rest prompt",
                 "target": {"kind": "workspace", "path": temp.path().display().to_string()}
             }))
             .send()
@@ -1530,7 +1667,7 @@ mod run_and_rest_tests {
 
         let valid = serde_json::json!({
             "name": "rest-validated",
-            "when": {"kind": "now"},
+            "when": {"kind": "cron", "expr": "0 9 * * *", "tz": "UTC"},
             "prompt": "p",
             "target": {"kind": "workspace", "path": "/tmp"},
         });
@@ -1633,7 +1770,7 @@ mod run_and_rest_tests {
             .bearer_auth("secret")
             .json(&serde_json::json!({
                 "name": "auth-matrix",
-                "when": {"kind": "now"},
+                "when": {"kind": "cron", "expr": "0 9 * * *", "tz": "UTC"},
                 "prompt": "auth matrix",
                 "target": {"kind": "workspace", "path": temp.path().display().to_string()},
             }))
@@ -1961,7 +2098,7 @@ mod run_and_rest_tests {
             .bearer_auth("secret")
             .json(&serde_json::json!({
                 "name": "bookkeeping",
-                "when": {"kind": "now"},
+                "when": {"kind": "cron", "expr": "0 9 * * *", "tz": "UTC"},
                 "prompt": "keep bookkeeping",
                 "target": {"kind": "workspace", "path": "/tmp"},
                 "permission_mode": "yolo",
@@ -2052,7 +2189,10 @@ mod patch_concurrency_tests {
     fn sample_create_request() -> CreateAutomationRequest {
         CreateAutomationRequest {
             name: "standup".to_string(),
-            when: crate::daemon::automations::model::When::Now,
+            when: crate::daemon::automations::model::When::Cron {
+                expr: "0 9 * * *".to_string(),
+                tz: "Asia/Shanghai".to_string(),
+            },
             prompt: "summarize yesterday".to_string(),
             target: crate::daemon::automations::model::Target::Workspace {
                 path: "/tmp".to_string(),

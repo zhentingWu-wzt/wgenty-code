@@ -173,7 +173,10 @@ impl Scheduler {
         claimed: &mut HashSet<DueKey>,
     ) -> anyhow::Result<bool> {
         let spec = CronSpec::parse(expr, tz)?;
-        let grace = Duration::minutes(automation.missed_run_grace_minutes);
+        let grace =
+            Duration::try_minutes(automation.missed_run_grace_minutes).unwrap_or_else(|| {
+                Duration::minutes(crate::daemon::automations::model::MAX_MISSED_RUN_GRACE_MINUTES)
+            });
         let Some(due) = spec.latest_due(now, grace) else {
             return Ok(false);
         };

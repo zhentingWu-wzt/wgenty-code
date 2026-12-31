@@ -14,6 +14,12 @@ use serde::{Deserialize, Serialize};
 /// Default precheck timeout in seconds.
 pub const DEFAULT_PRECHECK_TIMEOUT_SECS: u64 = 60;
 
+/// Upper bound for `missed_run_grace_minutes` (7 days). The grace window is
+/// meant to catch up runs missed across a short outage, not to scan years of
+/// cron firings — an unbounded value would overflow `chrono::Duration` and
+/// make `CronSpec::latest_due` walk the schedule for a huge span.
+pub const MAX_MISSED_RUN_GRACE_MINUTES: i64 = 7 * 24 * 60;
+
 /// A validation failure tied to a specific field of an [`Automation`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AutomationValidationError {
@@ -204,6 +210,12 @@ impl Automation {
                 "grace must be non-negative",
             ));
         }
+        if self.missed_run_grace_minutes > MAX_MISSED_RUN_GRACE_MINUTES {
+            return Err(AutomationValidationError::new(
+                "missed_run_grace_minutes",
+                format!("grace must be at most {MAX_MISSED_RUN_GRACE_MINUTES} minutes (7 days)"),
+            ));
+        }
         if let Some(precheck) = &self.precheck {
             if precheck.timeout_secs == 0 {
                 return Err(AutomationValidationError::new(
@@ -306,7 +318,14 @@ impl CronSpec {
     /// With `grace = 0` the window collapses to the single instant `now`:
     /// a firing exactly at `now` is due.
     pub fn latest_due(&self, now: DateTime<Utc>, grace: Duration) -> Option<DateTime<Utc>> {
-        let window_start = now - grace;
+        // Defensive clamp: validated automations are bounded by
+        // `MAX_MISSED_RUN_GRACE_MINUTES`, but a direct caller (or a legacy
+        // persisted record) could pass a huge grace. Clamping keeps the scan
+        // bounded and prevents `DateTime::sub` overflow.
+        let grace = grace.min(Duration::minutes(MAX_MISSED_RUN_GRACE_MINUTES));
+        let window_start = now
+            .checked_sub_signed(grace)
+            .unwrap_or(DateTime::<Utc>::MIN_UTC);
         let mut latest: Option<DateTime<Utc>> = None;
         // `next_after(t)` is strictly greater than `t`, so a firing exactly
         // at `t` is invisible to the scan below. Only the degenerate
@@ -579,6 +598,33 @@ pub(crate) mod tests {
         a.missed_run_grace_minutes = -1;
         let err = a.validate().unwrap_err();
         assert_eq!(err.field(), "missed_run_grace_minutes", "{err:?}");
+    }
+
+    #[test]
+    fn validate_rejects_out_of_range_grace() {
+        let mut a = valid_automation();
+        a.missed_run_grace_minutes = i64::MAX;
+        let err = a.validate().unwrap_err();
+        assert_eq!(err.field(), "missed_run_grace_minutes", "{err:?}");
+
+        let mut a = valid_automation();
+        a.missed_run_grace_minutes = MAX_MISSED_RUN_GRACE_MINUTES + 1;
+        let err = a.validate().unwrap_err();
+        assert_eq!(err.field(), "missed_run_grace_minutes", "{err:?}");
+
+        // The bound itself is accepted.
+        let mut a = valid_automation();
+        a.missed_run_grace_minutes = MAX_MISSED_RUN_GRACE_MINUTES;
+        a.validate().expect("upper bound is inclusive");
+    }
+
+    #[test]
+    fn latest_due_tolerates_an_absurd_grace_without_panicking_or_scanning() {
+        let (spec, now) = minute_spec_window();
+        // A grace far beyond the validated bound must not overflow
+        // `now - grace` or walk the schedule from the window start.
+        let huge = Duration::days(365 * 10_000);
+        assert_eq!(spec.latest_due(now, huge), Some(now));
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 ## 1. 模型、存储与 cron 解析
 
-- [ ] 1.1 新增依赖 `cron`、`chrono-tz`（`Cargo.toml`）；`cargo build --release` 后对比二进制大小增量（AGENTS.md 约束 ≤500KB），结果记录在 PR 描述；超限则回到 design D1 的回退方案并更新 design。验证：`cargo build --release` 成功；`ls -lh target/release/wgenty_code` 前后对比有记录。
+- [x] 1.1 新增依赖 `cron`、`chrono-tz`（`Cargo.toml`）；`cargo build --release` 后对比二进制大小增量（AGENTS.md 约束 ≤500KB），结果记录在 PR 描述；超限则回到 design D1 的回退方案并更新 design。验证：`cargo build --release` 成功；`ls -lh target/release/wgenty_code` 前后对比有记录。（实测 delta = 2,645,664 bytes（不含 gitignored `web/dist`）/ 8,111,520 bytes（含）；用户已明确接受该超限，见 6.2 与 `.git/sdd/task-14-report.md`。）
 - [x] 1.2 `src/daemon/automations/model.rs`：`Automation`、`When::{Cron{expr,tz}, Now}`、`Target::{Repo{project, worktree}, Workspace{path}, Session{id}}`、`SessionPolicy::{Fresh,Reuse}`、`ReportTo`、`PermissionModeSetting`、`Precheck`、`RunRecord`、`RunStatus`、`RunFlags`（serde，`rename_all = snake_case`）；`validate_when()` 用 `cron::Schedule::parse` + `chrono_tz::Tz::from_str`。验证：单测——合法/非法 cron、非法 tz、`next_due` 在 `Asia/Shanghai` 跨 DST 的正确性（用一个有 DST 的 tz 如 `America/New_York` 测 09:00 墙钟不变）。
 - [x] 1.3 `src/daemon/automations/store.rs`：`AutomationStore`（`automations.json`，0600，原子写；`list/get/insert/update/remove`、`set_enabled`、`set_last_run`）与 `RunLog`（`automations/runs.jsonl` 追加写；`append`、`recent(limit)`、`dedup_set(load_last=1000) -> HashSet<(id, due_at)>`）。验证：单测——insert 后文件权限 0600 且能 load 回；`recent(200)` 截断；`dedup_set` 包含最后 N 条的键。
 

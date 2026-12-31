@@ -844,6 +844,37 @@ describe("AutomationForm", () => {
     });
   });
 
+  it("sends allow_yolo when editing an already-yolo automation after confirmation", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const getAutomation = vi
+      .fn()
+      .mockResolvedValue(automation({ permission_mode: "yolo" }));
+    const client = {
+      ...automationClientStub(),
+      getAutomation,
+    };
+    render(
+      <AutomationForm
+        initial={automation({ permission_mode: "yolo" })}
+        client={asClient(client)}
+        onSubmit={onSubmit}
+        onCancel={vi.fn()}
+      />,
+    );
+    await user.clear(screen.getByLabelText("Name"));
+    await user.type(screen.getByLabelText("Name"), "renamed");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent(/confirm.*yolo/i);
+
+    await user.click(screen.getByLabelText("I understand yolo allows unattended writes"));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "renamed", allow_yolo: true }),
+    );
+  });
+
   it("rejects an empty cron without counting it as five fields", async () => {
     const user = userEvent.setup();
     const onSubmit = vi.fn().mockResolvedValue(undefined);

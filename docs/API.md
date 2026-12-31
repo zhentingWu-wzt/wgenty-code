@@ -356,7 +356,8 @@ curl -sS -X POST .../api/v1/automations/runs/<failed_run_id>/rerun \
 
 #### Error responses
 
-Every error is JSON `{"error": "<message>"}`.
+Every error is JSON `{"error": "<message>"}` except the `401` below, which is
+the auth middleware's plain-text body.
 
 | Status | When |
 |:--|:--|

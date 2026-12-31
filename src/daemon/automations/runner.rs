@@ -109,14 +109,27 @@ pub struct PreparedTarget {
     pub flags: BTreeSet<RunFlag>,
 }
 
-fn resolve_target(state: &DaemonState, automation: &Automation) -> anyhow::Result<PreparedTarget> {
+async fn resolve_target(
+    state: &DaemonState,
+    automation: &Automation,
+) -> anyhow::Result<PreparedTarget> {
     match &automation.target {
-        Target::Session { id } => Ok(PreparedTarget {
-            root: state.projects.main_root(),
-            explicit_session_id: Some(id.clone()),
-            worktree_path: None,
-            flags: BTreeSet::new(),
-        }),
+        Target::Session { id } => {
+            // Precheck and the run must target the session's own project
+            // root, not the daemon main root. A missing session fails here
+            // (same as the later `no such session` error) instead of silently
+            // running against the wrong directory.
+            let root = match state.resolve_session(id).await {
+                Some((_mgr, session)) => state.session_project_root(&session),
+                None => anyhow::bail!("no such session: {id}"),
+            };
+            Ok(PreparedTarget {
+                root,
+                explicit_session_id: Some(id.clone()),
+                worktree_path: None,
+                flags: BTreeSet::new(),
+            })
+        }
         Target::Workspace { path } => {
             let root = PathBuf::from(path)
                 .canonicalize()
@@ -255,7 +268,7 @@ pub async fn execute_run(
     prompt: String,
 ) -> anyhow::Result<RunRecord> {
     let automation = invocation.automation.clone();
-    let mut target = match resolve_target(&state, &automation) {
+    let mut target = match resolve_target(&state, &automation).await {
         Ok(target) => target,
         Err(err) => return Err(fail_run(&state, &invocation.record, err).await),
     };
@@ -2119,6 +2132,49 @@ mod tests {
         assert_eq!(session.metadata["origin"], "automation");
         assert_eq!(session.metadata["automation_name"], "workspace");
         assert_eq!(session.metadata["triggered_at"], scheduled_for.to_rfc3339());
+    }
+
+    #[tokio::test]
+    async fn session_target_precheck_runs_in_the_session_project_root() {
+        let (state, _temp) = automation_test_state().await;
+        // Register a second project and put a session in it, so the session
+        // root differs from the daemon main root.
+        let project_dir = tempfile::tempdir().unwrap();
+        let canonical = std::fs::canonicalize(project_dir.path()).unwrap();
+        state.projects.add(&canonical.to_string_lossy()).unwrap();
+        let session = create_session_internal(
+            &state,
+            Some("in-project"),
+            Some(&canonical.to_string_lossy()),
+            std::collections::HashMap::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(session.project_path.as_deref(), Some(canonical.as_path()));
+
+        let marker = "session-precheck.txt";
+        let mut automation = sample_repo_automation(false, SessionPolicy::Reuse);
+        automation.target = Target::Session {
+            id: session.id.clone(),
+        };
+        automation.precheck = Some(Precheck {
+            cmd: touch_command(marker),
+            timeout_secs: 60,
+        });
+        let record = execute_prepared(
+            state.clone(),
+            automation,
+            Utc::now(),
+            BTreeSet::new(),
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(record.status, RunStatus::Running);
+        assert!(
+            canonical.join(marker).exists(),
+            "the precheck must run in the session's project root, not the daemon main root"
+        );
     }
 
     #[tokio::test]

@@ -213,8 +213,12 @@ export function AutomationForm({ initial, client, onSubmit, onCancel }: Automati
           patch.report_to = form.reportTo;
         if (changedLocally("permissionMode") && form.permissionMode !== baseline.permission_mode) {
           patch.permission_mode = form.permissionMode;
-          if (form.permissionMode === "yolo") patch.allow_yolo = form.allowYolo;
         }
+        // The server re-checks `allow_yolo` whenever the merged definition
+        // stays yolo, even when permission_mode itself did not change. Send
+        // the confirmation whenever the form is on yolo and the user ticked
+        // it, so editing an already-yolo automation does not 400.
+        if (form.permissionMode === "yolo" && form.allowYolo) patch.allow_yolo = true;
         if (changedLocally("enabled") && form.enabled !== baseline.enabled)
           patch.enabled = form.enabled;
         if (

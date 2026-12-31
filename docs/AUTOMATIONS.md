@@ -58,7 +58,9 @@ machine:
 1. **Disabled by default.** Creating an automation — from the CLI, the HTTP
    API, or the agent's `automation_manage` tool — stores `enabled: false`.
    Nothing fires until a human runs `resume` / flips the Web switch. An agent
-   cannot set `enabled` or `created_by` itself; both are server-owned.
+   cannot set `enabled` or `created_by` itself — `create` forces `enabled:
+   false`, and `resume` from the agent tool is rejected; an agent may only
+   `pause`.
 2. **Propose by default.** Every automation session starts in the `propose`
    permission mode: read-only work proceeds, and each non-read-only tool call
    stops for a human approval. `normal` is optional; `yolo` is available only

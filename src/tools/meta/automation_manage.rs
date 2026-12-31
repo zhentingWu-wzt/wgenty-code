@@ -224,9 +224,9 @@ impl Tool for AutomationManageTool {
             "pause" | "resume" => {
                 let id = Self::required_id(&input)?;
                 let automation = if op == "pause" {
-                    self.service.pause(id).await
+                    self.service.pause(id, Actor::Agent).await
                 } else {
-                    self.service.resume(id).await
+                    self.service.resume(id, Actor::Agent).await
                 }
                 .map_err(Self::map_error)?;
                 Self::output(json!({"automation": automation}))
@@ -315,8 +315,27 @@ mod tests {
         let created = create_disabled(&tool).await;
         let id = created["id"].as_str().unwrap();
 
-        let resumed = invoke(&tool, json!({"op": "resume", "id": id})).await;
-        assert_eq!(resumed["automation"]["enabled"], true);
+        // An agent may pause but must not enable an automation; a human
+        // resumes it (the tool's `resume` is rejected with a bad-request).
+        let resumed = tool
+            .execute(json!({"op": "resume", "id": id}))
+            .await
+            .expect_err("agent resume must be rejected");
+        assert_eq!(resumed.code.as_deref(), Some("automation_bad_request"));
+        assert!(
+            !state
+                .automation_store
+                .get(id)
+                .await
+                .unwrap()
+                .unwrap()
+                .enabled
+        );
+        state
+            .automation_service()
+            .resume(id, crate::daemon::automations::handlers::Actor::User)
+            .await
+            .unwrap();
         let paused = invoke(&tool, json!({"op": "pause", "id": id})).await;
         assert_eq!(paused["automation"]["enabled"], false);
         assert_eq!(
