@@ -7,6 +7,7 @@
 //! watcher); `identity`/`session_map`/`audit` own admission and persistence.
 
 pub mod audit;
+pub mod cards;
 pub mod context;
 pub mod identity;
 pub mod session_map;
