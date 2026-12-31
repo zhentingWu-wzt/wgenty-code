@@ -3007,7 +3007,7 @@ setConnectorsPageOpen(open: boolean): void;
 toggleConnectorsPage(): void;
 ```
 
-- [ ] **Step 1: 写 client 失败测试**
+- [x] **Step 1: 写 client 失败测试**
 
 ```ts
 it("uses connector endpoints and encodes platform", async () => {
@@ -3041,12 +3041,12 @@ it("uses connector endpoints and encodes platform", async () => {
 });
 ```
 
-- [ ] **Step 2: 运行确认 RED**
+- [x] **Step 2: 运行确认 RED**
 
 Run: `cd web && npm test -- --run src/api/client.test.ts -t "connector"`
 Expected: 方法不存在 → 失败。
 
-- [ ] **Step 3: 最小实现 types + client 方法**
+- [x] **Step 3: 最小实现 types + client 方法**
 
 字段用 snake_case 与 Rust 一致；平台名 `encodeURIComponent`；`getConnectorAudit` 的 `limit` 缺省时不加 query；`putConnector` 发 `{ enabled }`（布尔，不做 `!!` 隐式转换）。
 
@@ -3054,7 +3054,7 @@ Run: `cd web && npm test -- --run src/api/client.test.ts`
 Run: `cd web && npm run typecheck`
 Expected: client 测试全绿、无新 TS error。
 
-- [ ] **Step 4: 写 `ConnectorPanel` 失败测试（渲染状态、切换开关调用 PUT、审计列表）**
+- [x] **Step 4: 写 `ConnectorPanel` 失败测试（渲染状态、切换开关调用 PUT、审计列表）**
 
 ```tsx
 import { describe, expect, it, vi } from "vitest";
@@ -3115,12 +3115,12 @@ it("reports an error when PUT fails without flipping the switch", async () => {
 });
 ```
 
-- [ ] **Step 5: 运行确认 RED**
+- [x] **Step 5: 运行确认 RED**
 
 Run: `cd web && npm test -- --run src/features/connectors/ConnectorPanel.test.tsx`
 Expected: `ConnectorPanel` 不存在 → 失败。
 
-- [ ] **Step 6: 实现 `ConnectorPanel.tsx`**
+- [x] **Step 6: 实现 `ConnectorPanel.tsx`**
 
 结构（与 `AutomationsPanel.tsx` 同风格，复用同一套 Tailwind 类名与 `Button`/`Badge` 组件）：
 - `useEffect` 首次 `listConnectors()` + `getConnectorAudit("feishu", 20)`（平台取列表第一个，避免硬编码；无平台时空态）。
@@ -3132,7 +3132,7 @@ Expected: `ConnectorPanel` 不存在 → 失败。
 Run: `cd web && npm test -- --run src/features/connectors/ConnectorPanel.test.tsx`
 Expected: 4 个测试 PASS。
 
-- [ ] **Step 7: 接顶栏入口、`#/connectors` 深链与页码互斥**
+- [x] **Step 7: 接顶栏入口、`#/connectors` 深链与页码互斥**
 
 - `uiStore.ts`：加 `connectorsPageOpen: false` 与 `setConnectorsPageOpen`/`toggleConnectorsPage`，并把 `connectorsPageOpen: false` 加进 `setUsagePageOpen` / `toggleUsagePage` / `setToolMetricsPageOpen` / `toggleToolMetricsPage` / `setAutomationsPageOpen` / `toggleAutomationsPage` 的互斥展开（保持「一次只开一个全局页」）。**反向也要**：`setConnectorsPageOpen(true)` 时关掉其他三个。
 - `AppTopbar.tsx`：在 automations 按钮之后加一个 `Button`（`title="Connectors"`、`aria-pressed={connectorsPageOpen}`、`onClick={toggleConnectorsPage}`），图标用 lucide 的 `Plug`/`Radio`（选 `Radio`，避免与现有图标冲突），保持 `size={15}` 与 `variant="ghost" size="icon"`。
@@ -3160,7 +3160,7 @@ Expected: 4 个测试 PASS。
 Run: `cd web && npm run typecheck && npm test -- --run`
 Expected: 全绿；`AppTopbar`/`App` 既有测试（若有）不回归。
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add web/src/api/types.ts web/src/api/client.ts web/src/api/client.test.ts \
