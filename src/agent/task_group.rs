@@ -210,6 +210,12 @@ impl TaskGroupStore {
                 child_id: result.child_id.as_str().to_owned(),
             });
         }
+        // Defensive invariant: `expire_due_groups` fills a result for every
+        // registered child before flipping `lifecycle` to `Expired`, and
+        // `add_child` rejects new children after expiry. So a registered
+        // child in a non-active group always reaches one of the two branches
+        // above. This arm only fires if a future `GroupLifecycle` state can
+        // close a group with an unfilled slot.
         if group.lifecycle != GroupLifecycle::Active
             && !group.synthetic_timeouts.contains(&result.child_id)
         {
@@ -1101,6 +1107,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn replacing_one_timeout_placeholder_leaves_other_children_timeout() {
+        let store = TaskGroupStore::default();
+        let group = create_root_group(
+            &store,
+            "turn-1",
+            0,
+            tokio::time::Instant::now() - Duration::from_secs(1),
+        )
+        .await;
+        store.add_child(&group, AgentId::new("a")).await.unwrap();
+        store.add_child(&group, AgentId::new("b")).await.unwrap();
+        store
+            .expire_due_groups(tokio::time::Instant::now())
+            .await
+            .unwrap();
+
+        store
+            .record_result(&group, result("a", ChildTerminalStatus::Completed))
+            .await
+            .unwrap();
+
+        let delivery = store
+            .claim_ready(&SessionId::new("s"), 0)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(delivery.results.len(), 2);
+        let by_id: std::collections::HashMap<_, _> = delivery
+            .results
+            .iter()
+            .map(|r| (r.child_id.as_str().to_owned(), r))
+            .collect();
+        assert_eq!(by_id["a"].status, ChildTerminalStatus::Completed);
+        assert_eq!(by_id["b"].status, ChildTerminalStatus::Failed);
+        assert_eq!(by_id["b"].error_code.as_deref(), Some("timeout"));
+    }
+
+    #[tokio::test]
     async fn real_result_recorded_before_expiry_is_not_rewritten() {
         let store = TaskGroupStore::default();
         let group = create_root_group(
@@ -1187,6 +1231,12 @@ mod tests {
         assert_eq!(store.group_count().await, 0);
         assert!(matches!(
             store.add_child(&group, AgentId::new("b")).await,
+            Err(TaskGroupError::GroupNotFound { .. })
+        ));
+        assert!(matches!(
+            store
+                .record_result(&group, result("a", ChildTerminalStatus::Completed))
+                .await,
             Err(TaskGroupError::GroupNotFound { .. })
         ));
     }
