@@ -2083,7 +2083,7 @@ impl ImConnector for FeishuConnector { fn platform(&self) -> &'static str { PLAT
     async fn run(self: Arc<Self>, ctx: Arc<ConnectorContext>); }
 ```
 
-- [ ] **Step 1: 写 chunk 失败测试（9000 字符 → 3 块、代码块不切、超长 fence）**
+- [x] **Step 1: 写 chunk 失败测试（9000 字符 → 3 块、代码块不切、超长 fence）**
 
 ```rust
 #[cfg(test)]
@@ -2133,7 +2133,7 @@ mod tests {
 
 > 契约里 `chunks.concat() == text` 在「硬切重开 fence」场景会导致**重复 fence 行**。因此准确语义是：**非硬切场景（前缀代码块完整保留）拼接等于原文**；硬切场景允许重复 fence（渲染正确性优先）。Step 1 的第二个断言只对前三个测试成立，第四个不断言 concat；实现里用注释写明这一点，避免后续有人「修正」成静默截断。
 
-- [ ] **Step 2: 运行确认 RED → 实现 → GREEN**
+- [x] **Step 2: 运行确认 RED → 实现 → GREEN**
 
 Run: `cargo test -p wgenty_code connectors::chunk -- --nocapture`（先确认 RED：`chunk` 模块不存在）。
 
@@ -2146,7 +2146,7 @@ Run: `cargo test -p wgenty_code connectors::chunk -- --nocapture`（先确认 RE
 Run: `cargo test -p wgenty_code connectors::chunk -- --nocapture`
 Expected: 4 个测试 PASS。
 
-- [ ] **Step 3: 写 Feishu 回复 sink 与卡片 sink 的失败测试（假 HTTP：9000→3 条按序；卡片按钮 resolve；409 → 已处理）**
+- [x] **Step 3: 写 Feishu 回复 sink 与卡片 sink 的失败测试（假 HTTP：9000→3 条按序；卡片按钮 resolve；409 → 已处理）**
 
 ```rust
 #[tokio::test]
@@ -2228,7 +2228,7 @@ async fn card_action_from_non_allowlisted_operator_is_rejected() {
 }
 ```
 
-- [ ] **Step 4: 运行确认 RED → 实现（`FeishuReplySink` + `FeishuCardSink` + 回调）→ GREEN**
+- [x] **Step 4: 运行确认 RED → 实现（`FeishuReplySink` + `FeishuCardSink` + 回调）→ GREEN**
 
 实现要点：
 - `FeishuReplySink::send_reply`：
@@ -2282,7 +2282,7 @@ Run: `cargo test -p wgenty_code connectors::feishu -- --nocapture`
 Run: `cargo test -p wgenty_code connectors::chunk -- --nocapture`
 Expected: 全部 PASS；`identity` 新增 `allows_user` 测试也 PASS。
 
-- [ ] **Step 5: 写"群聊未 @ 审计 ignored_no_mention"与"非文本 ignored_unsupported"的失败测试**
+- [x] **Step 5: 写"群聊未 @ 审计 ignored_no_mention"与"非文本 ignored_unsupported"的失败测试**
 
 ```rust
 #[tokio::test]
@@ -2298,14 +2298,14 @@ async fn group_message_without_mention_is_audited_and_creates_no_session() {
 
 `ignored_unsupported` 在 `client.rs` 层：收到 `message_type: "image"` 的事件时 ACK 并审计 —— 由 `FeishuConnector` 提供 `fn record_unsupported(&self, event: &serde_json::Value)`，`run_connection_loop` 在 `parse_message_event` 报「不支持类型」错误时调用（trait 上加一个 `fn on_unsupported(&self, raw: &serde_json::Value) {}` 默认空实现）。断言：假 WSS 推一条 `message_type: image` 的事件 → `inbox.jsonl` 出现 `ignored_unsupported`，且无 session 创建。
 
-- [ ] **Step 6: 运行确认 RED → 补实现 → GREEN**
+- [x] **Step 6: 运行确认 RED → 补实现 → GREEN**
 
 Run: `cargo test -p wgenty_code connectors:: -- --nocapture`
 Expected: chunk(4) + feishu 全部 + identity/session_map/audit/cards/context 全 PASS。
 Run: `cargo check --no-default-features --features daemon 2>&1 | tail -5`
 Expected: 成功（`#[cfg(feature = "connector-feishu")]` 覆盖 `feishu` 模块引用）。
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add src/daemon/connectors/chunk.rs src/daemon/connectors/mod.rs src/daemon/connectors/feishu/mod.rs
