@@ -1162,7 +1162,7 @@ pub(crate) async fn resolve_permission_internal(
 
 - `always` 恒为 `false` 的调用（connector）不学习规则；`session_rule` 由服务端 pending 快照取得，不接受调用方注入（原有行为不变）。
 
-- [ ] **Step 1: 先给现有 HTTP 行为加断言基线（不改实现）**
+- [x] **Step 1: 先给现有 HTTP 行为加断言基线（不改实现）**
 
 在 `src/daemon/handlers/permissions.rs` 现有测试模块中，确认/补齐以下 3 个测试（若已存在则记录其名字，不要重写）：
 
@@ -1173,7 +1173,7 @@ pub(crate) async fn resolve_permission_internal(
 Run: `cargo test -p wgenty_code handlers::permissions -- --nocapture`
 Expected: 现有测试全 PASS（这就是重构基线，**必须**在改动前确认）。
 
-- [ ] **Step 2: 写 internal 的失败测试（进程内 resolve 后 bridge waiter 完成）**
+- [x] **Step 2: 写 internal 的失败测试（进程内 resolve 后 bridge waiter 完成）**
 
 ```rust
 #[tokio::test]
@@ -1224,13 +1224,13 @@ async fn resolve_permission_internal_wakes_bridge_waiter_and_does_not_learn_rule
 }
 ```
 
-- [ ] **Step 3: 运行确认 RED**
+- [x] **Step 3: 运行确认 RED**
 
 Run: `cargo test -p wgenty_code resolve_interaction_internal -- --nocapture`
 Run: `cargo test -p wgenty_code resolve_permission_internal -- --nocapture`
 Expected: 编译失败（internal 函数与两个 enum 未定义）。
 
-- [ ] **Step 4: 抽取实现，handler 改为薄壳**
+- [x] **Step 4: 抽取实现，handler 改为薄壳**
 
 做法（**逐行搬移，不改语义**）：
 
@@ -1298,13 +1298,13 @@ async fn late_answer_records_needs_you_and_reports_late() {
 }
 ```
 
-- [ ] **Step 5: 运行 GREEN 并回归现有 handler 测试**
+- [x] **Step 5: 运行 GREEN 并回归现有 handler 测试**
 
 Run: `cargo test -p wgenty_code handlers::permissions -- --nocapture`
 Run: `cargo test -p wgenty_code resolve_interaction_internal resolve_permission_internal late_answer_records -- --nocapture`
 Expected: 全部 PASS（Step 1 的基线测试必须仍然绿——任何 409/404/late 语义漂移都是回归）。
 
-- [ ] **Step 6: 实现 `ConnectorContext::resolve_question/permission` 并测试映射**
+- [x] **Step 6: 实现 `ConnectorContext::resolve_question/permission` 并测试映射**
 
 ```rust
 impl ConnectorContext {
@@ -1338,7 +1338,7 @@ Expected: 新增 2 个测试 PASS。
 
 > `resolve_question`/`resolve_permission` 的 `Failed` 变体只用于 state 已销毁；`InteractionResolution` 没有对应 `Failed`，所以 match 必须穷尽且不引入 panic。
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add src/daemon/handlers/permissions.rs src/daemon/connectors/context.rs
