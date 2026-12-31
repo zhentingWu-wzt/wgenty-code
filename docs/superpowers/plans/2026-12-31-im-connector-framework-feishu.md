@@ -1752,7 +1752,7 @@ pub async fn run_connection_loop(
 ) -> anyhow::Result<()>;
 ```
 
-- [ ] **Step 1: 写 proto 编解码往返失败测试（含非默认字段、未知字段、空 payload）**
+- [x] **Step 1: 写 proto 编解码往返失败测试（含非默认字段、未知字段、空 payload）**
 
 ```rust
 #[cfg(test)]
@@ -1809,12 +1809,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: 运行确认 RED**
+- [x] **Step 2: 运行确认 RED**
 
 Run: `cargo test -p wgenty_code connectors::feishu::proto -- --nocapture`
 Expected: 编译失败（`feishu` 模块不存在）。
 
-- [ ] **Step 3: 手写 protobuf 编解码并转 GREEN**
+- [x] **Step 3: 手写 protobuf 编解码并转 GREEN**
 
 实现约束（逐条照做，**不得引入 `prost`/`protobuf` crate**）：
 - 编码：`encode_varint`（LEB128）+ `encode_tag(field, wire)`；字段按 field 号升序写；**省略默认值**（0/空串/空 vec）以与 Go SDK 输出对齐；`headers` 元素是嵌套 message（wire type 2），内部 `key=1`、`value=2` 均字符串。
@@ -1826,7 +1826,7 @@ Expected: 编译失败（`feishu` 模块不存在）。
 Run: `cargo test -p wgenty_code connectors::feishu::proto -- --nocapture`
 Expected: 4 个测试 PASS。
 
-- [ ] **Step 4: 写 endpoint 失败测试（resolve_ref、握手响应解析、tenant token 缓存、bot open_id 降级）**
+- [x] **Step 4: 写 endpoint 失败测试（resolve_ref、握手响应解析、tenant token 缓存、bot open_id 降级）**
 
 用本地 axum 假 HTTP（`tokio::net::TcpListener::bind("127.0.0.1:0")`）：
 
@@ -1877,7 +1877,7 @@ async fn bot_info_failure_is_err_so_caller_can_degrade() {
 }
 ```
 
-- [ ] **Step 5: 运行确认 RED → 实现 → GREEN**
+- [x] **Step 5: 运行确认 RED → 实现 → GREEN**
 
 `endpoint.rs` 实现要点：
 - `resolve_ref(reference)`：`env:<NAME>` → `std::env::var` 非空；`file:<path>` → 读文件并 `trim_end_matches(['\n','\r'])`；否则按环境变量名解析（`std::env::var(reference)`）；全部失败返回带 `reference` 的 anyhow 错误（**错误消息里不得包含 secret 值**）。
@@ -1889,7 +1889,7 @@ async fn bot_info_failure_is_err_so_caller_can_degrade() {
 Run: `cargo test -p wgenty_code connectors::feishu::endpoint -- --nocapture`
 Expected: 4 个测试 PASS。
 
-- [ ] **Step 6: 写 protocol 失败测试（消息解析、群聊/@ 判定、卡片回调）**
+- [x] **Step 6: 写 protocol 失败测试（消息解析、群聊/@ 判定、卡片回调）**
 
 ```rust
 #[test]
@@ -1959,7 +1959,7 @@ fn card_action_parses_request_id_kind_value_and_channel() {
 }
 ```
 
-- [ ] **Step 7: 运行确认 RED → 实现 protocol → GREEN**
+- [x] **Step 7: 运行确认 RED → 实现 protocol → GREEN**
 
 `protocol.rs` 要点：
 - `parse_message_event`：校验 `header.event_type == "im.message.receive_v1"`（不匹配也允许，由 client 分发决定；本函数只做映射）；`message_type != "text"` → 返回 Err（client 捕到后按 `ignored_unsupported` 审计）。
@@ -1973,7 +1973,7 @@ fn card_action_parses_request_id_kind_value_and_channel() {
 Run: `cargo test -p wgenty_code connectors::feishu::protocol -- --nocapture`
 Expected: 3 个测试 PASS。
 
-- [ ] **Step 8: 写 client 失败测试（假 WSS：推送→ACK→card action→close→reconnect 计数）**
+- [x] **Step 8: 写 client 失败测试（假 WSS：推送→ACK→card action→close→reconnect 计数）**
 
 用 `tokio_tungstenite::accept_async` 起本地 WSS（明文 ws 即可，`TcpListener` + `accept_async`），并让 `FeishuHttp` 指向假 HTTP 返回那个 `ws://127.0.0.1:<port>` URL：
 
@@ -2016,7 +2016,7 @@ async fn client_acks_data_frames_reports_events_and_counts_reconnects() {
 - event 去重：同一 `event_id` 推两次 → 回调只触发 1 次。
 - 凭证解析失败：`run_connection_loop` 在 `resolve_ref` 失败时返回 `Err`（**不 panic**、不无限重试）。
 
-- [ ] **Step 9: 运行确认 RED → 实现 client → GREEN**
+- [x] **Step 9: 运行确认 RED → 实现 client → GREEN**
 
 `client.rs` 实现要点（对齐 design）：
 1. 启动先 `http.fetch_endpoint(app_id, app_secret)`；失败 **return Err**（由 Task 2.2 的 `run` 记录 `last_error` 并返回，不无限重试凭证错误）。
@@ -2040,13 +2040,13 @@ async fn client_acks_data_frames_reports_events_and_counts_reconnects() {
 Run: `cargo test -p wgenty_code connectors::feishu:: -- --nocapture`
 Expected: proto(4)+endpoint(4)+protocol(3)+client(5) 全 PASS；`cargo fmt --all`。
 
-- [ ] **Step 10: 验证无 feature 构建仍成立**
+- [x] **Step 10: 验证无 feature 构建仍成立**
 
 Run: `cargo check --no-default-features --features daemon 2>&1 | tail -5`
 Run: `cargo check --no-default-features --features "daemon connector-feishu" 2>&1 | tail -5`
 Expected: 两条都成功（`feishu` 模块在 `connectors/mod.rs` 里被 `#[cfg(feature = "connector-feishu")]` 包住）。
 
-- [ ] **Step 11: Commit**
+- [x] **Step 11: Commit**
 
 ```bash
 git add src/daemon/connectors/mod.rs src/daemon/connectors/feishu/
