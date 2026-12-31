@@ -1395,7 +1395,7 @@ git commit -m "feat(web): add automation management panel"
 - `openDaemonSession(client, info)` 统一 SessionsPanel/ProjectTree/App 的 restore helper，保留 message hydration、usage、project/worktree，metadata 派生 `automationLabel(session)`。
 - 不把 Automations 错塞到 LeftSidebar；真实全局导航在 AppTopbar，面板渲染在 App main。
 
-- [ ] **Step 1: 写导航互斥和 deep-link 失败测试**
+- [x] **Step 1: 写导航互斥和 deep-link 失败测试**
 
 ```tsx
 it("opens #/automations from topbar and closes other global pages", async () => {
@@ -1412,16 +1412,16 @@ it("opens #/automations from topbar and closes other global pages", async () => 
 
 App 测试在 hash 初始 `#/automations` 时找 `AutomationsPanel` testid，usage hash 时不渲染 automations；关闭回 chat 清理 hash；Back/Forward hashchange 工作；Composer/PermissionModal/TodoPill 在 automations 全局页隐藏，与 usage/tool-metrics 一致。
 
-- [ ] **Step 2: 运行导航测试确认 RED**
+- [x] **Step 2: 运行导航测试确认 RED**
 
 Run: `cd web && npm test -- --run src/components/layout/AppTopbar.test.tsx src/App.welcome.test.tsx -t "automation"`
 Expected: 缺少 button/store state/panel FAIL。
 
-- [ ] **Step 3: 最小实现 hash 导航与 App 分支**
+- [x] **Step 3: 最小实现 hash 导航与 App 分支**
 
 用 CalendarClock lucide 图标；uiStore 三页互斥，App 中目标 hash priority 明确，既有 usage/tool-metrics 行为不回归。import Task 13 panel，onClose 调 `setAutomationsPageOpen(false)`，隐藏条件加 `!automationsPageOpen`。
 
-- [ ] **Step 4: 写自动化 session 可打开及来源展示失败测试**
+- [x] **Step 4: 写自动化 session 可打开及来源展示失败测试**
 
 ```tsx
 it("opens automation session with name and trigger time", async () => {
@@ -1443,13 +1443,13 @@ it("opens automation session with name and trigger time", async () => {
 
 补 metadata 缺字段/未知额外字段不报错、普通 session 不显示 Automation badge；TUI session response 反序列化同样接受 metadata。历史 events 继续使用 `runSessionTurn/observeDaemonRun`，不新增自动化专用 run channel。
 
-- [ ] **Step 5: 运行来源测试确认 RED**
+- [x] **Step 5: 运行来源测试确认 RED**
 
 Run: `cd web && npm test -- --run src/features/sessions/openSession.test.tsx`
 Run: `cargo test -p wgenty_code session_response -- --nocapture`
 Expected: metadata/label helper 不存在 FAIL。
 
-- [ ] **Step 6: 最小实现共享 restore 与来源展示**
+- [x] **Step 6: 最小实现共享 restore 与来源展示**
 
 将 SessionsPanel 和 ProjectTree 重复 restore 收敛到 `openDaemonSession`，App bootstrap 可保留性能优化但调用相同 metadata mapper。在 `SessionEntry` 增加可选 automation 展示字段；在 ChatView header 或 SessionTabBar 的已有标题区域显示 `Automation: <name> · <triggered_at>`，不要新增全局 run 状态。TUI 对应打开路径在 session title/status 区显示相同 metadata，未知字段安全忽略。
 
