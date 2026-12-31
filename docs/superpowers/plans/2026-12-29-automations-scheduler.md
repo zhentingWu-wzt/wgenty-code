@@ -1218,7 +1218,7 @@ git commit -m "feat(cli): add automation management commands"
 - Produces: TS `AutomationListResponse { automations: Automation[] }`、`Automation`, `AutomationWhen`, `AutomationTarget`, `RunRecord`, `RunStatus`, `RunFlag`, `AutomationInput`, `AutomationPatch`；`DaemonClient.listAutomations/getAutomation/createAutomation/patchAutomation/deleteAutomation/runAutomation/pauseAutomation/resumeAutomation/listAutomationRuns/rerunAutomationRun`。
 - `RunRecord.run_id` 是 daemon run id，类型不可与 automation id 混淆；`SessionResponse.metadata?: Record<string,unknown>` 用于来源展示。
 
-- [ ] **Step 1: 写全部 HTTP method/url/body 失败测试**
+- [x] **Step 1: 写全部 HTTP method/url/body 失败测试**
 
 采用现有 `vi.stubGlobal("fetch", ...)`，不要 mock DaemonClient 本身：
 
@@ -1251,12 +1251,12 @@ it("uses automation endpoints and encodes ids", async () => {
 
 另断言 create body 保留 `allow_yolo`、enabled 省略不被前端强改 true；`listAutomationRuns("a", 2)` 为 `/automations/a/runs?limit=2`；204 delete 返回 undefined；400 body 进入 `DaemonError.status/message`。测试代理 token helper 按现有 client tests mock。
 
-- [ ] **Step 2: 运行 client 测试确认 RED**
+- [x] **Step 2: 运行 client 测试确认 RED**
 
 Run: `cd web && npm test -- --run src/api/client.test.ts -t "automation"`
 Expected: 方法不存在 TypeScript/test FAIL。
 
-- [ ] **Step 3: 最小实现 TS 类型和全部 client 方法**
+- [x] **Step 3: 最小实现 TS 类型和全部 client 方法**
 
 Rust/TS 字段保持 snake_case；可选 `enabled?` 不用 `!!input.enabled` 强制写入。所有 id `encodeURIComponent`。client 只使用现有 `authedFetch/jsonOrThrow`，不复制 token 逻辑。
 
@@ -1291,7 +1291,7 @@ git commit -m "feat(web): add automation api client types"
 - Produces: `AutomationsPanel({client,onOpenSession})`；`AutomationForm({initial?,onSubmit,onCancel})`；`RunHistory({automationId,client,onRerun,onOpenSession})`。
 - 表单输出 Task 12 `AutomationInput|AutomationPatch`，不自行发 HTTP；panel 负责刷新与错误展示。
 
-- [ ] **Step 1: 写列表、开关、Run now、事件刷新失败测试**
+- [x] **Step 1: 写列表、开关、Run now、事件刷新失败测试**
 
 ```tsx
 it("renders list and refreshes from global automation events", async () => {
@@ -1316,12 +1316,12 @@ it("renders list and refreshes from global automation events", async () => {
 
 事件 seq 去重：同 seq 重发不重复 fetch；断线重连先重新 list，subscribe cleanup 不泄漏。列表还显示 target、last_run_at、created_by；空态、error 文案具体。
 
-- [ ] **Step 2: 运行面板测试确认 RED**
+- [x] **Step 2: 运行面板测试确认 RED**
 
 Run: `cd web && npm test -- --run src/features/automations/AutomationsPanel.test.tsx`
 Expected: component 不存在 FAIL。
 
-- [ ] **Step 3: 最小实现列表与事件订阅**
+- [x] **Step 3: 最小实现列表与事件订阅**
 
 使用现有 Button/Tailwind 风格；无新依赖。enabled toggle 调 pause/resume 后重取，不以本地猜测为权威。Run now 展示返回 run id 或 error。global 事件仅对 automation kinds 触发 list refresh，history 由选中 id 过滤。
 

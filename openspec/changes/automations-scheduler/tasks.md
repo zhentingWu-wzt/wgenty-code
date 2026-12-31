@@ -25,7 +25,7 @@
 
 ## 5. Web 面板
 
-- [ ] 5.1 `web/src/api/types.ts` + `client.ts`：`Automation`、`RunRecord` 类型与全部端点；`web/src/features/automations/AutomationsPanel.tsx`：列表（名称、cron/tz 摘要、enabled 开关、last_run、target）、创建/编辑表单、Run now、历史抽屉（状态、时间、session 链接、flags）；订阅 `AutomationChanged`/`AutomationRunChanged` 刷新。验证：vitest——渲染列表、切换开关调用 resume/pause、Run now 调用 run、收到 RunChanged 后历史更新。
+- [x] 5.1 `web/src/api/types.ts` + `client.ts`：`Automation`、`RunRecord` 类型与全部端点；`web/src/features/automations/AutomationsPanel.tsx`：列表（名称、cron/tz 摘要、enabled 开关、last_run、target）、创建/编辑表单、Run now、历史抽屉（状态、时间、session 链接、flags）；订阅 `AutomationChanged`/`AutomationRunChanged` 刷新。验证：vitest——渲染列表、切换开关调用 resume/pause、Run now 调用 run、收到 RunChanged 后历史更新。
 
 ## 6. 集成验证
 
