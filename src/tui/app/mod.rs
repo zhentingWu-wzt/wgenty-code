@@ -40,33 +40,59 @@ impl SessionOrigin {
         Some(Self {
             automation_name: string("automation_name")
                 .or_else(|| string("automation_id"))
-                .unwrap_or_else(|| "automation".to_string()),
+                // Empty = unnamed automation; `label()` renders the bare
+                // "Automation" badge, matching the Web.
+                .unwrap_or_default(),
             triggered_at: string("triggered_at"),
         })
     }
 
     pub fn label(&self) -> String {
-        let mut label = format!("Automation · {}", self.automation_name);
+        let mut label = "Automation".to_string();
+        if !self.automation_name.is_empty() {
+            label.push_str(" · ");
+            label.push_str(&self.automation_name);
+        }
         if let Some(timestamp) = &self.triggered_at {
             label.push_str(" · ");
-            label.push_str(if timestamp.len() >= 16 {
-                &timestamp[5..16]
-            } else {
-                timestamp
-            });
-            // Match the Web's explicit MM/DD HH:MM rather than showing a bare
-            // ISO fragment with a `T` separator.
-            if timestamp.len() >= 16 {
-                label = format!(
-                    "Automation · {} · {}/{} {}",
-                    self.automation_name,
-                    &timestamp[5..7],
-                    &timestamp[8..10],
-                    &timestamp[11..16]
-                );
-            }
+            label.push_str(&format_triggered_at(timestamp));
         }
         label
+    }
+
+    /// Metadata sufficient to rebuild this origin. Used when the TUI replays a
+    /// `HistoryLoaded` for the very same session (e.g. a failed `/clear`),
+    /// where `metadata: None` means "this event carries no metadata", not
+    /// "the session has no origin".
+    pub fn metadata(&self) -> std::collections::HashMap<String, serde_json::Value> {
+        let mut metadata = std::collections::HashMap::new();
+        metadata.insert("origin".to_string(), serde_json::json!("automation"));
+        metadata.insert(
+            "automation_name".to_string(),
+            serde_json::json!(self.automation_name),
+        );
+        if let Some(triggered_at) = &self.triggered_at {
+            metadata.insert("triggered_at".to_string(), serde_json::json!(triggered_at));
+        }
+        metadata
+    }
+}
+
+/// Compact `MM/DD HH:MM` form of an ISO timestamp, matching the Web title.
+///
+/// `triggered_at` comes from daemon metadata, so it is untrusted: a value that
+/// is not plain ASCII, or shorter than the fixed-width ISO prefix, is shown
+/// verbatim rather than sliced into a panic (or inside a multi-byte char).
+fn format_triggered_at(timestamp: &str) -> String {
+    if timestamp.is_ascii() && timestamp.len() >= 16 {
+        format!(
+            "{}/{} {}",
+            &timestamp[5..7],
+            &timestamp[8..10],
+            &timestamp[11..16]
+        )
+    } else {
+        timestamp.to_string()
     }
 }
 use crate::runtime::command::CommandRouter;
@@ -1248,6 +1274,51 @@ fn parse_yaml_list(text: &str, key: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Daemon session metadata is untrusted input: a non-ASCII or too-short
+    /// `triggered_at` must degrade to a readable label instead of panicking
+    /// inside string indexing.
+    #[test]
+    fn session_origin_label_tolerates_malformed_triggered_at() {
+        let origin = SessionOrigin {
+            automation_name: "standup".to_string(),
+            triggered_at: Some("２０２６年１２月２９日９时".to_string()),
+        };
+        let label = origin.label();
+        assert!(label.contains("Automation · standup"), "label: {label}");
+
+        let ascii = SessionOrigin {
+            automation_name: "standup".to_string(),
+            triggered_at: Some("2026-12-29T09:00:00Z".to_string()),
+        };
+        assert_eq!(
+            ascii.label(),
+            "Automation · standup · 12/29 09:00",
+            "well-formed timestamps keep the compact MM/DD HH:MM form"
+        );
+    }
+
+    /// Short / empty / missing `triggered_at` values must never produce a
+    /// half-sliced label, and unknown origins stay ordinary sessions.
+    #[test]
+    fn session_origin_from_metadata_is_lenient_and_safe() {
+        let mut metadata = std::collections::HashMap::new();
+        metadata.insert("origin".to_string(), serde_json::json!("automation"));
+        metadata.insert("triggered_at".to_string(), serde_json::json!("2026-12"));
+        let origin = SessionOrigin::from_metadata(&metadata).expect("automation origin");
+        // No automation_name / automation_id: the Web renders a bare
+        // "Automation"; the TUI must not invent the placeholder name
+        // "automation" next to it.
+        assert_eq!(origin.label(), "Automation · 2026-12");
+
+        let mut interactive = std::collections::HashMap::new();
+        interactive.insert("origin".to_string(), serde_json::json!("interactive"));
+        assert!(SessionOrigin::from_metadata(&interactive).is_none());
+
+        let mut future = std::collections::HashMap::new();
+        future.insert("future_only".to_string(), serde_json::json!(true));
+        assert!(SessionOrigin::from_metadata(&future).is_none());
+    }
 
     #[test]
     fn format_memory_type_returns_human_readable_labels() {

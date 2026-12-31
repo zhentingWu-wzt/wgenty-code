@@ -540,4 +540,95 @@ describe("App welcome screen", () => {
     expect(useUiStore.getState().usagePageOpen).toBe(true);
     expect(useUiStore.getState().automationsPageOpen).toBe(false);
   });
+
+  it("does not silently regroup an automation session under main when its summary is missing", async () => {
+    const automation = {
+      id: "a1",
+      name: "standup",
+      when: { kind: "cron" as const, expr: "0 9 * * 1-5", tz: "Asia/Shanghai" },
+      prompt: "Summarize the day",
+      target: { kind: "repo" as const, project: "/repo/main", worktree: true },
+      session_policy: "fresh" as const,
+      report_to: "session" as const,
+      permission_mode: "propose" as const,
+      enabled: true,
+      precheck: null,
+      missed_run_grace_minutes: 0,
+      last_run_at: null,
+      created_at: "2026-12-01T00:00:00Z",
+      updated_at: "2026-12-01T00:00:00Z",
+      created_by: "user",
+      last_session_id: null,
+    };
+    const run = {
+      run_id: "run-1",
+      automation_id: "a1",
+      scheduled_for: "2026-12-29T09:00:00Z",
+      started_at: "2026-12-29T09:00:01Z",
+      finished_at: "2026-12-29T09:00:02Z",
+      status: "failed" as const,
+      session_id: "automation-session",
+      worktree_path: "/repo/main/.worktrees/automation",
+      flags: [],
+      note: null,
+    };
+    vi.spyOn(DaemonClient.prototype, "listAutomations").mockResolvedValue({
+      automations: [automation],
+    });
+    vi.spyOn(DaemonClient.prototype, "listAutomationRuns").mockResolvedValue([run]);
+    vi.spyOn(DaemonClient.prototype, "loadSession").mockResolvedValue(
+      sessionResponse("automation-session", {
+        worktree: { path: "/repo/main/.worktrees/automation", branch: "automation/a1" },
+      } as never),
+    );
+    // The summary lookup succeeds but no longer contains the session (e.g. a
+    // deleted/recreated automation session). Silently keeping `projectPath:
+    // null` would file the session under the main checkout.
+    vi.spyOn(DaemonClient.prototype, "listSessions")
+      .mockResolvedValueOnce([]) // startup bootstrap
+      .mockResolvedValueOnce([sessionInfo("some-other-session")]);
+    window.location.hash = "#/automations";
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "History standup" }));
+    await user.click(await screen.findByRole("link", { name: "Open session automation-session" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/automation-session/);
+    expect(useSessionManager.getState().entries["automation-session"]).toBeUndefined();
+    expect(useUiStore.getState().automationsPageOpen).toBe(true);
+  });
+
+  it("does not add a history entry when deep-linking to a global page", async () => {
+    vi.spyOn(DaemonClient.prototype, "listAutomations").mockResolvedValue({ automations: [] });
+    window.location.hash = "#/automations";
+    const startLength = window.history.length;
+    const user = userEvent.setup();
+    render(<App />);
+    expect(
+      await screen.findByText("No automations yet. Create one to schedule a prompt."),
+    ).toBeInTheDocument();
+
+    // Deep-linking is a history traversal, not a navigation: the reverse
+    // effect must not push a second #/automations entry (which would make
+    // "back" bounce through a duplicate).
+    expect(window.history.length).toBe(startLength);
+
+    await user.click(screen.getByRole("button", { name: "Back to chat" }));
+    expect(window.location.hash).toBe("");
+  });
+
+  it("keeps the automations 'Back to chat' control out of the panel's own header row", async () => {
+    vi.spyOn(DaemonClient.prototype, "listAutomations").mockResolvedValue({ automations: [] });
+    window.location.hash = "#/automations";
+    render(<App />);
+    await screen.findByText("No automations yet. Create one to schedule a prompt.");
+
+    const back = screen.getByRole("button", { name: "Back to chat" });
+    // An absolutely positioned overlay sits on top of AutomationsPanel's
+    // "New automation" button in the same top-right corner.
+    expect(back.className).not.toMatch(/\babsolute\b/);
+    const newAutomation = screen.getByRole("button", { name: /new automation/i });
+    expect(back.contains(newAutomation)).toBe(false);
+    expect(newAutomation.contains(back)).toBe(false);
+  });
 });

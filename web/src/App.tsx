@@ -65,6 +65,9 @@ import type { SessionInfo, SessionResponse } from "./api/types";
  *  project's "Show more" section in the ProjectTree. */
 const RECENT_SESSION_LIMIT = 5;
 
+/** Hash routes that address a global page rather than the chat shell. */
+const GLOBAL_PAGE_HASHES = ["#/usage", "#/tool-metrics", "#/automations"];
+
 /**
  * App — wires the per-session agent runners to the UI stores.
  *
@@ -114,15 +117,11 @@ export function App() {
   const setToolMetricsPageOpen = useUiStore((s) => s.setToolMetricsPageOpen);
   const automationsPageOpen = useUiStore((s) => s.automationsPageOpen);
   const setAutomationsPageOpen = useUiStore((s) => s.setAutomationsPageOpen);
-  const syncedHashRef = useRef<string | undefined>(undefined);
 
   // Hash routes deep-link to global pages (and back/forward works). All three
   // page states are mutually exclusive in uiStore as well as in this hash sync.
   useEffect(() => {
     const syncFromHash = () => {
-      // Hash→state is a history traversal, not a new navigation. Remember the
-      // final state so the reverse effect cannot replace browser history.
-      syncedHashRef.current = window.location.hash;
       setUsagePageOpen(window.location.hash === "#/usage");
       setToolMetricsPageOpen(window.location.hash === "#/tool-metrics");
       setAutomationsPageOpen(window.location.hash === "#/automations");
@@ -132,19 +131,15 @@ export function App() {
     return () => window.removeEventListener("hashchange", syncFromHash);
   }, [setUsagePageOpen, setToolMetricsPageOpen, setAutomationsPageOpen]);
 
+  const hashEffectMountedRef = useRef(false);
   useEffect(() => {
-    const targetStateHash = automationsPageOpen
-      ? "#/automations"
-      : toolMetricsPageOpen
-        ? "#/tool-metrics"
-        : usagePageOpen
-          ? "#/usage"
-          : "";
-    if (syncedHashRef.current === targetStateHash) {
-      syncedHashRef.current = undefined;
+    // Mounting is never a navigation: the hash→state effect above has not
+    // necessarily applied the deep-link value yet, so acting here would clear
+    // the deep-linked hash and then push it back — an extra history entry.
+    if (!hashEffectMountedRef.current) {
+      hashEffectMountedRef.current = true;
       return;
     }
-    syncedHashRef.current = undefined;
     const targetHash = automationsPageOpen
       ? "#/automations"
       : toolMetricsPageOpen
@@ -152,20 +147,16 @@ export function App() {
         : usagePageOpen
           ? "#/usage"
           : null;
+    // Always compare against the live location: a hashchange that re-derived
+    // this state already put the right entry in history.
+    if (window.location.hash === (targetHash ?? "")) return;
+    const base = `${window.location.pathname}${window.location.search}`;
     if (targetHash) {
-      if (window.location.hash !== targetHash) {
-        window.history.pushState(
-          null,
-          "",
-          `${window.location.pathname}${window.location.search}${targetHash}`,
-        );
-      }
-    } else if (
-      window.location.hash === "#/usage" ||
-      window.location.hash === "#/tool-metrics" ||
-      window.location.hash === "#/automations"
-    ) {
-      window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+      window.history.pushState(null, "", `${base}${targetHash}`);
+      return;
+    }
+    if (GLOBAL_PAGE_HASHES.includes(window.location.hash)) {
+      window.history.replaceState(null, "", base);
     }
   }, [usagePageOpen, toolMetricsPageOpen, automationsPageOpen]);
 
@@ -180,15 +171,22 @@ export function App() {
       const summaries = await client.listSessions();
       const response = full as SessionResponse & Pick<SessionInfo, "worktree">;
       const summary = summaries.find((item) => item.id === full.id);
+      if (!summary) {
+        // The session exists (we just loaded its full transcript) but the
+        // summary listing lost it. Continuing would leave `projectPath` null
+        // and silently regroup the session under the main checkout, so fail
+        // loudly instead — RunHistory turns this into a retryable alert.
+        throw new Error(
+          `Could not find session "${full.id}" in the session list; retry to restore its project.`,
+        );
+      }
       const info: SessionInfo = {
-        id: full.id,
-        name: full.name ?? "Session",
-        created_at: full.created_at ?? "",
-        updated_at: full.updated_at ?? "",
-        message_count: full.messages?.length ?? 0,
-        status: "Active",
         ...summary,
-        worktree: summary?.worktree ?? response.worktree ?? null,
+        // The freshly loaded transcript is authoritative for the title and
+        // message count; the summary snapshot can lag behind it.
+        name: full.name ?? summary.name,
+        message_count: full.messages?.length ?? summary.message_count,
+        worktree: summary.worktree ?? response.worktree ?? null,
       };
       const opened = await openDaemonSession(client, info, { full });
       if (!opened) throw new Error(`Failed to open session "${full.name ?? full.id}"`);
@@ -268,6 +266,9 @@ export function App() {
           if (cancelled) return;
           // Activate the newest restored session (first after the desc sort;
           // createLocalSession appends to `order`, so order[0] is the newest).
+          // When every load failed (daemon died mid-restore) there is no
+          // `firstLoaded`; booting anyway shows the welcome screen instead of
+          // a blank rail.
           const st = useSessionManager.getState();
           const firstLoaded = loaded.find((id): id is string => id !== null);
           if (firstLoaded && st.entries[firstLoaded] && !selectionChanged) {
@@ -275,8 +276,6 @@ export function App() {
           }
           setBooted(true);
           return;
-          // History existed but every load failed (daemon died mid-restore) —
-          // fall through to the welcome screen rather than a blank rail.
         }
       } catch {
         // Daemon unreachable at startup — welcome screen (user can start a
@@ -563,7 +562,24 @@ export function App() {
                 <TodoPillShift>
                   <main className="h-full overflow-y-auto">
                     {automationsPageOpen ? (
-                      <AutomationsPanel client={client} onOpenSession={openAutomationSession} />
+                      <div className="flex flex-col">
+                        {/* In-flow row, not an absolute overlay: the panel's own
+                            header puts "New automation" in the same top-right
+                            corner, so a floating button would cover it. */}
+                        <div className="mx-auto flex w-full max-w-5xl justify-end px-3 pt-3 sm:px-5">
+                          <button
+                            type="button"
+                            className="rounded-sm border border-border bg-background px-2 py-1 text-[12px] text-muted-foreground shadow-sm hover:bg-accent"
+                            onClick={() => setAutomationsPageOpen(false)}
+                          >
+                            Back to chat
+                          </button>
+                        </div>
+                        <AutomationsPanel
+                          client={client}
+                          onOpenSession={openAutomationSession}
+                        />
+                      </div>
                     ) : toolMetricsPageOpen ? (
                       <ToolMetricsView
                         client={client}
@@ -598,21 +614,10 @@ export function App() {
                         sessionId={workgraphTabId}
                       />
                     ) : (
-                      <>
-                        <ChatView />
-                      </>
+                      <ChatView />
                     )}
                   </main>
                 </TodoPillShift>
-                {automationsPageOpen && (
-                  <button
-                    type="button"
-                    className="absolute right-4 top-4 z-10 rounded-sm border border-border bg-background px-2 py-1 text-[12px] text-muted-foreground shadow-sm hover:bg-accent"
-                    onClick={() => setAutomationsPageOpen(false)}
-                  >
-                    Back to chat
-                  </button>
-                )}
                 {/* 计划进度胶囊：聊天视口右上角常驻（有计划时才渲染），
                   无需打开右侧栏即可看到当轮计划完成度。外层 relative
                   包裹层锚定 <main>（不含 SessionTabBar），悬浮在消息流

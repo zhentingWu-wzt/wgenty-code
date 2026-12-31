@@ -83,7 +83,11 @@ export function SessionTabBar() {
   if (openTabs.length === 0) return null;
 
   return (
-    <div className="flex h-9 shrink-0 items-stretch border-b border-border bg-sidebar">
+    // `min-h-9` rather than a fixed `h-9`: an origin tab carries a second
+    // line (name + trigger time) and the strip below is `overflow-x-auto`,
+    // which clips the vertical axis too. A fixed bar height would hide the
+    // origin row entirely.
+    <div className="flex min-h-9 shrink-0 items-stretch border-b border-border bg-sidebar">
       <div className="flex min-w-0 flex-1 items-end gap-0.5 overflow-x-auto px-1">
         {openTabs.map((id) => {
           const isSubagent = id.startsWith(SUBAGENT_PREFIX);
@@ -125,7 +129,7 @@ export function SessionTabBar() {
               }}
               className={cn(
                 "group flex min-h-8 max-w-40 cursor-pointer items-center gap-1.5 rounded-t-md border border-b-0 border-transparent px-2.5 text-[12px]",
-                origin && "h-12 max-w-80 flex-col items-start justify-center gap-0.5 py-1",
+                origin && "min-h-12 max-w-80 shrink-0 py-1",
                 active
                   ? "border-border bg-background text-foreground"
                   : "text-muted-foreground hover:bg-accent",
@@ -151,7 +155,12 @@ export function SessionTabBar() {
                   )}
                 />
               )}
-              <div className="flex min-w-0 max-w-full items-center gap-1.5">
+              <div
+                className={cn(
+                  "flex min-w-0 max-w-full items-center gap-1.5",
+                  origin && "flex-col items-start gap-0.5",
+                )}
+              >
                 <span
                   className="truncate"
                   title={
@@ -160,20 +169,20 @@ export function SessionTabBar() {
                 >
                   {previewLabel ?? diffLabel ?? title}
                 </span>
+                {origin && (
+                  <span
+                    aria-label={`${origin.label.replace(" · ", " ")} session origin`}
+                    className="max-w-full truncate text-[10px] leading-none text-primary"
+                  >
+                    {origin.label}
+                    {origin.triggeredAt && (
+                      <time dateTime={origin.triggeredAt}>
+                        {` · ${formatAutomationTriggeredAt(origin.triggeredAt)}`}
+                      </time>
+                    )}
+                  </span>
+                )}
               </div>
-              {origin && (
-                <span
-                  aria-label={`${origin.label.replace(" · ", " ")} session origin`}
-                  className="max-w-full text-[10px] leading-none text-primary"
-                >
-                  {origin.label}
-                  {origin.triggeredAt && (
-                    <time dateTime={origin.triggeredAt}>
-                      {` · ${formatAutomationTriggeredAt(origin.triggeredAt)}`}
-                    </time>
-                  )}
-                </span>
-              )}
               <button
                 type="button"
                 data-close

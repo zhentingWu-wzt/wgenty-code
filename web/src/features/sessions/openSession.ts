@@ -1,3 +1,10 @@
+import type { SessionInfo, SessionResponse } from "../../api/types";
+import type { DaemonClient } from "../../api/client";
+import { sessionMessagesToDisplay } from "../../agent/sessionLoad";
+import { loadSessionUsage } from "../../agent/sessionUsage";
+import { useSessionManager, type SessionEntry } from "../../state/sessionManager";
+import { useUiStore } from "../../state/uiStore";
+
 interface OpenOperation {
   signals: Set<AbortSignal | undefined>;
   promise: Promise<OpenedDaemonSession | null>;
@@ -54,13 +61,6 @@ async function loadAndHydrate(
     automationTriggeredAt: origin?.triggeredAt ?? null,
   };
 }
-import type { SessionInfo, SessionResponse } from "../../api/types";
-import type { DaemonClient } from "../../api/client";
-import { sessionMessagesToDisplay } from "../../agent/sessionLoad";
-import { loadSessionUsage } from "../../agent/sessionUsage";
-import { useSessionManager, type SessionEntry } from "../../state/sessionManager";
-import { useUiStore } from "../../state/uiStore";
-
 export interface AutomationSessionOrigin {
   label: string;
   automationId: string | null;
@@ -69,10 +69,48 @@ export interface AutomationSessionOrigin {
 
 const origins = new Map<string, AutomationSessionOrigin>();
 
+function sameOrigin(
+  a: AutomationSessionOrigin | null,
+  b: AutomationSessionOrigin | null,
+): boolean {
+  return (
+    a?.label === b?.label &&
+    a?.automationId === b?.automationId &&
+    a?.triggeredAt === b?.triggeredAt
+  );
+}
+
 function setOrigin(sessionId: string, origin: AutomationSessionOrigin | null) {
-  if (origin) origins.set(sessionId, origin);
-  else origins.delete(sessionId);
-  useUiStore.getState().bumpSessionOriginsRevision();
+  const pruned = pruneOrigins();
+  const previous = origins.get(sessionId) ?? null;
+  // Reopening the same session must not churn tab-title subscribers.
+  const changed = !sameOrigin(previous, origin);
+  if (changed) {
+    if (origin) origins.set(sessionId, origin);
+    else origins.delete(sessionId);
+  }
+  if (pruned || changed) useUiStore.getState().bumpSessionOriginsRevision();
+}
+
+/** Origins live beside `sessionManager.entries`; drop bookkeeping for entries
+ * that were closed or deleted so the Map cannot grow without bound and a
+ * later session reusing the id cannot inherit a stale badge.
+ *
+ * Only ever called from the open/commit path — never from a render-time
+ * getter, which must stay side-effect free. */
+function pruneOrigins(): boolean {
+  if (origins.size === 0) return false;
+  const live = new Set(
+    Object.values(useSessionManager.getState().entries).map((entry) => entry.id),
+  );
+  let changed = false;
+  for (const id of [...origins.keys()]) {
+    if (!live.has(id)) {
+      origins.delete(id);
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 function metadataString(metadata: Record<string, unknown> | undefined, key: string): string | null {
@@ -108,8 +146,15 @@ export function getAutomationSessionOrigin(sessionId: string): AutomationSession
 /** Wire timestamps stay authoritative; the title uses a compact, visible form
  * rather than hiding the trigger time in a hover tooltip. */
 export function formatAutomationTriggeredAt(value: string): string {
-  if (value.length >= 16)
+  // `triggered_at` is untrusted daemon metadata. Only the plain ASCII ISO
+  // prefix has fixed offsets; anything else is shown verbatim so it can never
+  // be sliced into mojibake. Mirrors the TUI `format_triggered_at`.
+  // Plain-ASCII check (charCodeAt keeps this free of a control-character
+  // regex, which eslint's `no-control-regex` rejects).
+  const isAscii = [...value].every((char) => char.charCodeAt(0) < 0x80);
+  if (value.length >= 16 && isAscii) {
     return `${value.slice(5, 7)}/${value.slice(8, 10)} ${value.slice(11, 16)}`;
+  }
   return value;
 }
 

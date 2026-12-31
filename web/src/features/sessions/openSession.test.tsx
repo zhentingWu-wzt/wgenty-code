@@ -2,7 +2,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DaemonClient } from "../../api/client";
 import type { SessionInfo, SessionResponse } from "../../api/types";
 import { useSessionManager } from "../../state/sessionManager";
-import { automationSessionLabel, openDaemonSession } from "./openSession";
+import { useUiStore } from "../../state/uiStore";
+import {
+  automationSessionLabel,
+  automationSessionOrigin,
+  formatAutomationTriggeredAt,
+  getAutomationSessionOrigin,
+  openDaemonSession,
+} from "./openSession";
 
 const usage = {
   calls: 2,
@@ -86,6 +93,25 @@ describe("openDaemonSession", () => {
 
     expect(opened?.automationLabel).toBeNull();
     expect(automationSessionLabel({ future_only: true })).toBeNull();
+  });
+
+  it("labels an unnamed automation session without inventing a name", () => {
+    expect(automationSessionLabel({ origin: "automation" })).toBe("Automation");
+    expect(
+      automationSessionLabel({ origin: "automation", automation_id: "a1" }),
+    ).toBe("Automation · a1");
+  });
+
+  it("formats triggered_at safely for non-ASCII, short and empty values", () => {
+    expect(formatAutomationTriggeredAt("2026-12-29T09:00:00Z")).toBe("12/29 09:00");
+    // Untrusted daemon metadata must not be sliced into a panic or mojibake.
+    // A non-ASCII value long enough to pass the byte-length guard must not be
+    // sliced at fixed offsets into mojibake.
+    const localized = "二零二六年十二月二十九日 09:00:00";
+    expect(formatAutomationTriggeredAt(localized)).toBe(localized);
+    expect(formatAutomationTriggeredAt("2026-12")).toBe("2026-12");
+    expect(formatAutomationTriggeredAt("")).toBe("");
+    expect(automationSessionOrigin({ origin: "automation" })?.triggeredAt).toBeNull();
   });
 
   it("accepts an already loaded automation response without loading it twice", async () => {
@@ -197,5 +223,34 @@ describe("openDaemonSession", () => {
 
     expect(await opening).toBeNull();
     expect(useSessionManager.getState()).toMatchObject({ entries: {}, order: [], activeId: null });
+  });
+
+  it("does not bump the origin revision when the origin is unchanged", async () => {
+    const client = clientWith(full());
+    await openDaemonSession(client, info());
+    const before = useUiStore.getState().sessionOriginsRevision;
+
+    await openDaemonSession(client, info(), { full: full() });
+
+    expect(useUiStore.getState().sessionOriginsRevision).toBe(before);
+  });
+
+  it("drops origin bookkeeping for sessions that no longer exist", async () => {
+    const client = clientWith(full());
+    const opened = await openDaemonSession(client, info());
+    expect(getAutomationSessionOrigin(opened!.entry.id)).not.toBeNull();
+
+    useSessionManager.getState().removeSession(opened!.entry.id);
+    await openDaemonSession(
+      clientWith(
+        full({
+          id: "other-session",
+          metadata: { origin: "interactive" },
+        }),
+      ),
+      info({ id: "other-session" }),
+    );
+
+    expect(getAutomationSessionOrigin("automation-session")).toBeNull();
   });
 });

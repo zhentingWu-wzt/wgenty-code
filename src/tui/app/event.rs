@@ -3446,6 +3446,62 @@ mod tests {
         );
     }
 
+    /// Malformed origin metadata must still render: a localized / truncated
+    /// `triggered_at` used to panic inside `SessionOrigin::label` and take the
+    /// whole TUI down while loading a session.
+    #[tokio::test]
+    async fn loaded_session_with_malformed_origin_metadata_still_renders() {
+        let output = load_session_title(
+            Some(serde_json::json!({
+                "origin": "automation",
+                "automation_name": "站会",
+                "triggered_at": "二零二六年十二月二十九日 09:00:00"
+            })),
+            false,
+            true,
+        )
+        .await;
+        // Wide CJK glyphs are laid out with inter-cell spacing by the test
+        // terminal backend, so compare the visible text without layout gaps.
+        let visible: String = output.chars().filter(|ch| !ch.is_whitespace()).collect();
+        assert!(
+            visible.contains("站会"),
+            "session title is visible: {output}"
+        );
+        assert!(
+            output.contains("Automation"),
+            "origin is still visible: {output}"
+        );
+        assert!(
+            output.contains("Ready"),
+            "the session stays usable: {output}"
+        );
+    }
+
+    /// An unnamed automation (no `automation_name` / `automation_id`) keeps a
+    /// bare "Automation" badge instead of inventing a placeholder name.
+    #[tokio::test]
+    async fn loaded_unnamed_automation_session_shows_bare_badge() {
+        let output = load_session_title(
+            Some(serde_json::json!({"origin": "automation"})),
+            false,
+            true,
+        )
+        .await;
+        assert!(
+            output.contains("Automation"),
+            "origin badge is visible: {output}"
+        );
+        assert!(
+            !output.contains("Automation · automation"),
+            "no placeholder name is invented: {output}"
+        );
+        assert!(
+            output.contains("Ready"),
+            "the session stays usable: {output}"
+        );
+    }
+
     #[tokio::test]
     async fn shell_output_signal_death_renders_terminated_line() {
         let mut app = build_app();
