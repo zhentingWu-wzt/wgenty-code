@@ -80,6 +80,11 @@ struct GroupRecord {
     deadline_at: Instant,
     child_ids: HashSet<AgentId>,
     results: HashMap<AgentId, ChildResult>,
+    /// Children whose entry in `results` was synthesized by
+    /// [`TaskGroupStore::expire_due_groups`] as a timeout placeholder. A real
+    /// terminal result for one of these may replace the placeholder instead of
+    /// being rejected as a late result.
+    synthetic_timeouts: HashSet<AgentId>,
     lifecycle: GroupLifecycle,
 }
 
@@ -177,6 +182,12 @@ impl TaskGroupStore {
     }
 
     /// Records the terminal result of one directly registered child.
+    ///
+    /// Once a group expires, new children are still rejected, but a real
+    /// terminal result for a child whose slot holds only the synthetic timeout
+    /// placeholder is accepted and replaces that placeholder. This keeps a
+    /// successful child from being reported to the parent as a timeout when
+    /// its result lands after the group deadline.
     pub async fn record_result(
         &self,
         group_id: &TaskGroupId,
@@ -185,24 +196,29 @@ impl TaskGroupStore {
         let mut state = self.inner.write().await;
         Self::ensure_group_current(&state, group_id)?;
         let group = Self::group_mut(&mut state, group_id)?;
-        if group.lifecycle != GroupLifecycle::Active {
-            return Err(TaskGroupError::GroupClosed {
-                group_id: group_id.as_str().to_owned(),
-                child_id: result.child_id.as_str().to_owned(),
-            });
-        }
         if !group.child_ids.contains(&result.child_id) {
             return Err(TaskGroupError::ChildNotRegistered {
                 group_id: group_id.as_str().to_owned(),
                 child_id: result.child_id.as_str().to_owned(),
             });
         }
-        if group.results.contains_key(&result.child_id) {
+        let has_real_result = group.results.contains_key(&result.child_id)
+            && !group.synthetic_timeouts.contains(&result.child_id);
+        if has_real_result {
             return Err(TaskGroupError::ResultAlreadyRecorded {
                 group_id: group_id.as_str().to_owned(),
                 child_id: result.child_id.as_str().to_owned(),
             });
         }
+        if group.lifecycle != GroupLifecycle::Active
+            && !group.synthetic_timeouts.contains(&result.child_id)
+        {
+            return Err(TaskGroupError::GroupClosed {
+                group_id: group_id.as_str().to_owned(),
+                child_id: result.child_id.as_str().to_owned(),
+            });
+        }
+        group.synthetic_timeouts.remove(&result.child_id);
         group.results.insert(result.child_id.clone(), result);
         Ok(())
     }
@@ -272,6 +288,11 @@ impl TaskGroupStore {
     }
 
     /// Converts every unfinished child in an expired active group to a timeout.
+    ///
+    /// Results already recorded before expiry are left untouched; only
+    /// children with no result get a synthetic timeout placeholder. The
+    /// placeholder is tracked in `synthetic_timeouts` so a real terminal
+    /// result arriving later can replace it (see [`Self::record_result`]).
     pub async fn expire_due_groups(&self, now: Instant) -> Result<usize, TaskGroupError> {
         let mut state = self.inner.write().await;
         let mut expired_children = 0;
@@ -289,6 +310,7 @@ impl TaskGroupStore {
                 .collect();
             expired_children += unfinished.len();
             for child_id in unfinished {
+                group.synthetic_timeouts.insert(child_id.clone());
                 group.results.insert(
                     child_id.clone(),
                     ChildResult {
@@ -488,6 +510,7 @@ impl TaskGroupStore {
                 deadline_at,
                 child_ids: HashSet::new(),
                 results: HashMap::new(),
+                synthetic_timeouts: HashSet::new(),
                 lifecycle: GroupLifecycle::Active,
             },
         );
@@ -1031,7 +1054,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn expired_group_rejects_new_children_and_late_results() {
+    async fn expired_group_rejects_new_children_but_accepts_real_terminal_over_timeout_placeholder()
+    {
         let store = TaskGroupStore::default();
         let group = create_root_group(
             &store,
@@ -1046,16 +1070,75 @@ mod tests {
             .await
             .unwrap();
 
+        // New children are still rejected after expiry.
         assert!(matches!(
             store.add_child(&group, AgentId::new("b")).await,
             Err(TaskGroupError::GroupClosed { .. })
         ));
+
+        // A real terminal result replaces the synthetic timeout placeholder
+        // instead of being rejected, so a completed child is never reported
+        // as a timeout.
+        store
+            .record_result(&group, result("a", ChildTerminalStatus::Completed))
+            .await
+            .unwrap();
+
+        // Once the real terminal is recorded, a duplicate is still rejected.
         assert!(matches!(
             store
-                .record_result(&group, result("a", ChildTerminalStatus::Completed))
+                .record_result(&group, result("a", ChildTerminalStatus::Failed))
                 .await,
-            Err(TaskGroupError::GroupClosed { .. })
+            Err(TaskGroupError::ResultAlreadyRecorded { .. })
         ));
+
+        let delivery = store
+            .claim_ready(&SessionId::new("s"), 0)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(delivery.results[0].status, ChildTerminalStatus::Completed);
+    }
+
+    #[tokio::test]
+    async fn real_result_recorded_before_expiry_is_not_rewritten() {
+        let store = TaskGroupStore::default();
+        let group = create_root_group(
+            &store,
+            "turn-1",
+            0,
+            tokio::time::Instant::now() - Duration::from_secs(1),
+        )
+        .await;
+        store.add_child(&group, AgentId::new("a")).await.unwrap();
+        store.add_child(&group, AgentId::new("b")).await.unwrap();
+        store
+            .record_result(&group, result("a", ChildTerminalStatus::Completed))
+            .await
+            .unwrap();
+
+        store
+            .expire_due_groups(tokio::time::Instant::now())
+            .await
+            .unwrap();
+
+        let delivery = store
+            .claim_ready(&SessionId::new("s"), 0)
+            .await
+            .unwrap()
+            .unwrap();
+        let by_id: std::collections::HashMap<_, _> = delivery
+            .results
+            .iter()
+            .map(|r| (r.child_id.as_str().to_owned(), r))
+            .collect();
+        assert_eq!(
+            by_id["a"].status,
+            ChildTerminalStatus::Completed,
+            "a real terminal recorded before expiry must survive the sweep"
+        );
+        assert_eq!(by_id["b"].status, ChildTerminalStatus::Failed);
+        assert_eq!(by_id["b"].error_code.as_deref(), Some("timeout"));
     }
 
     #[tokio::test]
