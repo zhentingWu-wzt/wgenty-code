@@ -131,20 +131,20 @@ export function App() {
     return () => window.removeEventListener("hashchange", syncFromHash);
   }, [setUsagePageOpen, setToolMetricsPageOpen, setAutomationsPageOpen]);
 
-  const hashEffectMountedRef = useRef(false);
   useEffect(() => {
-    // Mounting is never a navigation: the hash→state effect above has not
-    // necessarily applied the deep-link value yet, so acting here would clear
-    // the deep-linked hash and then push it back — an extra history entry.
-    if (!hashEffectMountedRef.current) {
-      hashEffectMountedRef.current = true;
-      return;
-    }
-    const targetHash = automationsPageOpen
+    // Read the live store instead of the render closure: StrictMode re-runs
+    // this effect with the same closure, where the captured page flags are
+    // stale (false) even though the deep-linked hash is already correct.
+    const {
+      automationsPageOpen: automationsOpen,
+      toolMetricsPageOpen: toolMetricsOpen,
+      usagePageOpen: usageOpen,
+    } = useUiStore.getState();
+    const targetHash = automationsOpen
       ? "#/automations"
-      : toolMetricsPageOpen
+      : toolMetricsOpen
         ? "#/tool-metrics"
-        : usagePageOpen
+        : usageOpen
           ? "#/usage"
           : null;
     // Always compare against the live location: a hashchange that re-derived
@@ -575,10 +575,7 @@ export function App() {
                             Back to chat
                           </button>
                         </div>
-                        <AutomationsPanel
-                          client={client}
-                          onOpenSession={openAutomationSession}
-                        />
+                        <AutomationsPanel client={client} onOpenSession={openAutomationSession} />
                       </div>
                     ) : toolMetricsPageOpen ? (
                       <ToolMetricsView

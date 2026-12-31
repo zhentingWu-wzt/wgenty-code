@@ -66,7 +66,12 @@ async function renderAutomationTab() {
   render(<SessionTabBar />);
   const origin = screen.getByLabelText("Automation standup session origin");
   const tab = origin.closest("[data-active]") as HTMLElement;
-  return { origin, tab, strip: tab.parentElement as HTMLElement, bar: tab.parentElement!.parentElement as HTMLElement };
+  return {
+    origin,
+    tab,
+    strip: tab.parentElement as HTMLElement,
+    bar: tab.parentElement!.parentElement as HTMLElement,
+  };
 }
 
 describe("SessionTabBar", () => {

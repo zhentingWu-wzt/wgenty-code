@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useLayoutEffect } from "react";
+import { useLayoutEffect, StrictMode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { DaemonClient } from "./api/client";
@@ -615,6 +615,42 @@ describe("App welcome screen", () => {
 
     await user.click(screen.getByRole("button", { name: "Back to chat" }));
     expect(window.location.hash).toBe("");
+  });
+
+  it("keeps an automations deep-link and its history entry under StrictMode", async () => {
+    vi.spyOn(DaemonClient.prototype, "listAutomations").mockResolvedValue({ automations: [] });
+    window.location.hash = "#/automations";
+    const startLength = window.history.length;
+    render(
+      <StrictMode>
+        <App />
+      </StrictMode>,
+    );
+    expect(
+      await screen.findByText("No automations yet. Create one to schedule a prompt."),
+    ).toBeInTheDocument();
+
+    // StrictMode double-invokes effects with the same closure; the second run
+    // must still read the live page state instead of clearing the hash and
+    // pushing it back as an extra history entry.
+    expect(window.location.hash).toBe("#/automations");
+    expect(window.history.length).toBe(startLength);
+    expect(useUiStore.getState().automationsPageOpen).toBe(true);
+  });
+
+  it("keeps a usage deep-link and its history entry under StrictMode", async () => {
+    window.location.hash = "#/usage";
+    const startLength = window.history.length;
+    render(
+      <StrictMode>
+        <App />
+      </StrictMode>,
+    );
+    expect(await screen.findByRole("heading", { name: "Usage statistics" })).toBeInTheDocument();
+
+    expect(window.location.hash).toBe("#/usage");
+    expect(window.history.length).toBe(startLength);
+    expect(useUiStore.getState().usagePageOpen).toBe(true);
   });
 
   it("keeps the automations 'Back to chat' control out of the panel's own header row", async () => {

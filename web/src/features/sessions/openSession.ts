@@ -69,10 +69,7 @@ export interface AutomationSessionOrigin {
 
 const origins = new Map<string, AutomationSessionOrigin>();
 
-function sameOrigin(
-  a: AutomationSessionOrigin | null,
-  b: AutomationSessionOrigin | null,
-): boolean {
+function sameOrigin(a: AutomationSessionOrigin | null, b: AutomationSessionOrigin | null): boolean {
   return (
     a?.label === b?.label &&
     a?.automationId === b?.automationId &&

@@ -97,9 +97,9 @@ describe("openDaemonSession", () => {
 
   it("labels an unnamed automation session without inventing a name", () => {
     expect(automationSessionLabel({ origin: "automation" })).toBe("Automation");
-    expect(
-      automationSessionLabel({ origin: "automation", automation_id: "a1" }),
-    ).toBe("Automation · a1");
+    expect(automationSessionLabel({ origin: "automation", automation_id: "a1" })).toBe(
+      "Automation · a1",
+    );
   });
 
   it("formats triggered_at safely for non-ASCII, short and empty values", () => {
