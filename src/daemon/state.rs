@@ -937,6 +937,10 @@ pub struct DaemonState {
     /// Readers take the latest line per `run_id`, so a run's `running` row is
     /// superseded by its terminal row without rewriting the file.
     pub automation_runs: Arc<crate::daemon::automations::store::RunLog>,
+    /// IM connector runtime manager. Constructed here but **never spawned**:
+    /// `bind_state` + `reconcile` are called by the production startup point
+    /// (`start_connectors`); tests that build a `DaemonState` stay inert.
+    pub connectors: Arc<crate::daemon::connectors::ConnectorManager>,
     /// Process-local claim for the single active production scheduler loop.
     automation_scheduler_started: Arc<AtomicBool>,
     /// Per-session event sequence counters. `SessionEvent.seq` must be
@@ -1705,6 +1709,12 @@ impl DaemonState {
                 .join("automations")
                 .join("runs.jsonl"),
         ));
+        // Connector manager: constructed only — no spawn here. Production
+        // startup (`start_connectors`, Task 2.3) binds the state and reconciles
+        // the desired platforms; an all-`None` builder means "no platform
+        // available in this build/config".
+        let connectors =
+            crate::daemon::connectors::ConnectorManager::new(Box::new(|_platform, _| None));
 
         Self {
             app_state,
@@ -1757,6 +1767,7 @@ impl DaemonState {
             session_runs: crate::daemon::run_loop::RunRegistry::new(),
             automation_store,
             automation_runs,
+            connectors,
             automation_scheduler_started: Arc::new(AtomicBool::new(false)),
             session_seq_counters: Arc::new(std::sync::RwLock::new(HashMap::new())),
             session_buffers: Arc::new(std::sync::RwLock::new(HashMap::new())),
