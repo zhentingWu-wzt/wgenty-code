@@ -2,6 +2,7 @@
 change: automations-scheduler
 design-doc: docs/superpowers/specs/2026-12-29-automations-scheduler-design.md
 base-ref: 21b0a9fd31938bd0d108cdc8909c62b59af77249
+archived-with: 2026-12-31-automations-scheduler
 ---
 # Automations Scheduler Implementation Plan
 
@@ -36,6 +37,7 @@ base-ref: 21b0a9fd31938bd0d108cdc8909c62b59af77249
 - release 基线已核实：`target/release/wgenty-code` = **31,790,384 bytes**。本计划编写阶段不重编译；执行末尾运行 `cargo build --release` 和 `stat -f '%z' target/release/wgenty-code`（Linux 用 `stat -c '%s'`），增量必须 ≤ **512,000 bytes**。超限不得静默放宽 DST 规格，必须回到 OpenSpec design D1 请求重新确认。
 - 最终质量门：`cargo fmt --all -- --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --all`、`cd web && npm test -- --run`、`cd web && npm run typecheck`、`openspec validate automations-scheduler --strict` 全部通过。
 
+archived-with: 2026-12-31-automations-scheduler
 ---
 
 ## File Map
@@ -222,6 +224,7 @@ git add Cargo.toml Cargo.lock src/daemon/mod.rs src/daemon/automations/mod.rs sr
 git commit -m "feat(daemon): add automation model and cron validation"
 ```
 
+archived-with: 2026-12-31-automations-scheduler
 ---
 
 ### Task 2: 定义原子持久化与历史 JSONL
@@ -339,6 +342,7 @@ git add src/daemon/automations/mod.rs src/daemon/automations/store.rs
 git commit -m "feat(daemon): persist automation definitions and run history"
 ```
 
+archived-with: 2026-12-31-automations-scheduler
 ---
 
 ### Task 3: 抽取既有 session/worktree/mode internal，保持 HTTP 行为
@@ -403,6 +407,7 @@ git add src/daemon/handlers/sessions.rs src/daemon/models.rs src/daemon/session_
 git commit -m "refactor(daemon): extract reusable session execution helpers"
 ```
 
+archived-with: 2026-12-31-automations-scheduler
 ---
 
 ### Task 4: 可预分配 daemon run id 与准确的取消终态
@@ -492,6 +497,7 @@ git add src/daemon/run_loop.rs src/daemon/state.rs src/tui/app/server_side.rs we
 git commit -m "refactor(daemon): preserve supplied run ids and cancellation reasons"
 ```
 
+archived-with: 2026-12-31-automations-scheduler
 ---
 
 ### Task 5: precheck 可信执行与 skipped_precheck
@@ -590,6 +596,7 @@ git add src/daemon/automations/runner.rs src/daemon/automations/mod.rs
 git commit -m "feat(daemon): run automation prechecks through trusted tools"
 ```
 
+archived-with: 2026-12-31-automations-scheduler
 ---
 ### Task 6: Runner 目标解析、worktree 回退、Fresh/Reuse 与 post_run
 
@@ -704,6 +711,7 @@ git add src/daemon/automations/runner.rs src/daemon/state.rs src/daemon/handlers
 git commit -m "feat(daemon): execute automation runs through existing sessions"
 ```
 
+archived-with: 2026-12-31-automations-scheduler
 ---
 
 ### Task 7: 按 daemon run_id 过滤终态 watcher、通知与状态装配
@@ -808,6 +816,7 @@ git add src/daemon/automations/runner.rs src/daemon/automations/handlers.rs src/
 git commit -m "feat(daemon): record automation terminal events and notifications"
 ```
 
+archived-with: 2026-12-31-automations-scheduler
 ---
 
 ### Task 8: 分钟 scheduler、grace、幂等与 daemon 启动
@@ -910,6 +919,7 @@ git add src/daemon/automations/scheduler.rs src/daemon/automations/mod.rs src/da
 git commit -m "feat(daemon): schedule enabled automations with missed-run grace"
 ```
 
+archived-with: 2026-12-31-automations-scheduler
 ---
 ### Task 9: AutomationService 与受保护 REST CRUD/Run/Rerun
 
@@ -1022,6 +1032,7 @@ git add src/daemon/automations/handlers.rs src/daemon/automations/runner.rs src/
 git commit -m "feat(daemon): expose protected automation management api"
 ```
 
+archived-with: 2026-12-31-automations-scheduler
 ---
 
 ### Task 10: agent `automation_manage` 工具共享管理逻辑
@@ -1115,6 +1126,7 @@ git add src/tools/meta/automation_manage.rs src/tools/meta/mod.rs src/tools/mod.
 git commit -m "feat(tools): add agent automation management tool"
 ```
 
+archived-with: 2026-12-31-automations-scheduler
 ---
 
 ### Task 11: CLI 全子命令、cron 语法糖与唯一名称解析
@@ -1206,6 +1218,7 @@ git add src/cli/mod.rs src/cli/args.rs src/cli/automation_admin.rs src/main.rs t
 git commit -m "feat(cli): add automation management commands"
 ```
 
+archived-with: 2026-12-31-automations-scheduler
 ---
 ### Task 12: Web API 类型与完整客户端
 
@@ -1274,6 +1287,7 @@ git add web/src/api/types.ts web/src/api/client.ts web/src/api/client.test.ts
 git commit -m "feat(web): add automation api client types"
 ```
 
+archived-with: 2026-12-31-automations-scheduler
 ---
 
 ### Task 13: Web Automations 面板、yolo 确认与事件刷新
@@ -1377,6 +1391,7 @@ git add web/src/features/automations
 git commit -m "feat(web): add automation management panel"
 ```
 
+archived-with: 2026-12-31-automations-scheduler
 ---
 
 ### Task 14: Web 真实导航与自动化 session 来源展示
@@ -1467,6 +1482,7 @@ git add web/src/state/uiStore.ts web/src/components/layout/AppTopbar.tsx web/src
 git commit -m "feat(web): integrate automation navigation and session origins"
 ```
 
+archived-with: 2026-12-31-automations-scheduler
 ---
 ### Task 15: 真实端到端流程、双 TUI 回归与发布文档
 
@@ -1584,6 +1600,7 @@ git add docs/API.md docs/AUTOMATIONS.md CHANGELOG.md openspec/changes/automation
 git commit -m "docs: document automation scheduler and release verification"
 ```
 
+archived-with: 2026-12-31-automations-scheduler
 ---
 
 ## Canonical Spec 场景覆盖表

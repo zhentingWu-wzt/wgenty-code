@@ -77,7 +77,7 @@ TBD - created by archiving change daemon-session-orchestration. Update Purpose a
 
 ### Requirement: 向后兼容
 
-现有端点（server-side run/events/cancel 与旧 chat_stream/tools 路径）MUST 保持原语义可用；TUI 的 client-side 与 server-side 两种模式行为均不变。TUI **默认** SHALL 使用 server-side loop；回退开关为设置项 `agent.client_side_loop`（布尔，默认 `false`，`true` 表示默认走客户端 loop）。client-side loop MUST 仍可经 `/server-side` 切换使用，且切换后对话、工具执行、审批、`/undo`、plan mode、subagent 面板等能力 SHALL 与切换前一致。
+现有端点（server-side run/events/cancel 与旧 chat_stream/tools 路径）MUST 保持原语义可用；TUI 的 client-side 与 server-side 两种模式行为均不变。调度器创建的 session SHALL 与手动 session 走完全相同的 run/events/cancel 路径，仅额外携带 `origin: "automation"` 与 `automation_id` 元数据；现有客户端读取这些 session 时未识别该元数据 MUST 不影响展示与操作。
 
 #### Scenario: 双模式回归
 
@@ -108,6 +108,12 @@ TBD - created by archiving change daemon-session-orchestration. Update Purpose a
 - **THEN** `/undo` 能列出并回滚本 turn 的文件改动
 - **AND** plan mode 能阻止写工具并展示计划
 - **AND** 子代理运行时其进度在 subagent 面板可见
+
+#### Scenario: 自动化 session 可被现有客户端打开
+
+- **WHEN** TUI/Web 打开一个由自动化创建的 session
+- **THEN** 历史与事件正常加载
+- **AND** 界面显示其来源为自动化（名称 + 触发时间）
 
 ### Requirement: 普通 daemon 运行自动摘要压缩
 

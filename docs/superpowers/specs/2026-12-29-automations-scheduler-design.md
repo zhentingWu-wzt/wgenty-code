@@ -2,6 +2,8 @@
 comet_change: automations-scheduler
 role: technical-design
 canonical_spec: openspec
+archived-with: 2026-12-31-automations-scheduler
+status: final
 ---
 
 # Automations Scheduler 技术设计
