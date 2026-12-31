@@ -71,8 +71,10 @@ impl App {
         // Input column width ≈ full area; mode label row sits under the box.
         let input_box_height = self.input_box.preferred_height(area.width);
         let input_section_height = input_box_height.saturating_add(1); // + mode label
+        let session_title_height = u16::from(self.session_origin.is_some());
         let constraints: Vec<Constraint> = if show_panel {
             vec![
+                Constraint::Length(session_title_height),
                 Constraint::Min(3),
                 Constraint::Length(panel_height),
                 Constraint::Length(1),
@@ -82,6 +84,7 @@ impl App {
             ]
         } else {
             vec![
+                Constraint::Length(session_title_height),
                 Constraint::Min(3),
                 Constraint::Length(1),
                 Constraint::Length(if has_status_bar { status_bar_height } else { 0 }),
@@ -93,13 +96,28 @@ impl App {
             .direction(Direction::Vertical)
             .constraints(constraints)
             .split(area);
-        let chat_idx = 0;
-        let panel_idx = if show_panel { 1 } else { 0 };
-        let status_idx = if show_panel { 2 } else { 1 };
-        let status_bar_idx = if show_panel { 3 } else { 2 };
-        let pending_idx = if show_panel { 4 } else { 3 };
-        let input_idx = if show_panel { 5 } else { 4 };
+        let chat_idx = 1;
+        let panel_idx = if show_panel { 2 } else { 1 };
+        let status_idx = if show_panel { 3 } else { 2 };
+        let status_bar_idx = if show_panel { 4 } else { 3 };
+        let pending_idx = if show_panel { 5 } else { 4 };
+        let input_idx = if show_panel { 6 } else { 5 };
         let main_area = layout[chat_idx];
+        if let Some(origin) = &self.session_origin {
+            f.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled(
+                        format!(" {}", self.session_name),
+                        Style::default().add_modifier(ratatui::style::Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        format!("  {}", origin.label()),
+                        Style::default().fg(theme::DIM),
+                    ),
+                ])),
+                layout[0],
+            );
+        }
         // Determine if Inspector should be visible
         let inspector_shown =
             self.inspector.visible && self.subagent_focus.is_none() && f.area().width >= 80;

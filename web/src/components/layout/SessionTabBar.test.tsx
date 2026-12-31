@@ -1,9 +1,11 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionTabBar } from "./SessionTabBar";
 import { useSessionManager } from "../../state/sessionManager";
 import { useUiStore } from "../../state/uiStore";
+import { DaemonClient } from "../../api/client";
+import { openDaemonSession } from "../../features/sessions/openSession";
 
 function seed() {
   const mgr = useSessionManager.getState();
@@ -27,7 +29,10 @@ describe("SessionTabBar", () => {
     render(<SessionTabBar />);
     expect(screen.getByText("Alpha")).toBeInTheDocument();
     expect(screen.getByText("Beta")).toBeInTheDocument();
-    expect(screen.getByText("Alpha").closest("[data-active]")).toHaveAttribute("data-active", "true");
+    expect(screen.getByText("Alpha").closest("[data-active]")).toHaveAttribute(
+      "data-active",
+      "true",
+    );
   });
 
   it("clicking a tab activates its session", async () => {
@@ -54,5 +59,53 @@ describe("SessionTabBar", () => {
     fireEvent.click(screen.getByText("Work Graph"));
     expect(useUiStore.getState().activeTabId).toBe("workgraph:s1");
     expect(useSessionManager.getState().activeId).toBeNull(); // 不动活跃会话
+  });
+
+  it("shows an automation name and triggered time in the real session title area", async () => {
+    vi.spyOn(DaemonClient.prototype, "getUsageSummary").mockResolvedValue({ groups: [] } as never);
+    await openDaemonSession(
+      new DaemonClient(),
+      {
+        id: "automation-session",
+        name: "Scheduled standup",
+        status: "Active",
+        created_at: "2026-12-29T09:00:00Z",
+        updated_at: "2026-12-29T09:01:00Z",
+        message_count: 0,
+      },
+      {
+        full: {
+          id: "automation-session",
+          name: "Scheduled standup",
+          created_at: "2026-12-29T09:00:00Z",
+          updated_at: "2026-12-29T09:01:00Z",
+          messages: [],
+          ui_messages: [],
+          metadata: {
+            origin: "automation",
+            automation_name: "standup",
+            triggered_at: "2026-12-29T09:00:00Z",
+          },
+        },
+      },
+    );
+    useUiStore.setState({
+      openTabs: ["automation-session"],
+      activeTabId: "automation-session",
+    });
+
+    render(<SessionTabBar />);
+
+    const origin = screen.getByLabelText("Automation standup session origin");
+    expect(origin).toHaveTextContent("Automation · standup");
+    expect(origin).toHaveTextContent("12/29 09:00");
+    expect(screen.getByText("Scheduled standup")).toBeInTheDocument();
+    expect(origin).not.toHaveAttribute("title");
+  });
+
+  it("does not add an origin badge to an ordinary session tab", () => {
+    seed();
+    render(<SessionTabBar />);
+    expect(screen.queryByLabelText(/session origin/)).not.toBeInTheDocument();
   });
 });

@@ -112,6 +112,7 @@ impl App {
                     let _ = event_tx.send(AppEvent::HistoryLoaded {
                         messages: old_history,
                         ui_messages: old_ui_messages,
+                        metadata: None,
                     });
                     let _ = event_tx.send(AppEvent::SessionClearFailed {
                         suppress_phase_updates: previous_suppress_phase_updates,

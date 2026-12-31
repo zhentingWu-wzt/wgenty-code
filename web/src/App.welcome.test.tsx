@@ -4,7 +4,7 @@ import { useLayoutEffect } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { DaemonClient } from "./api/client";
-import type { GlobalEvent } from "./api/types";
+import type { GlobalEvent, SessionInfo, SessionResponse } from "./api/types";
 import { useSessionManager } from "./state/sessionManager";
 import { useUiStore } from "./state/uiStore";
 
@@ -37,6 +37,30 @@ const SESSION_USAGE = {
   cost_usd: 0.25,
   unknown_cost_calls: 0,
 };
+
+function sessionInfo(id: string, overrides: Partial<SessionInfo> = {}): SessionInfo {
+  return {
+    id,
+    name: id,
+    status: "Active",
+    created_at: "2026-12-29T09:00:00Z",
+    updated_at: "2026-12-29T09:00:00Z",
+    message_count: 0,
+    ...overrides,
+  };
+}
+
+function sessionResponse(id: string, overrides: Partial<SessionResponse> = {}): SessionResponse {
+  return {
+    id,
+    name: id,
+    created_at: "2026-12-29T09:00:00Z",
+    updated_at: "2026-12-29T09:00:00Z",
+    messages: [],
+    ui_messages: [],
+    ...overrides,
+  };
+}
 
 function resetStores() {
   useSessionManager.setState({
@@ -219,6 +243,48 @@ describe("App welcome screen", () => {
     expect(await screen.findByText("Wgenty Code", { selector: "h1" })).toBeInTheDocument();
   });
 
+  it("does not steal a user's selection after deferred startup restoration", async () => {
+    let resolveLoad!: (response: SessionResponse) => void;
+    vi.spyOn(DaemonClient.prototype, "listSessions").mockResolvedValue([sessionInfo("d1")]);
+    vi.spyOn(DaemonClient.prototype, "loadSession").mockImplementation(
+      () =>
+        new Promise<SessionResponse>((resolve) => {
+          resolveLoad = resolve;
+        }),
+    );
+    render(<App />);
+    await waitFor(() => expect(DaemonClient.prototype.loadSession).toHaveBeenCalledWith("d1"));
+
+    act(() => {
+      useSessionManager.getState().createLocalSession("user selection", {
+        id: "user-selection",
+        daemonId: "user-selection",
+      });
+    });
+    await act(async () => resolveLoad(sessionResponse("d1")));
+
+    expect(useSessionManager.getState().entries).toHaveProperty("d1");
+    expect(useSessionManager.getState().activeId).toBe("user-selection");
+  });
+
+  it("does not commit restored entries or writes after unmount", async () => {
+    let resolveLoad!: (response: SessionResponse) => void;
+    vi.spyOn(DaemonClient.prototype, "listSessions").mockResolvedValue([sessionInfo("late")]);
+    vi.spyOn(DaemonClient.prototype, "loadSession").mockImplementation(
+      () =>
+        new Promise<SessionResponse>((resolve) => {
+          resolveLoad = resolve;
+        }),
+    );
+    const view = render(<App />);
+    await waitFor(() => expect(DaemonClient.prototype.loadSession).toHaveBeenCalledWith("late"));
+    view.unmount();
+    await act(async () => resolveLoad(sessionResponse("late")));
+
+    expect(useSessionManager.getState()).toMatchObject({ entries: {}, order: [], activeId: null });
+    expect(useUiStore.getState().openTabs).toEqual([]);
+  });
+
   it("routes model_changed broadcasts to the matching session entry", async () => {
     const m = useSessionManager.getState();
     const a = m.createLocalSession("a", { id: "daemon-a", daemonId: "daemon-a" });
@@ -382,7 +448,76 @@ describe("App welcome screen", () => {
     expect(useUiStore.getState().automationsPageOpen).toBe(false);
     expect(window.location.hash).toBe("");
     expect(await screen.findByRole("textbox")).toBeInTheDocument();
-    expect(await screen.findByText("Automation · standup")).toBeInTheDocument();
+    const origin = await screen.findByLabelText("Automation standup session origin");
+    expect(origin).toHaveTextContent("Automation · standup");
+    expect(origin).toHaveTextContent("12/29 09:00");
+    expect(origin).not.toHaveAttribute("title");
+    expect(screen.queryAllByText("Automation · standup")).toHaveLength(1);
+  });
+
+  it("keeps project lookup failures visible and retries without regrouping under main", async () => {
+    const automation = {
+      id: "a1",
+      name: "standup",
+      when: { kind: "cron" as const, expr: "0 9 * * 1-5", tz: "Asia/Shanghai" },
+      prompt: "Summarize the day",
+      target: { kind: "repo" as const, project: "/repo/main", worktree: true },
+      session_policy: "fresh" as const,
+      report_to: "session" as const,
+      permission_mode: "propose" as const,
+      enabled: true,
+      precheck: null,
+      missed_run_grace_minutes: 0,
+      last_run_at: null,
+      created_at: "2026-12-01T00:00:00Z",
+      updated_at: "2026-12-01T00:00:00Z",
+      created_by: "user",
+      last_session_id: null,
+    };
+    const run = {
+      run_id: "run-1",
+      automation_id: "a1",
+      scheduled_for: "2026-12-29T09:00:00Z",
+      started_at: "2026-12-29T09:00:01Z",
+      finished_at: "2026-12-29T09:00:02Z",
+      status: "failed" as const,
+      session_id: "automation-session",
+      worktree_path: "/repo/main/.worktrees/automation",
+      flags: [],
+      note: null,
+    };
+    vi.spyOn(DaemonClient.prototype, "listAutomations").mockResolvedValue({
+      automations: [automation],
+    });
+    vi.spyOn(DaemonClient.prototype, "listAutomationRuns").mockResolvedValue([run]);
+    vi.spyOn(DaemonClient.prototype, "loadSession").mockResolvedValue(
+      sessionResponse("automation-session", {
+        worktree: { path: "/repo/main/.worktrees/automation", branch: "automation/a1" },
+      } as never),
+    );
+    const listSessions = vi
+      .spyOn(DaemonClient.prototype, "listSessions")
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(new Error("project lookup unavailable"))
+      .mockResolvedValueOnce([
+        sessionInfo("automation-session", { project_path: "/repo/automation-project" }),
+      ]);
+    window.location.hash = "#/automations";
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "History standup" }));
+
+    await user.click(await screen.findByRole("link", { name: "Open session automation-session" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("project lookup unavailable");
+    expect(useSessionManager.getState().entries["automation-session"]).toBeUndefined();
+    expect(useUiStore.getState().automationsPageOpen).toBe(true);
+
+    await user.click(screen.getByRole("link", { name: "Open session automation-session" }));
+    await waitFor(() => expect(listSessions).toHaveBeenCalledTimes(3));
+    expect(useSessionManager.getState().entries["automation-session"]).toMatchObject({
+      projectPath: "/repo/automation-project",
+      worktree: { path: "/repo/main/.worktrees/automation", branch: "automation/a1" },
+    });
   });
 
   it("supports browser back and forward between global pages opened from the topbar", async () => {

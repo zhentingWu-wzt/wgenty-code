@@ -421,6 +421,7 @@ pub enum AppEvent {
     HistoryLoaded {
         messages: Vec<ChatMessage>,
         ui_messages: Vec<crate::context::SessionUiMessage>,
+        metadata: Option<std::collections::HashMap<String, serde_json::Value>>,
     },
     SaveSession,
     /// Delete a session by id

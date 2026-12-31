@@ -109,4 +109,93 @@ describe("openDaemonSession", () => {
     expect(second?.entry.store.getState().messages).toHaveLength(1);
     expect(client.loadSession).toHaveBeenCalledTimes(1);
   });
+
+  it("shares a deferred first open by daemon id without duplicate hydration", async () => {
+    let resolveLoad!: (response: SessionResponse) => void;
+    const client = clientWith(null);
+    vi.mocked(client.loadSession).mockImplementation(
+      () =>
+        new Promise<SessionResponse>((resolve) => {
+          resolveLoad = resolve;
+        }),
+    );
+
+    const first = openDaemonSession(client, info(), { activate: false });
+    const second = openDaemonSession(client, info(), { activate: true });
+    await vi.waitFor(() => expect(client.loadSession).toHaveBeenCalledTimes(1));
+    resolveLoad(full());
+
+    const [openedFirst, openedSecond] = await Promise.all([first, second]);
+    expect(openedFirst?.entry.id).toBe("automation-session");
+    expect(openedSecond?.entry.id).toBe("automation-session");
+    expect(useSessionManager.getState().order).toEqual(["automation-session"]);
+    expect(useSessionManager.getState().activeId).toBe("automation-session");
+    expect(
+      useSessionManager.getState().entries["automation-session"].store.getState().messages,
+    ).toHaveLength(1);
+  });
+
+  it("does not activate an existing entry when activate is false", async () => {
+    const client = clientWith(full());
+    await openDaemonSession(client, info());
+    useSessionManager.getState().createLocalSession("user selection", {
+      id: "user-selection",
+      daemonId: "user-selection",
+    });
+
+    await openDaemonSession(client, info(), { full: full(), activate: false });
+
+    expect(useSessionManager.getState().activeId).toBe("user-selection");
+  });
+
+  it("does not activate an entry that appears during an activate:false load", async () => {
+    let resolveLoad!: (response: SessionResponse) => void;
+    const client = clientWith(null);
+    vi.mocked(client.loadSession).mockImplementation(
+      () =>
+        new Promise<SessionResponse>((resolve) => {
+          resolveLoad = resolve;
+        }),
+    );
+    const opening = openDaemonSession(client, info(), { activate: false });
+    await vi.waitFor(() => expect(client.loadSession).toHaveBeenCalledTimes(1));
+    useSessionManager.getState().createLocalSession("user selection", {
+      id: "user-selection",
+      daemonId: "user-selection",
+    });
+    useSessionManager.getState().createLocalSession("concurrent existing", {
+      id: "automation-session",
+      daemonId: "automation-session",
+      activate: false,
+    });
+
+    resolveLoad(full());
+    const opened = await opening;
+    expect(opened?.entry.id).toBe("automation-session");
+    expect(opened?.entry.store.getState().messages).toHaveLength(1);
+    expect(useSessionManager.getState().activeId).toBe("user-selection");
+  });
+
+  it("aborts a cancelled open before committing an entry or session store messages", async () => {
+    let resolveLoad!: (response: SessionResponse) => void;
+    const cancel = new AbortController();
+    const client = clientWith(null);
+    vi.mocked(client.loadSession).mockImplementation(
+      () =>
+        new Promise<SessionResponse>((resolve) => {
+          resolveLoad = resolve;
+        }),
+    );
+
+    const opening = openDaemonSession(client, info(), {
+      activate: false,
+      signal: cancel.signal,
+    });
+    await vi.waitFor(() => expect(client.loadSession).toHaveBeenCalledTimes(1));
+    cancel.abort();
+    resolveLoad(full());
+
+    expect(await opening).toBeNull();
+    expect(useSessionManager.getState()).toMatchObject({ entries: {}, order: [], activeId: null });
+  });
 });

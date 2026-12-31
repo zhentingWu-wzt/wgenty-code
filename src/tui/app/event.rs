@@ -954,7 +954,11 @@ impl App {
             AppEvent::HistoryLoaded {
                 messages,
                 ui_messages,
+                metadata,
             } => {
+                self.session_origin = metadata
+                    .as_ref()
+                    .and_then(super::SessionOrigin::from_metadata);
                 self.committed_messages.clear();
                 self.tool_run_expanded.clear();
                 // `shell_blocks` 的 msg_index 指向旧会话的消息；历史重建后
@@ -1571,6 +1575,7 @@ impl App {
                             Ok(resp) => {
                                 let messages = resp.messages;
                                 let ui_messages = resp.ui_messages;
+                                let metadata = resp.metadata;
                                 {
                                     let mut h = history.lock().await;
                                     *h = messages.clone();
@@ -1578,6 +1583,7 @@ impl App {
                                 let _ = tx.send(AppEvent::HistoryLoaded {
                                     messages,
                                     ui_messages,
+                                    metadata,
                                 });
                             }
                             Err(error) => {
@@ -1988,6 +1994,7 @@ mod tests {
     use crate::progress::{SubagentProgress, SubagentStatus};
     use crate::tui::client::DaemonClient;
     use crossterm::event::KeyCode;
+    use ratatui::{backend::TestBackend, Terminal};
     use std::sync::{Arc, RwLock};
     use std::time::Duration;
 
@@ -3275,6 +3282,7 @@ mod tests {
         app.handle_event(AppEvent::HistoryLoaded {
             messages: Vec::new(),
             ui_messages: Vec::new(),
+            metadata: None,
         })
         .await;
         assert!(
@@ -3282,6 +3290,160 @@ mod tests {
             "session switch must drop stale shell block bookkeeping"
         );
         assert!(app.committed_messages.is_empty());
+    }
+
+    fn rendered(app: &mut App) -> String {
+        let backend = TestBackend::new(140, 30);
+        let mut terminal = Terminal::new(backend).expect("TUI test terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render TUI");
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect()
+    }
+
+    async fn load_session_title(
+        metadata: Option<serde_json::Value>,
+        server_side: bool,
+        expect_origin: bool,
+    ) -> String {
+        async fn cancel() -> axum::http::StatusCode {
+            axum::http::StatusCode::NOT_FOUND
+        }
+        async fn usage() -> axum::Json<serde_json::Value> {
+            axum::Json(serde_json::json!({"totals": null, "groups": []}))
+        }
+        async fn reset_generation() -> axum::Json<serde_json::Value> {
+            axum::Json(serde_json::json!({"generation": 1}))
+        }
+        let response = serde_json::json!({
+            "id": "loaded-session",
+            "name": "Scheduled standup",
+            "created_at": "2026-12-29T09:00:00Z",
+            "updated_at": "2026-12-29T09:01:00Z",
+            "messages": [{"role": "user", "content": "Summarize"}],
+            "metadata": metadata,
+        });
+        let router = axum::Router::new()
+            .route("/api/v1/sessions/:id/cancel", axum::routing::post(cancel))
+            .route(
+                "/api/v1/sessions/:id",
+                axum::routing::get(move || {
+                    let response = response.clone();
+                    async move { axum::Json(response) }
+                }),
+            )
+            .route("/api/v1/usage/summary", axum::routing::get(usage))
+            .route(
+                "/api/v1/agents/generation/reset",
+                axum::routing::post(reset_generation),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind session-origin server");
+        let address = listener.local_addr().expect("origin server address");
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router)
+                .await
+                .expect("serve session-origin server");
+        });
+        let settings: SettingsHandle = Arc::new(RwLock::new(Settings::default()));
+        let mut app = App::new(
+            DaemonClient::new(format!("http://{address}")),
+            "old-session".to_string(),
+            settings,
+        );
+        app.server_side_loop = server_side;
+        app.session_state
+            .show(vec![crate::tui::client::SessionInfo {
+                id: "loaded-session".into(),
+                name: "Scheduled standup".into(),
+                created_at: String::new(),
+                updated_at: String::new(),
+                message_count: 1,
+                summary: None,
+            }]);
+        app.handle_key_event(KeyCode::Enter.into());
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while app.committed_messages.is_empty()
+                || (expect_origin && app.session_origin.is_none())
+            {
+                let event = app.event_rx.recv().await.expect("session event channel");
+                app.handle_event(event).await;
+            }
+        })
+        .await
+        .expect("session history is loaded");
+        let output = rendered(&mut app);
+        if let Some(handle) = app.global_event_reader.take() {
+            handle.abort();
+        }
+        if let Some(handle) = app.session_event_reader.take() {
+            handle.abort();
+        }
+        if let Some(handle) = app.trace_event_reader.take() {
+            handle.abort();
+        }
+        server.abort();
+        output
+    }
+
+    #[tokio::test]
+    async fn loaded_automation_session_shows_origin_next_to_title_in_client_mode() {
+        let output = load_session_title(
+            Some(serde_json::json!({
+                "origin": "automation",
+                "automation_name": "standup",
+                "triggered_at": "2026-12-29T09:00:00Z",
+                "future_metadata": {"compatible": true}
+            })),
+            false,
+            true,
+        )
+        .await;
+        assert!(
+            output.contains("Scheduled standup"),
+            "session title is visible: {output}"
+        );
+        assert!(
+            output.contains("Automation · standup"),
+            "origin is visible: {output}"
+        );
+        assert!(
+            output.contains("12/29 09:00"),
+            "trigger time is visible: {output}"
+        );
+        assert!(
+            output.contains("Ready"),
+            "existing session status remains visible"
+        );
+    }
+
+    #[tokio::test]
+    async fn loaded_ordinary_session_has_no_origin_in_server_mode() {
+        let output = load_session_title(
+            Some(serde_json::json!({"origin": "interactive", "future_metadata": true})),
+            true,
+            false,
+        )
+        .await;
+        assert!(
+            output.contains("Summarize"),
+            "ordinary transcript remains visible"
+        );
+        assert!(
+            !output.contains("Automation"),
+            "ordinary session has no origin badge: {output}"
+        );
+        assert!(
+            output.contains("Ready"),
+            "server-mode status remains intact"
+        );
     }
 
     #[tokio::test]

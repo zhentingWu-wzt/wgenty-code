@@ -1,8 +1,65 @@
-import type { DaemonClient } from "../../api/client";
+interface OpenOperation {
+  signals: Set<AbortSignal | undefined>;
+  promise: Promise<OpenedDaemonSession | null>;
+}
+
+const inFlight = new Map<string, OpenOperation>();
+
+function hasLiveCaller(operation: OpenOperation): boolean {
+  return [...operation.signals].some((signal) => !signal?.aborted);
+}
+
+async function loadAndHydrate(
+  client: DaemonClient,
+  info: SessionInfo,
+  fullResponse: SessionResponse | undefined,
+  operation: OpenOperation,
+): Promise<OpenedDaemonSession | null> {
+  const fullPromise = fullResponse
+    ? Promise.resolve(fullResponse)
+    : client.loadSession(info.id).catch(() => null);
+  const [full, usage] = await Promise.all([fullPromise, loadSessionUsage(client, info.id)]);
+  // Every caller may have unmounted while the network was in flight. Do not
+  // even create a local entry in that case, let alone mutate global stores.
+  if (!full || !hasLiveCaller(operation)) return null;
+
+  // Commit synchronously: creation, hydration and origin bookkeeping cannot be
+  // interleaved by a second caller. Sharing `operation` already guarantees one
+  // loader per daemon id; this block also covers an entry created meanwhile.
+  let entry = Object.values(useSessionManager.getState().entries).find(
+    (candidate) => candidate.daemonId === info.id,
+  );
+  if (!entry) {
+    const localId = useSessionManager.getState().createLocalSession(info.name ?? "Session", {
+      id: info.id,
+      daemonId: info.id,
+      projectPath: info.project_path ?? null,
+      // Activation belongs to each caller after the shared operation resolves.
+      activate: false,
+      ...(info.worktree ? { worktree: info.worktree } : {}),
+    });
+    entry = useSessionManager.getState().entries[localId];
+  }
+
+  for (const message of sessionMessagesToDisplay(full.messages ?? [])) {
+    entry.store.getState().pushLoadedMessage(message);
+  }
+  if (usage) entry.store.getState().setSessionUsage(usage);
+  const origin = automationSessionOrigin(full.metadata);
+  setOrigin(entry.id, origin);
+
+  return {
+    entry,
+    automationLabel: origin?.label ?? null,
+    automationTriggeredAt: origin?.triggeredAt ?? null,
+  };
+}
 import type { SessionInfo, SessionResponse } from "../../api/types";
+import type { DaemonClient } from "../../api/client";
 import { sessionMessagesToDisplay } from "../../agent/sessionLoad";
 import { loadSessionUsage } from "../../agent/sessionUsage";
 import { useSessionManager, type SessionEntry } from "../../state/sessionManager";
+import { useUiStore } from "../../state/uiStore";
 
 export interface AutomationSessionOrigin {
   label: string;
@@ -11,6 +68,12 @@ export interface AutomationSessionOrigin {
 }
 
 const origins = new Map<string, AutomationSessionOrigin>();
+
+function setOrigin(sessionId: string, origin: AutomationSessionOrigin | null) {
+  if (origin) origins.set(sessionId, origin);
+  else origins.delete(sessionId);
+  useUiStore.getState().bumpSessionOriginsRevision();
+}
 
 function metadataString(metadata: Record<string, unknown> | undefined, key: string): string | null {
   const value = metadata?.[key];
@@ -42,11 +105,22 @@ export function getAutomationSessionOrigin(sessionId: string): AutomationSession
   return origins.get(sessionId) ?? null;
 }
 
+/** Wire timestamps stay authoritative; the title uses a compact, visible form
+ * rather than hiding the trigger time in a hover tooltip. */
+export function formatAutomationTriggeredAt(value: string): string {
+  if (value.length >= 16)
+    return `${value.slice(5, 7)}/${value.slice(8, 10)} ${value.slice(11, 16)}`;
+  return value;
+}
+
 export interface OpenDaemonSessionOptions {
   /** Reuse the full response already fetched by Automation RunHistory. */
   full?: SessionResponse;
   /** Startup restores several sessions without activating each one in turn. */
   activate?: boolean;
+  /** A cancelled caller stops observing the shared load and never commits or
+   * activates. Other concurrent callers may still use the same load. */
+  signal?: AbortSignal;
 }
 
 export interface OpenedDaemonSession {
@@ -64,6 +138,7 @@ export async function openDaemonSession(
   options: OpenDaemonSessionOptions = {},
 ): Promise<OpenedDaemonSession | null> {
   const activate = options.activate !== false;
+  if (options.signal?.aborted) return null;
   const manager = useSessionManager.getState();
   const existing = Object.values(manager.entries).find((entry) => entry.daemonId === info.id);
 
@@ -78,11 +153,10 @@ export async function openDaemonSession(
         ? automationSessionOrigin(options.full.metadata)
         : getAutomationSessionOrigin(existing.id);
     if (options.full !== undefined) {
-      if (origin) origins.set(existing.id, origin);
-      else origins.delete(existing.id);
+      setOrigin(existing.id, origin);
     }
     void loadSessionUsage(client, info.id).then((usage) => {
-      if (usage) existing.store.getState().setSessionUsage(usage);
+      if (usage && !options.signal?.aborted) existing.store.getState().setSessionUsage(usage);
     });
     return {
       entry: existing,
@@ -91,39 +165,29 @@ export async function openDaemonSession(
     };
   }
 
-  const fullPromise = options.full
-    ? Promise.resolve(options.full)
-    : client.loadSession(info.id).catch(() => null);
-  const [full, usage] = await Promise.all([fullPromise, loadSessionUsage(client, info.id)]);
-  if (!full) return null;
-
-  let entry = Object.values(useSessionManager.getState().entries).find(
-    (candidate) => candidate.daemonId === info.id,
-  );
-  if (!entry) {
-    const localId = useSessionManager.getState().createLocalSession(info.name ?? "Session", {
-      id: info.id,
-      daemonId: info.id,
-      projectPath: info.project_path ?? null,
-      activate,
-      ...(info.worktree ? { worktree: info.worktree } : {}),
-    });
-    entry = useSessionManager.getState().entries[localId];
-  } else if (activate) {
-    useSessionManager.getState().setActive(entry.id);
+  let operation = inFlight.get(info.id);
+  if (!operation) {
+    const created = {
+      signals: new Set<AbortSignal | undefined>([options.signal]),
+    } as OpenOperation;
+    inFlight.set(info.id, created);
+    created.promise = loadAndHydrate(client, info, options.full, created);
+    operation = created;
+  } else {
+    operation.signals.add(options.signal);
   }
 
-  for (const message of sessionMessagesToDisplay(full.messages ?? [])) {
-    entry.store.getState().pushLoadedMessage(message);
+  try {
+    const opened = await operation.promise;
+    if (!opened || options.signal?.aborted) return null;
+    if (activate && useSessionManager.getState().entries[opened.entry.id]) {
+      useSessionManager.getState().setActive(opened.entry.id);
+    }
+    return opened;
+  } finally {
+    operation.signals.delete(options.signal);
+    if (operation.signals.size === 0 && inFlight.get(info.id) === operation) {
+      inFlight.delete(info.id);
+    }
   }
-  if (usage) entry.store.getState().setSessionUsage(usage);
-  const origin = automationSessionOrigin(full.metadata);
-  if (origin) origins.set(entry.id, origin);
-  else origins.delete(entry.id);
-
-  return {
-    entry,
-    automationLabel: origin?.label ?? null,
-    automationTriggeredAt: origin?.triggeredAt ?? null,
-  };
 }

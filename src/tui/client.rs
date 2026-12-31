@@ -1727,6 +1727,10 @@ pub struct SessionResponse {
     /// Human-facing TUI transcript; empty/absent for legacy sessions.
     #[serde(default)]
     pub ui_messages: Vec<crate::context::SessionUiMessage>,
+    /// Optional display-only provenance (for example an automation name and
+    /// trigger timestamp). Older daemon responses omit this field entirely.
+    #[serde(default)]
+    pub metadata: Option<std::collections::HashMap<String, serde_json::Value>>,
 }
 
 /// Metadata for subagent tasks in the TUI layer.
@@ -1939,6 +1943,43 @@ mod tests {
         let absent: TodoItem =
             serde_json::from_str(r#"{"content":"fix bug","status":"pending"}"#).expect("optional");
         assert_eq!(absent.active_form, "");
+    }
+
+    #[test]
+    fn session_response_accepts_optional_automation_and_unknown_metadata() {
+        let response: SessionResponse = serde_json::from_value(serde_json::json!({
+            "id": "automation-session",
+            "name": "Scheduled standup",
+            "created_at": "2026-12-29T09:00:00Z",
+            "updated_at": "2026-12-29T09:01:00Z",
+            "messages": [],
+            "metadata": {
+                "origin": "automation",
+                "automation_name": "standup",
+                "triggered_at": "2026-12-29T09:00:00Z",
+                "future_metadata": { "ignored": true }
+            }
+        }))
+        .expect("automation metadata is retained");
+        let metadata = response.metadata.expect("automation metadata");
+        assert_eq!(
+            metadata.get("automation_name").and_then(|v| v.as_str()),
+            Some("standup")
+        );
+        assert_eq!(
+            metadata.get("triggered_at").and_then(|v| v.as_str()),
+            Some("2026-12-29T09:00:00Z")
+        );
+
+        let legacy: SessionResponse = serde_json::from_value(serde_json::json!({
+            "id": "ordinary",
+            "name": "Interactive session",
+            "created_at": "2026-12-29T09:00:00Z",
+            "updated_at": "2026-12-29T09:01:00Z",
+            "messages": []
+        }))
+        .expect("legacy response without metadata remains compatible");
+        assert!(legacy.metadata.is_none());
     }
 
     #[derive(Clone)]

@@ -3,6 +3,10 @@ import { FileMinus, FileText, Network, Workflow, X } from "lucide-react";
 import { useSessionManager, type SessionStatus } from "../../state/sessionManager";
 import { useUiStore } from "../../state/uiStore";
 import { cn } from "../../lib/utils";
+import {
+  formatAutomationTriggeredAt,
+  getAutomationSessionOrigin,
+} from "../../features/sessions/openSession";
 
 const STATUS_DOT: Record<SessionStatus, string> = {
   running: "bg-primary",
@@ -33,6 +37,7 @@ export function SessionTabBar() {
   const previewTabs = useUiStore((s) => s.previewTabs);
   const diffTabs = useUiStore((s) => s.diffTabs);
   const activeTabId = useUiStore((s) => s.activeTabId);
+  const sessionOriginsRevision = useUiStore((s) => s.sessionOriginsRevision);
   const dragId = useRef<string | null>(null);
 
   const activate = (id: string) => {
@@ -97,6 +102,10 @@ export function SessionTabBar() {
             : null;
           const diffLabel = diffMeta ? diffMeta.relPath.split("/").pop() || diffMeta.relPath : null;
           const title = isWorkgraph ? "Work Graph" : (meta?.label ?? entry?.name ?? id);
+          // Read the revision so an origin hydrated after its entry appears
+          // refreshes the real title area too.
+          void sessionOriginsRevision;
+          const origin = entry ? getAutomationSessionOrigin(entry.id) : null;
           return (
             <div
               key={id}
@@ -115,7 +124,8 @@ export function SessionTabBar() {
                 dragId.current = null;
               }}
               className={cn(
-                "group flex h-8 max-w-40 cursor-pointer items-center gap-1.5 rounded-t-md border border-b-0 border-transparent px-2.5 text-[12px]",
+                "group flex min-h-8 max-w-40 cursor-pointer items-center gap-1.5 rounded-t-md border border-b-0 border-transparent px-2.5 text-[12px]",
+                origin && "h-12 max-w-80 flex-col items-start justify-center gap-0.5 py-1",
                 active
                   ? "border-border bg-background text-foreground"
                   : "text-muted-foreground hover:bg-accent",
@@ -141,12 +151,29 @@ export function SessionTabBar() {
                   )}
                 />
               )}
-              <span
-                className="truncate"
-                title={previewMeta ? previewMeta.relPath : diffMeta ? diffMeta.relPath : undefined}
-              >
-                {previewLabel ?? diffLabel ?? title}
-              </span>
+              <div className="flex min-w-0 max-w-full items-center gap-1.5">
+                <span
+                  className="truncate"
+                  title={
+                    previewMeta ? previewMeta.relPath : diffMeta ? diffMeta.relPath : undefined
+                  }
+                >
+                  {previewLabel ?? diffLabel ?? title}
+                </span>
+              </div>
+              {origin && (
+                <span
+                  aria-label={`${origin.label.replace(" · ", " ")} session origin`}
+                  className="max-w-full text-[10px] leading-none text-primary"
+                >
+                  {origin.label}
+                  {origin.triggeredAt && (
+                    <time dateTime={origin.triggeredAt}>
+                      {` · ${formatAutomationTriggeredAt(origin.triggeredAt)}`}
+                    </time>
+                  )}
+                </span>
+              )}
               <button
                 type="button"
                 data-close

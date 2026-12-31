@@ -55,7 +55,7 @@ import { useUiStore } from "./state/uiStore";
 import { UsageStatsView } from "./features/usage/UsageStatsView";
 import { ToolMetricsView } from "./features/tool-metrics/ToolMetricsView";
 import { AutomationsPanel } from "./features/automations/AutomationsPanel";
-import { getAutomationSessionOrigin, openDaemonSession } from "./features/sessions/openSession";
+import { openDaemonSession } from "./features/sessions/openSession";
 import type { SessionInfo, SessionResponse } from "./api/types";
 
 /** How many most-recent daemon sessions to restore into the left rail on
@@ -174,16 +174,21 @@ export function App() {
       // SessionResponse intentionally has no project_path. Recover the summary
       // when available so an opened automation session stays in its real
       // project/worktree rather than being regrouped under the main checkout.
-      const summaries = await client.listSessions().catch(() => [] as SessionInfo[]);
+      // A failed summary lookup is not an empty project assignment. Let the
+      // existing RunHistory error surface keep the page open so the user can
+      // retry rather than silently grouping this session under main.
+      const summaries = await client.listSessions();
       const response = full as SessionResponse & Pick<SessionInfo, "worktree">;
-      const info: SessionInfo = summaries.find((item) => item.id === full.id) ?? {
+      const summary = summaries.find((item) => item.id === full.id);
+      const info: SessionInfo = {
         id: full.id,
         name: full.name ?? "Session",
         created_at: full.created_at ?? "",
         updated_at: full.updated_at ?? "",
         message_count: full.messages?.length ?? 0,
         status: "Active",
-        worktree: response.worktree ?? null,
+        ...summary,
+        worktree: summary?.worktree ?? response.worktree ?? null,
       };
       const opened = await openDaemonSession(client, info, { full });
       if (!opened) throw new Error(`Failed to open session "${full.name ?? full.id}"`);
@@ -191,8 +196,6 @@ export function App() {
     },
     [client, setAutomationsPageOpen],
   );
-
-  const activeAutomationOrigin = activeId ? getAutomationSessionOrigin(activeId) : null;
 
   const previewTabs = useUiStore((s) => s.previewTabs);
   const previewTabMeta =
@@ -216,6 +219,8 @@ export function App() {
   // render is a render-phase side effect (react-hooks purity rules).
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
+    let selectionChanged = false;
     if (useSessionManager.getState().activeId) {
       queueMicrotask(() => {
         if (!cancelled) setBooted(true);
@@ -224,6 +229,9 @@ export function App() {
         cancelled = true;
       };
     }
+    const unsubscribeSelection = useSessionManager.subscribe((state, previous) => {
+      if (state.activeId !== previous.activeId) selectionChanged = true;
+    });
     (async () => {
       try {
         const sessions = await client.listSessions();
@@ -250,8 +258,11 @@ export function App() {
           // ProjectTree and Automation RunHistory.
           const loaded = await Promise.all(
             recent.map(async (info) => {
-              const opened = await openDaemonSession(client, info, { activate: false });
-              return opened ? info.id : null;
+              const opened = await openDaemonSession(client, info, {
+                activate: false,
+                signal: controller.signal,
+              });
+              return opened?.entry.id ?? null;
             }),
           );
           if (cancelled) return;
@@ -259,11 +270,11 @@ export function App() {
           // createLocalSession appends to `order`, so order[0] is the newest).
           const st = useSessionManager.getState();
           const firstLoaded = loaded.find((id): id is string => id !== null);
-          if (firstLoaded && st.entries[firstLoaded]) {
+          if (firstLoaded && st.entries[firstLoaded] && !selectionChanged) {
             st.setActive(firstLoaded);
-            setBooted(true);
-            return;
           }
+          setBooted(true);
+          return;
           // History existed but every load failed (daemon died mid-restore) —
           // fall through to the welcome screen rather than a blank rail.
         }
@@ -275,6 +286,8 @@ export function App() {
     })();
     return () => {
       cancelled = true;
+      controller.abort();
+      unsubscribeSelection();
     };
   }, [client]);
 
@@ -586,25 +599,6 @@ export function App() {
                       />
                     ) : (
                       <>
-                        {activeAutomationOrigin && (
-                          <div
-                            className="mx-auto mt-3 flex w-full max-w-[1100px] px-3 sm:px-6"
-                            title={[
-                              activeAutomationOrigin.automationId
-                                ? `Automation ID: ${activeAutomationOrigin.automationId}`
-                                : null,
-                              activeAutomationOrigin.triggeredAt
-                                ? `Triggered at ${activeAutomationOrigin.triggeredAt}`
-                                : null,
-                            ]
-                              .filter(Boolean)
-                              .join(" · ")}
-                          >
-                            <span className="rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-[11px] text-primary">
-                              {activeAutomationOrigin.label}
-                            </span>
-                          </div>
-                        )}
                         <ChatView />
                       </>
                     )}

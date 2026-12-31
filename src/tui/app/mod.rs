@@ -14,6 +14,61 @@ pub use types::*;
 use crate::api::ChatMessage;
 use crate::context::TurnRecord;
 use crate::prompts::{self, AssembledInstructions, PromptContext};
+
+/// Display-only origin decoded from a loaded session's optional metadata.
+/// Unknown metadata never populates this; interactive sessions stay unchanged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionOrigin {
+    pub automation_name: String,
+    pub triggered_at: Option<String>,
+}
+
+impl SessionOrigin {
+    fn from_metadata(
+        metadata: &std::collections::HashMap<String, serde_json::Value>,
+    ) -> Option<Self> {
+        if metadata.get("origin").and_then(|value| value.as_str()) != Some("automation") {
+            return None;
+        }
+        let string = |key: &str| {
+            metadata
+                .get(key)
+                .and_then(|value| value.as_str())
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        };
+        Some(Self {
+            automation_name: string("automation_name")
+                .or_else(|| string("automation_id"))
+                .unwrap_or_else(|| "automation".to_string()),
+            triggered_at: string("triggered_at"),
+        })
+    }
+
+    pub fn label(&self) -> String {
+        let mut label = format!("Automation · {}", self.automation_name);
+        if let Some(timestamp) = &self.triggered_at {
+            label.push_str(" · ");
+            label.push_str(if timestamp.len() >= 16 {
+                &timestamp[5..16]
+            } else {
+                timestamp
+            });
+            // Match the Web's explicit MM/DD HH:MM rather than showing a bare
+            // ISO fragment with a `T` separator.
+            if timestamp.len() >= 16 {
+                label = format!(
+                    "Automation · {} · {}/{} {}",
+                    self.automation_name,
+                    &timestamp[5..7],
+                    &timestamp[8..10],
+                    &timestamp[11..16]
+                );
+            }
+        }
+        label
+    }
+}
 use crate::runtime::command::CommandRouter;
 use crate::runtime::context::ContextAssembler;
 use crate::runtime::hooks::HookManager;
@@ -121,6 +176,7 @@ pub struct App {
     suppress_phase_updates: bool,
     pub session_id: String,
     pub session_name: String,
+    pub session_origin: Option<SessionOrigin>,
     pub last_tool_name: Option<String>,
     pub last_abort_reason: Option<TurnAbortReason>,
     pub scroll_offset: u16,
@@ -470,6 +526,7 @@ impl App {
             suppress_phase_updates: false,
             session_id,
             session_name: "New Session".to_string(),
+            session_origin: None,
             last_tool_name: None,
             last_abort_reason: None,
             scroll_offset: 0,
@@ -674,6 +731,9 @@ impl App {
     fn adopt_session_after_reset(&mut self, id: String, name: String) {
         self.session_id = id.clone();
         self.session_name = name;
+        // Origin belongs to the selected session and is filled by its full
+        // response; never leak the previous session's badge during a switch.
+        self.session_origin = None;
         // Cumulative usage belongs to the old session; keeping it would let
         // the monotonic update guard display the previous session's totals.
         self.session_usage = None;
