@@ -1325,7 +1325,7 @@ Expected: component 不存在 FAIL。
 
 使用现有 Button/Tailwind 风格；无新依赖。enabled toggle 调 pause/resume 后重取，不以本地猜测为权威。Run now 展示返回 run id 或 error。global 事件仅对 automation kinds 触发 list refresh，history 由选中 id 过滤。
 
-- [ ] **Step 4: 写表单双 yolo、编辑合并与历史失败测试**
+- [x] **Step 4: 写表单双 yolo、编辑合并与历史失败测试**
 
 ```tsx
 it("requires separate confirmation for yolo on create and edit", async () => {
@@ -1354,12 +1354,12 @@ it("shows descending run history and only reruns failed or cancelled", async () 
 
 表单必须包括 name/cron/tz/prompt/target/session policy/report_to/precheck/grace/mode/enabled；创建初始 enabled=false，但用户可明确勾选；编辑 non-yolo→yolo 同样双确认。cron 前端只做非空与五字段辅助校验，权威 IANA/cron 校验仍在 daemon；API 400 显示字段错误。成功的 run 不显示 enabled Rerun，failed/cancelled 才显示；history 显示 worktree_path、note、flags、session link。
 
-- [ ] **Step 5: 运行表单/历史测试确认 RED**
+- [x] **Step 5: 运行表单/历史测试确认 RED**
 
 Run: `cd web && npm test -- --run src/features/automations/AutomationForm.test.tsx src/features/automations/RunHistory.test.tsx`
 Expected: 组件不存在或双确认 FAIL。
 
-- [ ] **Step 6: 最小实现表单与历史**
+- [x] **Step 6: 最小实现表单与历史**
 
 表单用 controlled state，submit 构造完整 create 或仅修改字段 patch；勾选 yolo confirmation 时 `allow_yolo=true`，其他 mode 为 false；切换离开 yolo 清空确认。不要在前端实现 IANA/DST 算法。RunHistory 调 `listAutomationRuns(id)` 并消费 `automation_run_changed` 刷新；Rerun 调 `rerunAutomationRun(run_id)`，失败只显示 error，不伪造成功。
 
