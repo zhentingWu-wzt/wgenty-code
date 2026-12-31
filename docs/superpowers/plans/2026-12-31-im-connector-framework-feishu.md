@@ -1385,7 +1385,7 @@ pub fn question_card(payload: &crate::daemon::interaction_bridge::QuestionPayloa
 pub fn permission_card(approval: &crate::teams::permission_bridge::StructuredApproval) -> CardSpec;
 ```
 
-- [ ] **Step 1: 写 `question_card` / `permission_card` 的失败测试（含单选 vs 多选、value 形状）**
+- [x] **Step 1: 写 `question_card` / `permission_card` 的失败测试（含单选 vs 多选、value 形状）**
 
 ```rust
 #[cfg(test)]
@@ -1443,12 +1443,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: 运行确认 RED**
+- [x] **Step 2: 运行确认 RED**
 
 Run: `cargo test -p wgenty_code connectors::cards -- --nocapture`
 Expected: 编译失败（`cards` 模块不存在）。
 
-- [ ] **Step 3: 实现 `CardSpec` 构造与 `CardIndex`**
+- [x] **Step 3: 实现 `CardSpec` 构造与 `CardIndex`**
 
 `question_card`：`kind="question"`、`title="需要你回答"`、`body` 含 `question` + 各 option `- <label> — <description>`；`multi_select: None` 时按钮 = 每个 option 一个，`value = serde_json::to_value(CardActionValue{request_id, kind:"question".into(), value: json!(option.label)})`；`multi_select: Some(opts)` 时 `buttons` 为空（表单由平台卡片实现渲染），`multi_select = Some(labels)`。
 
@@ -1459,7 +1459,7 @@ Expected: 编译失败（`cards` 模块不存在）。
 Run: `cargo test -p wgenty_code connectors::cards -- --nocapture`
 Expected: 3 个测试 PASS。
 
-- [ ] **Step 4: 写 pump 失败测试（注入 trace 事件 → 收到卡片；resolve 事件 → 收到 update）**
+- [x] **Step 4: 写 pump 失败测试（注入 trace 事件 → 收到卡片；resolve 事件 → 收到 update）**
 
 用可编程 `CardSink` 记录调用，用真实 `trace_hub()` 发布事件（`crate::teams::trace_sink::trace_hub().send(ev)`；**注意** `trace_hub` 是进程级静态，因此该测试必须 `#[serial_test::serial]` 或用 `serial` 串行，避免与其他 trace 测试互相干扰；仓库已依赖 `serial_test = "3"`）：
 
@@ -1526,12 +1526,12 @@ fn question_event(kind: &str, request_id: &str, session_id: &str) -> crate::team
 
 （若 `TraceEvent` 有必填字段缺失导致反序列化失败，按 `src/teams/trace_sink.rs` 的字段补最小合法值；不要改生产 struct 的 serde 属性。）
 
-- [ ] **Step 5: 运行确认 RED**
+- [x] **Step 5: 运行确认 RED**
 
 Run: `cargo test -p wgenty_code connectors::cards -- --nocapture`
 Expected: `spawn_card_pump` 未实现 → 编译失败。
 
-- [ ] **Step 6: 实现 `spawn_card_pump`、`resurface_pending` 与 permission 反查**
+- [x] **Step 6: 实现 `spawn_card_pump`、`resurface_pending` 与 permission 反查**
 
 `spawn_card_pump`：
 
@@ -1663,7 +1663,7 @@ pub async fn resurface_pending(ctx: &Arc<ConnectorContext>, index: &CardIndex) {
 Run: `cargo test -p wgenty_code connectors::cards -- --nocapture`
 Expected: 卡片构建(3) + pump(1) + resurface(2) 全 PASS；`cargo fmt --all`。
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add src/daemon/connectors/cards.rs src/daemon/connectors/mod.rs
