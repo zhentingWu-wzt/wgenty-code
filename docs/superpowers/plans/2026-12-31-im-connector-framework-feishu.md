@@ -650,7 +650,7 @@ git commit -m "feat(connectors): add identity allowlist, session map and inbound
 - Produces: 契约中的 `ConnectorContext`（含 `handle_inbound`/`send_reply`/`resolve_question`/`resolve_permission`）、`ImConnector` trait、`CardSink`/`CardSpec`/`CardButton`/`CardActionValue`、`ReplySink`、`ReservedCommand`、`parse_reserved_command`、`assemble_prompt`、以及 `ConnectorManager::{new, bind_state, reconcile, status, status_of, is_running, shutdown_all}`。
 - 生命周期约束：`ConnectorManager` 内部 state 用 `std::sync::OnceLock<std::sync::Weak<DaemonState>>`，由 `bind_state(&Arc<DaemonState>)` 在启动点补绑（幂等）。因此 `DaemonState::new` 只需 `Arc::new(ConnectorManager::new(builder))`，**不 spawn 任何任务**；测试构造的 `DaemonState` 保持惰性。
 
-- [ ] **Step 1: 写保留命令解析与消息组装的失败测试**
+- [x] **Step 1: 写保留命令解析与消息组装的失败测试**
 
 ```rust
 // src/daemon/connectors/context.rs 尾部
@@ -681,12 +681,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: 运行确认 RED**
+- [x] **Step 2: 运行确认 RED**
 
 Run: `cargo test -p wgenty_code connectors::context -- --nocapture`
 Expected: 编译失败（`parse_reserved_command`/`assemble_prompt` 未定义）。
 
-- [ ] **Step 3: 实现两个纯函数 + 其余类型，让测试转 GREEN**
+- [x] **Step 3: 实现两个纯函数 + 其余类型，让测试转 GREEN**
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -717,7 +717,7 @@ pub fn assemble_prompt(display_name: &str, platform: &str, text: &str) -> String
 Run: `cargo test -p wgenty_code connectors::context -- --nocapture`
 Expected: 2 个测试 PASS。
 
-- [ ] **Step 4: 实现 `handle_inbound` 流水线**
+- [x] **Step 4: 实现 `handle_inbound` 流水线**
 
 ```rust
 impl ConnectorContext {
@@ -826,7 +826,7 @@ impl ConnectorContext {
 - `audit.record` 失败一律只 warn，不得让入站处理失败（审计是旁路）。
 - `InboundOutcome::Queued` / `Replied` 都算“已接受”（审计 `accepted`）；真正的文本回复由 run watcher 完成。
 
-- [ ] **Step 5: 实现 run watcher（累计 `ContentDelta`，`tool_calls` 只是轮次边界）**
+- [x] **Step 5: 实现 run watcher（累计 `ContentDelta`，`tool_calls` 只是轮次边界）**
 
 ```rust
 fn spawn_run_watcher(
@@ -922,7 +922,7 @@ fn spawn_run_watcher(
 - 不在 `ToolStart`/`ToolResult` 时清空 `text`。
 - watcher **不设 24h 超时**（与 automation runner 不同）：聊天 turn 由终态事件终结；daemon 关闭时任务被 drop。
 
-- [ ] **Step 6: 实现 `ConnectorManager` 与 `DaemonState.connectors`**
+- [x] **Step 6: 实现 `ConnectorManager` 与 `DaemonState.connectors`**
 
 `mod.rs`：
 
@@ -1019,7 +1019,7 @@ let connectors = crate::daemon::connectors::ConnectorManager::new(Box::new(|_pla
 
 - `Self { ..., connectors, ... }` 中插入字段。
 
-- [ ] **Step 7: 写 Manager 幂等单测**
+- [x] **Step 7: 写 Manager 幂等单测**
 
 ```rust
 #[cfg(test)]
@@ -1100,7 +1100,7 @@ impl CardSink for NullCards {
 Run: `cargo test -p wgenty_code connectors:: -- --nocapture`
 Expected: Manager(2) + identity(4) + session_map(3) + audit(2) + context(2) 全 PASS；`cargo fmt --all`。
 
-- [ ] **Step 8: 保证 `DaemonState::new` 仍不 spawn，并确认两个启动点未接错**
+- [x] **Step 8: 保证 `DaemonState::new` 仍不 spawn，并确认两个启动点未接错**
 
 Run: `cargo test -p wgenty_code --test integration daemon_harness -- --nocapture`（若该模块无可跑测试则改为 `cargo test -p wgenty_code --test integration needs_you -- --nocapture`，它大量构造 `DaemonState`）
 Expected: 现有集成测试全绿，且不出现 `connector started` 日志（`DaemonState::new` 只构造 Manager）。
@@ -1110,7 +1110,7 @@ Expected: 零 error。
 
 > `start_connectors`（读配置 + `reconcile`）与 settings watcher 的双指纹改造在 Task 2.3 完成；本任务只埋下 `ConnectorManager` 字段与 `bind_state`。
 
-- [ ] **Step 9: Commit**
+- [x] **Step 9: Commit**
 
 ```bash
 git add src/daemon/connectors/mod.rs src/daemon/connectors/context.rs src/daemon/state.rs
