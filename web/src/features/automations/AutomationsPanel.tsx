@@ -73,6 +73,18 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+const focusableSelector =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function canFocus(element: HTMLElement | null): element is HTMLElement {
+  if (!element?.isConnected || element.matches(":disabled") || element.closest("[inert]"))
+    return false;
+  if (element.closest('[hidden], [aria-hidden="true"]')) return false;
+  if (element.closest('[tabindex="-1"]')) return false;
+  const style = window.getComputedStyle(element);
+  return style.display !== "none" && style.visibility !== "hidden";
+}
+
 const fieldClass =
   "w-full rounded-md border border-border bg-background px-2 py-1.5 text-[13px] outline-none focus-visible:border-primary focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50";
 const labelClass = "flex flex-col gap-1 text-[12px] text-muted-foreground";
@@ -746,11 +758,17 @@ export function AutomationsPanel({ client, onOpenSession }: AutomationsPanelProp
     historyWasOpen.current = false;
     setHistoryId(null);
     const trigger = historyTrigger.current;
-    if (trigger?.isConnected) trigger.focus();
-    else newAutomationTrigger.current?.focus();
+    const fallback = canFocus(trigger)
+      ? trigger
+      : canFocus(newAutomationTrigger.current)
+        ? newAutomationTrigger.current
+        : Array.from(
+            panelContent.current?.querySelectorAll<HTMLElement>(focusableSelector) ?? [],
+          ).find(canFocus);
+    fallback?.focus();
   }, [historyId, historyOpen]);
 
-  const act = async (id: string, action: () => Promise<unknown>) => {
+  const act = async (id: string, action: () => Promise<unknown>, throwOnError = false) => {
     setBusyId(id);
     setError(null);
     setNotice(null);
@@ -765,6 +783,7 @@ export function AutomationsPanel({ client, onOpenSession }: AutomationsPanelProp
         await refresh();
       }
     } catch (actionError) {
+      if (throwOnError) throw actionError;
       if (mounted.current) setError(errorText(actionError));
     } finally {
       if (mounted.current) setBusyId(null);
@@ -985,14 +1004,14 @@ export function AutomationsPanel({ client, onOpenSession }: AutomationsPanelProp
               }}
               onCloseAutoFocus={(event) => {
                 event.preventDefault();
-                historyTrigger.current?.focus();
+                if (canFocus(historyTrigger.current)) historyTrigger.current?.focus();
+                else if (canFocus(newAutomationTrigger.current))
+                  newAutomationTrigger.current?.focus();
               }}
               onKeyDown={(event) => {
                 if (event.key !== "Tab") return;
                 const focusable = Array.from(
-                  event.currentTarget.querySelectorAll<HTMLElement>(
-                    'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-                  ),
+                  event.currentTarget.querySelectorAll<HTMLElement>(focusableSelector),
                 );
                 const first = focusable[0];
                 const last = focusable.at(-1);
@@ -1024,7 +1043,13 @@ export function AutomationsPanel({ client, onOpenSession }: AutomationsPanelProp
               <RunHistory
                 automationId={selectedHistory.id}
                 client={client}
-                onRerun={(runId) => act(selectedHistory.id, () => client.rerunAutomationRun(runId))}
+                onRerun={(runId) =>
+                  act(
+                    selectedHistory.id,
+                    async () => (await client.rerunAutomationRun(runId)).run_id,
+                    true,
+                  )
+                }
                 onOpenSession={onOpenSession}
               />
             </Dialog.Content>

@@ -1,5 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { DaemonClient } from "../../api/client";
 import type {
@@ -642,6 +642,122 @@ describe("AutomationsPanel", () => {
       await screen.findByRole("dialog", { name: /other latest run history/i }),
     ).toBeInTheDocument();
     expect(newAutomation.closest("[inert]")).not.toBeNull();
+  });
+
+  it.each(["create", "edit"] as const)(
+    "focuses an enabled form control when deleted history closes over an open %s form",
+    async (context) => {
+      const user = userEvent.setup();
+      const client = automationClientStub();
+      const other = automation({ id: "a2", name: "other" });
+      client.listAutomations
+        .mockResolvedValueOnce({ automations: [automation(), other] })
+        .mockResolvedValue({ automations: [other] });
+      render(<AutomationsPanel client={asClient(client)} onOpenSession={vi.fn()} />);
+      const newAutomation = await screen.findByRole("button", { name: "New automation" });
+      await user.click(
+        screen.getByRole("button", {
+          name: context === "create" ? "New automation" : "Edit standup",
+        }),
+      );
+      const form = screen.getByRole("form", {
+        name: context === "create" ? "New automation form" : "Edit standup",
+      });
+      expect(newAutomation).toBeDisabled();
+
+      await user.click(screen.getByRole("button", { name: "History standup" }));
+      expect(
+        await screen.findByRole("dialog", { name: /standup run history/i }),
+      ).toBeInTheDocument();
+      await act(async () => {
+        serverSendGlobal({
+          seq: context === "create" ? 97 : 98,
+          kind: "automation_changed",
+          data: { automation_id: "a1" },
+        });
+      });
+
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      expect(newAutomation.closest("[inert]")).toBeNull();
+      await waitFor(() => {
+        const active = document.activeElement;
+        expect(active).not.toBe(document.body);
+        expect(active).not.toBe(newAutomation);
+        expect(active).toBeEnabled();
+        expect(form).toContainElement(active as HTMLElement);
+      });
+    },
+  );
+
+  it("shows a failed panel rerun inside history and allows a successful retry", async () => {
+    const user = userEvent.setup();
+    const client = automationClientStub();
+    const failed = run({
+      run_id: "failed-run",
+      status: "failed",
+      note: null,
+      session_id: null,
+    });
+    const accepted = run({
+      run_id: "rerun-accepted",
+      status: "running",
+      finished_at: null,
+      note: null,
+      session_id: null,
+    });
+    client.listAutomationRuns.mockResolvedValueOnce([failed]).mockResolvedValue([accepted]);
+    client.rerunAutomationRun
+      .mockRejectedValueOnce(new Error("server 409: only failed runs may be rerun"))
+      .mockResolvedValueOnce(accepted);
+    render(<AutomationsPanel client={asClient(client)} onOpenSession={vi.fn()} />);
+
+    await user.click(await screen.findByRole("button", { name: "History standup" }));
+    const dialog = await screen.findByRole("dialog", { name: /standup run history/i });
+    const retry = await within(dialog).findByRole("button", { name: "Rerun run failed-run" });
+    await user.click(retry);
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      /server 409: only failed runs may be rerun/i,
+    );
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(screen.getAllByRole("alert", { hidden: true })).toHaveLength(1);
+    expect(retry).toBeEnabled();
+
+    await user.click(retry);
+    await waitFor(() => expect(client.rerunAutomationRun).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText(/run accepted: rerun-accepted/i)).toBeInTheDocument();
+    await waitFor(() => expect(client.listAutomationRuns).toHaveBeenCalledTimes(2));
+    expect(await within(dialog).findByText("running")).toBeInTheDocument();
+    expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Close run history" }));
+    expect(screen.getByRole("status")).toHaveTextContent(/run accepted: rerun-accepted/i);
+  });
+
+  it("keeps an accepted panel rerun notice and refreshes history without an error", async () => {
+    const user = userEvent.setup();
+    const client = automationClientStub();
+    const accepted = run({
+      run_id: "rerun-accepted",
+      status: "running",
+      finished_at: null,
+      note: null,
+      session_id: null,
+    });
+    client.listAutomationRuns
+      .mockResolvedValueOnce([run({ run_id: "failed-run", note: null, session_id: null })])
+      .mockResolvedValueOnce([accepted]);
+    client.rerunAutomationRun.mockResolvedValue(accepted);
+    render(<AutomationsPanel client={asClient(client)} onOpenSession={vi.fn()} />);
+
+    await user.click(await screen.findByRole("button", { name: "History standup" }));
+    const dialog = await screen.findByRole("dialog", { name: /standup run history/i });
+    await user.click(await within(dialog).findByRole("button", { name: "Rerun run failed-run" }));
+
+    expect(await screen.findByText(/run accepted: rerun-accepted/i)).toBeInTheDocument();
+    await waitFor(() => expect(client.listAutomations).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(client.listAutomationRuns).toHaveBeenCalledTimes(2));
+    expect(await within(dialog).findByText("running")).toBeInTheDocument();
+    expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("supports explicit precheck clearing on edit", async () => {
