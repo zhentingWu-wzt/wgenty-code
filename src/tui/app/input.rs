@@ -860,6 +860,7 @@ mod tests {
         app.session_origin = Some(crate::tui::app::SessionOrigin {
             automation_name: "standup".to_string(),
             triggered_at: Some("2026-12-29T09:00:00Z".to_string()),
+            connector: None,
         });
         app.committed_messages.push(UIMessage {
             role: MessageRole::User,

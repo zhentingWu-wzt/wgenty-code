@@ -52,7 +52,7 @@ async function loadAndHydrate(
     entry.store.getState().pushLoadedMessage(message);
   }
   if (usage) entry.store.getState().setSessionUsage(usage);
-  const origin = automationSessionOrigin(full.metadata);
+  const origin = sessionOrigin(full.metadata);
   setOrigin(entry.id, origin);
 
   return {
@@ -67,17 +67,36 @@ export interface AutomationSessionOrigin {
   triggeredAt: string | null;
 }
 
-const origins = new Map<string, AutomationSessionOrigin>();
+/** A connector chat origin additionally knows the platform and chat id that
+ * produced the session. Display-only, like the automation badge. */
+export interface ConnectorSessionOrigin extends AutomationSessionOrigin {
+  platform: string;
+  chatId: string | null;
+}
 
-function sameOrigin(a: AutomationSessionOrigin | null, b: AutomationSessionOrigin | null): boolean {
+/** Anything the tab bar can render as an origin badge. */
+export type SessionOrigin = AutomationSessionOrigin | ConnectorSessionOrigin;
+
+const origins = new Map<string, SessionOrigin>();
+
+/** Every field the tab bar renders — or could render later — is compared, so
+ * reopening the same session does not churn title subscribers while a genuine
+ * change (e.g. a new automation `triggered_at`) still refreshes them. */
+function sameOrigin(a: SessionOrigin | null, b: SessionOrigin | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const aConnector = "platform" in a ? a : null;
+  const bConnector = "platform" in b ? b : null;
   return (
-    a?.label === b?.label &&
-    a?.automationId === b?.automationId &&
-    a?.triggeredAt === b?.triggeredAt
+    a.label === b.label &&
+    a.automationId === b.automationId &&
+    a.triggeredAt === b.triggeredAt &&
+    aConnector?.platform === bConnector?.platform &&
+    aConnector?.chatId === bConnector?.chatId
   );
 }
 
-function setOrigin(sessionId: string, origin: AutomationSessionOrigin | null) {
+function setOrigin(sessionId: string, origin: SessionOrigin | null) {
   const pruned = pruneOrigins();
   const previous = origins.get(sessionId) ?? null;
   // Reopening the same session must not churn tab-title subscribers.
@@ -136,7 +155,45 @@ export function automationSessionLabel(
   return automationSessionOrigin(metadata)?.label ?? null;
 }
 
-export function getAutomationSessionOrigin(sessionId: string): AutomationSessionOrigin | null {
+/** Chat-id suffix shown in the badge: the last 8 characters, matching the
+ * session name the connector itself minted (`tail_chars(chat_id, 8)`). */
+const CONNECTOR_CHAT_TAIL = 8;
+
+function platformLabel(platform: string): string {
+  return platform.charAt(0).toUpperCase() + platform.slice(1);
+}
+
+/** Connector-created sessions are tagged `origin = "connector:<platform>"` with
+ * `connector_chat` (and optional `connector_thread`). Display-only: anything
+ * unrecognised stays an ordinary session, so old responses keep working. */
+export function connectorSessionOrigin(
+  metadata: Record<string, unknown> | undefined,
+): ConnectorSessionOrigin | null {
+  const origin = metadataString(metadata, "origin");
+  if (!origin?.startsWith("connector:")) return null;
+  const platform = origin.slice("connector:".length);
+  if (!platform) return null;
+  const chatId = metadataString(metadata, "connector_chat");
+  const tail = chatId ? chatId.slice(-CONNECTOR_CHAT_TAIL) : "";
+  return {
+    label: `${platformLabel(platform)}${tail ? ` · ${tail}` : ""}`,
+    automationId: null,
+    triggeredAt: null,
+    platform,
+    chatId,
+  };
+}
+
+/** The single entry point for "what is this session's origin?" — automation
+ * runs and connector chats are both display-only daemon metadata; everything
+ * else is an ordinary session. */
+function sessionOrigin(metadata: Record<string, unknown> | undefined): SessionOrigin | null {
+  return automationSessionOrigin(metadata) ?? connectorSessionOrigin(metadata);
+}
+
+/** Named for the automation badge it started as; it now returns either origin
+ * kind because the tab bar only consumes `label` / `triggeredAt`. */
+export function getAutomationSessionOrigin(sessionId: string): SessionOrigin | null {
   return origins.get(sessionId) ?? null;
 }
 
@@ -167,7 +224,11 @@ export interface OpenDaemonSessionOptions {
 
 export interface OpenedDaemonSession {
   entry: SessionEntry;
+  /** Tab-title origin badge. Despite the name it now carries either an
+   * automation ("Automation · standup") or a connector ("Feishu · 34567890")
+   * origin; the field is kept so existing consumers need no change. */
   automationLabel: string | null;
+  /** Automation runs only — connector origins have no trigger time. */
   automationTriggeredAt: string | null;
 }
 
@@ -192,7 +253,7 @@ export async function openDaemonSession(
     // response also must not clear a previously restored source badge.
     const origin =
       options.full !== undefined
-        ? automationSessionOrigin(options.full.metadata)
+        ? sessionOrigin(options.full.metadata)
         : getAutomationSessionOrigin(existing.id);
     if (options.full !== undefined) {
       setOrigin(existing.id, origin);

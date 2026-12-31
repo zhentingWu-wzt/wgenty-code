@@ -6,6 +6,7 @@ import { useUiStore } from "../../state/uiStore";
 import {
   automationSessionLabel,
   automationSessionOrigin,
+  connectorSessionOrigin,
   formatAutomationTriggeredAt,
   getAutomationSessionOrigin,
   openDaemonSession,
@@ -252,5 +253,51 @@ describe("openDaemonSession", () => {
     );
 
     expect(getAutomationSessionOrigin("automation-session")).toBeNull();
+  });
+
+  it("labels a connector-originated session with platform and chat", () => {
+    const origin = connectorSessionOrigin({
+      origin: "connector:feishu",
+      connector_chat: "oc_1234567890",
+    });
+    // Same suffix rule as the connector's own session name: last 8 chars.
+    expect(origin?.label).toBe("Feishu · 34567890");
+    expect(origin?.platform).toBe("feishu");
+    // Unrecognised origins stay ordinary sessions.
+    expect(connectorSessionOrigin({ origin: "automation" })).toBeNull();
+    expect(connectorSessionOrigin({})).toBeNull();
+    expect(connectorSessionOrigin(undefined)).toBeNull();
+    // A missing connector_chat must not throw: fall back to the platform name.
+    expect(connectorSessionOrigin({ origin: "connector:feishu" })?.label).toBe("Feishu");
+    // An unknown platform is still displayed.
+    expect(connectorSessionOrigin({ origin: "connector:slack", connector_chat: "C1" })?.label).toBe(
+      "Slack · C1",
+    );
+  });
+
+  it("automation origin behaviour is unchanged", () => {
+    const origin = automationSessionOrigin({ origin: "automation", automation_name: "standup" });
+    expect(origin?.label).toBe("Automation · standup");
+  });
+
+  it("hydrates a connector session's tab origin through the daemon open path", async () => {
+    const client = clientWith(
+      full({
+        id: "connector-session",
+        name: "Feishu · 34567890",
+        metadata: {
+          origin: "connector:feishu",
+          connector_chat: "oc_1234567890",
+          connector_thread: "omt_1",
+        },
+      }),
+    );
+
+    const opened = await openDaemonSession(client, info({ id: "connector-session" }));
+
+    expect(opened?.automationLabel).toBe("Feishu · 34567890");
+    // Connector origins carry no automation trigger time.
+    expect(opened?.automationTriggeredAt).toBeNull();
+    expect(getAutomationSessionOrigin(opened!.entry.id)?.label).toBe("Feishu · 34567890");
   });
 });

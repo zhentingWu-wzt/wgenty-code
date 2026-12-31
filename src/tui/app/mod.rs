@@ -21,15 +21,45 @@ use crate::prompts::{self, AssembledInstructions, PromptContext};
 pub struct SessionOrigin {
     pub automation_name: String,
     pub triggered_at: Option<String>,
+    /// `Some` when the session came from an IM connector
+    /// (`origin == "connector:<platform>"`); `automation_name`/`triggered_at`
+    /// stay empty in that case.
+    pub connector: Option<ConnectorOrigin>,
 }
+
+/// Platform + chat of a connector-created session, as recorded by the daemon
+/// in `metadata.connector_chat` (optional) / `metadata.connector_thread`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectorOrigin {
+    pub platform: String,
+    pub chat_id: Option<String>,
+}
+
+/// Last `n` characters of `text`, never slicing inside a multi-byte char.
+fn tail_chars(text: &str, n: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    chars[chars.len().saturating_sub(n)..].iter().collect()
+}
+
+/// Nicer platform name for the badge (`feishu` → `Feishu`), mirroring the
+/// connector's own session-name prefix.
+fn platform_label(platform: &str) -> String {
+    let mut chars = platform.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+/// Chat-id suffix in the badge: the last 8 characters, matching the session
+/// name the connector itself minted (`tail_chars(&msg.chat_id, 8)`).
+const CONNECTOR_CHAT_TAIL: usize = 8;
 
 impl SessionOrigin {
     fn from_metadata(
         metadata: &std::collections::HashMap<String, serde_json::Value>,
     ) -> Option<Self> {
-        if metadata.get("origin").and_then(|value| value.as_str()) != Some("automation") {
-            return None;
-        }
+        let origin = metadata.get("origin").and_then(|value| value.as_str());
         let string = |key: &str| {
             metadata
                 .get(key)
@@ -37,6 +67,24 @@ impl SessionOrigin {
                 .filter(|value| !value.is_empty())
                 .map(str::to_owned)
         };
+        // Connector sessions: `origin = "connector:<platform>"`. Display-only,
+        // exactly like the automation branch below.
+        if let Some(platform) = origin.and_then(|value| value.strip_prefix("connector:")) {
+            if platform.is_empty() {
+                return None;
+            }
+            return Some(Self {
+                automation_name: String::new(),
+                triggered_at: None,
+                connector: Some(ConnectorOrigin {
+                    platform: platform.to_string(),
+                    chat_id: string("connector_chat"),
+                }),
+            });
+        }
+        if origin != Some("automation") {
+            return None;
+        }
         Some(Self {
             automation_name: string("automation_name")
                 .or_else(|| string("automation_id"))
@@ -44,10 +92,18 @@ impl SessionOrigin {
                 // "Automation" badge, matching the Web.
                 .unwrap_or_default(),
             triggered_at: string("triggered_at"),
+            connector: None,
         })
     }
 
     pub fn label(&self) -> String {
+        if let Some(connector) = &self.connector {
+            let platform = platform_label(&connector.platform);
+            return match connector.chat_id.as_deref().filter(|chat| !chat.is_empty()) {
+                Some(chat) => format!("{platform} · {}", tail_chars(chat, CONNECTOR_CHAT_TAIL)),
+                None => platform,
+            };
+        }
         let mut label = "Automation".to_string();
         if !self.automation_name.is_empty() {
             label.push_str(" · ");
@@ -66,6 +122,18 @@ impl SessionOrigin {
     /// "the session has no origin".
     pub fn metadata(&self) -> std::collections::HashMap<String, serde_json::Value> {
         let mut metadata = std::collections::HashMap::new();
+        // A connector origin must never be written back as an automation one:
+        // the automation branch would then show an empty/`automation_name`.
+        if let Some(connector) = &self.connector {
+            metadata.insert(
+                "origin".to_string(),
+                serde_json::json!(format!("connector:{}", connector.platform)),
+            );
+            if let Some(chat_id) = connector.chat_id.as_deref().filter(|c| !c.is_empty()) {
+                metadata.insert("connector_chat".to_string(), serde_json::json!(chat_id));
+            }
+            return metadata;
+        }
         metadata.insert("origin".to_string(), serde_json::json!("automation"));
         metadata.insert(
             "automation_name".to_string(),
@@ -1283,6 +1351,7 @@ mod tests {
         let origin = SessionOrigin {
             automation_name: "standup".to_string(),
             triggered_at: Some("２０２６年１２月２９日９时".to_string()),
+            connector: None,
         };
         let label = origin.label();
         assert!(label.contains("Automation · standup"), "label: {label}");
@@ -1290,6 +1359,7 @@ mod tests {
         let ascii = SessionOrigin {
             automation_name: "standup".to_string(),
             triggered_at: Some("2026-12-29T09:00:00Z".to_string()),
+            connector: None,
         };
         assert_eq!(
             ascii.label(),
@@ -1318,6 +1388,97 @@ mod tests {
         let mut future = std::collections::HashMap::new();
         future.insert("future_only".to_string(), serde_json::json!(true));
         assert!(SessionOrigin::from_metadata(&future).is_none());
+    }
+
+    /// Connector-created sessions carry `origin = "connector:<platform>"` plus
+    /// `connector_chat`. The badge must name the platform and the chat, and an
+    /// old client that does not know the origin must still see a plain session.
+    #[test]
+    fn session_origin_from_metadata_recognises_connector_origin() {
+        let mut metadata = std::collections::HashMap::new();
+        metadata.insert("origin".to_string(), serde_json::json!("connector:feishu"));
+        metadata.insert(
+            "connector_chat".to_string(),
+            serde_json::json!("oc_1234567890"),
+        );
+        let origin = SessionOrigin::from_metadata(&metadata).expect("connector origin");
+        // Same 8-character chat suffix the connector mints into the session
+        // name (`tail_chars(&msg.chat_id, 8)`).
+        assert_eq!(origin.label(), "Feishu · 34567890");
+
+        // Missing `connector_chat` → platform name only, never a panic.
+        let mut only_platform = std::collections::HashMap::new();
+        only_platform.insert("origin".to_string(), serde_json::json!("connector:feishu"));
+        assert_eq!(
+            SessionOrigin::from_metadata(&only_platform)
+                .expect("platform-only connector origin")
+                .label(),
+            "Feishu"
+        );
+
+        // An unknown platform is still displayed (capitalised).
+        let mut unknown = std::collections::HashMap::new();
+        unknown.insert("origin".to_string(), serde_json::json!("connector:slack"));
+        unknown.insert("connector_chat".to_string(), serde_json::json!("C1"));
+        assert_eq!(
+            SessionOrigin::from_metadata(&unknown).unwrap().label(),
+            "Slack · C1"
+        );
+
+        // An empty platform is not a connector origin.
+        let mut empty = std::collections::HashMap::new();
+        empty.insert("origin".to_string(), serde_json::json!("connector:"));
+        assert!(SessionOrigin::from_metadata(&empty).is_none());
+
+        // Unknown metadata stays an ordinary session.
+        assert!(SessionOrigin::from_metadata(&std::collections::HashMap::new()).is_none());
+    }
+
+    /// The automation badge must not change while connector origins are added.
+    #[test]
+    fn automation_origin_label_is_unchanged() {
+        let mut metadata = std::collections::HashMap::new();
+        metadata.insert("origin".to_string(), serde_json::json!("automation"));
+        metadata.insert("automation_name".to_string(), serde_json::json!("standup"));
+        assert_eq!(
+            SessionOrigin::from_metadata(&metadata).unwrap().label(),
+            "Automation · standup"
+        );
+    }
+
+    /// Rebuilding metadata for a replay must not smuggle a connector session
+    /// into the automation branch (`automation_name` must never be written).
+    #[test]
+    fn connector_origin_metadata_round_trips_without_automation_keys() {
+        let mut metadata = std::collections::HashMap::new();
+        metadata.insert("origin".to_string(), serde_json::json!("connector:feishu"));
+        metadata.insert(
+            "connector_chat".to_string(),
+            serde_json::json!("oc_1234567890"),
+        );
+        let origin = SessionOrigin::from_metadata(&metadata).expect("connector origin");
+
+        let rebuilt = origin.metadata();
+        assert_eq!(
+            rebuilt.get("origin"),
+            Some(&serde_json::json!("connector:feishu"))
+        );
+        assert_eq!(
+            rebuilt.get("connector_chat"),
+            Some(&serde_json::json!("oc_1234567890"))
+        );
+        assert!(
+            !rebuilt.contains_key("automation_name"),
+            "rebuilt: {rebuilt:?}"
+        );
+        assert!(
+            !rebuilt.contains_key("triggered_at"),
+            "rebuilt: {rebuilt:?}"
+        );
+        assert_eq!(
+            SessionOrigin::from_metadata(&rebuilt).unwrap().label(),
+            "Feishu · 34567890"
+        );
     }
 
     #[test]

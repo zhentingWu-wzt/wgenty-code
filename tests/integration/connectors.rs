@@ -573,3 +573,120 @@ async fn connector_cli_status_and_enable_roundtrip() {
 
     d.state.connectors.shutdown_all().await;
 }
+
+// ── connector-created sessions are ordinary daemon sessions (Task 3.3) ──────
+
+/// delta spec `daemon-session-orchestration`「connector session 可被现有客户端打开」:
+/// a connector-created session must be readable through the pre-existing HTTP
+/// surface (session detail, event stream, session list) and must carry the
+/// connector origin metadata both clients turn into their origin badge.
+///
+/// The turn is driven through the *queue* path — a pre-claimed run slot makes
+/// `handle_inbound` enqueue instead of spawning a model turn — so the test
+/// stays hermetic: no loopback LLM stub and no network.
+#[tokio::test]
+async fn connector_created_session_is_listable_with_origin_metadata() {
+    use wgenty_code::daemon::connectors::context::{InboundMessage, InboundOutcome};
+    use wgenty_code::daemon::connectors::session_map::SessionMap;
+
+    // Admission is allowlist-driven: an empty `allow_users` rejects everything.
+    let d = spawn_daemon_isolated(|settings| {
+        settings.integrations.connectors.feishu.allow_users = vec!["ou_alice".into()];
+    })
+    .await;
+    let ctx = wgenty_code::daemon::connectors::build_context("feishu", &d.state)
+        .expect("feishu connector context");
+
+    let message = |text: &str| InboundMessage {
+        platform: "feishu".into(),
+        user_id: "ou_alice".into(),
+        user_name: "alice".into(),
+        chat_id: "oc_1234567890".into(),
+        thread_id: None,
+        text: text.into(),
+        mentions_bot: false,
+        is_group: false,
+        message_id: Some("om_1".into()),
+    };
+
+    // 1) `/new` creates the daemon session and persists the chat mapping.
+    let created = ctx.handle_inbound(message("/new")).await;
+    assert_eq!(created, InboundOutcome::CommandHandled);
+    let key = SessionMap::key("feishu", "oc_1234567890", None);
+    let mapped = ctx.sessions.get(&key).await.expect("session mapping");
+
+    // 2) Occupying the session's run slot sends the next inbound down the queue
+    //    path: deterministic, and no model call leaves the machine.
+    d.state
+        .session_runs
+        .claim(
+            &mapped.session_id,
+            wgenty_code::daemon::run_loop::SessionRun {
+                run_id: "blocker-run".into(),
+                cancel: tokio_util::sync::CancellationToken::new(),
+                started_at: std::time::Instant::now(),
+            },
+        )
+        .expect("claim the run slot");
+    assert_eq!(
+        ctx.handle_inbound(message("修复登录 bug")).await,
+        InboundOutcome::Queued
+    );
+
+    // Existing client path #1: session detail carries the origin metadata the
+    // Web/TUI badges decode (`origin = "connector:<platform>"`, `connector_chat`).
+    let resp: serde_json::Value = d
+        .client
+        .get(format!("{}/sessions/{}", d.base, mapped.session_id))
+        .send()
+        .await
+        .expect("GET session")
+        .json()
+        .await
+        .expect("session json");
+    assert_eq!(resp["metadata"]["origin"], "connector:feishu");
+    assert_eq!(resp["metadata"]["connector_chat"], "oc_1234567890");
+    assert!(
+        resp["metadata"].get("automation_name").is_none(),
+        "a connector origin must never be written into the automation branch: {resp}"
+    );
+    // The badge label equals the connector's own session name: platform + the
+    // last 8 characters of the chat id.
+    assert_eq!(resp["name"], "Feishu · 34567890");
+
+    // Existing client path #2: the event stream opens (200, not 404).
+    let events = d
+        .client
+        .get(format!(
+            "{}/sessions/{}/events?after=0",
+            d.base, mapped.session_id
+        ))
+        .send()
+        .await
+        .expect("GET session events");
+    assert!(
+        events.status().is_success(),
+        "session events must be readable, got {}",
+        events.status()
+    );
+
+    // Existing client path #3: the session is listed, so it appears in the
+    // client's session panel like any other session.
+    let listed: serde_json::Value = d
+        .client
+        .get(format!("{}/sessions", d.base))
+        .send()
+        .await
+        .expect("GET sessions")
+        .json()
+        .await
+        .expect("sessions json");
+    let rows = listed.as_array().expect("session list is an array");
+    assert!(
+        rows.iter()
+            .any(|row| row["id"] == mapped.session_id.as_str()),
+        "connector session must appear in the session list: {listed}"
+    );
+
+    d.state.connectors.shutdown_all().await;
+}
