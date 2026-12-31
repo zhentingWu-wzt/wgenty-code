@@ -113,6 +113,44 @@ pub struct ConnectorStatus {
 pub type ContextBuilder =
     Box<dyn Fn(&str, &Arc<DaemonState>) -> Option<Arc<ConnectorContext>> + Send + Sync>;
 
+/// Build the [`ConnectorContext`] for `platform` out of live settings.
+///
+/// Synchronous by contract: no disk I/O and no `.await` — [`ConnectorManager::reconcile`]
+/// awaits `SessionMap::load()` on the freshly-built context once. Unknown
+/// platforms return `None` (the manager warns and skips).
+pub fn build_context(platform: &str, state: &Arc<DaemonState>) -> Option<Arc<ConnectorContext>> {
+    if platform != "feishu" {
+        return None;
+    }
+    let settings = state
+        .settings_handle
+        .read()
+        .expect("lock poisoned: settings")
+        .clone();
+    let cfg = &settings.integrations.connectors.feishu;
+    let config_dir = state.app_state.paths.config_dir.clone();
+    Some(Arc::new(ConnectorContext {
+        platform: platform.to_string(),
+        state: Arc::downgrade(state),
+        identity: Arc::new(identity::IdentityMap::new(
+            cfg.allow_users.clone(),
+            cfg.allow_chats.clone(),
+            cfg.display_names.clone(),
+        )),
+        sessions: Arc::new(session_map::SessionMap::new(
+            config_dir.join("connectors").join("sessions.json"),
+        )),
+        audit: Arc::new(audit::ConnectorAudit::new(&config_dir, platform)),
+        // Installed by `ImConnector::run` (a sink holding the ctx would be a
+        // reference cycle); until then the pipeline treats them as absent.
+        card_sink: Arc::new(OnceLock::new()),
+        reply_sink: Arc::new(OnceLock::new()),
+        // `None` → `Propose` inside `handle_inbound` (chat text is untrusted).
+        permission_mode: cfg.permission_mode,
+        runtime: Arc::new(ConnectorRuntimeState::default()),
+    }))
+}
+
 struct ConnectorRuntime {
     runtime_state: Arc<ConnectorRuntimeState>,
     cancel: tokio_util::sync::CancellationToken,
@@ -126,6 +164,11 @@ pub struct ConnectorManager {
     state: OnceLock<Weak<DaemonState>>,
     runtimes: tokio::sync::Mutex<BTreeMap<String, ConnectorRuntime>>,
     desired: tokio::sync::Mutex<BTreeMap<String, bool>>,
+    /// Serialises lifecycle operations (reconcile / shutdown) **without**
+    /// holding the `runtimes` map lock across awaits. Exclusive: two
+    /// concurrent reconciles would otherwise both see "not running" and spawn
+    /// the same platform twice (two long connections → duplicate events).
+    lifecycle: tokio::sync::Mutex<()>,
     builder: ContextBuilder,
 }
 
@@ -135,6 +178,7 @@ impl ConnectorManager {
             state: OnceLock::new(),
             runtimes: tokio::sync::Mutex::new(BTreeMap::new()),
             desired: tokio::sync::Mutex::new(BTreeMap::new()),
+            lifecycle: tokio::sync::Mutex::new(()),
             builder,
         })
     }
@@ -148,43 +192,73 @@ impl ConnectorManager {
 
     /// Idempotent hot reconcile: stop what is disabled/removed, start what is
     /// enabled and not yet running.
+    ///
+    /// **锁纪律**：`runtimes` 锁只在极短的临界区持有（摘出要停的条目 / 快照
+    /// 待启动集合 / 插入新 runtime）。`cancel` + `timeout(5s, handle).await`、
+    /// builder 调用、`sessions.load().await` 与 spawn 全部在锁外——否则停/启一个
+    /// 慢 connector 会把 `status()`/`is_running()` 一并卡住最多 5 秒。
+    /// 生命周期转换本身由 `lifecycle` 独占（`status()` 不碰它）。
     pub async fn reconcile(&self, desired: Vec<ConnectorSpec>) {
-        let mut want: BTreeMap<String, ConnectorSpec> = desired
+        // 独占整个生命周期转换（不是 `runtimes` 锁）：`status()`/`is_running()`
+        // 只碰 `runtimes`，因此不会被这里的 await 阻塞。
+        let _lifecycle = self.lifecycle.lock().await;
+        let want: BTreeMap<String, ConnectorSpec> = desired
             .into_iter()
             .map(|s| (s.platform.clone(), s))
             .collect();
         *self.desired.lock().await = want.iter().map(|(k, s)| (k.clone(), s.enabled)).collect();
 
-        let mut runtimes = self.runtimes.lock().await;
-        // 1) stop: disabled, or the platform disappeared from the desired set
-        let stop: Vec<String> = runtimes
-            .keys()
-            .filter(|p| !want.get(*p).is_some_and(|s| s.enabled))
-            .cloned()
-            .collect();
-        for platform in stop {
-            if let Some(rt) = runtimes.remove(&platform) {
-                rt.cancel.cancel();
-                let _ = tokio::time::timeout(std::time::Duration::from_secs(5), rt.handle).await;
-                rt.runtime_state.mark_disconnected(None);
-                tracing::info!(%platform, "connector stopped");
+        // 1) stop：摘出 disabled / 已从 desired 消失的运行中条目（拿所有权即
+        //    从 map 移除），然后**立刻释放锁**再去 cancel + await。
+        let mut stopped: Vec<(String, ConnectorRuntime)> = Vec::new();
+        {
+            let mut runtimes = self.runtimes.lock().await;
+            let stop: Vec<String> = runtimes
+                .keys()
+                .filter(|p| !want.get(*p).is_some_and(|s| s.enabled))
+                .cloned()
+                .collect();
+            for platform in stop {
+                if let Some(rt) = runtimes.remove(&platform) {
+                    stopped.push((platform, rt));
+                }
             }
         }
+        for (platform, rt) in stopped {
+            rt.cancel.cancel();
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), rt.handle).await;
+            rt.runtime_state.mark_disconnected(None);
+            tracing::info!(%platform, "connector stopped");
+        }
 
-        // 2) start: enabled and not running
+        // 2) start：锁外快照"desired enabled 且当前未运行"的平台集合。
+        let start: Vec<String> = {
+            let runtimes = self.runtimes.lock().await;
+            want.iter()
+                .filter(|(platform, spec)| spec.enabled && !runtimes.contains_key(*platform))
+                .map(|(platform, _)| platform.clone())
+                .collect()
+        };
+        if start.is_empty() {
+            return;
+        }
         let Some(state) = self.state.get().and_then(|w| w.upgrade()) else {
             tracing::warn!("connector manager state not bound; call bind_state first");
             return;
         };
-        for (platform, spec) in want.iter_mut() {
-            if !spec.enabled || runtimes.contains_key(platform) {
+
+        // 3) 锁外完成全部工作：builder → sessions.load().await → factory →
+        //    spawn。`lifecycle` 独占保证并发 reconcile 不会重复启动同一平台。
+        let mut started: Vec<(String, ConnectorRuntime)> = Vec::new();
+        for platform in start {
+            let Some(spec) = want.get(&platform) else {
                 continue;
-            }
+            };
             let Some(factory) = spec.factory.clone() else {
                 tracing::warn!(%platform, "connector enabled but not compiled/registered; skipping");
                 continue;
             };
-            let Some(ctx) = (self.builder)(platform, &state) else {
+            let Some(ctx) = (self.builder)(&platform, &state) else {
                 tracing::warn!(%platform, "connector enabled but context unavailable (credentials unresolved?); skipping");
                 continue;
             };
@@ -204,14 +278,29 @@ impl ConnectorManager {
                     }
                 })
             };
-            runtimes.insert(
-                platform.clone(),
+            started.push((
+                platform,
                 ConnectorRuntime {
                     runtime_state: ctx.runtime.clone(),
                     cancel,
                     handle,
                 },
-            );
+            ));
+        }
+
+        // 4) 回到短临界区插入：再确认 desired 仍 enabled（期间被禁用的立刻
+        //    收掉这次启动结果）。
+        if started.is_empty() {
+            return;
+        }
+        let still_wanted = self.desired.lock().await.clone();
+        let mut runtimes = self.runtimes.lock().await;
+        for (platform, rt) in started {
+            if runtimes.contains_key(&platform) || still_wanted.get(&platform) != Some(&true) {
+                rt.cancel.cancel();
+                continue;
+            }
+            runtimes.insert(platform.clone(), rt);
             tracing::info!(%platform, "connector started");
         }
     }
@@ -265,6 +354,7 @@ impl ConnectorManager {
     /// Equivalent to `reconcile(vec![])`: the desired platform set is cleared
     /// too, so `status()` no longer reports platforms we stopped.
     pub async fn shutdown_all(&self) {
+        let _lifecycle = self.lifecycle.lock().await;
         self.desired.lock().await.clear();
         let mut runtimes = self.runtimes.lock().await;
         let entries = std::mem::take(&mut *runtimes);
@@ -551,5 +641,106 @@ mod tests {
         assert!(!st.connected);
         assert!(!mgr.is_running("feishu").await);
         assert!(mgr.status_of("nope").await.is_none());
+    }
+
+    fn fake_factory(started: Arc<AtomicUsize>) -> ConnectorFactory {
+        Arc::new(move |_ctx| {
+            Arc::new(Fake {
+                started: started.clone(),
+            }) as Arc<dyn ImConnector>
+        })
+    }
+
+    /// 回归（Task 1.3 复审 Important）：`reconcile` 不得在持有 `runtimes`
+    /// 锁期间 await（`sessions.load()` / `timeout(5s, handle)`）或调用
+    /// builder —— 否则停/启一个慢 connector 会把 `status()`、`is_running()`
+    /// 一并卡住。这里用一个慢 builder 撑开窗口，再从另一个任务探测
+    /// `is_running()`：锁只在极短的临界区持有，探测必须立刻返回。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn reconcile_does_not_hold_the_runtime_lock_across_awaits() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let state = test_state(&temp).await;
+        let ctx = test_ctx(&temp);
+        let mgr = ConnectorManager::new(Box::new({
+            let ctx = ctx.clone();
+            move |_platform, _state| {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                Some(ctx.clone())
+            }
+        }));
+        mgr.bind_state(&state);
+
+        let reconcile = {
+            let mgr = mgr.clone();
+            tokio::spawn(async move {
+                mgr.reconcile(vec![ConnectorSpec {
+                    platform: "fake".into(),
+                    enabled: true,
+                    factory: Some(fake_factory(Arc::new(AtomicUsize::new(0)))),
+                }])
+                .await;
+            })
+        };
+
+        // 让 reconcile 抵达 builder（此时旧实现正握着 runtimes 锁）。
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let probe = tokio::time::timeout(
+            std::time::Duration::from_millis(150),
+            mgr.is_running("fake"),
+        )
+        .await;
+        assert!(
+            probe.is_ok(),
+            "reconcile must not hold the runtimes lock across awaits/build calls"
+        );
+        reconcile.await.expect("reconcile task");
+        assert!(mgr.is_running("fake").await);
+        mgr.shutdown_all().await;
+    }
+
+    /// 锁只在临界的插入段持有 → 必须重新检查（`contains_key` + desired 仍
+    /// enabled），否则两个并发 reconcile 会把同一平台启动两次（两个长连接、
+    /// 两份事件）。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_reconciles_do_not_double_start_a_platform() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let state = test_state(&temp).await;
+        let ctx = test_ctx(&temp);
+        let started = Arc::new(AtomicUsize::new(0));
+        let mgr = ConnectorManager::new(Box::new({
+            let ctx = ctx.clone();
+            move |_platform, _state| {
+                std::thread::sleep(std::time::Duration::from_millis(120));
+                Some(ctx.clone())
+            }
+        }));
+        mgr.bind_state(&state);
+
+        let spec = || ConnectorSpec {
+            platform: "fake".into(),
+            enabled: true,
+            factory: Some(fake_factory(started.clone())),
+        };
+        let first = tokio::spawn({
+            let mgr = mgr.clone();
+            let spec = spec();
+            async move { mgr.reconcile(vec![spec]).await }
+        });
+        let second = tokio::spawn({
+            let mgr = mgr.clone();
+            let spec = spec();
+            async move { mgr.reconcile(vec![spec]).await }
+        });
+        first.await.expect("first reconcile");
+        second.await.expect("second reconcile");
+        tokio::task::yield_now().await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(
+            started.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "a concurrent reconcile must not spawn a second connector task"
+        );
+        assert!(mgr.is_running("fake").await);
+        mgr.shutdown_all().await;
     }
 }

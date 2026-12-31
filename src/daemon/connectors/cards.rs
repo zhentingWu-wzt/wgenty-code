@@ -53,6 +53,12 @@ pub struct CardIndexEntry {
 }
 
 /// 卡片泵任务句柄；`abort` 结束订阅任务并释放它持有的索引。
+///
+/// **Drop 即 abort**（Task 2.2 复审 Important）：`ConnectorManager::reconcile`
+/// 停 connector 靠 cancel token，`select!` 让 cancel 分支赢时会 drop
+/// `ImConnector::run` 的 future —— 它末尾的 `pump.abort()` 执行不到。若句柄
+/// 没有 Drop，旧泵会永久订阅进程级 `trace_hub`，disable→enable 之后两个泵
+/// 同时发卡。`JoinHandle::abort` 幂等，显式 `abort()` 后再 drop 也安全。
 pub struct CardPumpHandle {
     pub index: CardIndex,
     handle: tokio::task::JoinHandle<()>,
@@ -60,6 +66,12 @@ pub struct CardPumpHandle {
 
 impl CardPumpHandle {
     pub fn abort(self) {
+        self.handle.abort();
+    }
+}
+
+impl Drop for CardPumpHandle {
+    fn drop(&mut self) {
         self.handle.abort();
     }
 }
@@ -774,6 +786,55 @@ mod tests {
         );
         assert_eq!(sent[0].0.chat_id, "oc_cards_sub");
         pump.abort();
+    }
+
+    /// 回归（Task 2.2 复审 Important）：`CardPumpHandle` 必须在 drop 时 abort。
+    ///
+    /// `ConnectorManager::reconcile` 用 cancel token 停 connector，其
+    /// `select! { _ = connector.run(ctx) => {}, _ = cancel.cancelled() => {} }`
+    /// 一旦让 cancel 分支赢就会 **drop** `connector.run(ctx)` 的 future ——
+    /// `FeishuConnector::run` 末尾的 `pump.abort()` 永远执行不到。若 handle 没有
+    /// Drop，旧泵会永久订阅 `trace_hub`，disable→enable 之后两个泵同时发卡
+    /// （同一个问题两张卡片）。
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn dropping_the_pump_handle_stops_the_pump_and_no_stale_card_is_sent() {
+        let h = harness().await;
+        map_session(&h.ctx, "sess-cards-drop", "oc_cards_drop").await;
+
+        let pump = spawn_card_pump(h.ctx.clone());
+        // drop 而不是显式 abort()：这正是 cancel 分支下真实发生的路径。
+        drop(pump);
+        tokio::task::yield_now().await;
+
+        let payload = QuestionPayload {
+            request_id: "req-cards-drop".into(),
+            session_id: "sess-cards-drop".into(),
+            question: "选一个".into(),
+            options: vec![],
+            multi_select: false,
+        };
+        publish_and_settle(TraceEvent::question(&payload, false)).await;
+        assert!(
+            h.cards.cards_for("req-cards-drop").is_empty(),
+            "a dropped CardPumpHandle must stop the pump task; otherwise a stale pump \
+             keeps sending duplicate cards after disable→enable"
+        );
+
+        // disable→enable：重新起一个泵后，同一个 request_id 只应有一张卡片
+        // （旧泵已被 drop 掉，不会与新泵各发一张）。
+        let pump2 = spawn_card_pump(h.ctx.clone());
+        publish_until(TraceEvent::question(&payload, false), || {
+            !h.cards.cards_for("req-cards-drop").is_empty()
+        })
+        .await;
+        publish_and_settle(TraceEvent::question(&payload, false)).await;
+        assert_eq!(
+            h.cards.cards_for("req-cards-drop").len(),
+            1,
+            "only the live pump may send; a leaked old pump would double-send"
+        );
+        drop(pump2);
     }
 
     #[serial_test::serial]

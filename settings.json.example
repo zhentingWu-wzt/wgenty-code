@@ -252,6 +252,18 @@
       "enabled": true,
       "defaults_by_mode": {},
       "fail_mode_by_mode": {}
+    },
+    "connectors": {
+      "feishu": {
+        "enabled": false,
+        "app_id_ref": null,
+        "app_secret_ref": null,
+        "allow_users": [],
+        "allow_chats": [],
+        "display_names": {},
+        "permission_mode": null,
+        "api_base": null
+      }
     }
   },
   "daemon": {

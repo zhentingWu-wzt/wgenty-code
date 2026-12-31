@@ -1709,12 +1709,14 @@ impl DaemonState {
                 .join("automations")
                 .join("runs.jsonl"),
         ));
-        // Connector manager: constructed only — no spawn here. Production
-        // startup (`start_connectors`, Task 2.3) binds the state and reconciles
-        // the desired platforms; an all-`None` builder means "no platform
-        // available in this build/config".
-        let connectors =
-            crate::daemon::connectors::ConnectorManager::new(Box::new(|_platform, _| None));
+        // Connector manager: constructed only — no spawn here, so test-built
+        // states stay inert. Production startup (`start_connectors`) binds the
+        // state and reconciles the desired platforms; the builder is the real
+        // one (`connectors::build_context`), which returns `None` for platforms
+        // this build/config cannot serve.
+        let connectors = crate::daemon::connectors::ConnectorManager::new(Box::new(
+            crate::daemon::connectors::build_context,
+        ));
 
         Self {
             app_state,
@@ -1902,10 +1904,10 @@ impl DaemonState {
             .read()
             .expect("lock poisoned: settings")
             .clone();
-        let last_fingerprint = std::sync::Arc::new(std::sync::Mutex::new(
-            crate::mcp::mcp_config_fingerprint(&initial),
-        ));
-        let fingerprint_for_callback = last_fingerprint.clone();
+        // 基线是**上一份 Settings 快照**而不是单一指纹：MCP 与 connector
+        // 两套指纹各自独立比较（`settings_change_decision`），任何一边变化都
+        // 必须派发，绝不互相吞并。
+        let last_settings_for_callback = std::sync::Arc::new(std::sync::Mutex::new(initial));
         let weak_state = std::sync::Arc::downgrade(self);
         let settings_handle = self.settings_handle.clone();
 
@@ -1916,27 +1918,107 @@ impl DaemonState {
                 "settings.json reloaded via file watcher"
             );
 
-            let fingerprint = crate::mcp::mcp_config_fingerprint(&new_settings);
-            {
-                let mut last = fingerprint_for_callback
+            let decision = {
+                let mut last = last_settings_for_callback
                     .lock()
-                    .expect("lock poisoned: MCP fingerprint");
-                if *last == fingerprint {
-                    return;
+                    .expect("lock poisoned: settings snapshot");
+                let decision = crate::daemon::state::settings_change_decision(&last, &new_settings);
+                // 只在确实要派发时更新快照，避免"两个指纹都变但只更新一个"
+                // 的漏派发（快照必须与已派发的状态一致）。
+                if decision.reload_mcp || decision.reconcile_connectors {
+                    *last = new_settings.clone();
                 }
-                *last = fingerprint;
+                decision
+            };
+            if !decision.reload_mcp && !decision.reconcile_connectors {
+                return;
             }
 
-            if let Some(state) = weak_state.upgrade() {
-                // on_change 位于 watcher 专用线程：这里只做内存比较和 spawn，
-                // 连接、shutdown、registry 清理全部在 tokio 任务中执行。
+            let Some(state) = weak_state.upgrade() else {
+                return;
+            };
+            // on_change 位于 watcher 专用线程：这里只做内存比较和 spawn，
+            // 连接、shutdown、registry 清理全部在 tokio 任务中执行。
+            if decision.reload_mcp {
+                let state = state.clone();
                 runtime_handle.spawn(async move {
                     if let Err(error) = state.reload_mcp().await {
                         tracing::warn!(error = %error, "MCP hot reload failed");
                     }
                 });
             }
+            if decision.reconcile_connectors {
+                runtime_handle.spawn(async move {
+                    state.reconcile_connectors().await;
+                });
+            }
         });
+    }
+
+    /// 连接器配置指纹：`integrations.connectors.feishu` 的规范化 JSON。
+    ///
+    /// 规范化规则（避免无意义的重连）：字段顺序固定、`allow_users` /
+    /// `allow_chats` 排序、`display_names` 走有序 map、
+    /// `permission_mode: None` 归一为 `propose`（两者运行时语义相同）。
+    /// `api_base` 参与指纹——改了它必须重连。
+    pub(crate) fn connector_config_fingerprint(settings: &crate::config::Settings) -> String {
+        connector_config_fingerprint_of(&settings.integrations.connectors.feishu)
+    }
+
+    /// 幂等启动：绑定 state 后按当前 settings 的 connector 配置 reconcile。
+    ///
+    /// 只在两个生产启动点调用（`daemon::run`、`tui::spawn_embedded_daemon`）；
+    /// 测试构造的 `DaemonState` 不调用（`new()` 只构造 manager，不 spawn）。
+    pub fn start_connectors(self: &Arc<Self>) {
+        self.connectors.bind_state(self);
+        let state = self.clone();
+        // 启动点可能在裸线程/非 async 上下文里被调用：有 runtime 就 spawn
+        // （不阻塞进程启动），否则就地 warn。
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => {
+                handle.spawn(async move {
+                    state.reconcile_connectors().await;
+                });
+            }
+            Err(_) => {
+                tracing::warn!(
+                    "start_connectors called outside a tokio runtime; connectors not reconciled"
+                );
+            }
+        }
+    }
+
+    /// 幂等热启停：读 `settings_handle` 的 connectors 配置 → `reconcile`。
+    pub async fn reconcile_connectors(self: &Arc<Self>) {
+        let settings = self
+            .settings_handle
+            .read()
+            .expect("lock poisoned: settings")
+            .clone();
+        let specs = self.connector_specs(&settings);
+        self.connectors.reconcile(specs).await;
+    }
+
+    /// 每个平台一条 spec，**无条件包含**（即使 `enabled=false`）：`status()`
+    /// 依赖它报出未启用的平台。凭证解析失败只 warn 并留下 `factory = None`
+    /// （spec：凭证缺失不致命），由 `reconcile` 跳过启动。
+    fn connector_specs(
+        &self,
+        settings: &crate::config::Settings,
+    ) -> Vec<crate::daemon::connectors::ConnectorSpec> {
+        let cfg = &settings.integrations.connectors.feishu;
+        let factory = if cfg.enabled {
+            feishu_connector_factory(cfg)
+        } else {
+            None
+        };
+        // `specs` 无条件包含 feishu（即使 `enabled=false`）：`status()` 依赖它
+        // 报出未启用的平台。
+        vec![crate::daemon::connectors::ConnectorSpec {
+            platform: "feishu".to_string(),
+            enabled: cfg.enabled,
+            factory,
+        }]
     }
 
     /// Retain-then-broadcast: the result MUST be queryable before any client
@@ -3297,6 +3379,93 @@ impl DaemonState {
     }
 }
 
+/// 构造飞书 connector 的 factory（`None` = 本构建/本配置无法启动它）。
+///
+/// 凭证解析失败只 warn 并返回 `None`：spec 明确要求凭证缺失不致命，daemon
+/// 必须继续正常服务，`status()` 仍报 `enabled=true, connected=false`。
+fn feishu_connector_factory(
+    cfg: &crate::config::services::FeishuConnectorConfig,
+) -> Option<crate::daemon::connectors::ConnectorFactory> {
+    #[cfg(not(feature = "connector-feishu"))]
+    {
+        let _ = cfg;
+        tracing::warn!("feishu connector enabled but this build lacks feature `connector-feishu`");
+        None
+    }
+    #[cfg(feature = "connector-feishu")]
+    {
+        use crate::daemon::connectors::feishu::endpoint::resolve_ref;
+        let app_id = cfg.app_id_ref.as_deref().and_then(|r| resolve_ref(r).ok());
+        let app_secret = cfg
+            .app_secret_ref
+            .as_deref()
+            .and_then(|r| resolve_ref(r).ok());
+        let (Some(app_id), Some(app_secret)) = (app_id, app_secret) else {
+            tracing::warn!("feishu connector: app_id_ref/app_secret_ref unresolved; not starting");
+            return None;
+        };
+        let api_base = cfg.api_base.clone();
+        Some(Arc::new(
+            move |ctx: Arc<crate::daemon::connectors::context::ConnectorContext>| {
+                crate::daemon::connectors::feishu::FeishuConnector::new(
+                    ctx.runtime.clone(),
+                    app_id.clone(),
+                    app_secret.clone(),
+                    api_base.clone(),
+                ) as Arc<dyn crate::daemon::connectors::ImConnector>
+            },
+        ))
+    }
+}
+
+/// 规范化 JSON 指纹：字段顺序固定、列表排序、map 走有序映射。
+fn connector_config_fingerprint_of(cfg: &crate::config::services::FeishuConnectorConfig) -> String {
+    let mut allow_users = cfg.allow_users.clone();
+    allow_users.sort();
+    let mut allow_chats = cfg.allow_chats.clone();
+    allow_chats.sort();
+    let display_names: std::collections::BTreeMap<&str, &str> = cfg
+        .display_names
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    // `None` 与显式 `propose` 运行时语义一致 → 归一，避免无意义重连。
+    let permission_mode = cfg
+        .permission_mode
+        .unwrap_or(crate::config::agent::RootPermissionMode::Propose);
+    let normalized = serde_json::json!({
+        "enabled": cfg.enabled,
+        "app_id_ref": cfg.app_id_ref,
+        "app_secret_ref": cfg.app_secret_ref,
+        "allow_users": allow_users,
+        "allow_chats": allow_chats,
+        "display_names": display_names,
+        "permission_mode": permission_mode,
+        "api_base": cfg.api_base,
+    });
+    serde_json::to_string(&normalized).unwrap_or_default()
+}
+
+/// 一次 settings 热重载要派发哪些动作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct SettingsChangeDecision {
+    pub(crate) reload_mcp: bool,
+    pub(crate) reconcile_connectors: bool,
+}
+
+/// 两个指纹各自独立比较：任一变化都要派发，绝不互相吞并。
+pub(crate) fn settings_change_decision(
+    previous: &crate::config::Settings,
+    next: &crate::config::Settings,
+) -> SettingsChangeDecision {
+    SettingsChangeDecision {
+        reload_mcp: crate::mcp::mcp_config_fingerprint(previous)
+            != crate::mcp::mcp_config_fingerprint(next),
+        reconcile_connectors: DaemonState::connector_config_fingerprint(previous)
+            != DaemonState::connector_config_fingerprint(next),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3638,5 +3807,294 @@ mod tests {
             None => std::env::remove_var("WGENTY_HOME"),
         }
         run
+    }
+
+    #[test]
+    fn connector_fingerprint_ignores_irrelevant_settings_and_detects_enable_flip() {
+        let a = crate::config::Settings::default();
+        let b = a.clone();
+        assert_eq!(
+            DaemonState::connector_config_fingerprint(&a),
+            DaemonState::connector_config_fingerprint(&b)
+        );
+
+        let mut enabled = a.clone();
+        enabled.integrations.connectors.feishu.enabled = true;
+        assert_ne!(
+            DaemonState::connector_config_fingerprint(&a),
+            DaemonState::connector_config_fingerprint(&enabled)
+        );
+
+        let mut other = a.clone();
+        other.integrations.connectors.feishu.allow_users = vec!["ou_alice".into()];
+        assert_ne!(
+            DaemonState::connector_config_fingerprint(&a),
+            DaemonState::connector_config_fingerprint(&other)
+        );
+
+        // 与 connector 无关的改动不改指纹
+        let mut unrelated = a.clone();
+        unrelated.models.main.name = "other-model".into();
+        assert_eq!(
+            DaemonState::connector_config_fingerprint(&a),
+            DaemonState::connector_config_fingerprint(&unrelated)
+        );
+    }
+
+    #[test]
+    fn settings_change_decision_dispatches_on_connector_change_even_when_mcp_fingerprint_is_unchanged(
+    ) {
+        // 直接测双指纹判定函数，不依赖文件系统 watcher 线程
+        let base = crate::config::Settings::default();
+        let mut next = base.clone();
+        next.integrations.connectors.feishu.enabled = true;
+        let decision = crate::daemon::state::settings_change_decision(&base, &next);
+        assert!(!decision.reload_mcp, "MCP config unchanged");
+        assert!(
+            decision.reconcile_connectors,
+            "connector config changed → must dispatch"
+        );
+
+        // MCP 改动也照旧派发
+        let mut mcp = base.clone();
+        mcp.integrations
+            .mcp_servers
+            .push(crate::config::McpConfig::codegraph_for_project(
+                std::path::Path::new("/tmp/other-project"),
+            ));
+        let decision = crate::daemon::state::settings_change_decision(&base, &mcp);
+        assert!(decision.reload_mcp);
+        assert!(!decision.reconcile_connectors);
+
+        // 都不变 → 什么都不做
+        let decision = crate::daemon::state::settings_change_decision(&base, &base);
+        assert!(!decision.reload_mcp && !decision.reconcile_connectors);
+    }
+
+    #[test]
+    fn settings_change_decision_dispatches_both_when_both_fingerprints_change() {
+        let base = crate::config::Settings::default();
+        let mut both = base.clone();
+        both.integrations.connectors.feishu.enabled = true;
+        both.integrations
+            .mcp_servers
+            .push(crate::config::McpConfig::codegraph_for_project(
+                std::path::Path::new("/tmp/other-project"),
+            ));
+        let decision = crate::daemon::state::settings_change_decision(&base, &both);
+        assert!(decision.reload_mcp, "MCP changed → must dispatch");
+        assert!(
+            decision.reconcile_connectors,
+            "connector changed → must dispatch too (neither fingerprint may swallow the other)"
+        );
+    }
+
+    #[test]
+    fn connector_fingerprint_normalizes_none_permission_mode_to_propose() {
+        let mut implicit = crate::config::Settings::default();
+        implicit.integrations.connectors.feishu.enabled = true;
+        implicit.integrations.connectors.feishu.permission_mode = None;
+
+        let mut explicit = implicit.clone();
+        explicit.integrations.connectors.feishu.permission_mode =
+            Some(crate::config::agent::RootPermissionMode::Propose);
+
+        assert_eq!(
+            DaemonState::connector_config_fingerprint(&implicit),
+            DaemonState::connector_config_fingerprint(&explicit),
+            "`permission_mode: None` and an explicit `propose` are the same at runtime → \
+             no spurious reconnect"
+        );
+
+        let mut yolo = implicit.clone();
+        yolo.integrations.connectors.feishu.permission_mode =
+            Some(crate::config::agent::RootPermissionMode::Yolo);
+        assert_ne!(
+            DaemonState::connector_config_fingerprint(&implicit),
+            DaemonState::connector_config_fingerprint(&yolo)
+        );
+    }
+
+    #[test]
+    fn connector_fingerprint_ignores_allowlist_and_display_name_order() {
+        let mut a = crate::config::Settings::default();
+        {
+            let feishu = &mut a.integrations.connectors.feishu;
+            feishu.allow_users = vec!["ou_a".into(), "ou_b".into()];
+            feishu.allow_chats = vec!["oc_1".into(), "oc_2".into()];
+            feishu.display_names.insert("ou_a".into(), "Alice".into());
+            feishu.display_names.insert("ou_b".into(), "Bob".into());
+        }
+        let mut b = a.clone();
+        b.integrations.connectors.feishu.allow_users.reverse();
+        b.integrations.connectors.feishu.allow_chats.reverse();
+        assert_eq!(
+            DaemonState::connector_config_fingerprint(&a),
+            DaemonState::connector_config_fingerprint(&b)
+        );
+
+        // api_base 改了**必须**重连（不排除在指纹外）。
+        b.integrations.connectors.feishu.api_base = Some("https://open.larksuite.com".into());
+        assert_ne!(
+            DaemonState::connector_config_fingerprint(&a),
+            DaemonState::connector_config_fingerprint(&b)
+        );
+    }
+
+    async fn connector_test_state(
+        temp: &tempfile::TempDir,
+        configure: impl FnOnce(&mut crate::config::Settings),
+    ) -> Arc<DaemonState> {
+        let mut settings = crate::config::Settings::default();
+        settings.storage.working_dir = temp.path().to_path_buf();
+        settings
+            .integrations
+            .codegraph
+            .dismissed_paths
+            .push(temp.path().to_path_buf());
+        configure(&mut settings);
+        let app = crate::state::AppState::with_paths(
+            settings,
+            crate::utils::AppPaths {
+                config_dir: temp.path().join(".wgenty-code"),
+            },
+        );
+        Arc::new(DaemonState::new(app).await)
+    }
+
+    #[tokio::test]
+    async fn start_connectors_with_default_settings_reports_disabled_feishu_and_starts_nothing() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = connector_test_state(&temp, |_| {}).await;
+        state.start_connectors();
+        state.start_connectors(); // idempotent
+        tokio::task::yield_now().await;
+        assert!(!state.connectors.is_running("feishu").await);
+        let status = state.connectors.status().await;
+        assert_eq!(status.len(), 1);
+        assert_eq!(status[0].platform, "feishu");
+        assert!(!status[0].enabled);
+        assert!(!status[0].connected);
+        assert!(status[0].last_error.is_none());
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn enabled_feishu_without_resolvable_credentials_warns_and_never_starts() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = connector_test_state(&temp, |settings| {
+            let feishu = &mut settings.integrations.connectors.feishu;
+            feishu.enabled = true;
+            feishu.app_id_ref = Some("env:WGENTY_TEST_MISSING_APP_ID".into());
+            feishu.app_secret_ref = Some("env:WGENTY_TEST_MISSING_SECRET".into());
+        })
+        .await;
+        state.start_connectors();
+        tokio::task::yield_now().await;
+        assert!(!state.connectors.is_running("feishu").await);
+        let status = state.connectors.status_of("feishu").await.expect("status");
+        assert!(status.enabled);
+        assert!(!status.connected);
+        assert!(status.last_error.is_none());
+    }
+
+    #[tokio::test]
+    async fn reconcile_connectors_follows_the_live_settings_handle() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = connector_test_state(&temp, |_| {}).await;
+        state.start_connectors();
+        tokio::task::yield_now().await;
+        assert!(!state.connectors.status_of("feishu").await.unwrap().enabled);
+
+        // 热重载：settings_handle 里把 enabled 翻成 true（凭证缺失 → 不启动，
+        // 但 status 必须反映新的 desired 状态）。
+        {
+            let mut settings = state.settings_handle.read().unwrap().clone();
+            settings.integrations.connectors.feishu.enabled = true;
+            *state.settings_handle.write().unwrap() = settings;
+        }
+        state.reconcile_connectors().await;
+        state.reconcile_connectors().await; // idempotent
+        let status = state.connectors.status_of("feishu").await.expect("status");
+        assert!(status.enabled);
+        assert!(!state.connectors.is_running("feishu").await);
+
+        // 翻回 false → desired 立即反映，仍无任务。
+        {
+            let mut settings = state.settings_handle.read().unwrap().clone();
+            settings.integrations.connectors.feishu.enabled = false;
+            *state.settings_handle.write().unwrap() = settings;
+        }
+        state.reconcile_connectors().await;
+        assert!(!state.connectors.status_of("feishu").await.unwrap().enabled);
+        state.connectors.shutdown_all().await;
+    }
+
+    #[cfg(feature = "connector-feishu")]
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn connector_specs_resolve_credentials_into_a_factory_only_when_enabled() {
+        let temp = tempfile::tempdir().unwrap();
+        // 未启用：spec 仍存在（status 需要），但没有 factory。
+        let disabled = connector_test_state(&temp, |_| {}).await;
+        let settings = disabled.settings_handle.read().unwrap().clone();
+        let specs = disabled.connector_specs(&settings);
+        assert_eq!(specs.len(), 1);
+        assert_eq!(specs[0].platform, "feishu");
+        assert!(!specs[0].enabled);
+        assert!(specs[0].factory.is_none());
+
+        // 启用 + 凭证可解析：factory 就绪。
+        std::env::set_var("WGENTY_TEST_FEISHU_APP_ID", "cli_test_app");
+        std::env::set_var("WGENTY_TEST_FEISHU_APP_SECRET", "cli_test_secret");
+        let enabled = connector_test_state(&temp, |settings| {
+            let feishu = &mut settings.integrations.connectors.feishu;
+            feishu.enabled = true;
+            feishu.app_id_ref = Some("env:WGENTY_TEST_FEISHU_APP_ID".into());
+            feishu.app_secret_ref = Some("env:WGENTY_TEST_FEISHU_APP_SECRET".into());
+        })
+        .await;
+        let settings = enabled.settings_handle.read().unwrap().clone();
+        let specs = enabled.connector_specs(&settings);
+        assert!(specs[0].enabled);
+        assert!(
+            specs[0].factory.is_some(),
+            "resolvable refs must yield a factory"
+        );
+        std::env::remove_var("WGENTY_TEST_FEISHU_APP_ID");
+        std::env::remove_var("WGENTY_TEST_FEISHU_APP_SECRET");
+    }
+
+    #[tokio::test]
+    async fn build_context_only_knows_known_platforms_and_maps_settings() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = connector_test_state(&temp, |settings| {
+            let feishu = &mut settings.integrations.connectors.feishu;
+            feishu.allow_users = vec!["ou_alice".into()];
+            feishu.allow_chats = vec!["oc_team".into()];
+            feishu
+                .display_names
+                .insert("ou_alice".into(), "Alice".into());
+            feishu.permission_mode = Some(crate::config::agent::RootPermissionMode::Propose);
+        })
+        .await;
+        assert!(
+            crate::daemon::connectors::build_context("unknown", &state).is_none(),
+            "unknown platforms must not get a context"
+        );
+        let ctx = crate::daemon::connectors::build_context("feishu", &state).expect("feishu ctx");
+        assert_eq!(ctx.platform, "feishu");
+        assert_eq!(
+            ctx.permission_mode,
+            Some(crate::config::agent::RootPermissionMode::Propose)
+        );
+        assert_eq!(ctx.identity.display_name("ou_alice"), "Alice");
+        // The runtime state handed to the connector is the one status() reads.
+        ctx.runtime.mark_connected();
+        assert!(ctx
+            .runtime
+            .connected
+            .load(std::sync::atomic::Ordering::SeqCst));
+        assert!(crate::daemon::connectors::build_context("feishu", &state).is_some());
     }
 }
