@@ -49,11 +49,15 @@ function resetStores() {
   useUiStore.setState({
     openTabs: [],
     activeTabId: null,
+    usagePageOpen: false,
+    toolMetricsPageOpen: false,
+    automationsPageOpen: false,
     subagentTabs: {},
     previewTabs: {},
     diffTabs: {},
   });
   wsTest.globalHandlers.clear();
+  window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
 }
 
 describe("App welcome screen", () => {
@@ -241,5 +245,164 @@ describe("App welcome screen", () => {
     const entries = useSessionManager.getState().entries;
     expect(entries[a].model).toEqual({ provider: "zhipu", model: "glm-5.3", isOverride: true });
     expect(entries[b].model).toEqual({ provider: "kimi", model: "k2", isOverride: false });
+  });
+
+  it("deep-links automations and keeps global page navigation and back/forward in sync", async () => {
+    vi.spyOn(DaemonClient.prototype, "listAutomations").mockResolvedValue({ automations: [] });
+    window.location.hash = "#/automations";
+    render(<App />);
+
+    expect(
+      await screen.findByRole("heading", { name: "Automations", level: 1 }),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByText("No automations yet. Create one to schedule a prompt."),
+    ).toBeInTheDocument();
+    expect(useUiStore.getState()).toMatchObject({
+      automationsPageOpen: true,
+      usagePageOpen: false,
+      toolMetricsPageOpen: false,
+    });
+    expect(screen.getByTitle("Automations")).toHaveAttribute("aria-pressed", "true");
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Back to chat" }));
+    expect(useUiStore.getState().automationsPageOpen).toBe(false);
+    expect(window.location.hash).toBe("");
+    expect(await screen.findByText("Wgenty Code", { selector: "h1" })).toBeInTheDocument();
+
+    await user.click(screen.getByTitle("Automations"));
+    expect(window.location.hash).toBe("#/automations");
+    await user.click(screen.getByTitle("Usage statistics"));
+    expect(window.location.hash).toBe("#/usage");
+    expect(useUiStore.getState().automationsPageOpen).toBe(false);
+    expect(await screen.findByRole("heading", { name: "Usage statistics" })).toBeInTheDocument();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+
+    await user.click(screen.getByTitle("Automations"));
+    expect(window.location.hash).toBe("#/automations");
+    expect(useUiStore.getState().usagePageOpen).toBe(false);
+    expect(
+      await screen.findByText("No automations yet. Create one to schedule a prompt."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+
+    act(() => {
+      window.location.hash = "#/tool-metrics";
+    });
+    expect(
+      await screen.findByRole("heading", { name: "Tool-call monitoring" }),
+    ).toBeInTheDocument();
+    expect(useUiStore.getState().automationsPageOpen).toBe(false);
+
+    act(() => {
+      window.location.hash = "#/automations";
+    });
+    expect(
+      await screen.findByText("No automations yet. Create one to schedule a prompt."),
+    ).toBeInTheDocument();
+    act(() => {
+      window.location.hash = "";
+    });
+    await waitFor(() => expect(useUiStore.getState().automationsPageOpen).toBe(false));
+    expect(await screen.findByText("Wgenty Code", { selector: "h1" })).toBeInTheDocument();
+  });
+
+  it("opens an automation run session and returns to chat without losing its origin", async () => {
+    const automation = {
+      id: "a1",
+      name: "standup",
+      when: { kind: "cron" as const, expr: "0 9 * * 1-5", tz: "Asia/Shanghai" },
+      prompt: "Summarize the day",
+      target: { kind: "repo" as const, project: "/repo/main", worktree: true },
+      session_policy: "fresh" as const,
+      report_to: "session" as const,
+      permission_mode: "propose" as const,
+      enabled: true,
+      precheck: null,
+      missed_run_grace_minutes: 0,
+      last_run_at: "2026-12-29T09:00:00Z",
+      created_at: "2026-12-01T00:00:00Z",
+      updated_at: "2026-12-01T00:00:00Z",
+      created_by: "user",
+      last_session_id: null,
+    };
+    const run = {
+      run_id: "run-1",
+      automation_id: "a1",
+      scheduled_for: "2026-12-29T09:00:00Z",
+      started_at: "2026-12-29T09:00:01Z",
+      finished_at: "2026-12-29T09:00:02Z",
+      status: "failed" as const,
+      session_id: "automation-session",
+      worktree_path: "/repo/main/.worktrees/automation",
+      flags: [],
+      note: null,
+    };
+    const saved = {
+      id: "automation-session",
+      name: "Scheduled standup",
+      project_path: "/repo/main",
+      worktree: { path: "/repo/main/.worktrees/automation", branch: "automation/a1" },
+      created_at: "2026-12-29T09:00:00Z",
+      updated_at: "2026-12-29T09:01:00Z",
+      message_count: 1,
+      status: "Active",
+    };
+    const loaded = {
+      ...saved,
+      messages: [{ role: "user", content: "Summarize the day" }],
+      ui_messages: [],
+      metadata: {
+        origin: "automation",
+        automation_id: "a1",
+        automation_name: "standup",
+        triggered_at: "2026-12-29T09:00:00Z",
+      },
+    };
+    vi.spyOn(DaemonClient.prototype, "listAutomations").mockResolvedValue({
+      automations: [automation],
+    });
+    vi.spyOn(DaemonClient.prototype, "listAutomationRuns").mockResolvedValue([run]);
+    const loadSession = vi.spyOn(DaemonClient.prototype, "loadSession").mockResolvedValue(loaded);
+    vi.spyOn(DaemonClient.prototype, "listSessions").mockResolvedValue([saved]);
+    window.location.hash = "#/automations";
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: "History standup" }));
+    await user.click(await screen.findByRole("link", { name: "Open session automation-session" }));
+
+    await waitFor(() => expect(useSessionManager.getState().activeId).toBe("automation-session"));
+    expect(loadSession).toHaveBeenCalledWith("automation-session");
+    expect(useSessionManager.getState().entries["automation-session"]).toMatchObject({
+      projectPath: "/repo/main",
+      worktree: saved.worktree,
+    });
+    expect(useUiStore.getState().automationsPageOpen).toBe(false);
+    expect(window.location.hash).toBe("");
+    expect(await screen.findByRole("textbox")).toBeInTheDocument();
+    expect(await screen.findByText("Automation · standup")).toBeInTheDocument();
+  });
+
+  it("supports browser back and forward between global pages opened from the topbar", async () => {
+    vi.spyOn(DaemonClient.prototype, "listAutomations").mockResolvedValue({ automations: [] });
+    const user = userEvent.setup();
+    render(<App />);
+    expect(await screen.findByText("Wgenty Code", { selector: "h1" })).toBeInTheDocument();
+
+    await user.click(screen.getByTitle("Automations"));
+    await user.click(screen.getByTitle("Usage statistics"));
+    expect(window.location.hash).toBe("#/usage");
+
+    act(() => window.history.back());
+    await waitFor(() => expect(window.location.hash).toBe("#/automations"));
+    expect(useUiStore.getState().automationsPageOpen).toBe(true);
+    expect(useUiStore.getState().usagePageOpen).toBe(false);
+
+    act(() => window.history.forward());
+    await waitFor(() => expect(window.location.hash).toBe("#/usage"));
+    expect(useUiStore.getState().usagePageOpen).toBe(true);
+    expect(useUiStore.getState().automationsPageOpen).toBe(false);
   });
 });

@@ -40,8 +40,7 @@ import { DiffView } from "./features/scm/DiffView";
 import { AppTopbar } from "./components/layout/AppTopbar";
 import type { SlashCommand } from "./components/slashCommands";
 import { setSkillCommands } from "./components/slashCommands";
-import { sessionMessagesToDisplay } from "./agent/sessionLoad";
-import { loadSessionUsage } from "./agent/sessionUsage";
+
 import { usePermissionTrace } from "./hooks/usePermissionTrace";
 import {
   resolveComposerTarget,
@@ -55,6 +54,9 @@ import { startUiSync } from "./state/uiSync";
 import { useUiStore } from "./state/uiStore";
 import { UsageStatsView } from "./features/usage/UsageStatsView";
 import { ToolMetricsView } from "./features/tool-metrics/ToolMetricsView";
+import { AutomationsPanel } from "./features/automations/AutomationsPanel";
+import { getAutomationSessionOrigin, openDaemonSession } from "./features/sessions/openSession";
+import type { SessionInfo, SessionResponse } from "./api/types";
 
 /** How many most-recent daemon sessions to restore into the left rail on
  *  startup (newest first) **per project** — every project re-appears with its
@@ -110,33 +112,87 @@ export function App() {
   const setUsagePageOpen = useUiStore((s) => s.setUsagePageOpen);
   const toolMetricsPageOpen = useUiStore((s) => s.toolMetricsPageOpen);
   const setToolMetricsPageOpen = useUiStore((s) => s.setToolMetricsPageOpen);
+  const automationsPageOpen = useUiStore((s) => s.automationsPageOpen);
+  const setAutomationsPageOpen = useUiStore((s) => s.setAutomationsPageOpen);
+  const syncedHashRef = useRef<string | undefined>(undefined);
 
-  // Hash routes `#/usage` and `#/tool-metrics` deep-link to the global pages
-  // (and back works). The two pages are mutually exclusive.
+  // Hash routes deep-link to global pages (and back/forward works). All three
+  // page states are mutually exclusive in uiStore as well as in this hash sync.
   useEffect(() => {
     const syncFromHash = () => {
+      // Hash→state is a history traversal, not a new navigation. Remember the
+      // final state so the reverse effect cannot replace browser history.
+      syncedHashRef.current = window.location.hash;
       setUsagePageOpen(window.location.hash === "#/usage");
       setToolMetricsPageOpen(window.location.hash === "#/tool-metrics");
+      setAutomationsPageOpen(window.location.hash === "#/automations");
     };
     syncFromHash();
     window.addEventListener("hashchange", syncFromHash);
     return () => window.removeEventListener("hashchange", syncFromHash);
-  }, [setUsagePageOpen, setToolMetricsPageOpen]);
+  }, [setUsagePageOpen, setToolMetricsPageOpen, setAutomationsPageOpen]);
 
   useEffect(() => {
-    const targetHash = toolMetricsPageOpen ? "#/tool-metrics" : usagePageOpen ? "#/usage" : null;
+    const targetStateHash = automationsPageOpen
+      ? "#/automations"
+      : toolMetricsPageOpen
+        ? "#/tool-metrics"
+        : usagePageOpen
+          ? "#/usage"
+          : "";
+    if (syncedHashRef.current === targetStateHash) {
+      syncedHashRef.current = undefined;
+      return;
+    }
+    syncedHashRef.current = undefined;
+    const targetHash = automationsPageOpen
+      ? "#/automations"
+      : toolMetricsPageOpen
+        ? "#/tool-metrics"
+        : usagePageOpen
+          ? "#/usage"
+          : null;
     if (targetHash) {
       if (window.location.hash !== targetHash) {
-        window.history.replaceState(
+        window.history.pushState(
           null,
           "",
           `${window.location.pathname}${window.location.search}${targetHash}`,
         );
       }
-    } else if (window.location.hash === "#/usage" || window.location.hash === "#/tool-metrics") {
+    } else if (
+      window.location.hash === "#/usage" ||
+      window.location.hash === "#/tool-metrics" ||
+      window.location.hash === "#/automations"
+    ) {
       window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
     }
-  }, [usagePageOpen, toolMetricsPageOpen]);
+  }, [usagePageOpen, toolMetricsPageOpen, automationsPageOpen]);
+
+  const openAutomationSession = useCallback(
+    async (full: SessionResponse) => {
+      // SessionResponse intentionally has no project_path. Recover the summary
+      // when available so an opened automation session stays in its real
+      // project/worktree rather than being regrouped under the main checkout.
+      const summaries = await client.listSessions().catch(() => [] as SessionInfo[]);
+      const response = full as SessionResponse & Pick<SessionInfo, "worktree">;
+      const info: SessionInfo = summaries.find((item) => item.id === full.id) ?? {
+        id: full.id,
+        name: full.name ?? "Session",
+        created_at: full.created_at ?? "",
+        updated_at: full.updated_at ?? "",
+        message_count: full.messages?.length ?? 0,
+        status: "Active",
+        worktree: response.worktree ?? null,
+      };
+      const opened = await openDaemonSession(client, info, { full });
+      if (!opened) throw new Error(`Failed to open session "${full.name ?? full.id}"`);
+      setAutomationsPageOpen(false);
+    },
+    [client, setAutomationsPageOpen],
+  );
+
+  const activeAutomationOrigin = activeId ? getAutomationSessionOrigin(activeId) : null;
 
   const previewTabs = useUiStore((s) => s.previewTabs);
   const previewTabMeta =
@@ -190,46 +246,21 @@ export function App() {
           return true;
         });
         if (recent.length > 0) {
-          // Load full history in parallel, then restore each session — the
-          // same path the right-rail Sessions panel uses to open one.
+          // Restore through the same helper used by the Sessions panel,
+          // ProjectTree and Automation RunHistory.
           const loaded = await Promise.all(
             recent.map(async (info) => {
-              const [full, usage] = await Promise.all([
-                client.loadSession(info.id).catch(() => null),
-                loadSessionUsage(client, info.id),
-              ]);
-              return full ? { info, full, usage } : null;
+              const opened = await openDaemonSession(client, info, { activate: false });
+              return opened ? info.id : null;
             }),
           );
           if (cancelled) return;
-          for (const r of loaded) {
-            if (!r) continue; // raced / daemon down mid-restore → skip
-            const { info, full, usage } = r;
-            const state = useSessionManager.getState();
-            if (Object.values(state.entries).some((e) => e.daemonId === info.id)) {
-              continue; // already open (e.g. opened via the Sessions panel)
-            }
-            // activate: false — restoring N sessions must not make each one
-            // active in turn (activeId churn → uiSync opens a tab per session);
-            // the newest one is activated once below.
-            const localId = state.createLocalSession(info.name ?? "Session", {
-              id: info.id,
-              daemonId: info.id,
-              projectPath: info.project_path ?? null,
-              activate: false,
-              ...(info.worktree ? { worktree: info.worktree } : {}),
-            });
-            const store = useSessionManager.getState().entries[localId].store;
-            for (const dm of sessionMessagesToDisplay(full.messages ?? [])) {
-              store.getState().pushLoadedMessage(dm);
-            }
-            if (usage) store.getState().setSessionUsage(usage);
-          }
           // Activate the newest restored session (first after the desc sort;
           // createLocalSession appends to `order`, so order[0] is the newest).
           const st = useSessionManager.getState();
-          if (st.order.length > 0) {
-            st.setActive(st.order[0]);
+          const firstLoaded = loaded.find((id): id is string => id !== null);
+          if (firstLoaded && st.entries[firstLoaded]) {
+            st.setActive(firstLoaded);
             setBooted(true);
             return;
           }
@@ -518,7 +549,9 @@ export function App() {
               <div className="relative min-h-0 flex-1">
                 <TodoPillShift>
                   <main className="h-full overflow-y-auto">
-                    {toolMetricsPageOpen ? (
+                    {automationsPageOpen ? (
+                      <AutomationsPanel client={client} onOpenSession={openAutomationSession} />
+                    ) : toolMetricsPageOpen ? (
                       <ToolMetricsView
                         client={client}
                         onClose={() => setToolMetricsPageOpen(false)}
@@ -552,16 +585,47 @@ export function App() {
                         sessionId={workgraphTabId}
                       />
                     ) : (
-                      <ChatView />
+                      <>
+                        {activeAutomationOrigin && (
+                          <div
+                            className="mx-auto mt-3 flex w-full max-w-[1100px] px-3 sm:px-6"
+                            title={[
+                              activeAutomationOrigin.automationId
+                                ? `Automation ID: ${activeAutomationOrigin.automationId}`
+                                : null,
+                              activeAutomationOrigin.triggeredAt
+                                ? `Triggered at ${activeAutomationOrigin.triggeredAt}`
+                                : null,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          >
+                            <span className="rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-[11px] text-primary">
+                              {activeAutomationOrigin.label}
+                            </span>
+                          </div>
+                        )}
+                        <ChatView />
+                      </>
                     )}
                   </main>
                 </TodoPillShift>
+                {automationsPageOpen && (
+                  <button
+                    type="button"
+                    className="absolute right-4 top-4 z-10 rounded-sm border border-border bg-background px-2 py-1 text-[12px] text-muted-foreground shadow-sm hover:bg-accent"
+                    onClick={() => setAutomationsPageOpen(false)}
+                  >
+                    Back to chat
+                  </button>
+                )}
                 {/* 计划进度胶囊：聊天视口右上角常驻（有计划时才渲染），
                   无需打开右侧栏即可看到当轮计划完成度。外层 relative
                   包裹层锚定 <main>（不含 SessionTabBar），悬浮在消息流
                   之上但不遮内容流；展开时由 TodoPillShift 让 <main> 右让位。 */}
                 {!usagePageOpen &&
                   !toolMetricsPageOpen &&
+                  !automationsPageOpen &&
                   !showWelcome &&
                   !subagentTabMeta &&
                   !previewTabMeta &&
@@ -573,6 +637,7 @@ export function App() {
                   不遮挡任何内容。仅活跃会话有待处理项时占位。 */}
               {!usagePageOpen &&
                 !toolMetricsPageOpen &&
+                !automationsPageOpen &&
                 !showWelcome &&
                 !subagentTabMeta &&
                 !previewTabMeta &&
@@ -580,6 +645,7 @@ export function App() {
                 !workgraphTabId && <PermissionModal client={client} />}
               {!usagePageOpen &&
                 !toolMetricsPageOpen &&
+                !automationsPageOpen &&
                 !showWelcome &&
                 !subagentTabMeta &&
                 !previewTabMeta &&
@@ -591,13 +657,14 @@ export function App() {
                   client.sendChildMessage（subagent-interaction-visibility）。 */}
               {!usagePageOpen &&
                 !toolMetricsPageOpen &&
+                !automationsPageOpen &&
                 !showWelcome &&
                 !previewTabMeta &&
                 !diffTabMeta &&
                 !workgraphTabId && (
-                <>
-                  <TurnStatus />
-                  <ModelModeChips client={client} />
+                  <>
+                    <TurnStatus />
+                    <ModelModeChips client={client} />
                     {composerNotice && composerNotice.key === composerNoticeKey && (
                       <div
                         role={composerNotice.kind === "error" ? "alert" : "status"}
@@ -610,106 +677,118 @@ export function App() {
                         {composerNotice.text}
                       </div>
                     )}
-                  <Composer
-                    onSend={(text) => {
-                      const route = resolveComposerTarget(
-                        activeTabId,
-                        useSubagentComposerStore.getState(),
-                      );
-                      if (route.kind === "child") {
-                        setComposerNotice(null);
-                        void sendChildMessageOrReport(route, text, client.sendChildMessage.bind(client)).then(
-                          (outcome) => {
+                    <Composer
+                      onSend={(text) => {
+                        const route = resolveComposerTarget(
+                          activeTabId,
+                          useSubagentComposerStore.getState(),
+                        );
+                        if (route.kind === "child") {
+                          setComposerNotice(null);
+                          void sendChildMessageOrReport(
+                            route,
+                            text,
+                            client.sendChildMessage.bind(client),
+                          ).then((outcome) => {
                             if (!outcome.ok) {
                               setComposerNotice({ key: composerNoticeKey, ...outcome.notice });
                             }
-                          },
+                          });
+                          return;
+                        }
+                        const subState = useSubagentComposerStore.getState();
+                        if (
+                          activeTabId?.startsWith("subagent:") &&
+                          (subState.terminal || !subState.targetCap)
+                        ) {
+                          setComposerNotice({
+                            key: composerNoticeKey,
+                            kind: "error",
+                            text: "该子代理已结束或不可寻址，无法继续对话。",
+                          });
+                          return;
+                        }
+                        if (!activeId || !activeStore) return;
+                        const state = activeStore.getState();
+                        if (state.isRunning) {
+                          // A turn is active — queue the message and auto-send it
+                          // once the current turn finishes cleanly. Mirrors the
+                          // TUI pending_inputs / submit_input path.
+                          state.enqueueInput(text);
+                        } else {
+                          void runSessionTurn(client, activeId, text);
+                        }
+                      }}
+                      onStop={() => {
+                        const route = resolveComposerTarget(
+                          activeTabId,
+                          useSubagentComposerStore.getState(),
                         );
-                        return;
-                      }
-                      const subState = useSubagentComposerStore.getState();
-                      if (
-                        activeTabId?.startsWith("subagent:") &&
-                        (subState.terminal || !subState.targetCap)
-                      ) {
+                        if (route.kind === "child") {
+                          void client.cancelChild(route.sessionId, route.cap);
+                          return;
+                        }
+                        if (activeId) void stopSessionTurn(client, activeId);
+                        // 同时中断该会话所有运行中的 `!` 命令（无 turn 时 Stop 亦可见）。
+                        if (activeId) void stopSessionShellCommands(client, activeId);
+                      }}
+                      onShell={(command) => {
+                        if (!activeId) return;
+                        setComposerNotice(null);
+                        void postShellToDaemon(client, activeId, command).catch((e) => {
+                          setComposerNotice({
+                            key: composerNoticeKey,
+                            kind: "error",
+                            text: `会话尚未就绪，未执行：${e instanceof Error ? e.message : String(e)}`,
+                          });
+                        });
+                      }}
+                      onShellUsage={() =>
                         setComposerNotice({
                           key: composerNoticeKey,
-                          kind: "error",
-                          text: "该子代理已结束或不可寻址，无法继续对话。",
-                        });
-                        return;
+                          kind: "info",
+                          text: "用法：! <command> —— 直接在会话工作目录执行 shell 命令，输出实时显示，ESC/Stop 可中断。",
+                        })
                       }
-                      if (!activeId || !activeStore) return;
-                      const state = activeStore.getState();
-                      if (state.isRunning) {
-                        // A turn is active — queue the message and auto-send it
-                        // once the current turn finishes cleanly. Mirrors the
-                        // TUI pending_inputs / submit_input path.
-                        state.enqueueInput(text);
-                      } else {
-                        void runSessionTurn(client, activeId, text);
+                      onSteer={(index) => {
+                        if (activeId) void steerQueuedInput(client, activeId, index);
+                      }}
+                      onRemoveChildMessage={async (id) => {
+                        const route = resolveComposerTarget(
+                          activeTabId,
+                          useSubagentComposerStore.getState(),
+                        );
+                        if (route.kind !== "child") throw new Error("子代理已结束或不可寻址");
+                        return client.removeChildMessage(route.sessionId, route.cap, id);
+                      }}
+                      onResendChildMessage={async (oldId, newText) => {
+                        const route = resolveComposerTarget(
+                          activeTabId,
+                          useSubagentComposerStore.getState(),
+                        );
+                        if (route.kind !== "child") return;
+                        await client
+                          .removeChildMessage(route.sessionId, route.cap, oldId)
+                          .catch(() => {});
+                        useSubagentComposerStore
+                          .getState()
+                          .removeChildMessage(route.agentId, oldId);
+                        const outcome = await sendChildMessageOrReport(
+                          route,
+                          newText,
+                          client.sendChildMessage.bind(client),
+                        );
+                        if (!outcome.ok) {
+                          setComposerNotice({ key: composerNoticeKey, ...outcome.notice });
+                        }
+                      }}
+                      onChildQueueNotice={(notice) =>
+                        setComposerNotice({ key: composerNoticeKey, ...notice })
                       }
-                    }}
-                    onStop={() => {
-                      const route = resolveComposerTarget(
-                        activeTabId,
-                        useSubagentComposerStore.getState(),
-                      );
-                      if (route.kind === "child") {
-                        void client.cancelChild(route.sessionId, route.cap);
-                        return;
-                      }
-                      if (activeId) void stopSessionTurn(client, activeId);
-                      // 同时中断该会话所有运行中的 `!` 命令（无 turn 时 Stop 亦可见）。
-                      if (activeId) void stopSessionShellCommands(client, activeId);
-                    }}
-                    onShell={(command) => {
-                      if (!activeId) return;
-                      setComposerNotice(null);
-                      void postShellToDaemon(client, activeId, command).catch((e) => {
-                        setComposerNotice({
-                          key: composerNoticeKey,
-                          kind: "error",
-                          text: `会话尚未就绪，未执行：${e instanceof Error ? e.message : String(e)}`,
-                        });
-                      });
-                    }}
-                    onShellUsage={() =>
-                      setComposerNotice({
-                        key: composerNoticeKey,
-                        kind: "info",
-                        text: "用法：! <command> —— 直接在会话工作目录执行 shell 命令，输出实时显示，ESC/Stop 可中断。",
-                      })
-                    }
-                    onSteer={(index) => {
-                      if (activeId) void steerQueuedInput(client, activeId, index);
-                    }}
-                    onRemoveChildMessage={async (id) => {
-                      const route = resolveComposerTarget(activeTabId, useSubagentComposerStore.getState());
-                      if (route.kind !== "child") throw new Error("子代理已结束或不可寻址");
-                      return client.removeChildMessage(route.sessionId, route.cap, id);
-                    }}
-                    onResendChildMessage={async (oldId, newText) => {
-                      const route = resolveComposerTarget(activeTabId, useSubagentComposerStore.getState());
-                      if (route.kind !== "child") return;
-                      await client.removeChildMessage(route.sessionId, route.cap, oldId).catch(() => {});
-                      useSubagentComposerStore.getState().removeChildMessage(route.agentId, oldId);
-                      const outcome = await sendChildMessageOrReport(
-                        route,
-                        newText,
-                        client.sendChildMessage.bind(client),
-                      );
-                      if (!outcome.ok) {
-                        setComposerNotice({ key: composerNoticeKey, ...outcome.notice });
-                      }
-                    }}
-                    onChildQueueNotice={(notice) =>
-                      setComposerNotice({ key: composerNoticeKey, ...notice })
-                    }
-                    onCommand={handleCommand}
-                  />
-                </>
-              )}
+                      onCommand={handleCommand}
+                    />
+                  </>
+                )}
             </div>
           </SessionStoreContext.Provider>
           <RightRail client={client} />
