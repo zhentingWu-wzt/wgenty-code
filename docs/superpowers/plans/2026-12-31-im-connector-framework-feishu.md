@@ -2358,7 +2358,7 @@ impl DaemonState {
 }
 ```
 
-- [ ] **Step 1: 写配置默认值失败测试**
+- [x] **Step 1: 写配置默认值失败测试**
 
 ```rust
 #[test]
@@ -2390,12 +2390,12 @@ fn connectors_config_defaults_are_disabled_and_propose() {
 }
 ```
 
-- [ ] **Step 2: 运行确认 RED**
+- [x] **Step 2: 运行确认 RED**
 
 Run: `cargo test -p wgenty_code connectors_config_defaults -- --nocapture`
 Expected: 编译失败（`integrations.connectors` 不存在）。
 
-- [ ] **Step 3: 加配置结构并转 GREEN**
+- [x] **Step 3: 加配置结构并转 GREEN**
 
 `src/config/services.rs`：按上面签名加两个 struct（`FeishuConnectorConfig` 用 `#[derive(Default)]` 手工写，保证 `permission_mode: None`），在 `IntegrationsConfig` 里加：
 
@@ -2409,7 +2409,7 @@ Expected: 编译失败（`integrations.connectors` 不存在）。
 Run: `cargo test -p wgenty_code connectors_config_defaults -- --nocapture`
 Expected: 2 个测试 PASS。
 
-- [ ] **Step 4: 写连接器配置指纹与 settings watcher 双解析失败测试**
+- [x] **Step 4: 写连接器配置指纹与 settings watcher 双解析失败测试**
 
 ```rust
 #[test]
@@ -2474,7 +2474,7 @@ pub(crate) fn settings_change_decision(
 }
 ```
 
-- [ ] **Step 5: 运行确认 RED → 改 watcher → GREEN**
+- [x] **Step 5: 运行确认 RED → 改 watcher → GREEN**
 
 Run: `cargo test -p wgenty_code settings_change_decision -- --nocapture`（RED：函数不存在）。
 
@@ -2518,7 +2518,7 @@ crate::config::watcher::start_watching(settings_handle, move |new_settings| {
 Run: `cargo test -p wgenty_code settings_change_decision connector_fingerprint -- --nocapture`
 Expected: 3 个测试 PASS。
 
-- [ ] **Step 6: 实现 `start_connectors` / `reconcile_connectors` 与真实 builder**
+- [x] **Step 6: 实现 `start_connectors` / `reconcile_connectors` 与真实 builder**
 
 ```rust
 impl DaemonState {
@@ -2633,7 +2633,7 @@ let _ = ctx.card_sink.set(Arc::new(FeishuCardSink::new(http.clone(), app_id.clon
 - `src/daemon/mod.rs::run`：在 `daemon_state.start_automation_scheduler();` 之后加 `daemon_state.start_connectors();`（注释：connector 启动需要 Arc，测试构造不走这里）。
 - `src/tui/util.rs::spawn_embedded_daemon`：在 `daemon_state.start_settings_watcher();` 之后加 `daemon_state.start_connectors();`（同样需要 Arc，已具备）。
 
-- [ ] **Step 7: 写启动/热启停集成测试（`tests/integration/connectors.rs`）**
+- [x] **Step 7: 写启动/热启停集成测试（`tests/integration/connectors.rs`）**
 
 ```rust
 // tests/integration/connectors.rs
@@ -2671,7 +2671,7 @@ mod connectors {
 Run: `cargo test -p wgenty_code --test integration connectors -- --nocapture`（需先在 `tests/integration/main.rs` 加 `mod connectors;`）。
 Expected: 2 个测试 PASS。
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add src/config/services.rs settings.json.example src/daemon/state.rs src/daemon/mod.rs src/tui/util.rs \
