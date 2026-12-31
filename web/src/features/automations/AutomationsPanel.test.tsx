@@ -472,6 +472,178 @@ describe("AutomationsPanel", () => {
     expect(client.patchAutomation).toHaveBeenCalledWith("a1", { name: "local name" });
   });
 
+  it("rebases a timezone-only edit onto the latest remote cron expression", async () => {
+    const user = userEvent.setup();
+    const client = automationClientStub();
+    client.getAutomation.mockResolvedValue(
+      automation({ when: { kind: "cron", expr: "45 6 * * 0", tz: "UTC" } }),
+    );
+    render(<AutomationsPanel client={asClient(client)} onOpenSession={vi.fn()} />);
+    await user.click(await screen.findByRole("button", { name: "Edit standup" }));
+
+    await user.clear(screen.getByLabelText("IANA timezone"));
+    await user.type(screen.getByLabelText("IANA timezone"), "Europe/Berlin");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() =>
+      expect(client.patchAutomation).toHaveBeenCalledWith("a1", {
+        when: { kind: "cron", expr: "45 6 * * 0", tz: "Europe/Berlin" },
+      }),
+    );
+  });
+
+  it("rebases a worktree-only edit onto the latest remote project", async () => {
+    const user = userEvent.setup();
+    const client = automationClientStub();
+    client.getAutomation.mockResolvedValue(
+      automation({ target: { kind: "repo", project: "/remote-project", worktree: true } }),
+    );
+    render(<AutomationsPanel client={asClient(client)} onOpenSession={vi.fn()} />);
+    await user.click(await screen.findByRole("button", { name: "Edit standup" }));
+
+    await user.click(screen.getByLabelText("Worktree"));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() =>
+      expect(client.patchAutomation).toHaveBeenCalledWith("a1", {
+        target: { kind: "repo", project: "/remote-project", worktree: false },
+      }),
+    );
+  });
+
+  it("rebases a project-only edit onto the latest remote worktree setting", async () => {
+    const user = userEvent.setup();
+    const client = automationClientStub();
+    client.getAutomation.mockResolvedValue(
+      automation({ target: { kind: "repo", project: "/repo", worktree: false } }),
+    );
+    render(<AutomationsPanel client={asClient(client)} onOpenSession={vi.fn()} />);
+    await user.click(await screen.findByRole("button", { name: "Edit standup" }));
+
+    await user.clear(screen.getByLabelText("Project path"));
+    await user.type(screen.getByLabelText("Project path"), "/local-project");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() =>
+      expect(client.patchAutomation).toHaveBeenCalledWith("a1", {
+        target: { kind: "repo", project: "/local-project", worktree: false },
+      }),
+    );
+  });
+
+  it("rebases a precheck timeout edit onto the latest remote command", async () => {
+    const user = userEvent.setup();
+    const client = automationClientStub();
+    const opened = automation({ precheck: { cmd: "git status", timeout_secs: 30 } });
+    client.listAutomations.mockResolvedValue({ automations: [opened] });
+    client.getAutomation.mockResolvedValue(
+      automation({ precheck: { cmd: "git diff --quiet", timeout_secs: 30 } }),
+    );
+    render(<AutomationsPanel client={asClient(client)} onOpenSession={vi.fn()} />);
+    await user.click(await screen.findByRole("button", { name: "Edit standup" }));
+
+    await user.clear(screen.getByLabelText("Precheck timeout (seconds)"));
+    await user.type(screen.getByLabelText("Precheck timeout (seconds)"), "45");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() =>
+      expect(client.patchAutomation).toHaveBeenCalledWith("a1", {
+        precheck: { cmd: "git diff --quiet", timeout_secs: 45 },
+      }),
+    );
+  });
+
+  it("rebases a precheck command edit onto the latest remote timeout", async () => {
+    const user = userEvent.setup();
+    const client = automationClientStub();
+    const opened = automation({ precheck: { cmd: "git status", timeout_secs: 30 } });
+    client.listAutomations.mockResolvedValue({ automations: [opened] });
+    client.getAutomation.mockResolvedValue(
+      automation({ precheck: { cmd: "git status", timeout_secs: 90 } }),
+    );
+    render(<AutomationsPanel client={asClient(client)} onOpenSession={vi.fn()} />);
+    await user.click(await screen.findByRole("button", { name: "Edit standup" }));
+
+    await user.clear(screen.getByLabelText("Precheck command"));
+    await user.type(screen.getByLabelText("Precheck command"), "git diff --check");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() =>
+      expect(client.patchAutomation).toHaveBeenCalledWith("a1", {
+        precheck: { cmd: "git diff --check", timeout_secs: 90 },
+      }),
+    );
+  });
+
+  it("keeps the edit busy while loading the latest baseline", async () => {
+    const user = userEvent.setup();
+    const client = automationClientStub();
+    const latest = deferred<Automation>();
+    client.getAutomation.mockReturnValue(latest.promise);
+    render(<AutomationsPanel client={asClient(client)} onOpenSession={vi.fn()} />);
+    await user.click(await screen.findByRole("button", { name: "Edit standup" }));
+    await user.type(screen.getByLabelText("Name"), " updated");
+
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    const saving = screen.queryByRole("button", { name: "Saving…" });
+    await act(async () => {
+      latest.resolve(automation({ name: "standup updated" }));
+      await latest.promise;
+    });
+    await waitFor(() => expect(client.patchAutomation).toHaveBeenCalled());
+    expect(saving).not.toBeNull();
+    expect(saving).toBeDisabled();
+  });
+
+  it("shows an actionable fresh-baseline error, restores save, and never patches", async () => {
+    const user = userEvent.setup();
+    const client = automationClientStub();
+    client.getAutomation.mockRejectedValue(new Error("daemon offline"));
+    render(<AutomationsPanel client={asClient(client)} onOpenSession={vi.fn()} />);
+    await user.click(await screen.findByRole("button", { name: "Edit standup" }));
+    await user.type(screen.getByLabelText("Name"), " local edit");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /could not load the latest automation.*daemon offline.*retry save changes/i,
+    );
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled();
+    expect(client.patchAutomation).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Name")).toHaveValue("standup local edit");
+  });
+
+  it("cleans up deleted history and does not close a different selected history", async () => {
+    const user = userEvent.setup();
+    const client = automationClientStub();
+    const other = automation({ id: "a2", name: "other" });
+    client.listAutomations
+      .mockResolvedValueOnce({ automations: [automation(), other] })
+      .mockResolvedValueOnce({ automations: [other] })
+      .mockResolvedValue({ automations: [automation({ id: "a2", name: "other latest" })] });
+    render(<AutomationsPanel client={asClient(client)} onOpenSession={vi.fn()} />);
+    const newAutomation = await screen.findByRole("button", { name: "New automation" });
+    await user.click(screen.getByRole("button", { name: "History standup" }));
+    expect(await screen.findByRole("dialog", { name: /standup run history/i })).toBeInTheDocument();
+
+    await act(async () => {
+      serverSendGlobal({ seq: 95, kind: "automation_changed", data: { automation_id: "a1" } });
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(newAutomation.closest("[inert]")).toBeNull();
+    await waitFor(() => expect(newAutomation).toHaveFocus());
+    expect(newAutomation).toBeEnabled();
+
+    await user.click(screen.getByRole("button", { name: "History other" }));
+    expect(await screen.findByRole("dialog", { name: /other run history/i })).toBeInTheDocument();
+    await act(async () => {
+      serverSendGlobal({ seq: 96, kind: "automation_changed", data: { automation_id: "a2" } });
+    });
+    expect(
+      await screen.findByRole("dialog", { name: /other latest run history/i }),
+    ).toBeInTheDocument();
+    expect(newAutomation.closest("[inert]")).not.toBeNull();
+  });
+
   it("supports explicit precheck clearing on edit", async () => {
     const user = userEvent.setup();
     const client = automationClientStub();

@@ -124,58 +124,96 @@ export function AutomationForm({ initial, client, onSubmit, onCancel }: Automati
     if (precheck && (!Number.isInteger(precheck.timeout_secs) || precheck.timeout_secs <= 0))
       return setError("Precheck timeout must be a positive integer.");
 
-    let value: AutomationInput | AutomationPatch;
-    if (!initial) {
-      value = {
-        name: form.name.trim(),
-        when,
-        prompt: form.prompt.trim(),
-        target,
-        session_policy: form.sessionPolicy,
-        report_to: form.reportTo,
-        permission_mode: form.permissionMode,
-        enabled: form.enabled,
-        precheck,
-        missed_run_grace_minutes: grace,
-        allow_yolo: form.permissionMode === "yolo" && form.allowYolo,
-      };
-    } else {
-      const baseline = client ? await client.getAutomation(initial.id) : initial;
-      const changedLocally = (...keys: (keyof FormState)[]) =>
-        keys.some((key) => form[key] !== original.current[key]);
-      const patch: AutomationPatch = {};
-      if (changedLocally("name") && form.name.trim() !== baseline.name)
-        patch.name = form.name.trim();
-      if (changedLocally("cron", "tz") && !sameJson(when, baseline.when)) patch.when = when;
-      if (changedLocally("prompt") && form.prompt.trim() !== baseline.prompt)
-        patch.prompt = form.prompt.trim();
-      if (
-        changedLocally("targetKind", "project", "worktree", "workspacePath", "targetSessionId") &&
-        !sameJson(target, baseline.target)
-      )
-        patch.target = target;
-      if (changedLocally("sessionPolicy") && form.sessionPolicy !== baseline.session_policy)
-        patch.session_policy = form.sessionPolicy;
-      if (changedLocally("reportTo") && form.reportTo !== baseline.report_to)
-        patch.report_to = form.reportTo;
-      if (changedLocally("permissionMode") && form.permissionMode !== baseline.permission_mode) {
-        patch.permission_mode = form.permissionMode;
-        if (form.permissionMode === "yolo") patch.allow_yolo = form.allowYolo;
-      }
-      if (changedLocally("enabled") && form.enabled !== baseline.enabled)
-        patch.enabled = form.enabled;
-      if (
-        changedLocally("precheckCommand", "precheckTimeout") &&
-        !sameJson(precheck, baseline.precheck)
-      )
-        patch.precheck = precheck;
-      if (changedLocally("grace") && grace !== baseline.missed_run_grace_minutes)
-        patch.missed_run_grace_minutes = grace;
-      value = patch;
-    }
-
     setBusy(true);
     try {
+      let value: AutomationInput | AutomationPatch;
+      if (!initial) {
+        value = {
+          name: form.name.trim(),
+          when,
+          prompt: form.prompt.trim(),
+          target,
+          session_policy: form.sessionPolicy,
+          report_to: form.reportTo,
+          permission_mode: form.permissionMode,
+          enabled: form.enabled,
+          precheck,
+          missed_run_grace_minutes: grace,
+          allow_yolo: form.permissionMode === "yolo" && form.allowYolo,
+        };
+      } else {
+        let baseline: Automation;
+        try {
+          baseline = client ? await client.getAutomation(initial.id) : initial;
+        } catch (loadError) {
+          throw new Error(
+            `Could not load the latest automation: ${errorText(loadError)}. Retry Save changes.`,
+          );
+        }
+        const changedLocally = (...keys: (keyof FormState)[]) =>
+          keys.some((key) => form[key] !== original.current[key]);
+        const rebasedWhen =
+          changedLocally("cron", "tz") && baseline.when.kind === "cron"
+            ? {
+                kind: "cron" as const,
+                expr: changedLocally("cron") ? when.expr : baseline.when.expr,
+                tz: changedLocally("tz") ? when.tz : baseline.when.tz,
+              }
+            : when;
+        const rebasedTarget: AutomationTarget =
+          baseline.target.kind === "repo" && form.targetKind === "repo"
+            ? {
+                kind: "repo",
+                project: changedLocally("targetKind", "project")
+                  ? form.project.trim()
+                  : baseline.target.project,
+                worktree: changedLocally("targetKind", "worktree")
+                  ? form.worktree
+                  : baseline.target.worktree,
+              }
+            : target;
+        const rebasedPrecheck =
+          precheck === null
+            ? null
+            : {
+                cmd: changedLocally("precheckCommand")
+                  ? precheck.cmd
+                  : (baseline.precheck?.cmd ?? precheck.cmd),
+                timeout_secs: changedLocally("precheckTimeout")
+                  ? precheck.timeout_secs
+                  : (baseline.precheck?.timeout_secs ?? precheck.timeout_secs),
+              };
+        const patch: AutomationPatch = {};
+        if (changedLocally("name") && form.name.trim() !== baseline.name)
+          patch.name = form.name.trim();
+        if (changedLocally("cron", "tz") && !sameJson(rebasedWhen, baseline.when))
+          patch.when = rebasedWhen;
+        if (changedLocally("prompt") && form.prompt.trim() !== baseline.prompt)
+          patch.prompt = form.prompt.trim();
+        if (
+          changedLocally("targetKind", "project", "worktree", "workspacePath", "targetSessionId") &&
+          !sameJson(rebasedTarget, baseline.target)
+        )
+          patch.target = rebasedTarget;
+        if (changedLocally("sessionPolicy") && form.sessionPolicy !== baseline.session_policy)
+          patch.session_policy = form.sessionPolicy;
+        if (changedLocally("reportTo") && form.reportTo !== baseline.report_to)
+          patch.report_to = form.reportTo;
+        if (changedLocally("permissionMode") && form.permissionMode !== baseline.permission_mode) {
+          patch.permission_mode = form.permissionMode;
+          if (form.permissionMode === "yolo") patch.allow_yolo = form.allowYolo;
+        }
+        if (changedLocally("enabled") && form.enabled !== baseline.enabled)
+          patch.enabled = form.enabled;
+        if (
+          changedLocally("precheckCommand", "precheckTimeout") &&
+          !sameJson(rebasedPrecheck, baseline.precheck)
+        )
+          patch.precheck = rebasedPrecheck;
+        if (changedLocally("grace") && grace !== baseline.missed_run_grace_minutes)
+          patch.missed_run_grace_minutes = grace;
+        value = patch;
+      }
       await onSubmit(value);
     } catch (submissionError) {
       setError(errorText(submissionError));
@@ -628,9 +666,13 @@ export function AutomationsPanel({ client, onOpenSession }: AutomationsPanelProp
   const [showCreate, setShowCreate] = useState(false);
   const [editing, setEditing] = useState<Automation | null>(null);
   const [historyId, setHistoryId] = useState<string | null>(null);
+  const selectedHistory = automations?.find((item) => item.id === historyId);
+  const historyOpen = selectedHistory !== undefined;
   const panelContent = useRef<HTMLDivElement>(null);
   const closeHistory = useRef<HTMLButtonElement>(null);
   const historyTrigger = useRef<HTMLButtonElement | null>(null);
+  const newAutomationTrigger = useRef<HTMLButtonElement>(null);
+  const historyWasOpen = useRef(false);
   const mounted = useRef(true);
   const generation = useRef(0);
   useEffect(() => {
@@ -690,10 +732,23 @@ export function AutomationsPanel({ client, onOpenSession }: AutomationsPanelProp
 
   useEffect(() => {
     const background = panelContent.current;
-    if (!historyId || !background) return;
+    if (!historyOpen || !background) return;
     background.setAttribute("inert", "");
     return () => background.removeAttribute("inert");
-  }, [historyId]);
+  }, [historyOpen]);
+
+  useEffect(() => {
+    if (historyOpen) {
+      historyWasOpen.current = true;
+      return;
+    }
+    if (!historyId || !historyWasOpen.current) return;
+    historyWasOpen.current = false;
+    setHistoryId(null);
+    const trigger = historyTrigger.current;
+    if (trigger?.isConnected) trigger.focus();
+    else newAutomationTrigger.current?.focus();
+  }, [historyId, historyOpen]);
 
   const act = async (id: string, action: () => Promise<unknown>) => {
     setBusyId(id);
@@ -724,8 +779,6 @@ export function AutomationsPanel({ client, onOpenSession }: AutomationsPanelProp
     await refresh();
   };
 
-  const selectedHistory = automations?.find((item) => item.id === historyId);
-
   return (
     <div ref={panelContent} className="mx-auto flex w-full max-w-5xl flex-col gap-3 p-3 sm:p-5">
       <header className="flex flex-wrap items-center justify-between gap-2">
@@ -736,6 +789,7 @@ export function AutomationsPanel({ client, onOpenSession }: AutomationsPanelProp
           </p>
         </div>
         <Button
+          ref={newAutomationTrigger}
           type="button"
           onClick={() => {
             setShowCreate(true);
@@ -913,7 +967,7 @@ export function AutomationsPanel({ client, onOpenSession }: AutomationsPanelProp
         </ul>
       )}
       <Dialog.Root
-        open={selectedHistory !== undefined}
+        open={historyOpen}
         onOpenChange={(open) => {
           if (!open) setHistoryId(null);
         }}
