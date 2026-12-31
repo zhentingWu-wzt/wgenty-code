@@ -126,6 +126,22 @@ pub fn create_routers(state: Arc<DaemonState>, api_token: String) -> (Router, Ro
                 .patch(automations::handlers::patch)
                 .delete(automations::handlers::delete),
         )
+        // IM connectors (design: im-connector-framework-feishu). The static
+        // `:platform/audit` segment is registered BEFORE `:platform` so it can
+        // never be swallowed by the bare platform route.
+        .route(
+            "/api/v1/connectors",
+            get(crate::daemon::connectors::handlers::list_connectors),
+        )
+        .route(
+            "/api/v1/connectors/:platform/audit",
+            get(crate::daemon::connectors::handlers::get_connector_audit),
+        )
+        .route(
+            "/api/v1/connectors/:platform",
+            get(crate::daemon::connectors::handlers::get_connector)
+                .put(crate::daemon::connectors::handlers::put_connector),
+        )
         // Config
         .route(
             "/api/v1/config",

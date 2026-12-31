@@ -32,6 +32,7 @@ async fn main() -> anyhow::Result<()> {
     let non_agent_cmd = matches!(
         cli.command,
         Some(Commands::Automation { .. })
+            | Some(Commands::Connector { .. })
             | Some(Commands::Config { .. })
             | Some(Commands::Help { .. })
             | Some(Commands::Init { .. })

@@ -12,6 +12,7 @@ pub mod chunk;
 pub mod context;
 #[cfg(feature = "connector-feishu")]
 pub mod feishu;
+pub mod handlers;
 pub mod identity;
 pub mod session_map;
 
