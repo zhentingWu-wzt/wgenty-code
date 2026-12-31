@@ -16,6 +16,12 @@ tokio = { version = "1.37", features = ["full"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 tokio-stream = { version = "0.1", optional = true }
 futures = "0.3"
+# 飞书长连接（IM connector）。仅在 feature `connector-feishu` 下编译。
+tokio-tungstenite = { version = "0.24", optional = true, default-features = false, features = [
+    "connect",
+    "handshake",
+    "rustls-tls-native-roots",
+] }
 hmac = "0.12"
 rand = "0.8"
 
@@ -136,7 +142,9 @@ serial_test = "3"
 tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect", "handshake"] }
 
 [features]
-default = ["i18n", "daemon", "bundled-skills"]
+default = ["i18n", "daemon", "bundled-skills", "connector-feishu"]
+# IM connector：飞书长连接（WSS + 手写 protobuf 帧）。仅 release 增量 >500KB 时才移出 default。
+connector-feishu = ["dep:tokio-tungstenite"]
 wasm = ["wasm-bindgen", "wasm-bindgen-futures", "js-sys", "web-sys"]
 daemon = ["axum", "tower", "tower-http", "tokio-stream", "rust-embed"]
 i18n = ["rust-embed"]
