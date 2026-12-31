@@ -14,6 +14,7 @@ pub mod auth;
 pub mod automations;
 pub mod catalog;
 pub mod change_artifacts;
+pub mod connectors;
 pub(crate) mod fs;
 pub mod global_events;
 pub mod handlers;
