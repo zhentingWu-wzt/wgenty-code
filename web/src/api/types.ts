@@ -616,6 +616,46 @@ export interface AutomationListResponse {
   automations: Automation[];
 }
 
+/** Live + desired state of one IM connector (mirrors `ConnectorStatus` in
+ *  `src/daemon/connectors/mod.rs` — field names are snake_case on the wire). */
+export interface ConnectorStatus {
+  platform: string;
+  enabled: boolean;
+  connected: boolean;
+  last_event_at: string | null;
+  reconnects: number;
+  last_error: string | null;
+}
+
+/** Response of GET /api/v1/connectors. */
+export interface ConnectorListResponse {
+  connectors: ConnectorStatus[];
+}
+
+/** One audited inbound platform event (mirrors `InboundRecord`). Carries a
+ *  digest of the message text, never the raw text. */
+export interface ConnectorAuditRecord {
+  received_at: string;
+  user: string;
+  chat: string;
+  thread?: string | null;
+  session_id?: string | null;
+  status:
+    | "accepted"
+    | "rejected_allowlist"
+    | "rejected_disabled"
+    | "command"
+    | "ignored_no_mention"
+    | "ignored_unsupported";
+  text_digest: string;
+}
+
+/** Response of GET /api/v1/connectors/:platform/audit. */
+export interface ConnectorAuditResponse {
+  platform: string;
+  records: ConnectorAuditRecord[];
+}
+
 /** POST /automations request. Omitted optional fields retain daemon defaults. */
 export interface AutomationInput {
   name: string;

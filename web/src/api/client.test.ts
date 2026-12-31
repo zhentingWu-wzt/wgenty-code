@@ -551,3 +551,100 @@ describe("DaemonClient authedFetch 零行为变化", () => {
     expect(new Headers(call?.[1]?.headers).get("authorization")).toBeNull();
   });
 });
+
+/** Every API fetch (the `/__daemon-info` probe filtered out) in call order. */
+function apiCalls(spy: { mock: { calls: unknown[][] } }) {
+  return spy.mock.calls
+    .filter((call) => String(call[0]) !== "/__daemon-info")
+    .map((call) => ({
+      url: String(call[0]),
+      init: call[1] as { method?: string; body?: string } | undefined,
+    }));
+}
+
+describe("DaemonClient connector endpoints", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  it("uses connector endpoints and encodes platform", async () => {
+    const spy = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === "/__daemon-info") return new Response("not found", { status: 404 });
+      return new Response(JSON.stringify({ connectors: [], platform: "feishu", records: [] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    vi.stubGlobal("fetch", spy);
+    const client = new DaemonClient("http://daemon/api/v1");
+
+    await client.listConnectors();
+    await client.getConnector("feishu");
+    await client.putConnector("feishu", true);
+    await client.getConnectorAudit("feishu", 20);
+
+    const calls = apiCalls(spy);
+    expect(calls.map((call) => new URL(call.url).pathname)).toEqual([
+      "/api/v1/connectors",
+      "/api/v1/connectors/feishu",
+      "/api/v1/connectors/feishu",
+      "/api/v1/connectors/feishu/audit",
+    ]);
+    expect(calls[2].init?.method).toBe("PUT");
+    expect(JSON.parse(String(calls[2].init?.body))).toEqual({ enabled: true });
+    expect(new URL(calls[3].url).searchParams.get("limit")).toBe("20");
+  });
+
+  it("omits the audit limit query when no limit is given", async () => {
+    const spy = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === "/__daemon-info") return new Response("not found", { status: 404 });
+      return new Response(JSON.stringify({ platform: "feishu", records: [] }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", spy);
+    const client = new DaemonClient("http://daemon/api/v1");
+
+    await client.getConnectorAudit("feishu");
+
+    const [call] = apiCalls(spy);
+    expect(new URL(call.url).search).toBe("");
+  });
+
+  it("encodes a platform containing a slash", async () => {
+    const spy = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === "/__daemon-info") return new Response("not found", { status: 404 });
+      return new Response("{}", { status: 200 });
+    });
+    vi.stubGlobal("fetch", spy);
+    const client = new DaemonClient("http://daemon/api/v1");
+
+    await client.getConnector("feishu/x");
+
+    expect(new URL(apiCalls(spy)[0].url).pathname).toBe("/api/v1/connectors/feishu%2Fx");
+  });
+
+  it("sends the boolean enabled flag verbatim on PUT", async () => {
+    const spy = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === "/__daemon-info") return new Response("not found", { status: 404 });
+      return new Response(
+        JSON.stringify({
+          platform: "feishu",
+          enabled: false,
+          connected: false,
+          last_event_at: null,
+          reconnects: 0,
+          last_error: null,
+        }),
+        { status: 200 },
+      );
+    });
+    vi.stubGlobal("fetch", spy);
+    const client = new DaemonClient("http://daemon/api/v1");
+
+    const status = await client.putConnector("feishu", false);
+
+    const [call] = apiCalls(spy);
+    expect(JSON.parse(String(call.init?.body))).toEqual({ enabled: false });
+    expect(status).toMatchObject({ platform: "feishu", enabled: false, connected: false });
+  });
+});

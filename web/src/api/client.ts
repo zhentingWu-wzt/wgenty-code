@@ -22,6 +22,9 @@ import type {
   CheckpointInfo,
   CheckpointDiff,
   ConfigResponse,
+  ConnectorAuditResponse,
+  ConnectorListResponse,
+  ConnectorStatus,
   CreateSessionRequest,
   CreateViewerResponse,
   ExecuteToolRequest,
@@ -401,6 +404,42 @@ export class DaemonClient {
         method: "POST",
       }),
     );
+  }
+
+  // ── Connectors ─────────────────────────────────────────────────────────────
+
+  private connectorUrl(platform: string, suffix = ""): string {
+    return `${this.base}/connectors/${encodeURIComponent(platform)}${suffix}`;
+  }
+
+  /** GET /api/v1/connectors — every known platform, disabled ones included. */
+  async listConnectors(): Promise<ConnectorListResponse> {
+    return jsonOrThrow(await this.authedFetch(`${this.base}/connectors`));
+  }
+
+  /** GET /api/v1/connectors/:platform — desired + live state (404 unknown). */
+  async getConnector(platform: string): Promise<ConnectorStatus> {
+    return jsonOrThrow(await this.authedFetch(this.connectorUrl(platform)));
+  }
+
+  /** PUT /api/v1/connectors/:platform — persist the `enabled` flag. The body is
+   *  the boolean verbatim: the daemon whitelists platforms, so the browser
+   *  never coerces or infers the flag. */
+  async putConnector(platform: string, enabled: boolean): Promise<ConnectorStatus> {
+    return jsonOrThrow(
+      await this.authedFetch(this.connectorUrl(platform), {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ enabled }),
+      }),
+    );
+  }
+
+  /** GET /api/v1/connectors/:platform/audit — newest inbound records. The
+   *  daemon applies its own default when `limit` is omitted. */
+  async getConnectorAudit(platform: string, limit?: number): Promise<ConnectorAuditResponse> {
+    const query = limit === undefined ? "" : `?limit=${encodeURIComponent(String(limit))}`;
+    return jsonOrThrow(await this.authedFetch(this.connectorUrl(platform, `/audit${query}`)));
   }
 
   // ── Tools ──────────────────────────────────────────────────────────────────
