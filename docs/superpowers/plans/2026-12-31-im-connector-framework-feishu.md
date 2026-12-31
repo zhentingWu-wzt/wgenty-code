@@ -294,12 +294,12 @@ impl Frame {
 - Produces: feature `connector-feishu = ["dep:tokio-tungstenite"]`，进入 `default`；下游飞书代码用 `#[cfg(feature = "connector-feishu")]` 门控。
 - Consumes: 无。
 
-- [ ] **Step 1: 取改动前的 release 基线**
+- [x] **Step 1: 取改动前的 release 基线**
 
 Run: `cargo build --release 2>&1 | tail -3 && (stat -f '%z' target/release/wgenty-code 2>/dev/null || stat -c '%s' target/release/wgenty-code)`
 Expected: 打印一个字节数。记入 PR 草稿。**不得**沿用历史计划的 31,790,384 数字（当前工作树无 release 二进制，必须现场构建取基线）。
 
-- [ ] **Step 2: 加 optional 依赖、feature，保留 dev-dep**
+- [x] **Step 2: 加 optional 依赖、feature，保留 dev-dep**
 
 `Cargo.toml` 的 `[dependencies]`（放在网络依赖区，`futures = "0.3"` 附近）新增：
 
@@ -326,18 +326,18 @@ connector-feishu = ["dep:tokio-tungstenite"]
 tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect", "handshake"] }
 ```
 
-- [ ] **Step 3: 验证依赖可解析、未引入 prost、未引入 aws-lc-rs**
+- [x] **Step 3: 验证依赖可解析、未引入 prost、未引入 aws-lc-rs**
 
 Run: `cargo check -p wgenty_code 2>&1 | tail -20; grep -c '^name = "prost"' Cargo.lock; grep -c '^name = "aws-lc-rs"' Cargo.lock; grep -c '^name = "ring"' Cargo.lock`
 Expected: `cargo check` 成功；`prost` = 0；`aws-lc-rs` = 0；`ring` ≥ 1（rustls provider 来自 `reqwest` 已启用的 `rustls-tls-native-roots`，`rustls 0.23`/`tokio-rustls 0.26`/`rustls-native-certs 0.8` 已在 lock 内）。若 `aws-lc-rs` 被意外拉入，改为在 `tokio-tungstenite` 上关闭默认 TLS 并显式复用 `rustls` 0.23（先记录，不要引入新 provider）。
 
-- [ ] **Step 4: 验证 feature 组合合法**
+- [x] **Step 4: 验证 feature 组合合法**
 
 Run: `cargo check --no-default-features --features daemon 2>&1 | tail -5`
 Run: `cargo check --no-default-features --features "daemon connector-feishu" 2>&1 | tail -5`
 Expected: 两条都成功（此刻还没有 `cfg(feature = "connector-feishu")` 代码，只确认 feature 组合合法，为后续任务兜底）。
 
-- [ ] **Step 5: 量 release 增量，决定是否留 `default`**
+- [x] **Step 5: 量 release 增量，决定是否留 `default`**
 
 Run: `cargo build --release 2>&1 | tail -3 && (stat -f '%z' target/release/wgenty-code 2>/dev/null || stat -c '%s' target/release/wgenty-code)`
 Expected: `delta = 新值 - Step 1 基线`。
@@ -346,7 +346,7 @@ Expected: `delta = 新值 - Step 1 基线`。
 
 **不得**放宽 500KB 阈值或删测试掩盖。
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add Cargo.toml Cargo.lock
