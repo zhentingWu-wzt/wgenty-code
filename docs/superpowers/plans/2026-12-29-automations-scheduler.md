@@ -1481,7 +1481,7 @@ git commit -m "feat(web): integrate automation navigation and session origins"
 - Consumes: 所有前序任务；不新增产品接口。
 - Produces: 可执行验收脚本断言与文档，以及 release 二进制大小记录。
 
-- [ ] **Step 1: 写端到端 cron→resume→run→pause 失败集成测试**
+- [x] **Step 1: 写端到端 cron→resume→run→pause 失败集成测试**
 
 测试不走真实 LLM：用注入的 runner spy 完成 `post_run` 后发布目标 run_id 的 `TurnDone`，真实路径覆盖 CLI→HTTP→store→scheduler→worktree→session→mode→history。核心断言必须如下：
 
@@ -1510,12 +1510,12 @@ async fn automation_end_to_end_create_resume_run_pause() {
 
 另在同一 e2e 或相邻测试覆盖：Repo worktree 分支/非 git fallback、precheck exit 1 无 session、Run now 不执行 precheck、failed Rerun 的 scheduled_for 与中文首行、daemon restart 不重复、删除定义历史保留。要求步骤输出 JSON snapshot，不能只断言函数没报错。
 
-- [ ] **Step 2: 运行 e2e 验收并定位任何 wiring 缺口**
+- [x] **Step 2: 运行 e2e 验收并定位任何 wiring 缺口**
 
 Run: `cargo test -p wgenty_code --test integration automation_end_to_end_create_resume_run_pause -- --nocapture`
 Expected: 若前序任务均忠实完成则此用例直接 PASS，作为跨模块 GREEN 验收；若失败，按 systematic-debugging 定位真实 wiring 缺口，最小修复后重跑。不得为制造 RED 故意破坏生产代码，也不得用 mock 屏蔽生产路径；TDD 的 RED 已在各前序任务捕获。
 
-- [ ] **Step 3: 最小修复 e2e 并补双模式回归**
+- [x] **Step 3: 最小修复 e2e 并补双模式回归**
 
 对 `daemon-session-orchestration` 的每个场景映射到已有测试并运行：
 - 默认 server-side 与 status：`src/tui/app/server_side.rs` / `src/tui/app/turn.rs` 的默认 loop 测试；
@@ -1534,7 +1534,7 @@ fn automation_change_does_not_change_tui_loop_defaults() {
 }
 ```
 
-- [ ] **Step 4: 运行完整回归确认 GREEN**
+- [x] **Step 4: 运行完整回归确认 GREEN**
 
 Run: `cargo test -p wgenty_code --test integration automations_scheduler -- --nocapture`
 Run: `cargo test -p wgenty_code tui::app::server_side -- --nocapture`
@@ -1542,7 +1542,7 @@ Run: `cargo test -p wgenty_code tui::app::turn -- --nocapture`
 Run: `cargo test -p wgenty_code --test integration daemon_subagent_scope -- --nocapture`
 Expected: 所有 PASS；client-side/server-side、undo/plan/subagent 无行为变化。
 
-- [ ] **Step 5: 写文档与更新 tasks**
+- [x] **Step 5: 写文档与更新 tasks**
 
 `docs/API.md` 列全部 REST、请求/响应示例、错误 400/401/404/409/429、event data 和 0600 文件。`docs/AUTOMATIONS.md` 写：
 ```bash
@@ -1553,7 +1553,7 @@ wgenty-code automation runs standup --limit 20 --json
 ```
 明确默认 disabled/Propose/独立 worktree、yolo 双字段、precheck guardian、Run/Rerun bypass、FIFO queue、grace、历史保留、NeedsYou 可选、无 webhook/RRULE。CHANGELOG 写 `feat(daemon): automation scheduler with cron, precheck, missed-run grace and run history`。勾选 OpenSpec tasks 仅对真实完成项，未完成的发布门不能提前打勾。
 
-- [ ] **Step 6: 全量质量门与 release 大小检查**
+- [x] **Step 6: 全量质量门与 release 大小检查**
 
 Run（逐项零 error）:
 ```bash
@@ -1577,7 +1577,7 @@ PY
 
 同时执行 `time ./target/release/wgenty-code --version`，记录启动增量≤5%；无法在无干净基线进程时比较，只能报告测量值，不能捏造百分比。跨平台编译至少 `cargo check --no-default-features --features daemon`，Unix 权限测试 `#[cfg(unix)]`、Windows rename 分支不能仅靠 Unix 验证宣称已测试。
 
-- [ ] **Step 7: 提交文档和验收修复**
+- [x] **Step 7: 提交文档和验收修复**
 
 ```bash
 git add docs/API.md docs/AUTOMATIONS.md CHANGELOG.md openspec/changes/automations-scheduler/tasks.md tests/integration/main.rs tests/integration/automations_scheduler.rs Cargo.lock
