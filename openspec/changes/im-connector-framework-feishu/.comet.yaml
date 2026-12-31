@@ -10,7 +10,7 @@ verify_mode: null
 auto_transition: true
 base_ref: 15e30aeb409c990489a530671f758386b8a4508a
 design_doc: docs/superpowers/specs/2026-12-31-im-connector-framework-feishu-design.md
-plan: null
+plan: docs/superpowers/plans/2026-12-31-im-connector-framework-feishu.md
 verify_result: pending
 verification_report: null
 branch_status: pending
