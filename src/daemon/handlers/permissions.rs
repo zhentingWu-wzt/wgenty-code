@@ -25,14 +25,118 @@ pub async fn list_pending_permissions(
     Json(crate::daemon::models::ListPendingPermissionsResponse { pending })
 }
 
-/// POST /api/v1/tools/resolve-permission — unblock a subagent Ask waiter.
+/// Outcome of the in-process interaction answer path (Task 1.4).
 ///
-/// Duplicate answers get 409 with the standing (first) decision instead of an
-/// indistinguishable `{success:false}`; unknown ids get 404.
-pub async fn resolve_subagent_permission(
-    State(state): State<Arc<DaemonState>>,
-    Json(body): Json<crate::daemon::models::ResolveSubagentPermissionRequest>,
-) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+/// `ResolvedLate` exists so the HTTP handler can keep emitting the
+/// `late: true` / `delivery: "next_turn"` body: it marks an answer accepted
+/// against the durable Needs you inbox after the live waiter was gone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum InteractionResolution {
+    Resolved,
+    ResolvedLate,
+    /// Already answered; carries the standing (first) answer — 409 semantics.
+    AlreadyResolved(String),
+    NotFound,
+}
+
+/// Outcome of the in-process permission answer path (Task 1.4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PermissionResolution {
+    Resolved,
+    /// Late answer accepted against the durable Needs you inbox.
+    ResolvedLate,
+    /// Already decided; carries the standing (first) decision — 409 semantics.
+    AlreadyResolved(bool),
+    NotFound,
+}
+
+/// `POST /api/v1/interactions/:id/resolve` 的进程内等价实现：含 Unknown/late 的
+/// needs-you 记录（`late: true`）与 409/404 语义，不含 HTTP 提取器。
+///
+/// Single source of truth for answering a pending `ask_user_question`: the
+/// HTTP handler and the connector framework both call this.
+pub(crate) async fn resolve_interaction_internal(
+    state: &Arc<DaemonState>,
+    request_id: &str,
+    answer: String,
+) -> InteractionResolution {
+    match state
+        .interaction_bridge
+        .resolve(request_id, answer.clone())
+        .await
+    {
+        crate::daemon::interaction_bridge::ResolveOutcome::Resolved => {
+            InteractionResolution::Resolved
+        }
+        // Duplicate answer: conflict, and hand back the standing resolution.
+        crate::daemon::interaction_bridge::ResolveOutcome::AlreadyResolved(answer) => {
+            InteractionResolution::AlreadyResolved(answer)
+        }
+        // Waiter gone (daemon restarted) — the inbox may still hold the
+        // question as pending. Accept the answer, record it, and surface it
+        // as the session's next user-input context (spec: Resolve after
+        // daemon restart). We do NOT try to wake the dead turn.
+        crate::daemon::interaction_bridge::ResolveOutcome::Unknown => {
+            let resolution = serde_json::json!({
+                "answer": answer,
+                "late": true,
+            });
+            let Some(_) = state.needs_you_store.get_pending(request_id) else {
+                return match state.needs_you_store.get(request_id) {
+                    Some(entry)
+                        if entry.status
+                            == crate::teams::needs_you_sink::NeedsYouStatus::Resolved =>
+                    {
+                        let answer = entry
+                            .resolution
+                            .as_ref()
+                            .and_then(|r| r.get("answer"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        InteractionResolution::AlreadyResolved(answer)
+                    }
+                    _ => InteractionResolution::NotFound,
+                };
+            };
+            if !state.needs_you_store.mark_resolved(request_id, resolution) {
+                // Lost a race with a concurrent answer between the snapshot and
+                // the write: hand back the standing answer (409) instead of
+                // silently dropping the decision.
+                let answer = state
+                    .needs_you_store
+                    .get(request_id)
+                    .and_then(|entry| entry.resolution)
+                    .and_then(|resolution| {
+                        resolution
+                            .get("answer")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string)
+                    })
+                    .unwrap_or_default();
+                return InteractionResolution::AlreadyResolved(answer);
+            }
+            // The answer lives in the durable inbox entry (`resolution`).
+            // `run_session_turn` injects every undelivered answer for the
+            // session into the NEXT turn's input context and stamps
+            // `delivered_at` — no queue involved, so neither the 8-deep
+            // in-memory message queue nor a daemon restart can drop it.
+            InteractionResolution::ResolvedLate
+        }
+    }
+}
+
+/// `POST /api/v1/tools/resolve-permission` 的进程内等价实现：含 propose cache
+/// 归还、`always` 规则学习、Approved/Denied 后 needs-you late 记录。
+///
+/// Single source of truth for answering a pending subagent Ask: the HTTP
+/// handler and the connector framework (`always == false`) both call this.
+pub(crate) async fn resolve_permission_internal(
+    state: &Arc<DaemonState>,
+    request_id: &str,
+    approved: bool,
+    always: bool,
+) -> PermissionResolution {
     use crate::teams::PermissionResolveOutcome as Outcome;
 
     // The server-side pending approval is authoritative. A client must not be
@@ -44,7 +148,7 @@ pub async fn resolve_subagent_permission(
         .pending()
         .await
         .into_iter()
-        .find(|a| a.request_id == body.request_id);
+        .find(|a| a.request_id == request_id);
     let propose_rule = pending
         .as_ref()
         .is_some_and(|a| crate::permissions::is_propose_rule(&a.session_rule));
@@ -53,26 +157,22 @@ pub async fn resolve_subagent_permission(
     // carries no session field).
     let from = pending.as_ref().map(|a| a.from.clone());
     let server_session_rule = pending.map(|a| a.session_rule);
-    match state
-        .permission_bridge
-        .resolve(&body.request_id, body.approved)
-        .await
-    {
+    match state.permission_bridge.resolve(request_id, approved).await {
         Outcome::Resolved => {
             // Propose asks (synthetic `propose:` rule) never become rules:
             // `always` is ignored and the approval is remembered in the
             // process-local cache instead (design D2/D3).
-            if body.approved {
+            if approved {
                 if propose_rule {
                     // The port's ProposeRequestGuard is disarmed on approval,
                     // so it does NOT take the key; the handler takes it here.
                     // On deny/timeout/cancel the guard already took it — a
                     // missing key must not error the resolution.
-                    if let Some(key) = state.propose_cache.take_request(&body.request_id) {
+                    if let Some(key) = state.propose_cache.take_request(request_id) {
                         let session_id = from.unwrap_or_else(|| "unknown".to_string());
                         state.propose_cache.insert(key, session_id);
                     }
-                } else if body.always {
+                } else if always {
                     // Approve the standing rule only on the FIRST resolution —
                     // a duplicate answer must produce no second effect
                     // (spec §审批).
@@ -84,33 +184,21 @@ pub async fn resolve_subagent_permission(
                 }
             } else {
                 // Denied: forget the pending key so it cannot be learned later.
-                state.propose_cache.take_request(&body.request_id);
+                state.propose_cache.take_request(request_id);
             }
-            Ok(Json(
-                serde_json::json!({ "success": true, "resolved": true }),
-            ))
+            PermissionResolution::Resolved
         }
-        Outcome::AlreadyResolved(approved) => Err((
-            StatusCode::CONFLICT,
-            Json(serde_json::json!({
-                "success": false, "resolved": true, "approved": approved,
-            })),
-        )),
+        Outcome::AlreadyResolved(approved) => PermissionResolution::AlreadyResolved(approved),
         Outcome::Unknown => {
             // Waiter gone (daemon restarted / timed out) but the inbox may
             // still hold a pending entry for this id: accept the late answer
             // so the decision is recorded (spec: Timeout keeps the inbox
             // entry). No live tool call to approve, so no rule is learned.
-            let resolution = serde_json::json!({ "approved": body.approved, "late": true });
-            if state
-                .needs_you_store
-                .mark_resolved(&body.request_id, resolution)
-            {
-                return Ok(Json(
-                    serde_json::json!({ "success": true, "resolved": true, "late": true }),
-                ));
+            let resolution = serde_json::json!({ "approved": approved, "late": true });
+            if state.needs_you_store.mark_resolved(request_id, resolution) {
+                return PermissionResolution::ResolvedLate;
             }
-            match state.needs_you_store.get(&body.request_id) {
+            match state.needs_you_store.get(request_id) {
                 // Already answered (possibly before a restart): keep 409.
                 Some(entry)
                     if entry.status == crate::teams::needs_you_sink::NeedsYouStatus::Resolved =>
@@ -121,19 +209,39 @@ pub async fn resolve_subagent_permission(
                         .and_then(|r| r.get("approved"))
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false);
-                    Err((
-                        StatusCode::CONFLICT,
-                        Json(serde_json::json!({
-                            "success": false, "resolved": true, "approved": approved,
-                        })),
-                    ))
+                    PermissionResolution::AlreadyResolved(approved)
                 }
-                _ => Err((
-                    StatusCode::NOT_FOUND,
-                    Json(serde_json::json!({ "success": false, "resolved": false })),
-                )),
+                _ => PermissionResolution::NotFound,
             }
         }
+    }
+}
+
+/// POST /api/v1/tools/resolve-permission — unblock a subagent Ask waiter.
+///
+/// Duplicate answers get 409 with the standing (first) decision instead of an
+/// indistinguishable `{success:false}`; unknown ids get 404.
+pub async fn resolve_subagent_permission(
+    State(state): State<Arc<DaemonState>>,
+    Json(body): Json<crate::daemon::models::ResolveSubagentPermissionRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    match resolve_permission_internal(&state, &body.request_id, body.approved, body.always).await {
+        PermissionResolution::Resolved => Ok(Json(
+            serde_json::json!({ "success": true, "resolved": true }),
+        )),
+        PermissionResolution::ResolvedLate => Ok(Json(
+            serde_json::json!({ "success": true, "resolved": true, "late": true }),
+        )),
+        PermissionResolution::AlreadyResolved(approved) => Err((
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "success": false, "resolved": true, "approved": approved,
+            })),
+        )),
+        PermissionResolution::NotFound => Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "success": false, "resolved": false })),
+        )),
     }
 }
 
@@ -158,72 +266,24 @@ pub async fn resolve_interaction(
     Path(request_id): Path<String>,
     Json(body): Json<crate::daemon::models::ResolveInteractionRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
-    let answer = body.answer.clone();
-    match state
-        .interaction_bridge
-        .resolve(&request_id, answer.clone())
-        .await
-    {
-        crate::daemon::interaction_bridge::ResolveOutcome::Resolved => {
-            Ok(Json(serde_json::json!({ "resolved": true })))
-        }
-        crate::daemon::interaction_bridge::ResolveOutcome::AlreadyResolved(answer) => {
+    match resolve_interaction_internal(&state, &request_id, body.answer.clone()).await {
+        InteractionResolution::Resolved => Ok(Json(serde_json::json!({ "resolved": true }))),
+        InteractionResolution::ResolvedLate => Ok(Json(serde_json::json!({
+            "resolved": true,
+            "late": true,
+            "delivery": "next_turn",
+        }))),
+        InteractionResolution::AlreadyResolved(answer) => {
             // Duplicate answer: conflict, and hand back the standing resolution.
             Err((
                 StatusCode::CONFLICT,
                 Json(serde_json::json!({ "resolved": false, "answer": answer })),
             ))
         }
-        // Waiter gone (daemon restarted) — the inbox may still hold the
-        // question as pending. Accept the answer, record it, and surface it
-        // as the session's next user-input context (spec: Resolve after
-        // daemon restart). We do NOT try to wake the dead turn.
-        crate::daemon::interaction_bridge::ResolveOutcome::Unknown => {
-            let resolution = serde_json::json!({
-                "answer": answer,
-                "late": true,
-            });
-            let Some(_) = state.needs_you_store.get_pending(&request_id) else {
-                return match state.needs_you_store.get(&request_id) {
-                    Some(entry)
-                        if entry.status
-                            == crate::teams::needs_you_sink::NeedsYouStatus::Resolved =>
-                    {
-                        let answer = entry
-                            .resolution
-                            .as_ref()
-                            .and_then(|r| r.get("answer"))
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        Err((
-                            StatusCode::CONFLICT,
-                            Json(serde_json::json!({ "resolved": false, "answer": answer })),
-                        ))
-                    }
-                    _ => Err((
-                        StatusCode::NOT_FOUND,
-                        Json(serde_json::json!({ "error": "unknown interaction" })),
-                    )),
-                };
-            };
-            if !state.needs_you_store.mark_resolved(&request_id, resolution) {
-                return Err((
-                    StatusCode::CONFLICT,
-                    Json(serde_json::json!({ "resolved": false })),
-                ));
-            }
-            // The answer lives in the durable inbox entry (`resolution`).
-            // `run_session_turn` injects every undelivered answer for the
-            // session into the NEXT turn's input context and stamps
-            // `delivered_at` — no queue involved, so neither the 8-deep
-            // in-memory message queue nor a daemon restart can drop it.
-            Ok(Json(serde_json::json!({
-                "resolved": true,
-                "late": true,
-                "delivery": "next_turn",
-            })))
-        }
+        InteractionResolution::NotFound => Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "unknown interaction" })),
+        )),
     }
 }
 

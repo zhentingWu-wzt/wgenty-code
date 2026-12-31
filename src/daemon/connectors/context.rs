@@ -670,14 +670,44 @@ impl ConnectorContext {
         }
     }
 
-    pub async fn resolve_question(&self, _request_id: &str, _answer: String) -> ResolveResult {
-        // Task 1.4 wires this to `resolve_interaction_internal`.
-        ResolveResult::Failed("not implemented".into())
+    /// Answer a pending `ask_user_question` from an IM card button.
+    ///
+    /// Delegates to the same in-process path the HTTP resolve endpoint uses,
+    /// so 409/404 and the Needs you `late` semantics cannot drift.
+    pub async fn resolve_question(&self, request_id: &str, answer: String) -> ResolveResult {
+        let Some(state) = self.state.upgrade() else {
+            return ResolveResult::Failed("daemon state gone".into());
+        };
+        // `handlers::permissions` is a private module; its items are
+        // re-exported at `handlers::` (the same path the HTTP router uses).
+        use crate::daemon::handlers::InteractionResolution as I;
+        match crate::daemon::handlers::resolve_interaction_internal(&state, request_id, answer)
+            .await
+        {
+            I::Resolved | I::ResolvedLate => ResolveResult::Resolved,
+            I::AlreadyResolved(_) => ResolveResult::AlreadyResolved,
+            I::NotFound => ResolveResult::NotFound,
+        }
     }
 
-    pub async fn resolve_permission(&self, _request_id: &str, _approved: bool) -> ResolveResult {
-        // Task 1.4 wires this to `resolve_permission_internal`.
-        ResolveResult::Failed("not implemented".into())
+    /// Answer a pending subagent permission ask from an IM card button.
+    ///
+    /// `always = false`: IM cards have no "always" option, so a connector
+    /// answer never learns a session rule.
+    pub async fn resolve_permission(&self, request_id: &str, approved: bool) -> ResolveResult {
+        let Some(state) = self.state.upgrade() else {
+            return ResolveResult::Failed("daemon state gone".into());
+        };
+        use crate::daemon::handlers::PermissionResolution as P;
+        match crate::daemon::handlers::resolve_permission_internal(
+            &state, request_id, approved, false,
+        )
+        .await
+        {
+            P::Resolved | P::ResolvedLate => ResolveResult::Resolved,
+            P::AlreadyResolved(_) => ResolveResult::AlreadyResolved,
+            P::NotFound => ResolveResult::NotFound,
+        }
     }
 }
 
@@ -948,19 +978,104 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resolve_methods_report_the_task_1_4_handoff_instead_of_panicking() {
+    async fn resolve_methods_report_a_gone_daemon_state_instead_of_panicking() {
         let temp = tempfile::tempdir().expect("tempdir");
+        // `test_ctx` holds an empty Weak: the daemon state is gone.
         let ctx = test_ctx(&temp, vec!["ou_alice".into()]);
-        // Task 1.3 ships the signatures only; Task 1.4 replaces these bodies
-        // with `resolve_interaction_internal` / `resolve_permission_internal`.
-        assert!(matches!(
+        assert_eq!(
             ctx.resolve_question("req-1", "A".to_string()).await,
-            ResolveResult::Failed(message) if message.contains("not implemented")
-        ));
-        assert!(matches!(
+            ResolveResult::Failed("daemon state gone".into())
+        );
+        assert_eq!(
             ctx.resolve_permission("req-1", true).await,
-            ResolveResult::Failed(message) if message.contains("not implemented")
-        ));
+            ResolveResult::Failed("daemon state gone".into())
+        );
+    }
+
+    /// Task 1.4 Step 6: `resolve_question` answers the real
+    /// InteractionBridge waiter in-process, reports a duplicate as
+    /// `AlreadyResolved` and an unknown id as `NotFound`.
+    #[tokio::test]
+    async fn resolve_question_wakes_the_bridge_waiter_and_reports_duplicate() {
+        let h = harness(vec!["ou_alice".into()]).await;
+        let payload = crate::daemon::interaction_bridge::QuestionPayload::from_args(
+            &serde_json::json!({
+                "question": "pick one",
+                "options": [{"label": "A", "description": ""}]
+            }),
+            "sess-1",
+        );
+        let request_id = payload.request_id.clone();
+        let bridge = h.state.interaction_bridge.clone();
+        let waiter = tokio::spawn(async move { bridge.request(payload).await });
+        for _ in 0..200 {
+            if !h.state.interaction_bridge.pending().await.is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+
+        assert_eq!(
+            h.ctx.resolve_question(&request_id, "A".to_string()).await,
+            ResolveResult::Resolved
+        );
+        assert_eq!(waiter.await.expect("waiter joins"), "A");
+        assert_eq!(
+            h.ctx.resolve_question(&request_id, "B".to_string()).await,
+            ResolveResult::AlreadyResolved
+        );
+        assert_eq!(
+            h.ctx
+                .resolve_question("never-existed", "A".to_string())
+                .await,
+            ResolveResult::NotFound
+        );
+    }
+
+    /// Task 1.4 Step 6: `resolve_permission` wakes the real PermissionBridge
+    /// waiter, never learns a session rule (IM cards have no "always"), and
+    /// reports duplicate/unknown ids.
+    #[tokio::test]
+    async fn resolve_permission_wakes_the_bridge_waiter_and_reports_duplicate() {
+        let h = harness(vec!["ou_alice".into()]).await;
+        let approval = crate::teams::permission_bridge::StructuredApproval::policy_ask(
+            "req-1",
+            "sess-1",
+            "run_shell_command",
+            "not in rules",
+            "command:cargo test",
+        );
+        let bridge = h.state.permission_bridge.clone();
+        let waiter = tokio::spawn(async move { bridge.request_indefinite(approval).await });
+        for _ in 0..200 {
+            if !h.state.permission_bridge.pending().await.is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+
+        assert_eq!(
+            h.ctx.resolve_permission("req-1", true).await,
+            ResolveResult::Resolved
+        );
+        assert!(waiter.await.expect("waiter joins"));
+        assert!(
+            !h.state
+                .tool_executor
+                .session_rules_handle()
+                .read()
+                .await
+                .contains("command:cargo test"),
+            "connector answers must never learn a session rule"
+        );
+        assert_eq!(
+            h.ctx.resolve_permission("req-1", false).await,
+            ResolveResult::AlreadyResolved
+        );
+        assert_eq!(
+            h.ctx.resolve_permission("never-existed", true).await,
+            ResolveResult::NotFound
+        );
     }
 
     #[tokio::test]
