@@ -202,6 +202,8 @@ pub struct BackgroundManager {
     running_tasks: Arc<std::sync::Mutex<HashMap<String, AgentTaskHandle>>>,
     /// Shared with shell tools when attached via [`with_sandbox`](Self::with_sandbox).
     pub(crate) sandbox: Option<Arc<SandboxManager>>,
+    rtk: crate::config::RtkSettings,
+    rtk_recall: Option<Arc<crate::rtk::recall::RecallStore>>,
 }
 
 impl BackgroundManager {
@@ -212,6 +214,8 @@ impl BackgroundManager {
             next_id: Arc::new(Mutex::new(1)),
             running_tasks: Arc::new(std::sync::Mutex::new(HashMap::new())),
             sandbox: None,
+            rtk: crate::config::RtkSettings::default(),
+            rtk_recall: None,
         }
     }
 
@@ -247,6 +251,21 @@ impl BackgroundManager {
     /// Attach a sandbox manager so background spawns share shell isolation.
     pub fn with_sandbox(mut self, sandbox: Arc<SandboxManager>) -> Self {
         self.sandbox = Some(sandbox);
+        self
+    }
+
+    /// Enable native RTK output filtering for completed background commands.
+    pub fn with_rtk(mut self, settings: crate::config::RtkSettings) -> Self {
+        self.rtk = settings;
+        self
+    }
+
+    /// Bind the project-local original-output recall store.
+    pub fn with_rtk_recall(mut self, project_root: impl AsRef<std::path::Path>) -> Self {
+        self.rtk_recall = Some(Arc::new(crate::rtk::recall::RecallStore::new(
+            project_root,
+            crate::rtk::recall::RecallConfig::from(&self.rtk.recall),
+        )));
         self
     }
 
@@ -342,6 +361,8 @@ impl BackgroundManager {
         let workdir_owned = workdir.map(|p| p.to_path_buf());
         let running_tasks = self.running_tasks.clone();
         let task_id_for_cleanup = task_id.clone();
+        let rtk = self.rtk.clone();
+        let rtk_recall = self.rtk_recall.clone();
         // PGID 槽：任务体在子进程 spawn 成功后写入，`cancel_agent_tasks` 读取后
         // 用它杀整个进程组。Arc 共享是因为子进程在独占的 tokio task 里才诞生。
         let pgid_slot: Arc<std::sync::Mutex<Option<i32>>> = Arc::new(std::sync::Mutex::new(None));
@@ -456,7 +477,7 @@ impl BackgroundManager {
             // Silence unused warning when start_bypassed only used for future metadata.
             let _ = (hardware_enforced, backend_name);
 
-            let final_result = match tokio::time::timeout(timeout, run).await {
+            let mut final_result = match tokio::time::timeout(timeout, run).await {
                 Ok(r) => r,
                 Err(_) => {
                     let mut r =
@@ -465,6 +486,37 @@ impl BackgroundManager {
                     r
                 }
             };
+            if rtk.enabled && final_result.result_type == "command" {
+                if let Some(plan) = crate::rtk::plan::plan(&final_result.command) {
+                    let raw = crate::rtk::result::RawCommandOutput::new(
+                        final_result.stdout.clone(),
+                        final_result.stderr.clone(),
+                        final_result.exit_code.unwrap_or(-1),
+                    );
+                    let session_id = final_result
+                        .session_id
+                        .clone()
+                        .unwrap_or_else(|| "local".to_string());
+                    let outcome = crate::rtk::execute::compact_output(
+                        &plan,
+                        raw,
+                        rtk_recall.as_deref(),
+                        &session_id,
+                        &final_result.task_id,
+                    );
+                    if outcome.filtered() {
+                        let mut stdout = outcome.content();
+                        if let Some(hint) = outcome.recall_hint() {
+                            if !stdout.is_empty() && !stdout.ends_with('\n') {
+                                stdout.push('\n');
+                            }
+                            stdout.push_str(&hint);
+                        }
+                        final_result.stdout = stdout;
+                        final_result.stderr = String::new();
+                    }
+                }
+            }
 
             // 自清理：先移除跟踪条目，再投递结果，这样结果可见时条目一定已消失。
             running_tasks
@@ -1033,6 +1085,50 @@ mod tests {
 
         let result = wait_for_result(&manager).await;
         assert_eq!(result.session_id, None);
+    }
+
+    #[tokio::test]
+    async fn rtk_enabled_filters_completed_background_result() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let settings = crate::config::RtkSettings {
+            enabled: true,
+            ..Default::default()
+        };
+        let manager = Arc::new(
+            BackgroundManager::new()
+                .with_rtk(settings)
+                .with_rtk_recall(temp.path()),
+        );
+        let tool = BackgroundTool::new(manager.clone());
+        let script = temp.path().join("pytest");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nprintf '=== test session starts ===\\ncollected 5 items\\n=== 5 passed in 0.50s ===\\n'\n",
+        )
+        .expect("write fake pytest");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = std::fs::metadata(&script).unwrap().permissions();
+            permissions.set_mode(0o755);
+            std::fs::set_permissions(&script, permissions).unwrap();
+        }
+        let command = format!("{} -q", script.display());
+        let root = AgentExecutionContext::root(SessionId::new("bg-rtk"));
+        let context = ToolContext {
+            agent: &root,
+            invocation_id: ToolInvocationId::new("inv"),
+            origin_turn_id: None,
+            workdir: None,
+            effective_mode: EffectiveMode::Yolo,
+            checkpoint: None,
+        };
+        tool.execute_with_context(&context, json!({"command": command}))
+            .await
+            .expect("background command should start");
+        let result = wait_for_result(&manager).await;
+        assert!(result.stdout.contains("Pytest: 5 passed in 0.50s"));
+        assert!(result.stdout.contains("rtk_recall_id="));
     }
 
     /// With a result hook installed (daemon retained-queue path), completed

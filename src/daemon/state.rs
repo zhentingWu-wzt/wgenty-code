@@ -1079,7 +1079,12 @@ impl DaemonState {
 
         // Initialize background manager (shares OS sandbox with shell tools)
         let bg_sandbox = Arc::new(crate::sandbox::SandboxManager::new());
-        let bg_manager = Arc::new(BackgroundManager::new().with_sandbox(bg_sandbox));
+        let bg_manager = Arc::new(
+            BackgroundManager::new()
+                .with_sandbox(bg_sandbox)
+                .with_rtk(app_state.settings.integrations.rtk.clone())
+                .with_rtk_recall(app_state.settings.storage.working_dir.clone()),
+        );
 
         // Session inbox + global event bus handles. The tool-layer manager
         // hook diverts completed results here instead of its internal drain

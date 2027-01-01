@@ -95,6 +95,52 @@ pub struct IntegrationsConfig {
     pub codegraph: CodegraphSettings,
     #[serde(default)]
     pub sandbox: super::SandboxSettings,
+    #[serde(default)]
+    pub rtk: RtkSettings,
+}
+
+/// Native RTK integration settings. Disabled by default: when `enabled` is
+/// `false` (or the whole `rtk` key is absent), Wgenty Code performs no RTK
+/// planning, filtering, storage, or process launch.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RtkSettings {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub recall: RtkRecallSettings,
+}
+
+/// Original-output storage controls for native RTK filtering.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RtkRecallSettings {
+    #[serde(default = "default_rtk_recall_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_rtk_recall_max_entries")]
+    pub max_entries: usize,
+    #[serde(default = "default_rtk_recall_retention_days")]
+    pub retention_days: i64,
+}
+
+fn default_rtk_recall_enabled() -> bool {
+    true
+}
+
+fn default_rtk_recall_max_entries() -> usize {
+    200
+}
+
+fn default_rtk_recall_retention_days() -> i64 {
+    30
+}
+
+impl Default for RtkRecallSettings {
+    fn default() -> Self {
+        Self {
+            enabled: default_rtk_recall_enabled(),
+            max_entries: default_rtk_recall_max_entries(),
+            retention_days: default_rtk_recall_retention_days(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

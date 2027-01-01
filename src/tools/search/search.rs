@@ -68,4 +68,19 @@ impl Tool for SearchTool {
         }
         super::grep::GrepTool::run_search(&grep_input)
     }
+
+    async fn execute_with_context(
+        &self,
+        context: &crate::tools::ToolContext<'_>,
+        mut input: serde_json::Value,
+    ) -> Result<ToolOutput, ToolError> {
+        if let Some(file_pattern) = input["file_pattern"].as_str() {
+            input["include"] = serde_json::json!([file_pattern]);
+        }
+        if let Some(path) = input.get("path").and_then(|v| v.as_str()) {
+            let resolved = crate::tools::resolve_path(path, context.workdir);
+            input["path"] = serde_json::Value::String(resolved.to_string_lossy().into_owned());
+        }
+        super::grep::GrepTool::run_search(&input)
+    }
 }

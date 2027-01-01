@@ -1,6 +1,7 @@
 pub mod background;
 pub mod git_operations;
 pub mod kill_session;
+pub mod recall;
 pub mod run_shell_command;
 pub mod run_test;
 pub mod sandbox_exec;
@@ -20,6 +21,7 @@ pub(crate) const DEFAULT_BACKGROUND_TIMEOUT_SECS: u64 = 300;
 pub use background::{BackgroundManager, BackgroundResult, BackgroundTool};
 pub use git_operations::GitOperationsTool;
 pub use kill_session::KillSessionTool;
+pub use recall::RecallOutputTool;
 pub use run_shell_command::RunShellCommandTool;
 pub use session_manager::CommandSessionManager;
 pub use start_shell_session::StartShellSessionTool;

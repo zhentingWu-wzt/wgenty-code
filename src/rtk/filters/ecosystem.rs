@@ -1,0 +1,750 @@
+//! Output filters for .NET, PHP, JVM/Scala, and cloud/data CLIs.
+//!
+//! Pure string transforms only. These implementations deliberately process
+//! existing output and do not inject flags or probe the environment.
+
+use regex::Regex;
+use serde_json::Value;
+use std::sync::LazyLock;
+
+const CAP_ERRORS: usize = 20;
+const CAP_WARNINGS: usize = 10;
+
+static DOTNET_DIAG_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(.+?)\((\d+),(\d+)\):\s+(error|warning)\s+([A-Z]+\d+):\s+(.+)$")
+        .expect("valid dotnet diagnostic regex")
+});
+static DOTNET_SUMMARY_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*(\d+)\s+Warning\(s\)|^\s*(\d+)\s+Error\(s\)").expect("valid dotnet summary")
+});
+static PHPUNIT_TESTS_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^Tests:\s*(\d+),\s*Assertions:\s*(\d+)").expect("valid phpunit summary")
+});
+
+fn strip_ansi(input: &str) -> String {
+    crate::rtk::filters::git::strip_ansi(input)
+}
+
+fn truncate(input: &str, max_chars: usize) -> String {
+    if input.chars().count() <= max_chars {
+        return input.to_string();
+    }
+    let mut out: String = input.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+// ── .NET ────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone)]
+struct DotnetDiagnostic {
+    file: String,
+    line: usize,
+    severity: String,
+    code: String,
+    message: String,
+}
+
+/// Filter `dotnet build` output: keep errors/warnings, summary, and target
+/// result while dropping restore/progress noise.
+pub(crate) fn filter_dotnet_build_output(output: &str) -> String {
+    let clean = strip_ansi(output);
+    let mut diagnostics = Vec::new();
+    let mut summary_lines = Vec::new();
+    let mut projects = Vec::new();
+    let mut restore_logs = Vec::new();
+
+    for line in clean.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(caps) = DOTNET_DIAG_RE.captures(trimmed) {
+            diagnostics.push(DotnetDiagnostic {
+                file: caps[1].to_string(),
+                line: caps[2].parse().unwrap_or(0),
+                severity: caps[4].to_string(),
+                code: caps[5].to_string(),
+                message: caps[6].to_string(),
+            });
+            continue;
+        }
+        if trimmed.starts_with("Build succeeded") || trimmed.starts_with("Build FAILED") {
+            summary_lines.push(trimmed.to_string());
+            continue;
+        }
+        if trimmed.contains("Error(s)") || trimmed.contains("Warning(s)") {
+            if DOTNET_SUMMARY_RE.is_match(trimmed) {
+                summary_lines.push(trimmed.to_string());
+            }
+            continue;
+        }
+        if trimmed.starts_with("Time Elapsed") {
+            summary_lines.push(trimmed.to_string());
+            continue;
+        }
+        if trimmed.ends_with("->") || trimmed.contains(" -> ") {
+            projects.push(trimmed.to_string());
+            continue;
+        }
+        if trimmed.starts_with("Restored ") || trimmed.contains("MSBuild version") {
+            restore_logs.push(trimmed.to_string());
+            continue;
+        }
+        if trimmed.starts_with("Determining projects") || trimmed.starts_with("Restored ") {
+            continue;
+        }
+    }
+
+    if diagnostics.is_empty() && summary_lines.is_empty() {
+        return clean.trim().to_string();
+    }
+    let errors: Vec<&DotnetDiagnostic> = diagnostics
+        .iter()
+        .filter(|diag| diag.severity == "error")
+        .collect();
+    let warnings: Vec<&DotnetDiagnostic> = diagnostics
+        .iter()
+        .filter(|diag| diag.severity == "warning")
+        .collect();
+
+    let mut result = String::new();
+    if let Some(first) = summary_lines.first() {
+        result.push_str(first);
+        result.push('\n');
+    } else if !errors.is_empty() {
+        result.push_str(&format!(
+            "DotNet build: {} errors, {} warnings\n",
+            errors.len(),
+            warnings.len()
+        ));
+    }
+    if !summary_lines.is_empty() {
+        let counts = summary_lines
+            .iter()
+            .filter(|line| line.contains("Error(s)") || line.contains("Warning(s)"))
+            .cloned()
+            .collect::<Vec<_>>();
+        if !counts.is_empty() {
+            result.push_str(&counts.join(" | "));
+            result.push('\n');
+        }
+    }
+    if !errors.is_empty() {
+        result.push_str("\nErrors:\n");
+        for error in errors.iter().take(CAP_ERRORS) {
+            result.push_str(&format!(
+                "  {}:{} {} {}: {}\n",
+                error.file,
+                error.line,
+                error.code,
+                "error",
+                truncate(&error.message, 120)
+            ));
+        }
+        if errors.len() > CAP_ERRORS {
+            result.push_str(&format!("  … +{} more errors\n", errors.len() - CAP_ERRORS));
+        }
+    }
+    if !warnings.is_empty() {
+        result.push_str("\nWarnings:\n");
+        for warning in warnings.iter().take(CAP_WARNINGS) {
+            result.push_str(&format!(
+                "  {}:{} {}: {}\n",
+                warning.file,
+                warning.line,
+                warning.code,
+                truncate(&warning.message, 120)
+            ));
+        }
+        if warnings.len() > CAP_WARNINGS {
+            result.push_str(&format!(
+                "  … +{} more warnings\n",
+                warnings.len() - CAP_WARNINGS
+            ));
+        }
+    }
+    if let Some(elapsed) = summary_lines
+        .iter()
+        .find(|line| line.starts_with("Time Elapsed"))
+    {
+        result.push_str(&format!("\n{elapsed}"));
+    }
+    if !projects.is_empty() && errors.is_empty() && warnings.is_empty() {
+        result.push_str(&format!("\n{} project(s) built", projects.len()));
+    }
+    result.trim().to_string()
+}
+
+/// Filter `dotnet test` output.
+pub(crate) fn filter_dotnet_test_output(output: &str) -> String {
+    let clean = strip_ansi(output);
+    let mut passed = 0usize;
+    let mut failed = 0usize;
+    let mut skipped = 0usize;
+    let mut failures = Vec::new();
+    let mut total_lines = 0usize;
+    for line in clean.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        total_lines += 1;
+        if trimmed.starts_with("Passed!") || trimmed.contains("Passed!") {
+            if let Some(count) = extract_number_after(trimmed, "Passed:") {
+                passed = passed.max(count);
+            }
+            if let Some(count) = extract_number_after(trimmed, "Failed:") {
+                failed = failed.max(count);
+            }
+            if let Some(count) = extract_number_after(trimmed, "Skipped:") {
+                skipped = skipped.max(count);
+            }
+        }
+        if trimmed.starts_with("Failed!") || trimmed.contains("Failed!") {
+            if let Some(count) = extract_number_after(trimmed, "Failed:") {
+                failed = failed.max(count);
+            }
+            if let Some(count) = extract_number_after(trimmed, "Passed:") {
+                passed = passed.max(count);
+            }
+            if let Some(count) = extract_number_after(trimmed, "Skipped:") {
+                skipped = skipped.max(count);
+            }
+        }
+        if trimmed.starts_with("Failed ") && trimmed.contains(" [") {
+            failures.push(trimmed.to_string());
+        }
+    }
+    if passed == 0 && failed == 0 && skipped == 0 {
+        return clean.trim().to_string();
+    }
+    let mut result = format!("DotNet test: {}", passed);
+    if failed > 0 {
+        result.push_str(&format!(", {} failed", failed));
+    }
+    if skipped > 0 {
+        result.push_str(&format!(", {} skipped", skipped));
+    }
+    for failure in failures.iter().take(CAP_WARNINGS) {
+        result.push_str(&format!("\n  {}", truncate(failure, 120)));
+    }
+    let _ = total_lines;
+    result.trim_end().to_string()
+}
+
+fn extract_number_after(haystack: &str, label: &str) -> Option<usize> {
+    let position = haystack.find(label)?;
+    haystack[position + label.len()..]
+        .trim_start()
+        .split(|ch: char| !ch.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()
+}
+
+// ── Maven / Gradle ──────────────────────────────────────────────────────
+
+/// Filter Maven build output: keep errors, warnings, reactor summary, and
+/// build result; drop repeated `[INFO]` download/build progress.
+pub(crate) fn filter_mvn_output(output: &str) -> String {
+    let clean = strip_ansi(output);
+    let mut result = String::new();
+    let mut error_lines = Vec::new();
+    let mut warning_lines = Vec::new();
+    let mut summary_lines = Vec::new();
+    let mut test_lines = Vec::new();
+
+    for line in clean.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with("[ERROR]")
+            || trimmed.contains("ERROR") && trimmed.contains("BUILD FAILURE")
+        {
+            let text = trimmed.trim_start_matches("[ERROR]").trim().to_string();
+            if !text.is_empty() {
+                error_lines.push(text);
+            }
+            continue;
+        }
+        if trimmed.starts_with("[WARNING]") {
+            let text = trimmed.trim_start_matches("[WARNING]").trim().to_string();
+            if !text.is_empty() {
+                warning_lines.push(text);
+            }
+            continue;
+        }
+        if trimmed.starts_with("BUILD SUCCESS") || trimmed.starts_with("BUILD FAILURE") {
+            summary_lines.push(trimmed.to_string());
+            continue;
+        }
+        if trimmed.starts_with("Tests run:") {
+            test_lines.push(trimmed.to_string());
+            continue;
+        }
+        if trimmed.starts_with("Reactor Summary") {
+            summary_lines.push(trimmed.to_string());
+            continue;
+        }
+        if trimmed.starts_with("[INFO]") {
+            let text = trimmed.trim_start_matches("[INFO]").trim();
+            if text.starts_with("Reactor Summary")
+                || text.starts_with("BUILD ")
+                || text.starts_with("Total time:")
+                || text.starts_with("Finished at:")
+                || text.contains("SUCCESS [")
+                || text.contains("FAILURE [")
+                || text.contains("SKIPPED [")
+            {
+                summary_lines.push(text.to_string());
+            }
+        }
+    }
+    if error_lines.is_empty()
+        && warning_lines.is_empty()
+        && summary_lines.is_empty()
+        && test_lines.is_empty()
+    {
+        return clean.trim().to_string();
+    }
+    if !summary_lines.is_empty() {
+        result.push_str(&summary_lines.join("\n"));
+        result.push('\n');
+    }
+    if !test_lines.is_empty() {
+        result.push_str(&test_lines.join("\n"));
+        result.push('\n');
+    }
+    if !error_lines.is_empty() {
+        result.push_str("\nErrors:\n");
+        for error in error_lines.iter().take(CAP_ERRORS) {
+            result.push_str(&format!("  {}\n", truncate(error, 120)));
+        }
+    }
+    if !warning_lines.is_empty() {
+        result.push_str("\nWarnings:\n");
+        for warning in warning_lines.iter().take(CAP_WARNINGS) {
+            result.push_str(&format!("  {}\n", truncate(warning, 120)));
+        }
+    }
+    result.trim().to_string()
+}
+
+/// Filter Gradle output: keep task results, failures, and summary.
+pub(crate) fn filter_gradle_output(output: &str) -> String {
+    let clean = strip_ansi(output);
+    let mut tasks = Vec::new();
+    let mut failures = Vec::new();
+    let mut summary = Vec::new();
+    for line in clean.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with("> Task ")
+            || trimmed.starts_with("BUILD SUCCESSFUL")
+            || trimmed.starts_with("BUILD FAILED")
+        {
+            if trimmed.contains("UP-TO-DATE") {
+                continue;
+            }
+            tasks.push(trimmed.to_string());
+            continue;
+        }
+        if trimmed.starts_with("FAILURE:")
+            || trimmed.starts_with("> ") && trimmed.to_lowercase().contains("failed")
+        {
+            failures.push(trimmed.to_string());
+            continue;
+        }
+        if trimmed.starts_with("What went wrong")
+            || trimmed.starts_with("> ")
+            || trimmed.starts_with("* Try:")
+            || trimmed.starts_with("Run with --stacktrace")
+            || trimmed.starts_with("Run with --info")
+        {
+            if failures.len() < CAP_ERRORS {
+                failures.push(trimmed.to_string());
+            }
+            continue;
+        }
+        if trimmed.starts_with("BUILD ") {
+            summary.push(trimmed.to_string());
+        }
+    }
+    if tasks.is_empty() && failures.is_empty() && summary.is_empty() {
+        return clean.trim().to_string();
+    }
+    let mut result = Vec::new();
+    let task_count = tasks.len();
+    for task in tasks.iter().take(30) {
+        result.push(task.clone());
+    }
+    if task_count > 30 {
+        result.push(format!("… +{} more tasks", task_count - 30));
+    }
+    result.extend(summary);
+    result.extend(failures);
+    result.join("\n")
+}
+
+// ── PHP ─────────────────────────────────────────────────────────────────
+
+/// Filter PHPUnit output.
+pub(crate) fn filter_phpunit_output(output: &str) -> String {
+    let clean = strip_ansi(output);
+    let mut summary = String::new();
+    let mut failures = Vec::new();
+    let mut in_failures = false;
+    for line in clean.lines() {
+        let trimmed = line.trim();
+        if let Some(caps) = PHPUNIT_TESTS_RE.captures(trimmed) {
+            summary = format!("PHPUnit: {} tests, {} assertions", &caps[1], &caps[2]);
+            continue;
+        }
+        if trimmed == "There was 1 error:"
+            || trimmed == "There were errors:"
+            || trimmed == "There were 1 failure:"
+            || trimmed == "There was 1 failure:"
+        {
+            in_failures = true;
+            continue;
+        }
+        if trimmed == "FAILURES!" || trimmed == "ERRORS!" {
+            in_failures = true;
+            continue;
+        }
+        if trimmed.starts_with("OK (") {
+            summary = format!("PHPUnit: {trimmed}");
+            continue;
+        }
+        if in_failures
+            && !trimmed.is_empty()
+            && trimmed != "Tests:"
+            && trimmed != "Assertions:"
+            && (trimmed.starts_with("Failed asserting")
+                || trimmed.contains("Error:")
+                || trimmed.contains("Exception:"))
+        {
+            failures.push(trimmed.to_string());
+        }
+    }
+    if summary.is_empty() && failures.is_empty() {
+        return clean.trim().to_string();
+    }
+    let mut result = if summary.is_empty() {
+        "PHPUnit: completed".to_string()
+    } else {
+        summary
+    };
+    for failure in failures.iter().take(CAP_WARNINGS) {
+        result.push_str(&format!("\n  {}", truncate(failure, 120)));
+    }
+    result
+}
+
+/// Filter `phpstan` output.
+pub(crate) fn filter_phpstan_output(output: &str) -> String {
+    let clean = strip_ansi(output);
+    let mut issues = Vec::new();
+    let mut summary = None;
+    for line in clean.lines() {
+        let trimmed = line.trim();
+        let normalized = trimmed.strip_prefix("[ERROR]").unwrap_or(trimmed).trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with("------") || trimmed.starts_with("Line ") {
+            continue;
+        }
+        if normalized.starts_with("Found ")
+            && (normalized.contains("error") || normalized.contains("file"))
+        {
+            summary = Some(format!("PHPStan: {normalized}"));
+            continue;
+        }
+        if trimmed.contains(": ")
+            && trimmed
+                .split_whitespace()
+                .any(|part| part.chars().all(|ch| ch.is_ascii_digit()))
+        {
+            issues.push(trimmed.to_string());
+        }
+    }
+    if issues.is_empty() {
+        return summary.unwrap_or_else(|| clean.trim().to_string());
+    }
+    let mut result = summary.unwrap_or_else(|| format!("PHPStan: {} issues", issues.len()));
+    for issue in issues.iter().take(CAP_WARNINGS) {
+        result.push_str(&format!("\n  {}", truncate(issue, 120)));
+    }
+    result
+}
+
+/// Filter `pint` output.
+pub(crate) fn filter_pint_output(output: &str) -> String {
+    let clean = strip_ansi(output);
+    let mut summary = Vec::new();
+    let mut files = Vec::new();
+    for line in clean.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with("FAIL") || trimmed.contains("fixed") || trimmed.contains("Done in") {
+            summary.push(trimmed.to_string());
+        } else if trimmed.ends_with(".php") {
+            files.push(trimmed.to_string());
+        }
+    }
+    if summary.is_empty() && files.is_empty() {
+        return clean.trim().to_string();
+    }
+    let mut result = summary.join("\n");
+    if !files.is_empty() {
+        if !result.is_empty() {
+            result.push('\n');
+        }
+        for file in files.iter().take(CAP_WARNINGS) {
+            result.push_str(&format!("{file}\n"));
+        }
+    }
+    result.trim_end().to_string()
+}
+
+/// Filter `artisan` output.
+pub(crate) fn filter_artisan_output(output: &str) -> String {
+    let clean = strip_ansi(output);
+    let mut lines = Vec::new();
+    for line in clean.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with("   INFO ")
+            || trimmed.starts_with("  ERROR ")
+            || trimmed.starts_with("  WARN ")
+            || trimmed.starts_with("PASS ")
+            || trimmed.starts_with("FAIL ")
+            || trimmed.starts_with("Running ")
+            || trimmed.starts_with("Finished ")
+        {
+            continue;
+        }
+        if trimmed.contains("PASS")
+            || trimmed.contains("FAIL")
+            || trimmed.contains("Error")
+            || trimmed.contains("Exception")
+            || trimmed.contains("Tests:")
+        {
+            lines.push(trimmed.to_string());
+        }
+    }
+    if lines.is_empty() {
+        clean.trim().to_string()
+    } else {
+        lines.join("\n")
+    }
+}
+
+// ── psql / aws ──────────────────────────────────────────────────────────
+
+/// Filter psql aligned table output by removing repeated separator rows and
+/// capping body rows while preserving headers and row counts.
+pub(crate) fn filter_psql_output(output: &str) -> String {
+    let clean = strip_ansi(output);
+    let lines: Vec<&str> = clean.lines().collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    let separator_indices: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| is_psql_separator(line))
+        .map(|(index, _)| index)
+        .collect();
+    if separator_indices.is_empty() {
+        return clean.trim_end().to_string();
+    }
+    let mut result = Vec::new();
+    let mut body_start = 1usize;
+    let mut header = vec![lines[0].to_string()];
+    if separator_indices.first() == Some(&1) && lines.len() > 2 {
+        header.push(lines[1].to_string());
+        body_start = 2;
+    }
+    let footer_start = body_start..lines.len();
+    let mut footer = Vec::new();
+    let mut body_end = lines.len();
+    for (index, line) in lines.iter().enumerate().skip(body_start) {
+        if is_psql_row_count(line) {
+            body_end = index;
+            footer = lines[index..].to_vec();
+            break;
+        }
+    }
+    if footer.is_empty() && separator_indices.len() >= 2 {
+        let start = separator_indices[1] + 1;
+        if start < lines.len() {
+            footer = lines[start..].to_vec();
+            body_end = separator_indices[1].min(body_end);
+        }
+    }
+    let _ = footer_start;
+    let body = &lines[body_start..body_end.min(lines.len())];
+    let max_rows = 20usize;
+    result.extend(header);
+    for row in body.iter().take(max_rows) {
+        result.push((*row).to_string());
+    }
+    if body.len() > max_rows {
+        result.push(format!("… +{} more rows", body.len() - max_rows));
+    }
+    result.extend(footer.into_iter().map(str::to_string));
+    result.join("\n")
+}
+
+fn is_psql_separator(line: &str) -> bool {
+    let trimmed = line.trim();
+    !trimmed.is_empty()
+        && trimmed
+            .chars()
+            .all(|ch| matches!(ch, '-' | '+' | '=' | ' '))
+        && trimmed.contains('-')
+}
+
+fn is_psql_row_count(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed.starts_with('(')
+        && trimmed.ends_with("rows)")
+        && trimmed[1..trimmed.len().saturating_sub(1)]
+            .split_whitespace()
+            .next()
+            .is_some_and(|count| count.chars().all(|ch| ch.is_ascii_digit()))
+}
+
+/// Filter AWS CLI JSON output: compact JSON, or fold large lists.
+pub(crate) fn filter_aws_json_output(output: &str) -> String {
+    if let Ok(value) = serde_json::from_str::<Value>(output.trim_start_matches('\u{feff}')) {
+        return compact_aws_json(&value, 0);
+    }
+    output.trim().to_string()
+}
+
+fn compact_aws_json(value: &Value, depth: usize) -> String {
+    let indent = "  ".repeat(depth);
+    match value {
+        Value::Array(items) => {
+            if items.is_empty() {
+                format!("{indent}[]")
+            } else if items.len() > 20 {
+                let first = compact_aws_json(&items[0], depth + 1);
+                format!(
+                    "{indent}[{},\n{indent}  … +{} more items]",
+                    first.trim_start(),
+                    items.len() - 1
+                )
+            } else {
+                let rendered: Vec<String> = items
+                    .iter()
+                    .map(|item| compact_aws_json(item, depth + 1))
+                    .collect();
+                format!("{indent}[\n{}\n{indent}]", rendered.join(",\n"))
+            }
+        }
+        Value::Object(map) => {
+            if map.is_empty() {
+                format!("{indent}{{}}")
+            } else {
+                let mut keys: Vec<_> = map.keys().collect();
+                keys.sort();
+                let rendered: Vec<String> = keys
+                    .iter()
+                    .take(30)
+                    .map(|key| {
+                        format!(
+                            "{indent}  {key}: {}",
+                            compact_aws_json(&map[*key], depth + 1).trim_start()
+                        )
+                    })
+                    .collect();
+                let mut out = format!("{indent}{{\n{}\n{indent}}}", rendered.join(",\n"));
+                if keys.len() > 30 {
+                    out.push_str(&format!("\n{indent}… +{} more keys", keys.len() - 30));
+                }
+                out
+            }
+        }
+        other => format!("{indent}{}", other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dotnet_build_keeps_diagnostics_and_summary() {
+        let output = "Determining projects to restore...\nRestored a.csproj\nsrc/A.cs(10,5): error CS1002: ; expected\nBuild FAILED.\n    1 Error(s)\nTime Elapsed 00:00:01.23\n";
+        let filtered = filter_dotnet_build_output(output);
+        assert!(filtered.contains("Build FAILED"));
+        assert!(filtered.contains("error CS1002") || filtered.contains("CS1002"));
+        assert!(!filtered.contains("Determining projects"));
+    }
+
+    #[test]
+    fn dotnet_test_summary() {
+        let output = "Passed!  - Failed:     0, Passed:    12, Skipped:     2, Total:    14\n";
+        let filtered = filter_dotnet_test_output(output);
+        assert!(filtered.contains("DotNet test: 12"));
+        assert!(filtered.contains("2 skipped"));
+    }
+
+    #[test]
+    fn maven_build_and_failure() {
+        let ok = "[INFO] Building app\n[INFO] BUILD SUCCESS\n[INFO] Total time: 2.1 s\n";
+        assert!(filter_mvn_output(ok).contains("BUILD SUCCESS"));
+        let fail = "[ERROR] COMPILATION ERROR :\n[ERROR] /a.java:[1,2] cannot find symbol\nBUILD FAILURE\n";
+        let filtered = filter_mvn_output(fail);
+        assert!(filtered.contains("BUILD FAILURE"));
+        assert!(filtered.contains("cannot find symbol"));
+    }
+
+    #[test]
+    fn phpunit_and_phpstan_and_pint() {
+        let phpunit = "PHPUnit 10\n...\nTime: 00:00.100, Memory: 6.00 MB\n\nOK (5 tests, 10 assertions)\nTests: 5, Assertions: 10.\n";
+        assert!(filter_phpunit_output(phpunit).contains("PHPUnit"));
+
+        let phpstan = " ------ --------- ----------------------------------\n Line   src/A.php\n ------ --------- ----------------------------------\n 10     Invalid type\n ------ --------- ----------------------------------\n [ERROR] Found 1 error\n";
+        let filtered = filter_phpstan_output(phpstan);
+        assert!(filtered.contains("PHPStan"));
+
+        let pint = "FAIL  app/a.php\n  fixed: spacing\nDone in 0.2s\n";
+        let filtered = filter_pint_output(pint);
+        assert!(filtered.contains("Done in"));
+    }
+
+    #[test]
+    fn psql_table_compacts_rows() {
+        let mut table = String::from(" id | name\n----+------\n");
+        for index in 0..30 {
+            table.push_str(&format!("{index:>3} | row-{index}\n"));
+        }
+        table.push_str("(30 rows)\n");
+        let filtered = filter_psql_output(&table);
+        assert!(filtered.contains("id | name"));
+        assert!(filtered.contains("more rows"));
+        assert!(filtered.contains("(30 rows)"));
+    }
+
+    #[test]
+    fn aws_json_is_compacted() {
+        let output =
+            r#"{"Reservations":[{"Instances":[{"InstanceId":"i-1"},{"InstanceId":"i-2"}]}]}"#;
+        let filtered = filter_aws_json_output(output);
+        assert!(filtered.contains("Reservations"));
+        assert!(filtered.contains("InstanceId"));
+    }
+}

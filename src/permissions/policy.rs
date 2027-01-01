@@ -87,7 +87,8 @@ impl ToolPermissionPolicy {
             | "verify_node"
             | "rollback_node"
             | "verify_and_complete"
-            | "submit_specialist_report" => Ok(PolicyDecision::Allow),
+            | "submit_specialist_report"
+            | "recall_output" => Ok(PolicyDecision::Allow),
             // Any other state-changing tool (known but unclassified, or newly
             // registered without an explicit policy) fails closed: one Ask
             // per session, recorded under the `tool:<name>` session rule.

@@ -1,0 +1,822 @@
+//! Conservative shell planner adapted from the Apache-2.0 RTK `discover`
+//! module (`src/discover/lexer.rs`, `src/discover/rules.rs`).
+//!
+//! The planner never launches a process and never emits a textual `rtk`
+//! command; it returns typed metadata ([`crate::rtk::plan::ExecutionPlan`])
+//! describing which segments of a shell command are supported Git/Cargo
+//! invocations. Unsupported or ambiguous constructs yield `None` so the
+//! caller can execute the original command unchanged.
+
+pub use crate::rtk::plan::{CommandKind, ExecutionPlan, PlannedSegment};
+
+/// Token shapes the conservative lexer recognizes. Adapted from the
+/// Apache-2.0 RTK `discover::lexer` token kinds, reduced to what this slice
+/// needs: words, the `&&` operator, pipes, and file redirects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TokenKind {
+    /// A word boundary token: any contiguous run of unquoted, unescaped
+    /// non-whitespace, non-operator characters. Quotes are kept verbatim in
+    /// the value.
+    Arg,
+    /// A `&&` sequence occurring outside quotes.
+    Operator,
+    /// `|` or `|&` outside quotes — unsupported in this slice.
+    Pipe,
+    /// A file redirect such as `>`, `>>`, `2>`, `<`, `2>&1` — unsupported
+    /// in this slice.
+    Redirect,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Token {
+    kind: TokenKind,
+    value: String,
+}
+
+/// Applies one character's effect on quote state, mirroring bash: only the
+/// quote character that opened a span can close it. Adapted from RTK's
+/// `discover::lexer::advance_quote_state`.
+fn advance_quote_state(quote: Option<char>, c: char) -> Option<char> {
+    match (quote, c) {
+        (None, '\'' | '"') => Some(c),
+        (Some(q), c) if c == q => None,
+        (q, _) => q,
+    }
+}
+
+/// Bash's default `$IFS` is exactly space/tab/newline — not Rust's
+/// `char::is_whitespace()`. Mirrors RTK's
+/// `discover::lexer::is_word_boundary_whitespace`.
+fn is_word_boundary_whitespace(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n')
+}
+
+/// Conservative single-pass tokenizer over the byte stream of `input`.
+///
+/// Returns `None` — vetoing the entire plan — the moment it sees any
+/// construct this slice cannot attest: heredocs, command substitution
+/// (`$(...)` or backticks), arithmetic expansion (`$((...))`), background
+/// `&`, grouping or globbing shell characters, semicolon/`||` operators, or
+/// unbalanced quotes. Pipes and file redirects are tokenized (so their
+/// presence can veto planning) rather than silently passed through.
+fn tokenize(input: &str) -> Option<Vec<Token>> {
+    let bytes = input.as_bytes();
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut i = 0;
+
+    macro_rules! flush {
+        () => {
+            if !current.is_empty() {
+                tokens.push(Token {
+                    kind: TokenKind::Arg,
+                    value: std::mem::take(&mut current),
+                });
+            }
+        };
+    }
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        // A backslash outside single quotes escapes the next byte; keep both
+        // verbatim so the segment source round-trips.
+        if b == b'\\' && quote != Some('\'') {
+            if i + 1 >= bytes.len() {
+                // Trailing backslash with nothing to escape: cannot attest.
+                return None;
+            }
+            current.push('\\');
+            current.push(bytes[i + 1] as char);
+            i += 2;
+            continue;
+        }
+        if quote.is_none() {
+            match b {
+                b if is_word_boundary_whitespace(b as char) => {
+                    flush!();
+                    i += 1;
+                    continue;
+                }
+                b'&' => {
+                    flush!();
+                    if bytes.get(i + 1) == Some(&b'&') {
+                        tokens.push(Token {
+                            kind: TokenKind::Operator,
+                            value: "&&".to_string(),
+                        });
+                        i += 2;
+                    } else {
+                        // Background `&` is unsupported in this slice.
+                        return None;
+                    }
+                    continue;
+                }
+                b'|' => {
+                    flush!();
+                    let value = if bytes.get(i + 1) == Some(&b'|') {
+                        "||"
+                    } else if bytes.get(i + 1) == Some(&b'&') {
+                        "|&"
+                    } else {
+                        "|"
+                    };
+                    tokens.push(Token {
+                        kind: TokenKind::Pipe,
+                        value: value.to_string(),
+                    });
+                    i += value.len();
+                    continue;
+                }
+                b';' => {
+                    // `;`, `;;`, `;&`, `;;&` terminators are unsupported in
+                    // this slice.
+                    return None;
+                }
+                b'>' => {
+                    flush!();
+                    let value = if bytes.get(i + 1) == Some(&b'>') {
+                        ">>"
+                    } else if bytes.get(i + 1) == Some(&b'&') {
+                        ">&"
+                    } else {
+                        ">"
+                    };
+                    tokens.push(Token {
+                        kind: TokenKind::Redirect,
+                        value: value.to_string(),
+                    });
+                    i += value.len();
+                    continue;
+                }
+                b'<' => {
+                    // `<`, `<<`, `<<<`, and heredocs: all file/stdin
+                    // redirects; veto outright (heredoc bodies span lines
+                    // this lexer does not model).
+                    return None;
+                }
+                b'$' => {
+                    let next = bytes.get(i + 1);
+                    if next == Some(&b'(') || next == Some(&b'{') || next == Some(&b'`') {
+                        // Command substitution, arithmetic expansion, and
+                        // parameter expansion cannot be attested here.
+                        return None;
+                    }
+                }
+                b'`' => {
+                    // Backtick command substitution.
+                    return None;
+                }
+                b'(' | b')' | b'{' | b'}' | b'*' | b'?' | b'[' | b']' => {
+                    // Grouping, subshells, brace expansion, and globbing are
+                    // shellisms this slice does not model.
+                    return None;
+                }
+                _ => {}
+            }
+        }
+        if b == b'\'' || b == b'"' {
+            quote = advance_quote_state(quote, b as char);
+        }
+        current.push(b as char);
+        i += 1;
+    }
+    flush!();
+    if quote.is_some() {
+        // Unbalanced quotes: cannot attest the intended word boundaries.
+        return None;
+    }
+    Some(tokens)
+}
+
+/// Classifies one already-lexed segment into a [`CommandKind`], adapted from
+/// the pattern rules of RTK's Apache-2.0 `discover::rules`. Plain and
+/// path-qualified `git`/`cargo` invocations are recognized by basename;
+/// global options and env-prefix assignments still veto.
+fn classify(tokens: &[Token]) -> Option<CommandKind> {
+    let mut args = tokens.iter();
+    let first = args.next()?;
+    if first.kind != TokenKind::Arg {
+        return None;
+    }
+    let program = first.value.rsplit('/').next().unwrap_or(&first.value);
+    let kind = match program {
+        // Never plan a textual `rtk` command; the native planner emits typed
+        // metadata only.
+        "rtk" => return None,
+        "git" => match args.next().map(|t| (t.kind.clone(), t.value.as_str()))? {
+            (TokenKind::Arg, "status") => CommandKind::GitStatus,
+            (TokenKind::Arg, "log") => CommandKind::GitLog,
+            (TokenKind::Arg, "diff") => CommandKind::GitDiff,
+            (TokenKind::Arg, "show") => CommandKind::GitShow,
+            (TokenKind::Arg, "branch") => CommandKind::GitBranch,
+            (TokenKind::Arg, "stash") => match args.next().map(|t| t.value.as_str()) {
+                Some("list") => CommandKind::GitStashList,
+                _ => return None,
+            },
+            (TokenKind::Arg, "worktree") => match args.next().map(|t| t.value.as_str()) {
+                Some("list") => CommandKind::GitWorktreeList,
+                _ => return None,
+            },
+            _ => return None,
+        },
+        "cargo" => match args.next().map(|t| (t.kind.clone(), t.value.as_str()))? {
+            (TokenKind::Arg, "test") => CommandKind::CargoTest,
+            (TokenKind::Arg, "build") => CommandKind::CargoBuild,
+            (TokenKind::Arg, "check") => CommandKind::CargoCheck,
+            (TokenKind::Arg, "clippy") => CommandKind::CargoClippy,
+            _ => return None,
+        },
+        "npm" => CommandKind::Npm,
+        "npx" => match args.next().map(|t| (t.kind.clone(), t.value.as_str())) {
+            Some((TokenKind::Arg, "tsc")) => CommandKind::Tsc,
+            Some((TokenKind::Arg, "pytest")) => CommandKind::Pytest,
+            Some((TokenKind::Arg, "mypy")) => CommandKind::Mypy,
+            Some((TokenKind::Arg, "prettier")) => CommandKind::Prettier,
+            _ => CommandKind::Npm,
+        },
+        "tsc" => CommandKind::Tsc,
+        "pytest" => CommandKind::Pytest,
+        "mypy" => CommandKind::Mypy,
+        "prettier" => CommandKind::Prettier,
+        "go" => match args.next().map(|t| (t.kind.clone(), t.value.as_str()))? {
+            (TokenKind::Arg, "build") => CommandKind::GoBuild,
+            (TokenKind::Arg, "vet") => CommandKind::GoVet,
+            (TokenKind::Arg, "test") => CommandKind::GoTest,
+            _ => return None,
+        },
+        "ruff" => match args.next().map(|t| (t.kind.clone(), t.value.as_str())) {
+            Some((TokenKind::Arg, "format")) => CommandKind::RuffFormat,
+            Some((TokenKind::Arg, "check")) => CommandKind::RuffCheck,
+            _ => CommandKind::RuffCheck,
+        },
+        "pip" | "uv" => {
+            let sub = args.next().map(|t| t.value.as_str()).unwrap_or("");
+            match sub {
+                "list" => {
+                    if args.any(|t| t.value == "--outdated") {
+                        CommandKind::PipOutdated
+                    } else {
+                        CommandKind::PipList
+                    }
+                }
+                "pip" => {
+                    let pip_sub = args.next().map(|t| t.value.as_str()).unwrap_or("");
+                    if pip_sub == "list" {
+                        if args.any(|t| t.value == "--outdated") {
+                            CommandKind::PipOutdated
+                        } else {
+                            CommandKind::PipList
+                        }
+                    } else {
+                        return None;
+                    }
+                }
+                _ => return None,
+            }
+        }
+        "vitest" | "jest" => CommandKind::Vitest,
+        "pnpm" => match args.next().map(|t| t.value.as_str()) {
+            Some("install") | Some("i") | None => CommandKind::PnpmInstall,
+            _ => return None,
+        },
+        "jq" => CommandKind::Jq,
+        "tree" => CommandKind::Tree,
+        "wc" => CommandKind::Wc,
+        "ls" => CommandKind::Ls,
+        "grep" | "rg" | "ag" => CommandKind::Search,
+        "deno" => CommandKind::Deno,
+        "next" => match args.next().map(|t| t.value.as_str()) {
+            Some("build") => CommandKind::NextBuild,
+            _ => return None,
+        },
+        "ng" => match args.next().map(|t| t.value.as_str()) {
+            Some("build") => CommandKind::NgBuild,
+            _ => return None,
+        },
+        "rspec" => CommandKind::Rspec,
+        "rubocop" => CommandKind::Rubocop,
+        "dotnet" => match args.next().map(|t| t.value.as_str()) {
+            Some("build") => CommandKind::DotnetBuild,
+            Some("test") | Some("run") => CommandKind::DotnetTest,
+            _ => return None,
+        },
+        "mvn" => CommandKind::Mvn,
+        "gradle" | "gradlew" => CommandKind::Gradle,
+        "phpunit" => CommandKind::Phpunit,
+        "phpstan" => CommandKind::Phpstan,
+        "pint" => CommandKind::Pint,
+        "artisan" => CommandKind::Artisan,
+        "php" => match args.next().map(|t| t.value.as_str()) {
+            Some("artisan") => CommandKind::Artisan,
+            None => CommandKind::Phpstan,
+            _ => return None,
+        },
+        "psql" => CommandKind::Psql,
+        "aws" => CommandKind::Aws,
+        _ => {
+            let source = match tokens.first() {
+                Some(first) if tokens.len() > 1 => {
+                    let rest = tokens[1..]
+                        .iter()
+                        .map(|token| token.value.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let base = first.value.rsplit('/').next().unwrap_or(&first.value);
+                    format!("{base} {rest}")
+                }
+                Some(first) => first
+                    .value
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(&first.value)
+                    .to_string(),
+                None => return None,
+            };
+            if crate::rtk::toml::find_matching(&source).is_some() {
+                CommandKind::TomlRule
+            } else {
+                return None;
+            }
+        }
+    };
+    // Any remaining token that is not a plain word (pipe, redirect) vetoes.
+    if args.any(|t| t.kind != TokenKind::Arg) {
+        return None;
+    }
+    Some(kind)
+}
+
+/// Plans `command` per [`crate::rtk::plan::plan`].
+pub(crate) fn plan(command: &str) -> Option<ExecutionPlan> {
+    let original = command.to_string();
+    let tokens = tokenize(command)?;
+
+    // Split tokens into segments on `&&`; pipes, redirects, and any other
+    // non-word token inside a segment veto it in `classify`. A leading,
+    // trailing, or doubled operator produces an empty segment, which also
+    // vetoes the plan.
+    let mut segments: Vec<PlannedSegment> = Vec::new();
+    let mut current: Vec<&Token> = Vec::new();
+    let mut flush_segment = |current: &mut Vec<&Token>| -> Option<()> {
+        if current.is_empty() {
+            return None;
+        }
+        let kind = classify_slice(current)?;
+        let args = build_execution_args(current, kind)?;
+        let mut source = current
+            .iter()
+            .map(|t| t.value.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if kind == CommandKind::TomlRule {
+            if let Some(first) = current.first() {
+                let base = first.value.rsplit('/').next().unwrap_or(&first.value);
+                source = source.replacen(&first.value, base, 1);
+            }
+        }
+        let raw_exec_source = current
+            .iter()
+            .map(|token| token.value.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let exec_source = if args.adjusted {
+            render_exec_source(&args)
+        } else {
+            raw_exec_source
+        };
+        segments.push(PlannedSegment {
+            source,
+            kind,
+            exec_source,
+            args,
+        });
+        current.clear();
+        Some(())
+    };
+
+    for token in &tokens {
+        match token.kind {
+            TokenKind::Operator => flush_segment(&mut current)?,
+            _ => current.push(token),
+        }
+    }
+    flush_segment(&mut current)?;
+
+    if segments.is_empty() {
+        return None;
+    }
+    let adjusted = segments.iter().any(|segment| segment.args.adjusted);
+    let final_command = if adjusted {
+        segments
+            .iter()
+            .map(|segment| segment.exec_source.as_str())
+            .collect::<Vec<_>>()
+            .join(" && ")
+    } else {
+        original.clone()
+    };
+    Some(ExecutionPlan {
+        original,
+        segments,
+        final_command,
+        adjusted,
+    })
+}
+
+fn classify_slice(tokens: &[&Token]) -> Option<CommandKind> {
+    let owned: Vec<Token> = tokens.iter().map(|t| (*t).clone()).collect();
+    classify(&owned)
+}
+
+/// Decode one shell word's quoting/escapes into an argv value.
+///
+/// The conservative lexer has already rejected substitutions and other
+/// unattestable constructs, so only single/double quotes and backslash
+/// escapes need to be removed here.
+fn decode_word(value: &str) -> Option<String> {
+    let mut out = String::with_capacity(value.len());
+    let mut quote: Option<char> = None;
+    let mut chars = value.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match (quote, ch) {
+            (None, '\'' | '"') => quote = Some(ch),
+            (Some(q), c) if c == q => quote = None,
+            (None, '\\') => {
+                out.push(chars.next()?);
+            }
+            (Some('\''), '\\') => {
+                out.push('\\');
+            }
+            (_, c) => out.push(c),
+        }
+    }
+    if quote.is_some() {
+        return None;
+    }
+    Some(out)
+}
+
+fn build_execution_args(
+    current: &[&Token],
+    kind: CommandKind,
+) -> Option<crate::rtk::plan::ExecutionArgs> {
+    let first = current.first()?;
+    let program = decode_word(&first.value)?;
+    let mut argv = current
+        .iter()
+        .skip(1)
+        .map(|token| decode_word(&token.value))
+        .collect::<Option<Vec<_>>>()?;
+    let mut adjusted = false;
+    let mut adjustment_reason = None;
+
+    // Structured Cargo diagnostics are the first attested argument-plan rule.
+    // It is safe: it only asks Cargo for machine-readable diagnostics, and the
+    // planner rejects invocations that already specify a conflicting
+    // message-format.
+    if matches!(kind, CommandKind::CargoBuild | CommandKind::CargoCheck) {
+        let has_message_format = argv
+            .iter()
+            .any(|arg| arg == "--message-format" || arg.starts_with("--message-format="));
+        if !has_message_format {
+            // `cargo build --message-format=json` / `cargo check ...`; the
+            // planner only accepts the subcommand as argv[0], so insert after
+            // it rather than before the Cargo subcommand.
+            let insert_at = 1.min(argv.len());
+            argv.insert(insert_at, "--message-format=json".to_string());
+            adjusted = true;
+            adjustment_reason = Some("structured cargo diagnostics".to_string());
+        }
+    }
+
+    Some(crate::rtk::plan::ExecutionArgs {
+        program,
+        argv,
+        env: Vec::new(),
+        adjusted,
+        adjustment_reason,
+    })
+}
+
+fn shell_quote(word: &str) -> String {
+    if !word.is_empty()
+        && word.chars().all(|ch| {
+            ch.is_ascii_alphanumeric()
+                || matches!(ch, '_' | '-' | '.' | '/' | ':' | '+' | '=' | ',')
+        })
+    {
+        return word.to_string();
+    }
+    format!("'{}'", word.replace('\'', "'\\''"))
+}
+
+fn render_exec_source(args: &crate::rtk::plan::ExecutionArgs) -> String {
+    let mut parts = vec![shell_quote(&args.program)];
+    parts.extend(args.argv.iter().map(|arg| shell_quote(arg)));
+    parts.join(" ")
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    fn plan_of(command: &str) -> ExecutionPlan {
+        plan(command).unwrap_or_else(|| panic!("expected a plan for: {command}"))
+    }
+
+    fn kinds(plan: &ExecutionPlan) -> Vec<CommandKind> {
+        plan.segments.iter().map(|s| s.kind).collect()
+    }
+
+    #[test]
+    fn plans_git_status() {
+        let p = plan_of("git status");
+        assert_eq!(p.original, "git status");
+        assert_eq!(kinds(&p), [CommandKind::GitStatus]);
+        assert_eq!(p.segments[0].source, "git status");
+    }
+
+    #[test]
+    fn plans_git_status_with_flags() {
+        let p = plan_of("git status --short --branch");
+        assert_eq!(kinds(&p), [CommandKind::GitStatus]);
+        assert_eq!(p.segments[0].source, "git status --short --branch");
+    }
+
+    #[test]
+    fn plans_git_log_with_count() {
+        let p = plan_of("git log -n 3");
+        assert_eq!(kinds(&p), [CommandKind::GitLog]);
+        assert_eq!(p.segments[0].source, "git log -n 3");
+    }
+
+    #[test]
+    fn plans_git_diff_cached() {
+        let p = plan_of("git diff --cached");
+        assert_eq!(kinds(&p), [CommandKind::GitDiff]);
+        assert_eq!(p.segments[0].source, "git diff --cached");
+    }
+
+    #[test]
+    fn plans_cargo_test() {
+        let p = plan_of("cargo test");
+        assert_eq!(kinds(&p), [CommandKind::CargoTest]);
+    }
+
+    #[test]
+    fn plans_cargo_build_release() {
+        let p = plan_of("cargo build --release");
+        assert_eq!(kinds(&p), [CommandKind::CargoBuild]);
+        assert!(p.adjusted);
+        assert_eq!(p.segments[0].args.argv[0], "build");
+        assert!(p.segments[0]
+            .args
+            .argv
+            .iter()
+            .any(|arg| arg == "--message-format=json"));
+        assert_eq!(
+            p.final_command,
+            "cargo build --message-format=json --release"
+        );
+    }
+
+    #[test]
+    fn plans_cargo_check() {
+        let p = plan_of("cargo check");
+        assert_eq!(kinds(&p), [CommandKind::CargoCheck]);
+        assert_eq!(p.final_command, "cargo check --message-format=json");
+    }
+
+    #[test]
+    fn does_not_duplicate_existing_message_format() {
+        let p = plan_of("cargo build --message-format=short");
+        assert!(!p.adjusted);
+        assert_eq!(p.final_command, "cargo build --message-format=short");
+    }
+
+    #[test]
+    fn validate_plan_rejects_rtk_program_and_risk_increase() {
+        let p = plan_of("cargo build");
+        assert!(crate::rtk::plan::validate_plan(&p).is_some());
+        let mut forged = p.clone();
+        forged.segments[0].args.program = "rtk".to_string();
+        assert!(crate::rtk::plan::validate_plan(&forged).is_none());
+        let mut risky = p.clone();
+        risky.original = "git status".to_string();
+        risky.final_command = "rm -rf /".to_string();
+        assert!(crate::rtk::plan::validate_plan(&risky).is_none());
+    }
+
+    #[test]
+    fn quoted_cargo_arguments_round_trip_into_exec_plan() {
+        let p = plan_of("cargo build --features \"a b\"");
+        assert_eq!(p.segments[0].args.argv[0], "build");
+        assert!(p.segments[0].args.argv.contains(&"a b".to_string()));
+        assert!(p.final_command.contains("--message-format=json"));
+    }
+
+    #[test]
+    fn plans_cargo_clippy() {
+        let p = plan_of("cargo clippy");
+        assert_eq!(kinds(&p), [CommandKind::CargoClippy]);
+    }
+
+    #[test]
+    fn plans_commands_backed_by_embedded_toml_rules() {
+        let p = plan_of("make all");
+        assert_eq!(kinds(&p), [CommandKind::TomlRule]);
+        let p = plan_of("terraform plan");
+        assert_eq!(kinds(&p), [CommandKind::TomlRule]);
+        let p = plan_of("/usr/bin/make all");
+        assert_eq!(kinds(&p), [CommandKind::TomlRule]);
+        assert_eq!(p.segments[0].source, "make all");
+    }
+
+    #[test]
+    fn plans_language_filters_and_rejects_unrelated_subcommands() {
+        assert_eq!(kinds(&plan_of("npm run build")), [CommandKind::Npm]);
+        assert_eq!(kinds(&plan_of("npx tsc --noEmit")), [CommandKind::Tsc]);
+        assert_eq!(kinds(&plan_of("pytest -q")), [CommandKind::Pytest]);
+        assert_eq!(kinds(&plan_of("mypy src")), [CommandKind::Mypy]);
+        assert_eq!(
+            kinds(&plan_of("prettier --check .")),
+            [CommandKind::Prettier]
+        );
+        assert_eq!(kinds(&plan_of("go build ./...")), [CommandKind::GoBuild]);
+        assert_eq!(kinds(&plan_of("go vet ./...")), [CommandKind::GoVet]);
+        assert_eq!(kinds(&plan_of("go test ./...")), [CommandKind::GoTest]);
+        assert_eq!(kinds(&plan_of("ruff check .")), [CommandKind::RuffCheck]);
+        assert_eq!(kinds(&plan_of("ruff format .")), [CommandKind::RuffFormat]);
+        assert_eq!(kinds(&plan_of("pip list")), [CommandKind::PipList]);
+        assert_eq!(
+            kinds(&plan_of("pip list --outdated")),
+            [CommandKind::PipOutdated]
+        );
+        assert_eq!(kinds(&plan_of("vitest run")), [CommandKind::Vitest]);
+        assert_eq!(kinds(&plan_of("pnpm install")), [CommandKind::PnpmInstall]);
+        assert_eq!(kinds(&plan_of("jq . data.json")), [CommandKind::Jq]);
+        assert_eq!(kinds(&plan_of("tree src")), [CommandKind::Tree]);
+        assert_eq!(kinds(&plan_of("wc -l src/main.rs")), [CommandKind::Wc]);
+        assert_eq!(kinds(&plan_of("ls -la src")), [CommandKind::Ls]);
+        assert_eq!(kinds(&plan_of("rg foo src")), [CommandKind::Search]);
+        assert_eq!(kinds(&plan_of("git show HEAD")), [CommandKind::GitShow]);
+        assert_eq!(kinds(&plan_of("git branch -a")), [CommandKind::GitBranch]);
+        assert_eq!(
+            kinds(&plan_of("git stash list")),
+            [CommandKind::GitStashList]
+        );
+        assert_eq!(
+            kinds(&plan_of("git worktree list")),
+            [CommandKind::GitWorktreeList]
+        );
+        assert_eq!(kinds(&plan_of("deno test")), [CommandKind::Deno]);
+        assert_eq!(kinds(&plan_of("next build")), [CommandKind::NextBuild]);
+        assert_eq!(kinds(&plan_of("ng build")), [CommandKind::NgBuild]);
+        assert_eq!(kinds(&plan_of("rspec spec")), [CommandKind::Rspec]);
+        assert_eq!(kinds(&plan_of("rubocop app")), [CommandKind::Rubocop]);
+        assert_eq!(
+            kinds(&plan_of("dotnet build app.csproj")),
+            [CommandKind::DotnetBuild]
+        );
+        assert_eq!(kinds(&plan_of("dotnet test")), [CommandKind::DotnetTest]);
+        assert_eq!(kinds(&plan_of("mvn test")), [CommandKind::Mvn]);
+        assert_eq!(kinds(&plan_of("gradle build")), [CommandKind::Gradle]);
+        assert_eq!(kinds(&plan_of("phpunit")), [CommandKind::Phpunit]);
+        assert_eq!(kinds(&plan_of("phpstan analyse")), [CommandKind::Phpstan]);
+        assert_eq!(kinds(&plan_of("pint")), [CommandKind::Pint]);
+        assert_eq!(kinds(&plan_of("php artisan test")), [CommandKind::Artisan]);
+        assert_eq!(kinds(&plan_of("psql -c 'select 1'")), [CommandKind::Psql]);
+        assert_eq!(kinds(&plan_of("aws s3 ls")), [CommandKind::Aws]);
+        assert!(plan("go run .").is_none());
+    }
+
+    #[test]
+    fn plans_independent_and_segments() {
+        let p = plan_of("git status && cargo test");
+        assert_eq!(p.segments.len(), 2);
+        assert_eq!(p.segments[0].kind, CommandKind::GitStatus);
+        assert_eq!(p.segments[1].kind, CommandKind::CargoTest);
+        assert_eq!(p.segments[0].source, "git status");
+        assert_eq!(p.segments[1].source, "cargo test");
+    }
+
+    #[test]
+    fn plans_many_segments() {
+        let p = plan_of("cargo check && git diff --cached && cargo clippy");
+        assert_eq!(
+            kinds(&p),
+            [
+                CommandKind::CargoCheck,
+                CommandKind::GitDiff,
+                CommandKind::CargoClippy,
+            ]
+        );
+    }
+
+    #[test]
+    fn plans_segments_around_quoted_operators() {
+        let p = plan_of("cargo test --filter \"a && b\" && cargo check");
+        assert_eq!(p.segments.len(), 2);
+        assert_eq!(p.segments[0].kind, CommandKind::CargoTest);
+        assert_eq!(p.segments[1].kind, CommandKind::CargoCheck);
+    }
+
+    #[test]
+    fn rejects_empty_and_blank_input() {
+        assert!(plan("").is_none());
+        assert!(plan("   \t  ").is_none());
+    }
+
+    #[test]
+    fn rejects_rtk_prefixed_commands() {
+        // The planner must never emit or accept textual `rtk` commands.
+        assert!(plan("rtk git status").is_none());
+        assert!(plan("rtk rewrite \"git status\"").is_none());
+    }
+
+    #[test]
+    fn rejects_heredocs() {
+        assert!(plan("cat <<EOF\ngit status\nEOF").is_none());
+        assert!(plan("cargo test <<EOF").is_none());
+    }
+
+    #[test]
+    fn rejects_command_substitution() {
+        assert!(plan("git status $(printf hidden)").is_none());
+        assert!(plan("echo `git status`").is_none());
+    }
+
+    #[test]
+    fn rejects_arithmetic_expansion() {
+        assert!(plan("git status && echo $((1 + 2))").is_none());
+    }
+
+    #[test]
+    fn rejects_file_redirects() {
+        assert!(plan("git status > out.txt").is_none());
+        assert!(plan("cargo test 2>&1").is_none());
+        assert!(plan("cargo build --release >> build.log").is_none());
+    }
+
+    #[test]
+    fn rejects_unknown_commands() {
+        assert!(plan("htop").is_none());
+        assert!(plan("makefile-extra").is_none());
+        assert!(plan("git push origin main").is_none());
+    }
+
+    #[test]
+    fn rejects_pipelines_in_first_slice() {
+        assert!(plan("cargo test 2>&1 | tail -20").is_none());
+        assert!(plan("git log --oneline | head -5").is_none());
+    }
+
+    #[test]
+    fn rejects_unsupported_operators() {
+        assert!(plan("git status || cargo test").is_none());
+        assert!(plan("git status; cargo test").is_none());
+        assert!(plan("git status &").is_none());
+        assert!(plan("(git status)").is_none());
+    }
+
+    #[test]
+    fn rejects_unbalanced_quotes() {
+        assert!(plan("git status \"unclosed").is_none());
+        assert!(plan("git status 'unclosed").is_none());
+    }
+
+    #[test]
+    fn rejects_mixed_known_and_unknown_segments() {
+        // One unknown segment must veto the whole plan so nothing is
+        // partially rewritten.
+        assert!(plan("git status && echo done").is_none());
+        assert!(plan("echo start && cargo test").is_none());
+    }
+
+    #[test]
+    fn rejects_trailing_and_leading_operators() {
+        assert!(plan("git status &&").is_none());
+        assert!(plan("&& git status").is_none());
+        assert!(plan("git status && && cargo test").is_none());
+    }
+
+    #[test]
+    fn rejects_env_prefix_assignments() {
+        assert!(plan("FOO=bar cargo test").is_none());
+    }
+
+    #[test]
+    fn rejects_path_qualified_git() {
+        // A path-qualified `git` still resolves to the same program and is
+        // planned; arbitrary path-qualified programs remain rejected.
+        assert!(plan("/usr/bin/git status").is_some());
+        assert!(plan("/usr/bin/unknown status").is_none());
+    }
+
+    #[test]
+    fn rejects_git_global_options() {
+        // `git -C path status` changes semantics; defer in this slice.
+        assert!(plan("git -C /tmp status").is_none());
+    }
+}

@@ -11,6 +11,12 @@ pub struct FileReadTool;
 
 impl Default for FileReadTool {
     fn default() -> Self {
+        Self
+    }
+}
+
+impl Default for RtkFileReadTool {
+    fn default() -> Self {
         Self::new()
     }
 }
@@ -18,6 +24,36 @@ impl Default for FileReadTool {
 impl FileReadTool {
     pub fn new() -> Self {
         Self
+    }
+}
+
+/// Configurable `file_read` implementation used when native RTK is enabled.
+pub struct RtkFileReadTool {
+    rtk: crate::config::RtkSettings,
+    recall: Option<std::sync::Arc<crate::rtk::recall::RecallStore>>,
+}
+
+impl RtkFileReadTool {
+    pub fn new() -> Self {
+        Self {
+            rtk: crate::config::RtkSettings::default(),
+            recall: None,
+        }
+    }
+
+    /// Enable optional native RTK JSON reading behavior.
+    pub fn with_rtk(mut self, settings: crate::config::RtkSettings) -> Self {
+        self.rtk = settings;
+        self
+    }
+
+    /// Bind the project-local original-output recall store.
+    pub fn with_rtk_recall(mut self, project_root: impl AsRef<Path>) -> Self {
+        self.recall = Some(std::sync::Arc::new(crate::rtk::recall::RecallStore::new(
+            project_root,
+            crate::rtk::recall::RecallConfig::from(&self.rtk.recall),
+        )));
+        self
     }
 }
 
@@ -70,10 +106,29 @@ impl Tool for FileReadTool {
             let resolved = crate::tools::resolve_path(path, context.workdir);
             input["path"] = serde_json::Value::String(resolved.to_string_lossy().into_owned());
         }
-        self.execute(input).await
+        RtkFileReadTool::new()
+            .execute_inner(
+                input,
+                Some(context.agent.session_id.as_str()),
+                Some(context.invocation_id.as_str()),
+            )
+            .await
     }
 
     async fn execute(&self, input: serde_json::Value) -> Result<ToolOutput, ToolError> {
+        RtkFileReadTool::new()
+            .execute_inner(input, None, None)
+            .await
+    }
+}
+
+impl RtkFileReadTool {
+    async fn execute_inner(
+        &self,
+        input: serde_json::Value,
+        session_id: Option<&str>,
+        invocation_id: Option<&str>,
+    ) -> Result<ToolOutput, ToolError> {
         let file_path = input["path"].as_str().ok_or_else(|| ToolError {
             message: "path is required".to_string(),
             code: Some("missing_parameter".to_string()),
@@ -173,6 +228,36 @@ impl Tool for FileReadTool {
             );
         }
 
+        let rtk_json = if self.rtk.enabled
+            && !truncated
+            && start_line == 1
+            && end_line.is_none()
+            && path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        {
+            let compact = crate::rtk::filters::system::filter_json_compact(&content, 5);
+            match (compact, self.recall.as_deref()) {
+                (Some(compact), Some(recall)) if compact.len() < content.len() => {
+                    match recall.save(
+                        session_id.unwrap_or("local"),
+                        invocation_id.unwrap_or(""),
+                        &format!("file_read {}", path.display()),
+                        &content,
+                        "",
+                        0,
+                    ) {
+                        Ok(recall_id) => Some((compact, recall_id)),
+                        Err(_) => None,
+                    }
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+
         let mut metadata = HashMap::new();
         metadata.insert("path".to_string(), serde_json::json!(file_path));
         metadata.insert("start_line".to_string(), serde_json::json!(start_idx + 1));
@@ -180,10 +265,166 @@ impl Tool for FileReadTool {
         metadata.insert("total_lines".to_string(), serde_json::json!(total_lines));
         metadata.insert("truncated".to_string(), serde_json::json!(truncated));
 
+        if let Some((compact, recall_id)) = rtk_json {
+            let numbered = compact
+                .lines()
+                .enumerate()
+                .map(|(idx, line)| format!("{:>4}\t{}", idx + 1, line))
+                .collect::<Vec<_>>()
+                .join("\n");
+            metadata.insert("rtk_filtered".to_string(), serde_json::json!(true));
+            metadata.insert("rtk_filter".to_string(), serde_json::json!("json-compact"));
+            metadata.insert(
+                "rtk_recall_id".to_string(),
+                serde_json::json!(recall_id.as_str()),
+            );
+            return Ok(ToolOutput {
+                output_type: "text".to_string(),
+                content: format!(
+                    "{numbered}\n[original file saved: rtk_recall_id={}]",
+                    recall_id.as_str()
+                ),
+                metadata,
+            });
+        }
+
         Ok(ToolOutput {
             output_type: "text".to_string(),
             content: rendered,
             metadata,
         })
+    }
+}
+
+#[async_trait]
+impl Tool for RtkFileReadTool {
+    fn name(&self) -> &str {
+        "file_read"
+    }
+
+    fn is_read_only(&self) -> bool {
+        true
+    }
+
+    fn description(&self) -> &str {
+        "Read file contents, optionally restricted to a line range"
+    }
+
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Path to the file to read"},
+                "start_line": {"type": "integer", "description": "1-based start line (optional)"},
+                "end_line": {"type": "integer", "description": "1-based end line inclusive (optional)"},
+                "max_chars": {"type": "integer", "description": "Maximum number of characters to return"}
+            },
+            "required": ["path"]
+        })
+    }
+
+    async fn execute_with_context(
+        &self,
+        context: &ToolContext<'_>,
+        mut input: serde_json::Value,
+    ) -> Result<ToolOutput, ToolError> {
+        if let Some(path) = input.get("path").and_then(|v| v.as_str()) {
+            let resolved = crate::tools::resolve_path(path, context.workdir);
+            input["path"] = serde_json::Value::String(resolved.to_string_lossy().into_owned());
+        }
+        self.execute_inner(
+            input,
+            Some(context.agent.session_id.as_str()),
+            Some(context.invocation_id.as_str()),
+        )
+        .await
+    }
+
+    async fn execute(&self, input: serde_json::Value) -> Result<ToolOutput, ToolError> {
+        self.execute_inner(input, None, None).await
+    }
+}
+
+#[cfg(test)]
+mod rtk_tests {
+    use super::*;
+    use crate::tools::context::{AgentExecutionContext, SessionId, ToolInvocationId};
+    use serde_json::json;
+
+    fn ctx<'a>(
+        root: &'a AgentExecutionContext,
+        invocation: &'a ToolInvocationId,
+    ) -> ToolContext<'a> {
+        ToolContext {
+            agent: root,
+            invocation_id: invocation.clone(),
+            origin_turn_id: None,
+            workdir: None,
+            effective_mode: crate::sandbox::EffectiveMode::Yolo,
+            checkpoint: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn rtk_enabled_compacts_full_json_read_and_saves_recall() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("data.json");
+        let mut raw = String::from("{\"items\":[");
+        for index in 0..20 {
+            if index > 0 {
+                raw.push(',');
+            }
+            raw.push_str(&format!("{{\"id\":{index},\"name\":\"item-{index}\"}}"));
+        }
+        raw.push_str("],\"ok\":true,\"description\":\"a long description value\"}");
+        std::fs::write(&path, &raw).unwrap();
+
+        let settings = crate::config::RtkSettings {
+            enabled: true,
+            ..Default::default()
+        };
+        let tool = RtkFileReadTool::new()
+            .with_rtk(settings)
+            .with_rtk_recall(temp.path());
+        let root = AgentExecutionContext::root(SessionId::new("json-session"));
+        let invocation = ToolInvocationId::new("json-inv");
+        let context = ctx(&root, &invocation);
+        let out = tool
+            .execute_with_context(&context, json!({"path": path.to_string_lossy()}))
+            .await
+            .unwrap();
+        assert_eq!(
+            out.metadata.get("rtk_filtered").and_then(|v| v.as_bool()),
+            Some(true)
+        );
+        assert!(out.content.contains("rtk_recall_id="));
+        assert!(out.content.len() < raw.len());
+    }
+
+    #[tokio::test]
+    async fn rtk_enabled_leaves_ranged_json_read_unchanged() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("data.json");
+        let raw = "{\n  \"a\": 1,\n  \"b\": 2\n}";
+        std::fs::write(&path, raw).unwrap();
+        let settings = crate::config::RtkSettings {
+            enabled: true,
+            ..Default::default()
+        };
+        let tool = RtkFileReadTool::new()
+            .with_rtk(settings)
+            .with_rtk_recall(temp.path());
+        let root = AgentExecutionContext::root(SessionId::new("json-range"));
+        let invocation = ToolInvocationId::new("json-range-inv");
+        let context = ctx(&root, &invocation);
+        let out = tool
+            .execute_with_context(
+                &context,
+                json!({"path": path.to_string_lossy(), "start_line": 2, "end_line": 2}),
+            )
+            .await
+            .unwrap();
+        assert!(!out.metadata.contains_key("rtk_filtered"));
+        assert!(out.content.contains("\"a\": 1"));
     }
 }

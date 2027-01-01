@@ -1,5 +1,8 @@
 //! Execute Command Tool — runs shell commands with sandbox isolation.
 
+use crate::rtk::execute::{compact_output, CompactOutcome};
+use crate::rtk::recall::{RecallConfig, RecallStore};
+use crate::rtk::result::RawCommandOutput;
 use crate::sandbox::{shell_command_captured, EffectiveMode, SandboxManager};
 use crate::tools::context::ToolContext;
 use crate::tools::execution::sandbox_exec::{
@@ -153,6 +156,9 @@ pub(crate) fn record_scoped_process_group_for_test(pgid: i32) {
 
 pub struct RunShellCommandTool {
     sandbox: Option<std::sync::Arc<SandboxManager>>,
+    rtk: crate::config::RtkSettings,
+    recall: Option<Arc<RecallStore>>,
+    guardian: crate::runtime::guardian::Guardian,
 }
 
 /// Combine stdout and stderr for successful commands so tools that report
@@ -174,14 +180,42 @@ fn combine_output(stdout: String, stderr: String) -> String {
 
 impl RunShellCommandTool {
     pub fn new() -> Self {
-        Self { sandbox: None }
+        Self {
+            sandbox: None,
+            rtk: crate::config::RtkSettings::default(),
+            recall: None,
+            guardian: crate::runtime::guardian::Guardian::default(),
+        }
     }
 
     /// Create with sandbox enabled.
     pub fn with_sandbox(sandbox: std::sync::Arc<SandboxManager>) -> Self {
         Self {
             sandbox: Some(sandbox),
+            ..Self::new()
         }
+    }
+
+    /// Enable or configure native RTK filtering.
+    pub fn with_rtk(mut self, settings: crate::config::RtkSettings) -> Self {
+        self.rtk = settings;
+        self
+    }
+
+    /// Use the user's configured Guardian policy when validating plan
+    /// adjustments. The default is the standard Guardian configuration.
+    pub fn with_guardian(mut self, guardian: crate::runtime::guardian::Guardian) -> Self {
+        self.guardian = guardian;
+        self
+    }
+
+    /// Bind the project-local original-output recall store.
+    pub fn with_rtk_recall(mut self, project_root: impl AsRef<std::path::Path>) -> Self {
+        self.recall = Some(Arc::new(RecallStore::new(
+            project_root,
+            RecallConfig::from(&self.rtk.recall),
+        )));
+        self
     }
 }
 
@@ -226,8 +260,15 @@ impl Tool for RunShellCommandTool {
         })?;
         let user_timeout =
             crate::agent::runtime::timeout::run_shell_command_limit_secs(input["timeout"].as_u64());
-        self.run(command, user_timeout, None, EffectiveMode::default())
-            .await
+        self.run(
+            command,
+            user_timeout,
+            None,
+            EffectiveMode::default(),
+            None,
+            None,
+        )
+        .await
     }
 
     async fn execute_with_context(
@@ -247,12 +288,53 @@ impl Tool for RunShellCommandTool {
             user_timeout,
             context.workdir,
             context.effective_mode,
+            Some(context.agent.session_id.as_str()),
+            Some(context.invocation_id.as_str()),
         )
         .await
     }
 }
 
 impl RunShellCommandTool {
+    /// Select a compact output only when native RTK is enabled and the
+    /// conservative planner recognizes the command. `None` means the original
+    /// output path applies unchanged.
+    fn select_output(
+        &self,
+        plan: Option<&crate::rtk::plan::ExecutionPlan>,
+        raw: RawCommandOutput,
+        session_id: Option<&str>,
+        invocation_id: Option<&str>,
+    ) -> Option<CompactOutcome> {
+        let plan = plan?;
+        Some(compact_output(
+            plan,
+            raw,
+            self.recall.as_deref(),
+            session_id.unwrap_or("local"),
+            invocation_id.unwrap_or(""),
+        ))
+    }
+
+    /// Build the execution plan once and reject any adjustment that fails the
+    /// final safety gate. The optional Cargo diagnostic flag is never applied
+    /// unless both the original and final commands pass Guardian risk review.
+    fn prepare_plan(&self, command: &str) -> Option<crate::rtk::plan::ExecutionPlan> {
+        if !self.rtk.enabled {
+            return None;
+        }
+        let plan = crate::rtk::plan::validate_plan(&crate::rtk::plan::plan(command)?)?;
+        if plan.adjusted
+            && !self
+                .guardian
+                .check("run_shell_command", &plan.final_command)
+                .allowed
+        {
+            return None;
+        }
+        Some(plan)
+    }
+
     /// Core execution: resolve mode policy, sandbox first, HardFail vs Degrade.
     /// `workdir` overrides the process cwd (s12 worktree isolation).
     async fn run(
@@ -261,7 +343,14 @@ impl RunShellCommandTool {
         user_timeout: u64,
         workdir: Option<&std::path::Path>,
         mode: EffectiveMode,
+        session_id: Option<&str>,
+        invocation_id: Option<&str>,
     ) -> Result<ToolOutput, ToolError> {
+        let rtk_plan = self.prepare_plan(command);
+        let exec_command = rtk_plan
+            .as_ref()
+            .map(|plan| plan.final_command.clone())
+            .unwrap_or_else(|| command.to_string());
         let mut policy = resolve_for_context(mode, workdir, None);
         policy.profile.resources.max_wall_seconds = user_timeout;
 
@@ -293,7 +382,11 @@ impl RunShellCommandTool {
                 };
                 let on_spawn: &(dyn Fn(u32) + Send + Sync) = &record;
                 match sb
-                    .execute_with_pid(command, &policy.profile, pg_slot.as_ref().map(|_| on_spawn))
+                    .execute_with_pid(
+                        &exec_command,
+                        &policy.profile,
+                        pg_slot.as_ref().map(|_| on_spawn),
+                    )
                     .await
                 {
                     Ok(output) => {
@@ -303,27 +396,97 @@ impl RunShellCommandTool {
                             slot.clear_if_not_running();
                         }
                         if output.killed_by_sandbox {
-                            return Err(ToolError::with_exit_code(
-                                format!(
+                            let raw = RawCommandOutput::new(
+                                output.stdout.clone(),
+                                output.stderr.clone(),
+                                output.exit_code,
+                            );
+                            let message = match self.select_output(
+                                rtk_plan.as_ref(),
+                                raw,
+                                session_id,
+                                invocation_id,
+                            ) {
+                                Some(outcome) if outcome.filtered() => {
+                                    let hint = outcome.recall_hint().unwrap_or_default();
+                                    format!(
+                                        "command killed by sandbox ({})\n{}{}",
+                                        sb.status().backend_name,
+                                        outcome.content(),
+                                        hint
+                                    )
+                                }
+                                _ => format!(
                                     "command killed by sandbox ({})\nstdout:\n{}\nstderr:\n{}",
                                     sb.status().backend_name,
                                     output.stdout,
                                     output.stderr
                                 ),
+                            };
+                            return Err(ToolError::with_exit_code(
+                                message,
                                 "sandbox_killed",
                                 output.exit_code,
                             ));
                         }
                         if output.exit_code != 0 {
-                            return Err(ToolError::with_exit_code(
-                                format!(
+                            let raw = RawCommandOutput::new(
+                                output.stdout.clone(),
+                                output.stderr.clone(),
+                                output.exit_code,
+                            );
+                            let message = match self.select_output(
+                                rtk_plan.as_ref(),
+                                raw,
+                                session_id,
+                                invocation_id,
+                            ) {
+                                Some(outcome) if outcome.filtered() => {
+                                    let hint = outcome.recall_hint().unwrap_or_default();
+                                    format!(
+                                        "exit code: {}\n{}{}",
+                                        output.exit_code,
+                                        outcome.content(),
+                                        hint
+                                    )
+                                }
+                                _ => format!(
                                     "exit code: {}\nstdout:\n{}\nstderr:\n{}",
                                     output.exit_code, output.stdout, output.stderr
                                 ),
+                            };
+                            return Err(ToolError::with_exit_code(
+                                message,
                                 "non_zero_exit",
                                 output.exit_code,
                             ));
                         }
+                        let raw = RawCommandOutput::new(
+                            output.stdout.clone(),
+                            output.stderr.clone(),
+                            output.exit_code,
+                        );
+                        let (content, rtk_metadata) = match self.select_output(
+                            rtk_plan.as_ref(),
+                            raw,
+                            session_id,
+                            invocation_id,
+                        ) {
+                            Some(outcome) => {
+                                let mut content = outcome.content();
+                                if let Some(hint) = outcome.recall_hint() {
+                                    if !content.is_empty() && !content.ends_with('\n') {
+                                        content.push('\n');
+                                    }
+                                    content.push_str(&hint);
+                                }
+                                (content, outcome.metadata())
+                            }
+                            None => (
+                                combine_output(output.stdout, output.stderr),
+                                Default::default(),
+                            ),
+                        };
                         let mut metadata = sandbox_metadata(
                             mode,
                             policy.level,
@@ -334,9 +497,10 @@ impl RunShellCommandTool {
                         );
                         metadata
                             .insert("exit_code".to_string(), serde_json::json!(output.exit_code));
+                        metadata.extend(rtk_metadata);
                         return Ok(ToolOutput {
                             output_type: "text".to_string(),
-                            content: combine_output(output.stdout, output.stderr),
+                            content,
                             metadata,
                         });
                     }
@@ -381,7 +545,7 @@ impl RunShellCommandTool {
         let pg_slot = current_process_group_slot();
         let output = match pg_slot {
             Some(slot) => {
-                let mut cmd = shell_command_captured(command);
+                let mut cmd = shell_command_captured(&exec_command);
                 if let Some(dir) = workdir {
                     cmd.current_dir(dir);
                 }
@@ -407,7 +571,7 @@ impl RunShellCommandTool {
                 .await
             }
             None => {
-                let mut cmd = shell_command_captured(command);
+                let mut cmd = shell_command_captured(&exec_command);
                 if let Some(dir) = workdir {
                     cmd.current_dir(dir);
                 }
@@ -422,20 +586,53 @@ impl RunShellCommandTool {
                 let stderr = String::from_utf8_lossy(&result.stderr).to_string();
                 let exit_code = result.status.code().unwrap_or(-1);
                 if !result.status.success() {
-                    return Err(ToolError::with_exit_code(
-                        format!(
+                    let raw = RawCommandOutput::new(stdout.clone(), stderr.clone(), exit_code);
+                    let message = match self.select_output(
+                        rtk_plan.as_ref(),
+                        raw,
+                        session_id,
+                        invocation_id,
+                    ) {
+                        Some(outcome) if outcome.filtered() => {
+                            let hint = outcome.recall_hint().unwrap_or_default();
+                            format!("exit code: {}\n{}{}", result.status, outcome.content(), hint)
+                        }
+                        _ => format!(
                             "exit code: {}\nstdout:\n{}\nstderr:\n{}",
                             result.status, stdout, stderr
                         ),
+                    };
+                    return Err(ToolError::with_exit_code(
+                        message,
                         "non_zero_exit",
                         exit_code,
                     ));
                 }
                 let mut metadata = metadata;
                 metadata.insert("exit_code".to_string(), serde_json::json!(exit_code));
+                let raw = RawCommandOutput::new(stdout.clone(), stderr.clone(), exit_code);
+                let (content, rtk_metadata) = self
+                    .select_output(rtk_plan.as_ref(), raw, session_id, invocation_id)
+                    .map(|outcome| {
+                        let mut content = outcome.content();
+                        if let Some(hint) = outcome.recall_hint() {
+                            if !content.is_empty() && !content.ends_with('\n') {
+                                content.push('\n');
+                            }
+                            content.push_str(&hint);
+                        }
+                        (content, outcome.metadata())
+                    })
+                    .unwrap_or_else(|| {
+                        (
+                            combine_output(stdout.clone(), stderr.clone()),
+                            Default::default(),
+                        )
+                    });
+                metadata.extend(rtk_metadata);
                 Ok(ToolOutput {
                     output_type: "text".to_string(),
-                    content: combine_output(stdout, stderr),
+                    content,
                     metadata,
                 })
             }
@@ -814,5 +1011,214 @@ mod tests {
         assert!(err.is_empty());
         wait_for_exit(worker).await;
         assert_eq!(slot.peek(), None);
+    }
+
+    fn rtk_enabled_tool(project_root: &std::path::Path) -> RunShellCommandTool {
+        let settings = crate::config::RtkSettings {
+            enabled: true,
+            ..Default::default()
+        };
+        RunShellCommandTool::new()
+            .with_rtk(settings)
+            .with_rtk_recall(project_root)
+    }
+
+    #[tokio::test]
+    async fn rtk_disabled_output_is_unchanged() {
+        let tool = RunShellCommandTool::new();
+        let root = AgentExecutionContext::root(SessionId::new("rtk-disabled"));
+        let ctx = direct_context(&root);
+        let output = tool
+            .execute_with_context(
+                &ctx,
+                json!({"command": "printf 'test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\\n'"}),
+            )
+            .await
+            .expect("command");
+        assert!(output.content.contains("test result: ok. 2 passed"));
+        assert!(!output.metadata.contains_key("rtk_filtered"));
+    }
+
+    #[tokio::test]
+    async fn rtk_enabled_toml_rule_filters_known_command() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let tool = rtk_enabled_tool(temp.path());
+        let root = AgentExecutionContext::root(SessionId::new("rtk-toml"));
+        let ctx = direct_context(&root);
+        let script = temp.path().join("make");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nprintf 'make[1]: Entering directory /x\\nbuild ok\\nmake[1]: Leaving directory /x\\n'\n",
+        )
+        .expect("write fake make");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = std::fs::metadata(&script).unwrap().permissions();
+            permissions.set_mode(0o755);
+            std::fs::set_permissions(&script, permissions).unwrap();
+        }
+        let command = format!("{} all", script.display());
+        let output = tool
+            .execute_with_context(&ctx, json!({"command": command}))
+            .await
+            .expect("command");
+        assert!(output.content.contains("build ok"));
+        assert_eq!(
+            output.metadata.get("rtk_filter").and_then(|v| v.as_str()),
+            Some("toml:make")
+        );
+        assert_eq!(
+            output
+                .metadata
+                .get("rtk_filtered")
+                .and_then(|v| v.as_bool()),
+            Some(true)
+        );
+    }
+
+    #[tokio::test]
+    async fn rtk_enabled_unknown_command_falls_back_to_raw() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let tool = rtk_enabled_tool(temp.path());
+        let root = AgentExecutionContext::root(SessionId::new("rtk-unknown"));
+        let ctx = direct_context(&root);
+        let output = tool
+            .execute_with_context(&ctx, json!({"command": "printf 'hello rtk fallback\\n'"}))
+            .await
+            .expect("command");
+        assert_eq!(output.content.trim(), "hello rtk fallback");
+        assert!(!output.metadata.contains_key("rtk_filtered"));
+    }
+
+    #[tokio::test]
+    async fn rtk_enabled_filters_cargo_output_and_saves_recall() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let tool = rtk_enabled_tool(temp.path());
+        let root = AgentExecutionContext::root(SessionId::new("rtk-cargo"));
+        let ctx = direct_context(&root);
+        let script = temp.path().join("cargo");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nprintf 'test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\\n'\n",
+        )
+        .expect("write fake cargo");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = std::fs::metadata(&script).unwrap().permissions();
+            permissions.set_mode(0o755);
+            std::fs::set_permissions(&script, permissions).unwrap();
+        }
+        let command = format!("{} test", script.display());
+        let output = tool
+            .execute_with_context(&ctx, json!({"command": command}))
+            .await
+            .expect("command");
+        assert!(output.content.contains("cargo test: 2 passed"));
+        assert_eq!(
+            output
+                .metadata
+                .get("rtk_filtered")
+                .and_then(|v| v.as_bool()),
+            Some(true)
+        );
+        let recall_id = output
+            .metadata
+            .get("rtk_recall_id")
+            .and_then(|v| v.as_str())
+            .expect("recall id");
+        let store = RecallStore::new(temp.path(), RecallConfig::default());
+        let record = store
+            .get("rtk-cargo", recall_id)
+            .expect("lookup")
+            .expect("record");
+        assert!(record.stdout.contains("test result: ok. 2 passed"));
+    }
+
+    #[tokio::test]
+    async fn rtk_enabled_nonzero_exit_remains_failure() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let tool = rtk_enabled_tool(temp.path());
+        let root = AgentExecutionContext::root(SessionId::new("rtk-fail"));
+        let ctx = direct_context(&root);
+        let command =
+            "printf 'error[E0308]: mismatched types\\n  --> src/lib.rs:3:5\\n' >&2; exit 1";
+        let error = tool
+            .execute_with_context(&ctx, json!({"command": command}))
+            .await
+            .expect_err("non-zero exit must remain a tool error");
+        assert_eq!(error.code.as_deref(), Some("non_zero_exit"));
+        assert_eq!(error.exit_code, Some(1));
+    }
+
+    #[tokio::test]
+    async fn rtk_enabled_git_status_is_filtered() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let tool = rtk_enabled_tool(temp.path());
+        let root = AgentExecutionContext::root(SessionId::new("rtk-git"));
+        let ctx = direct_context(&root);
+        let script = temp.path().join("git");
+        std::fs::write(&script, "#!/bin/sh\nprintf '## main\\n M file.txt\\n'\n")
+            .expect("write fake git");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = std::fs::metadata(&script).unwrap().permissions();
+            permissions.set_mode(0o755);
+            std::fs::set_permissions(&script, permissions).unwrap();
+        }
+        let command = format!("{} status", script.display());
+        let output = tool
+            .execute_with_context(&ctx, json!({"command": command}))
+            .await
+            .expect("command");
+        assert!(output.content.contains("* main"));
+        assert!(output.content.contains("M file.txt"));
+        assert_eq!(
+            output
+                .metadata
+                .get("rtk_filtered")
+                .and_then(|v| v.as_bool()),
+            Some(true)
+        );
+    }
+
+    #[tokio::test]
+    async fn rtk_enabled_language_filter_routes_subcommand() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let tool = rtk_enabled_tool(temp.path());
+        let root = AgentExecutionContext::root(SessionId::new("rtk-pytest"));
+        let ctx = direct_context(&root);
+        let script = temp.path().join("pytest");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nprintf '=== test session starts ===\\ncollected 5 items\\n=== 5 passed in 0.50s ===\\n'\n",
+        )
+        .expect("write fake pytest");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = std::fs::metadata(&script).unwrap().permissions();
+            permissions.set_mode(0o755);
+            std::fs::set_permissions(&script, permissions).unwrap();
+        }
+        let command = format!("{} -q", script.display());
+        let output = tool
+            .execute_with_context(&ctx, json!({"command": command}))
+            .await
+            .expect("command");
+        assert!(output.content.contains("Pytest: 5 passed in 0.50s"));
+        assert_eq!(
+            output.metadata.get("rtk_filter").and_then(|v| v.as_str()),
+            Some("pytest")
+        );
+        assert_eq!(
+            output
+                .metadata
+                .get("rtk_filtered")
+                .and_then(|v| v.as_bool()),
+            Some(true)
+        );
     }
 }

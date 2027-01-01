@@ -1999,3 +1999,64 @@ fn type_tiers_invalid_value_rejected() {
     let r = serde_json::from_str::<ModelRoutingConfig>(r#"{"type_tiers":{"explore":"ultra"}}"#);
     assert!(r.is_err(), "ultra is not a valid tier");
 }
+// Native RTK integration configuration (Task 1: disabled-by-default).
+//
+// `rtk` is an opt-in integration: when absent or disabled, Wgenty Code must
+// behave exactly as before — no planning, no filtering, no storage, and no
+// RTK-specific process launch. These tests pin the schema so configuration
+// tooling can see the key and so a missing field can never silently turn the
+// integration on.
+
+/// `RtkSettings::default()` must disable the integration.
+#[test]
+fn rtk_settings_default_disabled() {
+    let rtk = RtkSettings::default();
+    assert!(!rtk.enabled, "RTK must be disabled by default");
+}
+
+/// `Settings::default()` must expose the RTK field with the integration off.
+#[test]
+fn rtk_default_settings_disabled() {
+    let settings = Settings::default();
+    assert!(
+        !settings.integrations.rtk.enabled,
+        "default Settings must keep RTK disabled"
+    );
+}
+
+/// An explicit `integrations.rtk.enabled: true` must deserialize.
+#[test]
+fn rtk_deserialize_enabled() {
+    let settings: Settings = serde_json::from_value(serde_json::json!({
+        "integrations": {"rtk": {"enabled": true}}
+    }))
+    .expect("deserialize RTK settings");
+    assert!(settings.integrations.rtk.enabled);
+}
+
+/// Legacy configs without the `rtk` key must keep deserializing with the
+/// integration disabled (`#[serde(default)]` on the field).
+#[test]
+fn rtk_deserialize_missing_field_defaults_disabled() {
+    let settings: Settings = serde_json::from_value(serde_json::json!({
+        "integrations": {}
+    }))
+    .expect("deserialize settings without rtk field");
+    assert!(
+        !settings.integrations.rtk.enabled,
+        "missing rtk field must default to disabled"
+    );
+}
+
+/// Serializing default settings must surface `integrations.rtk.enabled`
+/// (still `false`) so the schema is visible to configuration tooling.
+#[test]
+fn rtk_serialize_default_shows_disabled_schema() {
+    let settings = Settings::default();
+    let json = serde_json::to_value(&settings).expect("serialize default settings");
+    assert_eq!(
+        json.pointer("/integrations/rtk/enabled"),
+        Some(&serde_json::json!(false)),
+        "serialized defaults must expose integrations.rtk.enabled = false: {json}"
+    );
+}

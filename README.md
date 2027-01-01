@@ -45,6 +45,49 @@ Beyond the numbers, Rust's ownership model eliminates whole classes of bugs — 
 
 See [PERFORMANCE_BENCHMARKS.md](PERFORMANCE_BENCHMARKS.md) for full data.
 
+### Optional native output filtering
+
+Wgenty Code includes a disabled-by-default, in-process filtering foundation
+ported from RTK's Apache-2.0 code. It never installs or launches the `rtk`
+binary. Enable it in `~/.wgenty-code/settings.json`:
+
+```json
+{
+  "integrations": {
+    "rtk": {
+      "enabled": true,
+      "recall": {
+        "enabled": true,
+        "max_entries": 200,
+        "retention_days": 30
+      }
+    }
+  }
+}
+```
+
+The built-in native filters recognize `git status`, `git log`, `git diff`,
+`cargo build`, `cargo check`, `cargo test`, `cargo clippy`, and the commands
+covered by the 62 embedded declarative TOML rules (for example `make`,
+`terraform plan`, `jq`, `shellcheck`, `helm`, and `gcc`). The current catalog
+also covers `npm`/`npx`, `tsc`, `vitest`/`jest`, `prettier`, `pnpm install`,
+`pytest`, `mypy`, `ruff check`/`ruff format`, `pip list`/`pip list --outdated`,
+`go build`/`go vet`/`go test`, `jq`, `tree`, `wc`, `ls`, and
+`grep`/`rg`/`ag`. Shell commands are filtered through `run_shell_command`;
+completed `background` results and detailed `grep`/search results use the same
+native filters when enabled. The current parameter-plan attestation can add
+`--message-format=json` to `cargo build`/`cargo check` after validating both
+the original and final commands; unrecognized or risk-increasing adjustments
+fall back to the original command. Full-file `.json` reads through `file_read`
+can also use compact JSON with recall recovery, while ranged reads remain
+unchanged.
+Unknown commands, ambiguous shell syntax, compound commands, and unrecognized
+output fall back to the original output. Lossy results save the complete
+original output under `<project>/.wgenty-code/rtk/recall/` and expose it to the
+model through the read-only `recall_output` tool. See
+`docs/superpowers/specs/2026-12-31-native-rtk-integration-design.md` for the
+full Apache-coverage roadmap.
+
 ---
 
 ## How It Works

@@ -68,6 +68,9 @@ impl Tool for WriteStdinTool {
             .sessions
             .write_stdin(session_id, chars, yield_time_ms, max_output_chars)
             .await?;
+        // `write_stdin` does not carry the original command, so completed
+        // interactive sessions remain unfiltered to avoid guessing command
+        // identity from partial output.
 
         let mut metadata = HashMap::new();
         metadata.insert(
@@ -84,5 +87,13 @@ impl Tool for WriteStdinTool {
             content: crate::tools::execution::session_manager::with_session_status(&chunk),
             metadata,
         })
+    }
+
+    async fn execute_with_context(
+        &self,
+        _context: &crate::tools::context::ToolContext<'_>,
+        input: serde_json::Value,
+    ) -> Result<ToolOutput, ToolError> {
+        self.execute(input).await
     }
 }

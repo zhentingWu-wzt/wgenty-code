@@ -1,0 +1,34 @@
+[filters.jj]
+description = "Compact Jujutsu (jj) log output — strip blank lines, truncate"
+# `jj log` only: a 30-line cap hides diffs and file contents (#5132). Not bare
+# `jj`, which runs `ui.default-command`, nor `jj log-file`, which can be an alias.
+# Also exclude diff-bearing `jj log` flags (`-p`, `--patch`, `-s`, `--summary`,
+# `--stat`, `--git`, `--color-words`, `--name-only`, `--types`, `--tool`)
+# so patches and file summaries pass through unfiltered.
+match_command = "^jj\\s+log(\\s.*)?$"
+exclude_command = "\\s(?:(?:-p|--patch|-s|--summary|--stat|--git|--color-words|--name-only|--types)(?:\\s|$)|--tool(?:=|\\s|$))"
+strip_ansi = true
+strip_lines_matching = [
+  "^\\s*$",
+  "^Hint:",
+  "^Working copy now at:",
+]
+max_lines = 30
+truncate_lines_at = 120
+
+[[tests.jj]]
+name = "log output stripped of hints"
+input = """
+@  qpvuntsm patrick@example.com 2026-03-10 12:00 abc123
+│  feat: add new feature
+◉  zzzzzzzz root()
+
+Working copy now at: qpvuntsm abc123 feat: add new feature
+Hint: use `jj log` to see the full history
+"""
+expected = "@  qpvuntsm patrick@example.com 2026-03-10 12:00 abc123\n│  feat: add new feature\n◉  zzzzzzzz root()"
+
+[[tests.jj]]
+name = "empty input passes through"
+input = ""
+expected = ""

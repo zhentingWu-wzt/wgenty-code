@@ -1,0 +1,50 @@
+# Native RTK Coverage Audit
+
+Upstream baseline: `rtk-ai/rtk` `0.49.0`, commit
+`33b7d8bbf049665a2092c3b2817087635f9ebe6f`.
+
+This audit distinguishes implemented native behavior from remaining
+Apache-2.0 catalog work. Implemented means pure in-process filtering or
+attested planning exists in Wgenty with tests; no external `rtk` binary or
+BUSL-1.1 engine is used.
+
+## Implemented
+
+- Command planning: typed `ExecutionPlan` with original/final command,
+  decoded argv/env, `validate_plan` safety gate, and attested Cargo
+  `--message-format=json` injection.
+- Git: `status`, `log`, `diff`, `show`, `branch`, `stash list`,
+  `worktree list`.
+- Cargo: `build`, `check`, `test`, `clippy`.
+- Declarative TOML engine with all 62 Apache-2.0 rule files and inline
+  tests embedded under `src/rtk/rules/`.
+- JavaScript/TypeScript: `npm`/`npx`, `tsc`, `vitest`/`jest`, `prettier`,
+  `pnpm install`, `next build`, `ng build`, `deno`.
+- Python/Go: `pytest`, `mypy`, `ruff check`/`ruff format`,
+  `pip list`/`pip list --outdated`, `go build`/`go vet`/`go test`.
+- Ruby: `rspec`, `rubocop`.
+- .NET/JVM/PHP: `dotnet build`, `dotnet test`, Maven/Gradle build output,
+  `phpunit`, `phpstan`, `pint`, `artisan`, `php -l`.
+- Data/cloud: `psql` table compaction and AWS CLI JSON output.
+- System/JSON/search: `jq`, `tree`, `wc`, `ls`, `grep`/`rg`/`ag`, compact
+  and schema JSON rendering, and `file_read` compact full-file JSON.
+- Integration: `run_shell_command`, completed `background` results,
+  detailed `grep`/search results, completed `start_shell_session` reads,
+  project-scoped recall store, and `recall_output`.
+
+## Remaining
+
+- Remaining Git/Cargo advanced subcommands and argument-injection plans
+  (for example `cargo nextest`, `cargo install`, broader Cargo diagnostic
+  flags).
+- Remaining language ecosystems: broader .NET/JVM/Gradle/phpstan
+  argument-injection plans, Scala `sbt`, remaining JavaScript
+  package-manager commands, and remaining Python tools.
+- Cloud/container filters and their safe argument-injection plans
+  (`gh`, `glab`, `docker`, `kubectl`, remaining `aws` subcommands, etc.).
+- Streaming/live filtering for `start_shell_session` mid-run chunks and
+  `write_stdin` (currently completed sessions are filtered only).
+- Additional native file/search tool adapters and broader coverage
+  fixtures for the remaining `src/cmds` catalog.
+- Full catalog differential fixtures and generated coverage checks
+  against every upstream Apache-2.0 module.

@@ -4,11 +4,86 @@ use regex::Regex;
 use std::collections::HashMap;
 use std::path::Path;
 
-pub struct GrepTool;
+pub struct GrepTool {
+    rtk: crate::config::RtkSettings,
+    recall: Option<std::sync::Arc<crate::rtk::recall::RecallStore>>,
+}
 
 impl GrepTool {
     pub fn new() -> Self {
-        Self
+        Self {
+            rtk: crate::config::RtkSettings::default(),
+            recall: None,
+        }
+    }
+
+    /// Enable native RTK search-result compaction.
+    pub fn with_rtk(mut self, settings: crate::config::RtkSettings) -> Self {
+        self.rtk = settings;
+        self
+    }
+
+    /// Bind the project-local original-output recall store.
+    pub fn with_rtk_recall(mut self, project_root: impl AsRef<std::path::Path>) -> Self {
+        self.recall = Some(std::sync::Arc::new(crate::rtk::recall::RecallStore::new(
+            project_root,
+            crate::rtk::recall::RecallConfig::from(&self.rtk.recall),
+        )));
+        self
+    }
+
+    fn compact_search_output(
+        &self,
+        output: ToolOutput,
+        input: &serde_json::Value,
+        session_id: Option<&str>,
+        invocation_id: Option<&str>,
+    ) -> ToolOutput {
+        if !self.rtk.enabled {
+            return output;
+        }
+        let files_with_matches = input["files_with_matches"].as_bool().unwrap_or(false);
+        if files_with_matches || output.content.is_empty() {
+            return output;
+        }
+        let raw = output.content.clone();
+        let compacted = crate::rtk::filters::system::filter_search_output(&raw, 100, 25);
+        if compacted.is_empty() || compacted.len() >= raw.len() {
+            return output;
+        }
+        let Some(recall) = self.recall.as_deref() else {
+            return output;
+        };
+        let invocation = invocation_id.unwrap_or("");
+        let Ok(recall_id) = recall.save(
+            session_id.unwrap_or("local"),
+            invocation,
+            "grep",
+            &raw,
+            "",
+            0,
+        ) else {
+            return output;
+        };
+        let mut compacted = compacted;
+        compacted.push_str(&format!(
+            "\n[original output saved: rtk_recall_id={}]",
+            recall_id.as_str()
+        ));
+        ToolOutput {
+            output_type: output.output_type,
+            content: compacted,
+            metadata: {
+                let mut metadata = output.metadata;
+                metadata.insert("rtk_filtered".to_string(), serde_json::json!(true));
+                metadata.insert("rtk_filter".to_string(), serde_json::json!("search"));
+                metadata.insert(
+                    "rtk_recall_id".to_string(),
+                    serde_json::json!(recall_id.as_str()),
+                );
+                metadata
+            },
+        }
     }
 
     pub fn run_search(input: &serde_json::Value) -> Result<ToolOutput, ToolError> {
@@ -166,7 +241,8 @@ impl Tool for GrepTool {
     }
 
     async fn execute(&self, input: serde_json::Value) -> Result<ToolOutput, ToolError> {
-        Self::run_search(&input)
+        let output = Self::run_search(&input)?;
+        Ok(self.compact_search_output(output, &input, None, None))
     }
 
     async fn execute_with_context(
@@ -174,13 +250,17 @@ impl Tool for GrepTool {
         context: &crate::agent::ToolContext<'_>,
         mut input: serde_json::Value,
     ) -> Result<ToolOutput, ToolError> {
-        // s12: resolve the relative search root against the session's bound
-        // worktree (same adapter as list_files).
         if let Some(path) = input.get("path").and_then(|v| v.as_str()) {
             let resolved = crate::tools::resolve_path(path, context.workdir);
             input["path"] = serde_json::Value::String(resolved.to_string_lossy().into_owned());
         }
-        self.execute(input).await
+        let output = Self::run_search(&input)?;
+        Ok(self.compact_search_output(
+            output,
+            &input,
+            Some(context.agent.session_id.as_str()),
+            Some(context.invocation_id.as_str()),
+        ))
     }
 }
 
@@ -295,5 +375,45 @@ mod tests {
         assert!(out.content.contains("b.md"), "{}", out.content);
         assert!(!out.content.contains("c.rs"), "{}", out.content);
         assert!(!out.content.contains("skip.txt"), "{}", out.content);
+    }
+
+    #[tokio::test]
+    async fn grep_rtk_filter_groups_results_and_saves_recall() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        for file_index in 0..3 {
+            let mut content = String::new();
+            for line_index in 0..15 {
+                content.push_str(&format!("needle line {file_index}-{line_index}\n"));
+            }
+            std::fs::write(dir.join(format!("f{file_index}.txt")), content).unwrap();
+        }
+        let settings = crate::config::RtkSettings {
+            enabled: true,
+            ..Default::default()
+        };
+        let tool = GrepTool::new().with_rtk(settings).with_rtk_recall(dir);
+        let root = AgentExecutionContext::root(SessionId::new("grep-session"));
+        let invocation = ToolInvocationId::new("grep-inv");
+        let ctx = make_ctx(&root, Some(dir));
+        let out = tool
+            .execute_with_context(
+                &ctx,
+                serde_json::json!({
+                    "pattern": "needle",
+                    "path": ".",
+                    "max_results": 100
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            out.metadata.get("rtk_filtered").and_then(|v| v.as_bool()),
+            Some(true)
+        );
+        assert!(out.content.contains("rtk_recall_id="));
+        assert!(out.content.contains("f0.txt"));
+        let invocation_id = invocation.as_str();
+        let _ = invocation_id;
     }
 }

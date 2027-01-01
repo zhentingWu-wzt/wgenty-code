@@ -6,13 +6,79 @@ use crate::tools::{Tool, ToolError, ToolOutput};
 use async_trait::async_trait;
 use std::sync::Arc;
 
+/// Trusted session metadata passed from the caller into `run`.
+struct ShellSessionContext<'a> {
+    session_id: Option<&'a str>,
+    invocation_id: Option<&'a str>,
+}
+
 pub struct StartShellSessionTool {
     sessions: Arc<CommandSessionManager>,
+    rtk: crate::config::RtkSettings,
+    recall: Option<Arc<crate::rtk::recall::RecallStore>>,
 }
 
 impl StartShellSessionTool {
     pub fn new(sessions: Arc<CommandSessionManager>) -> Self {
-        Self { sessions }
+        Self {
+            sessions,
+            rtk: crate::config::RtkSettings::default(),
+            recall: None,
+        }
+    }
+
+    /// Enable optional native RTK filtering for completed command sessions.
+    pub fn with_rtk(mut self, settings: crate::config::RtkSettings) -> Self {
+        self.rtk = settings;
+        self
+    }
+
+    /// Bind the project-local original-output recall store.
+    pub fn with_rtk_recall(mut self, project_root: impl AsRef<std::path::Path>) -> Self {
+        self.recall = Some(Arc::new(crate::rtk::recall::RecallStore::new(
+            project_root,
+            crate::rtk::recall::RecallConfig::from(&self.rtk.recall),
+        )));
+        self
+    }
+
+    fn maybe_filter_chunk(
+        &self,
+        command: &str,
+        chunk: &mut crate::tools::execution::session_manager::SessionChunk,
+        session_id: Option<&str>,
+        invocation_id: Option<&str>,
+    ) {
+        if !self.rtk.enabled || !chunk.finished {
+            return;
+        }
+        let Some(plan) = crate::rtk::plan::plan(command) else {
+            return;
+        };
+        let raw = crate::rtk::result::RawCommandOutput::new(
+            chunk.stdout.clone(),
+            chunk.stderr.clone(),
+            chunk.exit_code.unwrap_or(-1),
+        );
+        let outcome = crate::rtk::execute::compact_output(
+            &plan,
+            raw,
+            self.recall.as_deref(),
+            session_id.unwrap_or("local"),
+            invocation_id.unwrap_or(""),
+        );
+        if outcome.filtered() {
+            let mut content = outcome.content();
+            if let Some(hint) = outcome.recall_hint() {
+                if !content.is_empty() && !content.ends_with('\n') {
+                    content.push('\n');
+                }
+                content.push_str(&hint);
+            }
+            chunk.combined = content;
+            chunk.stdout.clear();
+            chunk.stderr.clear();
+        }
     }
 
     async fn run(
@@ -22,6 +88,7 @@ impl StartShellSessionTool {
         yield_time_ms: u64,
         max_output_chars: usize,
         mode: EffectiveMode,
+        session_context: ShellSessionContext<'_>,
     ) -> Result<ToolOutput, ToolError> {
         let policy = resolve_for_context(mode, workdir.as_deref(), None);
         // Best-effort: if settings disabled sandbox, mark bypassed. Runtime
@@ -29,10 +96,16 @@ impl StartShellSessionTool {
         // DegradeWithMark (session continues; full fidelity needs spawn result).
         let status = self.sessions.sandbox_status();
         let session_id = self.sessions.spawn(command, workdir.clone(), mode).await?;
-        let chunk = self
+        let mut chunk = self
             .sessions
             .read_incremental(session_id, yield_time_ms, max_output_chars)
             .await?;
+        self.maybe_filter_chunk(
+            command,
+            &mut chunk,
+            session_context.session_id,
+            session_context.invocation_id,
+        );
 
         let bypassed = !policy.enabled;
         let mut metadata = sandbox_metadata(
@@ -116,6 +189,10 @@ impl Tool for StartShellSessionTool {
             yield_time_ms,
             max_output_chars,
             EffectiveMode::default(),
+            ShellSessionContext {
+                session_id: None,
+                invocation_id: None,
+            },
         )
         .await
     }
@@ -148,7 +225,67 @@ impl Tool for StartShellSessionTool {
             yield_time_ms,
             max_output_chars,
             context.effective_mode,
+            ShellSessionContext {
+                session_id: Some(context.agent.session_id.as_str()),
+                invocation_id: Some(context.invocation_id.as_str()),
+            },
         )
         .await
+    }
+}
+
+#[cfg(test)]
+mod rtk_tests {
+    use super::*;
+    use crate::tools::context::{AgentExecutionContext, SessionId, ToolInvocationId};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn completed_session_uses_native_filter_and_preserves_status() {
+        let temp = tempfile::tempdir().unwrap();
+        let sessions = Arc::new(CommandSessionManager::new());
+        let settings = crate::config::RtkSettings {
+            enabled: true,
+            ..Default::default()
+        };
+        let tool = StartShellSessionTool::new(sessions)
+            .with_rtk(settings)
+            .with_rtk_recall(temp.path());
+        let root = AgentExecutionContext::root(SessionId::new("session-rtk"));
+        let invocation = ToolInvocationId::new("inv-rtk");
+        let ctx = ToolContext {
+            agent: &root,
+            invocation_id: invocation,
+            origin_turn_id: None,
+            workdir: None,
+            effective_mode: EffectiveMode::Yolo,
+            checkpoint: None,
+        };
+        let script = temp.path().join("pytest");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nprintf '=== test session starts ===\\ncollected 5 items\\n=== 5 passed in 0.50s ===\\n'\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = std::fs::metadata(&script).unwrap().permissions();
+            permissions.set_mode(0o755);
+            std::fs::set_permissions(&script, permissions).unwrap();
+        }
+        let output = tool
+            .execute_with_context(
+                &ctx,
+                json!({
+                    "command": format!("{} -q", script.display()),
+                    "yield_time_ms": 2000
+                }),
+            )
+            .await
+            .expect("session command");
+        assert!(output.content.contains("Pytest: 5 passed in 0.50s"));
+        assert!(output.content.contains("[session_id="));
+        assert!(output.content.contains("finished=true"));
     }
 }

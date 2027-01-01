@@ -206,6 +206,8 @@ pub struct ToolRegistry {
     root_cause_guard: RwLock<Option<Arc<crate::exec_session::ExecutionSessionRuntimeStore>>>,
     pub checkpoint_manager: Arc<CheckpointManager>,
     pub checkpoint_store: Arc<CheckpointStore>,
+    sandbox: Arc<crate::sandbox::SandboxManager>,
+    command_sessions: Arc<execution::session_manager::CommandSessionManager>,
 }
 
 impl ToolRegistry {
@@ -232,6 +234,8 @@ impl ToolRegistry {
             root_cause_guard: RwLock::new(None),
             checkpoint_manager: checkpoint_manager.clone(),
             checkpoint_store: store,
+            sandbox: sandbox.clone(),
+            command_sessions: command_sessions.clone(),
         };
 
         // Checkpoint tools
@@ -427,6 +431,39 @@ impl ToolRegistry {
             provider = provider.name(),
             "web_search stays registered for all providers"
         );
+        let rtk_settings = settings.integrations.rtk.clone();
+        let recall = std::sync::Arc::new(crate::rtk::recall::RecallStore::new(
+            self.checkpoint_store.project_root(),
+            crate::rtk::recall::RecallConfig::from(&rtk_settings.recall),
+        ));
+        self.register(Box::new(
+            execution::run_shell_command::RunShellCommandTool::with_sandbox(self.sandbox.clone())
+                .with_rtk(rtk_settings.clone())
+                .with_rtk_recall(self.checkpoint_store.project_root())
+                .with_guardian(crate::runtime::guardian::Guardian::new(
+                    crate::runtime::guardian::GuardianConfig::from(&settings.integrations.guardian),
+                )),
+        ));
+        self.register(Box::new(
+            search::grep::GrepTool::new()
+                .with_rtk(rtk_settings.clone())
+                .with_rtk_recall(self.checkpoint_store.project_root()),
+        ));
+        self.register(Box::new(
+            filesystem::file_read::RtkFileReadTool::new()
+                .with_rtk(rtk_settings.clone())
+                .with_rtk_recall(self.checkpoint_store.project_root()),
+        ));
+        self.register(Box::new(
+            execution::start_shell_session::StartShellSessionTool::new(
+                self.command_sessions.clone(),
+            )
+            .with_rtk(rtk_settings.clone())
+            .with_rtk_recall(self.checkpoint_store.project_root()),
+        ));
+        if rtk_settings.enabled && rtk_settings.recall.enabled {
+            self.register(Box::new(execution::recall::RecallOutputTool::new(recall)));
+        }
         self
     }
 
@@ -1106,6 +1143,19 @@ mod external_tool_tests {
             .await
             .unwrap();
         assert_eq!(output.output_type, "text");
+    }
+
+    #[test]
+    fn rtk_recall_tool_is_registered_only_when_enabled() {
+        let temp = tempfile::tempdir().unwrap();
+        let disabled = ToolRegistry::with_project_root(temp.path(), 2)
+            .with_settings(&crate::config::Settings::default());
+        assert!(disabled.get("recall_output").is_none());
+
+        let mut settings = crate::config::Settings::default();
+        settings.integrations.rtk.enabled = true;
+        let enabled = ToolRegistry::with_project_root(temp.path(), 2).with_settings(&settings);
+        assert!(enabled.get("recall_output").is_some());
     }
 
     #[tokio::test]

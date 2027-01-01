@@ -22,6 +22,7 @@
 //!   config/      — settings
 //!   services/    — background daemons
 //!   plugins/     — plugin system
+//!   rtk/         — native RTK integration (disabled by default)
 //!   sandbox/     — cross-platform OS-level process isolation
 //!   state/       — shared application state
 
@@ -38,6 +39,7 @@ pub mod permissions;
 pub mod plugins;
 pub mod progress;
 pub mod prompts;
+pub mod rtk;
 pub mod runtime;
 pub mod sandbox;
 pub mod services;
