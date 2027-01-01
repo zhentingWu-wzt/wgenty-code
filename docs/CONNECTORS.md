@@ -82,12 +82,23 @@ trace_hub (QuestionPending / PermissionPending) ─▶ card pump
 | Field | Meaning |
 |:--|:--|
 | `enabled` | Master switch. New configs default `false`. Can also be toggled at runtime with `wgenty-code connector enable feishu` / the Web panel (persisted back to settings.json). |
-| `app_id_ref` / `app_secret_ref` | `env:NAME`, `file:<path>` or a bare env-var name. Unresolvable → warn, connector not started (daemon stays healthy). |
+| `app_id_ref` / `app_secret_ref` | `env:NAME`, `file:<path>` or a bare env-var name. `file:` paths accept a leading `~/` (expanded against your home dir — so `file:~/.wgenty-code/secrets/feishu_app_id` works). Unresolvable → warn, connector not started (daemon stays healthy). |
 | `allow_users` | **Required allowlist** of Feishu `open_id`s. Empty list denies everyone. These users are treated as *you*. |
 | `allow_chats` | Group chats allowed to drive sessions; `"*"` allows any group. Direct messages do not check this list. |
 | `display_names` | Optional `open_id` → display name for the `[asked by <name> via feishu]` prefix. Unset falls back to the truncated `open_id`. |
 | `permission_mode` | `null` = `propose` (default; writes and shell need human approval). Any other `RootPermissionMode` value applies to sessions the connector creates. |
 | `api_base` | Override for the Feishu open-API base (default `https://open.feishu.cn`). |
+
+**Config changes take effect live.** `allow_users`, `allow_chats`,
+`display_names`, the credential refs, `permission_mode` and `api_base` are
+fingerprinted (`integrations.connectors.feishu` normalized JSON). When the
+fingerprint changes — via the settings watcher on the next tick, or a
+`PUT /api/v1/connectors/:platform` — `reconcile` **hot-restarts** the running
+connector with a freshly built context, so e.g. removing someone from
+`allow_users` revokes their access immediately (no need to disable+enable or
+restart the daemon). A change that only reorders `allow_users` /
+`display_names`, or flips `permission_mode` between `null` and `propose`, does
+**not** restart anything (identical runtime semantics).
 
 4. Start the daemon (built with `--features connector-feishu`) and enable the
    connector:
@@ -131,6 +142,13 @@ The same information is available over HTTP:
 - **Chat ↔ session map** lives at `~/.wgenty-code/connectors/sessions.json`
   (mode `0600`, temp-file + rename). A corrupt file is warned about and left
   untouched; the connector starts with an empty map.
+- **Replies keep the thread.** Outbound text, cards and failure notices are
+  sent as a **reply to the last inbound message** (`POST
+  /open-apis/im/v1/messages/{message_id}/reply`, plus `reply_in_thread: true`
+  when the inbound message carried a `thread_id`), so answers land in the topic
+  instead of the group root. If the reply call fails (e.g. the original message
+  was deleted) the daemon warns and retries as a plain chat send
+  (`receive_id_type=chat_id`) so you still get the answer.
 
 ## Protocol notes (Feishu long connection)
 

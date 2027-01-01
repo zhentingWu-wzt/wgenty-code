@@ -128,14 +128,68 @@ impl FeishuOutbound {
         Ok(value)
     }
 
+    /// 走 `.../messages/{id}/reply` 发一条消息（正文 `content` 已序列化）。
+    ///
+    /// 回复失败（原消息被删等）时 warn 并回退成发 chat
+    /// （`receive_id_type=chat_id`）——用户仍然收得到回复。
+    async fn reply_or_send_chat(
+        &self,
+        channel: &ChannelRef,
+        content: &str,
+        reply_to: &str,
+    ) -> anyhow::Result<Value> {
+        let mut body = json!({ "msg_type": "interactive", "content": content });
+        // 有 `thread_id`（话题）时带 `reply_in_thread: true`，回复才落在话题里。
+        let threaded = channel.thread_id.as_deref().is_some_and(|t| !t.is_empty());
+        if threaded {
+            body["reply_in_thread"] = json!(true);
+        }
+        let url = format!("{}/open-apis/im/v1/messages/{reply_to}/reply", self.base);
+        let mut reply = self.send(reqwest::Method::POST, &url, Some(&body)).await;
+        // `reply_in_thread` 若被服务端拒绝（字段语义未在本地核实过），降级为
+        // 不带该字段的 reply —— 仍是「回复该消息」，只是不强制进话题，
+        // 好过整条回复失败。
+        if reply.is_err() && threaded {
+            tracing::warn!(
+                message_id = %reply_to,
+                "feishu reply with reply_in_thread rejected; retrying without the field"
+            );
+            // 去掉 `reply_in_thread` 后仍走 reply 端点（回复该消息），线程由
+            // 飞书按被回复的那条消息推断。
+            let plain = json!({ "msg_type": "interactive", "content": content });
+            reply = self.send(reqwest::Method::POST, &url, Some(&plain)).await;
+        }
+        match reply {
+            Ok(value) => Ok(value),
+            Err(reply_err) => {
+                tracing::warn!(
+                    error = %reply_err,
+                    message_id = %reply_to,
+                    chat_id = %channel.chat_id,
+                    "feishu reply to message failed; falling back to a chat send"
+                );
+                let url = format!(
+                    "{}/open-apis/im/v1/messages?receive_id_type=chat_id",
+                    self.base
+                );
+                let body = json!({
+                    "receive_id": channel.chat_id,
+                    "msg_type": "interactive",
+                    "content": content,
+                });
+                self.send(reqwest::Method::POST, &url, Some(&body)).await
+            }
+        }
+    }
+
     /// 发一条 markdown 卡片消息（有入站 `message_id` 走 reply 端点保线程）。
     async fn send_markdown_card(&self, channel: &ChannelRef, text: &str) -> anyhow::Result<String> {
         let content = markdown_card(text).to_string();
         match channel.message_id.as_deref().filter(|id| !id.is_empty()) {
             Some(message_id) => {
-                let url = format!("{}/open-apis/im/v1/messages/{message_id}/reply", self.base);
-                let body = json!({ "msg_type": "interactive", "content": content });
-                let value = self.send(reqwest::Method::POST, &url, Some(&body)).await?;
+                let value = self
+                    .reply_or_send_chat(channel, &content, message_id)
+                    .await?;
                 Ok(message_id_of(&value))
             }
             None => {
@@ -157,20 +211,24 @@ impl FeishuOutbound {
     /// 发一张交互卡片，返回平台 `message_id`。
     async fn send_card(&self, channel: &ChannelRef, card: &CardSpec) -> anyhow::Result<String> {
         let content = card_json(card).to_string();
-        let url = match channel.message_id.as_deref().filter(|id| !id.is_empty()) {
+        let value = match channel.message_id.as_deref().filter(|id| !id.is_empty()) {
             Some(message_id) => {
-                format!("{}/open-apis/im/v1/messages/{message_id}/reply", self.base)
+                self.reply_or_send_chat(channel, &content, message_id)
+                    .await?
             }
-            None => format!(
-                "{}/open-apis/im/v1/messages?receive_id_type=chat_id",
-                self.base
-            ),
+            None => {
+                let url = format!(
+                    "{}/open-apis/im/v1/messages?receive_id_type=chat_id",
+                    self.base
+                );
+                let body = json!({
+                    "receive_id": channel.chat_id,
+                    "msg_type": "interactive",
+                    "content": content,
+                });
+                self.send(reqwest::Method::POST, &url, Some(&body)).await?
+            }
         };
-        let mut body = json!({ "msg_type": "interactive", "content": content });
-        if channel.message_id.as_deref().unwrap_or("").is_empty() {
-            body["receive_id"] = json!(channel.chat_id);
-        }
-        let value = self.send(reqwest::Method::POST, &url, Some(&body)).await?;
         let message_id = message_id_of(&value);
         if message_id.is_empty() {
             bail!("feishu send card: response missing `data.message_id`");
@@ -754,6 +812,10 @@ mod tests {
         ws_url: Mutex<Option<String>>,
         /// 发消息/回帖/回写一律回这个错误（`(status, body)`）。
         send_error: Mutex<Option<(u16, String)>>,
+        /// 只让 reply 端点失败（模拟原消息被删）——chat 发送仍成功。
+        reply_error: Mutex<Option<(u16, String)>>,
+        /// 带 `reply_in_thread` 的 reply 请求被服务端拒绝（模拟字段不被接受）。
+        reject_reply_in_thread: Mutex<bool>,
         next_message_id: AtomicUsize,
     }
 
@@ -794,6 +856,21 @@ mod tests {
         fn fail_sends(&self, status: u16, body: &str) {
             *self.state.send_error.lock().expect("send_error lock") =
                 Some((status, body.to_string()));
+        }
+
+        /// 只让 `.../reply` 端点失败（原消息被删 → 消息不存在）。
+        fn fail_replies(&self, status: u16, body: &str) {
+            *self.state.reply_error.lock().expect("reply_error lock") =
+                Some((status, body.to_string()));
+        }
+
+        /// 让带 `reply_in_thread` 的 reply 请求被拒（不带该字段的仍成功）。
+        fn reject_reply_in_thread(&self) {
+            *self
+                .state
+                .reject_reply_in_thread
+                .lock()
+                .expect("reject_reply_in_thread lock") = true;
         }
 
         fn recorded(&self) -> Vec<Recorded> {
@@ -849,6 +926,7 @@ mod tests {
             .await
             .unwrap_or_default();
         let body = String::from_utf8_lossy(&body_bytes).to_string();
+        let (status, payload) = route_fake(&state, &method, &path, &body);
         state
             .recorded
             .lock()
@@ -861,7 +939,6 @@ mod tests {
                 body,
             });
 
-        let (status, payload) = route_fake(&state, &method, &path);
         (
             axum::http::StatusCode::from_u16(status).unwrap_or(axum::http::StatusCode::OK),
             [(axum::http::header::CONTENT_TYPE, "application/json")],
@@ -870,7 +947,12 @@ mod tests {
             .into_response()
     }
 
-    fn route_fake(state: &Arc<ApiState>, method: &str, path: &str) -> (u16, String) {
+    fn route_fake(
+        state: &Arc<ApiState>,
+        method: &str,
+        path: &str,
+        request_body: &str,
+    ) -> (u16, String) {
         let json = |value: Value| (200u16, value.to_string());
         let is_message_call =
             method == "POST" && (path == "/open-apis/im/v1/messages" || path.ends_with("/reply"));
@@ -878,6 +960,19 @@ mod tests {
         if is_message_call || is_patch {
             if let Some((status, body)) = state.send_error.lock().expect("lock").clone() {
                 return (status, body);
+            }
+            if path.ends_with("/reply") {
+                if let Some((status, body)) = state.reply_error.lock().expect("lock").clone() {
+                    return (status, body);
+                }
+                if *state.reject_reply_in_thread.lock().expect("lock")
+                    && request_body.contains("reply_in_thread")
+                {
+                    return (
+                        400,
+                        json!({"code": 230001, "msg": "unknown field reply_in_thread"}).to_string(),
+                    );
+                }
             }
             let n = state.next_message_id.fetch_add(1, Ordering::SeqCst) + 1;
             return json(json!({
@@ -1152,6 +1247,7 @@ mod tests {
                 thread_id: None,
                 created_at: now,
                 last_used_at: now,
+                last_message_id: None,
             })
             .await
             .expect("insert session mapping");
@@ -1338,6 +1434,144 @@ mod tests {
             api.calls("POST", "/open-apis/im/v1/messages").is_empty(),
             "有入站 message_id 时不得改走发 chat 端点"
         );
+    }
+
+    /// 话题（`thread_id`）要在飞书侧保留：reply 端点支持
+    /// `reply_in_thread: true`，带上它回复才会落在话题里而不是群里。
+    #[tokio::test]
+    async fn reply_in_a_thread_sets_reply_in_thread_on_the_reply_body() {
+        let api = FakeApi::start().await;
+        let h = harness(vec!["ou_alice"]).await;
+        let connector = h.connector(&api);
+        let _ = h.ctx.reply_sink.set(connector.reply_sink());
+
+        let threaded = ChannelRef {
+            platform: PLATFORM.to_string(),
+            chat_id: "oc_dm".to_string(),
+            thread_id: Some("omt_thread".to_string()),
+            message_id: Some("om_in".to_string()),
+        };
+        h.ctx
+            .send_reply(&threaded, "话题里的回复")
+            .await
+            .expect("send_reply succeeds");
+
+        let replies = api.calls("POST", "/open-apis/im/v1/messages/om_in/reply");
+        assert_eq!(replies.len(), 1);
+        assert_eq!(
+            replies[0].json()["reply_in_thread"],
+            Value::Bool(true),
+            "a thread_id must set reply_in_thread so the reply stays in the topic"
+        );
+
+        // 无 thread_id 时不带这个字段。
+        h.ctx
+            .send_reply(&channel("oc_dm", Some("om_in")), "群里的回复")
+            .await
+            .expect("send_reply succeeds");
+        let replies = api.calls("POST", "/open-apis/im/v1/messages/om_in/reply");
+        assert_eq!(replies.len(), 2);
+        assert!(
+            replies[1].json().get("reply_in_thread").is_none(),
+            "no thread_id → no reply_in_thread"
+        );
+    }
+
+    /// `reply_in_thread` 字段若被服务端拒绝（字段名/语义未经官方文档核实），
+    /// 必须降级为**带 thread 上下文但不带该字段**的 reply，而不是直接丢掉
+    /// 线程或整条回复。
+    #[tokio::test]
+    async fn reply_in_thread_rejection_retries_the_reply_without_the_field() {
+        let api = FakeApi::start().await;
+        let h = harness(vec!["ou_alice"]).await;
+        let connector = h.connector(&api);
+        let _ = h.ctx.reply_sink.set(connector.reply_sink());
+        api.reject_reply_in_thread();
+
+        let threaded = ChannelRef {
+            platform: PLATFORM.to_string(),
+            chat_id: "oc_dm".to_string(),
+            thread_id: Some("omt_thread".to_string()),
+            message_id: Some("om_in".to_string()),
+        };
+        h.ctx
+            .send_reply(&threaded, "话题里的回复")
+            .await
+            .expect("a rejected reply_in_thread must fall back to a plain reply");
+
+        let replies = api.calls("POST", "/open-apis/im/v1/messages/om_in/reply");
+        assert_eq!(replies.len(), 2, "first with reply_in_thread, then without");
+        assert_eq!(replies[0].json()["reply_in_thread"], Value::Bool(true));
+        assert!(
+            replies[1].json().get("reply_in_thread").is_none(),
+            "the retry must drop the unsupported field"
+        );
+        assert!(
+            api.calls("POST", "/open-apis/im/v1/messages").is_empty(),
+            "the thread reply must still go through the reply endpoint, not the chat endpoint"
+        );
+    }
+
+    /// 原消息被删（reply 端点失败）时不能让用户收不到回复：warn 后回退成
+    /// 发 chat（`receive_id_type=chat_id`）。
+    #[tokio::test]
+    async fn reply_endpoint_failure_falls_back_to_a_chat_send() {
+        let api = FakeApi::start().await;
+        let h = harness(vec!["ou_alice"]).await;
+        let connector = h.connector(&api);
+        let _ = h.ctx.reply_sink.set(connector.reply_sink());
+        api.fail_replies(400, r#"{"code":230011,"msg":"message not found"}"#);
+
+        h.ctx
+            .send_reply(&channel("oc_dm", Some("om_gone")), "回退的回复")
+            .await
+            .expect("the fallback chat send must succeed");
+
+        assert_eq!(
+            api.calls("POST", "/open-apis/im/v1/messages/om_gone/reply")
+                .len(),
+            1,
+            "the reply endpoint is still attempted first"
+        );
+        let chat_sends = api.calls("POST", "/open-apis/im/v1/messages");
+        assert_eq!(chat_sends.len(), 1, "one fallback chat send");
+        assert_eq!(
+            chat_sends[0].query_value("receive_id_type"),
+            Some("chat_id")
+        );
+        assert_eq!(chat_sends[0].json()["receive_id"], "oc_dm");
+        assert!(chat_sends[0].json()["content"]
+            .as_str()
+            .unwrap()
+            .contains("回退的回复"));
+    }
+
+    /// 卡片同理：reply 端点失败时回退成 chat 发送（卡片丢失比重复更糟）。
+    #[tokio::test]
+    async fn card_reply_failure_falls_back_to_a_chat_send() {
+        let api = FakeApi::start().await;
+        let h = harness(vec!["ou_alice"]).await;
+        let connector = h.connector(&api);
+        api.fail_replies(400, r#"{"code":230011,"msg":"message not found"}"#);
+
+        let message_id = connector
+            .card_sink()
+            .send_card(&channel("oc_dm", Some("om_gone")), question_spec())
+            .await
+            .expect("the fallback chat card send must succeed");
+        assert!(message_id.starts_with("om_out_"));
+        assert_eq!(
+            api.calls("POST", "/open-apis/im/v1/messages/om_gone/reply")
+                .len(),
+            1
+        );
+        let chat_sends = api.calls("POST", "/open-apis/im/v1/messages");
+        assert_eq!(chat_sends.len(), 1);
+        assert_eq!(
+            chat_sends[0].query_value("receive_id_type"),
+            Some("chat_id")
+        );
+        assert_eq!(chat_sends[0].json()["receive_id"], "oc_dm");
     }
 
     #[tokio::test]

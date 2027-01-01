@@ -166,7 +166,8 @@ async fn send_final_text(ctx: &ConnectorContext, session_id: &str, text: String)
         platform: entry.platform,
         chat_id: entry.chat_id,
         thread_id: entry.thread_id,
-        message_id: None,
+        // 回复最近一条入站消息：飞书走 reply 端点，回复才落在话题里。
+        message_id: entry.last_message_id,
     };
     let body = if text.trim().is_empty() {
         "（本轮没有文本输出）".to_string()
@@ -193,7 +194,8 @@ async fn send_terminal_error(
         platform: entry.platform,
         chat_id: entry.chat_id,
         thread_id: entry.thread_id,
-        message_id: None,
+        // 同上：终态错误也要以「回复该消息」的形式发出。
+        message_id: entry.last_message_id,
     };
     let body = if cancelled {
         "已取消".to_string()
@@ -408,6 +410,10 @@ impl ConnectorContext {
         let session_id = match self.sessions.get(&key).await {
             Some(mut entry) => {
                 entry.last_used_at = chrono::Utc::now();
+                // 回复要落在这条入站消息所在的话题里（飞书 reply 端点）。
+                if msg.message_id.is_some() {
+                    entry.last_message_id = msg.message_id.clone();
+                }
                 if let Err(e) = self.sessions.insert(entry.clone()).await {
                     tracing::warn!(error = %e, "connector session map touch failed");
                 }
@@ -425,6 +431,7 @@ impl ConnectorContext {
                             thread_id: msg.thread_id.clone(),
                             created_at: now,
                             last_used_at: now,
+                            last_message_id: msg.message_id.clone(),
                         })
                         .await
                     {
@@ -522,6 +529,9 @@ impl ConnectorContext {
                             thread_id: msg.thread_id.clone(),
                             created_at: now,
                             last_used_at: now,
+                            // `/new` 重写映射时也要记住本条入站消息 id，
+                            // 否则 `/new` 之后的第一条回复会掉出话题。
+                            last_message_id: msg.message_id.clone(),
                         })
                         .await
                     {
@@ -830,12 +840,17 @@ mod tests {
 
     struct RecordingReply {
         sent: std::sync::Mutex<Vec<String>>,
+        channels: std::sync::Mutex<Vec<ChannelRef>>,
     }
 
     #[async_trait::async_trait]
     impl ReplySink for RecordingReply {
-        async fn send_reply(&self, _channel: &ChannelRef, text: &str) -> anyhow::Result<()> {
+        async fn send_reply(&self, channel: &ChannelRef, text: &str) -> anyhow::Result<()> {
             self.sent.lock().expect("sent lock").push(text.to_string());
+            self.channels
+                .lock()
+                .expect("channels lock")
+                .push(channel.clone());
             Ok(())
         }
     }
@@ -850,6 +865,11 @@ mod tests {
     impl Harness {
         fn replies(&self) -> Vec<String> {
             self.sent.sent.lock().expect("sent lock").clone()
+        }
+
+        /// 每次 `send_reply` 收到的 outbound channel（断言 `message_id` 用）。
+        fn reply_channels(&self) -> Vec<ChannelRef> {
+            self.sent.channels.lock().expect("channels lock").clone()
         }
     }
 
@@ -872,6 +892,7 @@ mod tests {
         let config_dir = temp.path().join(".wgenty-code");
         let sent = std::sync::Arc::new(RecordingReply {
             sent: std::sync::Mutex::new(Vec::new()),
+            channels: std::sync::Mutex::new(Vec::new()),
         });
         let reply_slot: std::sync::OnceLock<std::sync::Arc<dyn ReplySink>> =
             std::sync::OnceLock::new();
@@ -1093,6 +1114,7 @@ mod tests {
                 thread_id: None,
                 created_at: now,
                 last_used_at: now,
+                last_message_id: None,
             })
             .await
             .expect("seed stale mapping");
@@ -1152,6 +1174,217 @@ mod tests {
         );
     }
 
+    /// 话题（`thread_id`）与对话线程由「回复入站消息」维持：映射里必须记住
+    /// 最近一条入站消息 id，后续新建映射与 touch 旧映射都要更新它。
+    #[tokio::test]
+    async fn inbound_records_the_last_message_id_on_create_and_on_touch() {
+        let h = harness(vec!["ou_alice".into()]).await;
+        let session = crate::daemon::handlers::create_session_internal(
+            &h.state,
+            Some("bound"),
+            None,
+            Default::default(),
+        )
+        .await
+        .expect("create session");
+        let key = SessionMap::key("feishu", "oc_chat", None);
+
+        // /new 创建映射：入站 message_id 必须写进映射。
+        let mut new_msg = inbound("ou_alice", "/new", false, false);
+        new_msg.message_id = Some("om_new".into());
+        assert_eq!(
+            h.ctx.handle_inbound(new_msg).await,
+            InboundOutcome::CommandHandled
+        );
+        let created = h.ctx.sessions.get(&key).await.expect("mapping created");
+        assert_eq!(
+            created.last_message_id.as_deref(),
+            Some("om_new"),
+            "the created mapping must remember the inbound message id"
+        );
+
+        // 已有映射的文本消息：touch 必须把 last_message_id 更新成本条。
+        let now = chrono::Utc::now();
+        h.ctx
+            .sessions
+            .insert(crate::daemon::connectors::session_map::SessionMapEntry {
+                session_id: session.id.clone(),
+                platform: "feishu".into(),
+                chat_id: "oc_chat".into(),
+                thread_id: None,
+                created_at: now,
+                last_used_at: now,
+                last_message_id: Some("om_old".into()),
+            })
+            .await
+            .expect("seed mapping");
+        // 占用 run slot → 走队列路径，确定性、无模型调用。
+        let blocker = tokio_util::sync::CancellationToken::new();
+        h.state
+            .session_runs
+            .claim(
+                &session.id,
+                crate::daemon::run_loop::SessionRun {
+                    run_id: "blocker-run".into(),
+                    cancel: blocker,
+                    started_at: std::time::Instant::now(),
+                },
+            )
+            .expect("claim run slot");
+
+        let mut msg = inbound("ou_alice", "hello again", false, false);
+        msg.message_id = Some("om_touch".into());
+        assert_eq!(h.ctx.handle_inbound(msg).await, InboundOutcome::Queued);
+        let touched = h.ctx.sessions.get(&key).await.expect("mapping touched");
+        assert_eq!(
+            touched.last_message_id.as_deref(),
+            Some("om_touch"),
+            "touching an existing mapping must refresh last_message_id"
+        );
+        assert_eq!(touched.session_id, session.id);
+    }
+
+    /// `/new` 覆盖映射时也必须记住本次入站 message id（否则 /new 之后的第一条
+    /// 回复会掉出话题）。
+    #[tokio::test]
+    async fn new_command_overwrite_keeps_the_latest_inbound_message_id() {
+        let h = harness(vec!["ou_alice".into()]).await;
+        let key = SessionMap::key("feishu", "oc_chat", None);
+        let mut first = inbound("ou_alice", "/new", false, false);
+        first.message_id = Some("om_first".into());
+        h.ctx.handle_inbound(first).await;
+        assert_eq!(
+            h.ctx
+                .sessions
+                .get(&key)
+                .await
+                .unwrap()
+                .last_message_id
+                .as_deref(),
+            Some("om_first")
+        );
+
+        let mut second = inbound("ou_alice", "/new", false, false);
+        second.message_id = Some("om_second".into());
+        h.ctx.handle_inbound(second).await;
+        assert_eq!(
+            h.ctx
+                .sessions
+                .get(&key)
+                .await
+                .unwrap()
+                .last_message_id
+                .as_deref(),
+            Some("om_second"),
+            "the rewritten mapping must carry the newest inbound message id"
+        );
+    }
+
+    /// 出站回复（run 结束的文本 / 终态错误）必须带上 `message_id`，飞书才会走
+    /// reply 端点把回复发进话题；`None` 会让回复掉在群聊根上。
+    #[tokio::test]
+    async fn terminal_replies_keep_the_inbound_message_id_on_the_outbound_channel() {
+        let h = harness(vec!["ou_alice".into()]).await;
+        let session = crate::daemon::handlers::create_session_internal(
+            &h.state,
+            Some("bound"),
+            None,
+            Default::default(),
+        )
+        .await
+        .expect("create session");
+        let now = chrono::Utc::now();
+        h.ctx
+            .sessions
+            .insert(crate::daemon::connectors::session_map::SessionMapEntry {
+                session_id: session.id.clone(),
+                platform: "feishu".into(),
+                chat_id: "oc_chat".into(),
+                thread_id: Some("omt_thread".into()),
+                created_at: now,
+                last_used_at: now,
+                last_message_id: Some("om_in".into()),
+            })
+            .await
+            .expect("seed mapping");
+        let blocker = tokio_util::sync::CancellationToken::new();
+        h.state
+            .session_runs
+            .claim(
+                &session.id,
+                crate::daemon::run_loop::SessionRun {
+                    run_id: "blocker-run".into(),
+                    cancel: blocker,
+                    started_at: std::time::Instant::now(),
+                },
+            )
+            .expect("claim run slot");
+        // thread 维度的 key：映射落在 feishu:oc_chat:omt_thread。
+        let mut msg = inbound("ou_alice", "hello", false, false);
+        msg.message_id = Some("om_in".into());
+        msg.thread_id = Some("omt_thread".into());
+        assert_eq!(h.ctx.handle_inbound(msg).await, InboundOutcome::Queued);
+        let queued = h.state.queued_messages_snapshot(&session.id).await;
+
+        // 正常结束
+        publish_event(
+            &h.state,
+            &session.id,
+            &queued[0].run_id,
+            crate::daemon::run_loop::SessionEventKind::ContentDelta,
+            serde_json::json!({"text": "done"}),
+        );
+        publish_event(
+            &h.state,
+            &session.id,
+            &queued[0].run_id,
+            crate::daemon::run_loop::SessionEventKind::TurnDone,
+            serde_json::json!({"finish_reason": "stop"}),
+        );
+        let _ = wait_for_reply(&h).await;
+        let chans = h.reply_channels();
+        assert_eq!(chans.len(), 1);
+        assert_eq!(
+            chans[0].message_id.as_deref(),
+            Some("om_in"),
+            "final text must be sent as a reply to the last inbound message"
+        );
+        assert_eq!(chans[0].thread_id.as_deref(), Some("omt_thread"));
+
+        // 终态错误：再排一条（run slot 仍被 blocker 占着）。
+        let mut msg2 = inbound("ou_alice", "hello again", false, false);
+        msg2.message_id = Some("om_in2".into());
+        msg2.thread_id = Some("omt_thread".into());
+        assert_eq!(h.ctx.handle_inbound(msg2).await, InboundOutcome::Queued);
+        let queued2 = h.state.queued_messages_snapshot(&session.id).await;
+        let second_run_id = queued2.last().expect("queued turn").run_id.clone();
+        assert_eq!(
+            queued2.len(),
+            2,
+            "both turns stay queued behind the blocker"
+        );
+        publish_event(
+            &h.state,
+            &session.id,
+            &second_run_id,
+            crate::daemon::run_loop::SessionEventKind::TurnError,
+            serde_json::json!({"reason": "provider_error", "message": "boom"}),
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while h.replies().len() < 2 {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("error notice arrives");
+        let chans = h.reply_channels();
+        assert_eq!(
+            chans[1].message_id.as_deref(),
+            Some("om_in2"),
+            "terminal error must also be sent as a reply to the last inbound message"
+        );
+    }
+
     #[tokio::test]
     async fn new_command_overwrites_the_existing_mapping() {
         let h = harness(vec!["ou_alice".into()]).await;
@@ -1201,6 +1434,7 @@ mod tests {
                 thread_id: None,
                 created_at: now,
                 last_used_at: now,
+                last_message_id: None,
             })
             .await
             .expect("seed mapping");
@@ -1277,6 +1511,7 @@ mod tests {
                 thread_id: None,
                 created_at: now,
                 last_used_at: now,
+                last_message_id: None,
             })
             .await
             .expect("seed mapping");
@@ -1378,6 +1613,7 @@ mod tests {
                 thread_id: None,
                 created_at: now,
                 last_used_at: now,
+                last_message_id: None,
             })
             .await
             .expect("seed mapping");
@@ -1469,6 +1705,7 @@ mod tests {
                 thread_id: None,
                 created_at: now,
                 last_used_at: now,
+                last_message_id: None,
             })
             .await
             .expect("seed mapping");

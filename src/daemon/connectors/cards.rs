@@ -372,7 +372,8 @@ pub async fn resurface_pending(ctx: &Arc<ConnectorContext>, index: &CardIndex) {
     }
 }
 
-/// `session_id` → 出站 channel（`thread_id` 保留，`message_id` 置空）。
+/// `session_id` → 出站 channel（`thread_id` 与最近入站 `message_id` 都保留：
+/// 卡片以「回复该消息」发出，才落在话题里）。
 async fn channel_for_session(ctx: &ConnectorContext, session_id: &str) -> Option<ChannelRef> {
     ctx.sessions
         .by_session(session_id)
@@ -381,7 +382,7 @@ async fn channel_for_session(ctx: &ConnectorContext, session_id: &str) -> Option
             platform: e.platform,
             chat_id: e.chat_id,
             thread_id: e.thread_id,
-            message_id: None,
+            message_id: e.last_message_id,
         })
 }
 
@@ -664,6 +665,7 @@ mod tests {
                 thread_id: None,
                 created_at: now,
                 last_used_at: now,
+                last_message_id: None,
             })
             .await
             .expect("insert session mapping");
@@ -713,6 +715,59 @@ mod tests {
             let _ = trace_hub().send(ev.clone());
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
+    }
+
+    /// 卡片出站也要走「回复入站消息」：`channel_for_session` 必须带上映射里
+    /// 记录的最后一条入站 `message_id`，否则卡片落在群聊根上、话题里的请求人
+    /// 收不到通知。
+    #[tokio::test]
+    async fn channel_for_session_carries_the_last_inbound_message_id() {
+        let h = harness().await;
+        let now = chrono::Utc::now();
+        h.ctx
+            .sessions
+            .insert(SessionMapEntry {
+                session_id: "sess-cards-tid".into(),
+                platform: "feishu".into(),
+                chat_id: "oc_cards_tid".into(),
+                thread_id: Some("omt_thread".into()),
+                created_at: now,
+                last_used_at: now,
+                last_message_id: Some("om_inbound".into()),
+            })
+            .await
+            .expect("seed mapping");
+
+        let ch = channel_for_session(&h.ctx, "sess-cards-tid")
+            .await
+            .expect("mapped channel");
+        assert_eq!(ch.chat_id, "oc_cards_tid");
+        assert_eq!(ch.thread_id.as_deref(), Some("omt_thread"));
+        assert_eq!(
+            ch.message_id.as_deref(),
+            Some("om_inbound"),
+            "the outbound channel must point at the last inbound message"
+        );
+
+        // resurface_pending 发的卡片同样带上这个 message_id。
+        h.state.needs_you_store.upsert_pending(needs_you_entry(
+            "req-cards-tid",
+            crate::teams::needs_you_sink::NeedsYouKind::Question,
+            "sess-cards-tid",
+            serde_json::json!({
+                "request_id": "req-cards-tid",
+                "session_id": "sess-cards-tid",
+                "question": "选一个",
+                "options": [],
+                "multi_select": false
+            }),
+        ));
+        let index = CardIndex::new();
+        resurface_pending(&h.ctx, &index).await;
+        let sent = h.cards.cards_for("req-cards-tid");
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0.message_id.as_deref(), Some("om_inbound"));
+        assert_eq!(sent[0].0.thread_id.as_deref(), Some("omt_thread"));
     }
 
     #[serial_test::serial]

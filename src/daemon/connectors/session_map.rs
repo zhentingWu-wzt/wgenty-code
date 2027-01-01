@@ -26,6 +26,12 @@ pub struct SessionMapEntry {
     pub thread_id: Option<String>,
     pub created_at: DateTime<Utc>,
     pub last_used_at: DateTime<Utc>,
+    /// 该 chat/thread 最近一条**入站**平台消息 id（`om_...`）。
+    ///
+    /// 出站回复以「回复该消息」的形式发出（飞书 reply 端点），这样回复落在
+    /// 话题里而不是群聊根上；旧文件没有这个字段 → `None`（回退成发 chat）。
+    #[serde(default)]
+    pub last_message_id: Option<String>,
 }
 
 /// On-disk document. Unknown fields are tolerated; a missing `sessions` map
@@ -239,6 +245,7 @@ mod tests {
             thread_id: Some("omt_2".into()),
             created_at: now,
             last_used_at: now,
+            last_message_id: None,
         })
         .await
         .unwrap();
@@ -254,6 +261,74 @@ mod tests {
         let reloaded = SessionMap::new(&path);
         reloaded.load().await.unwrap();
         assert_eq!(reloaded.get(&key).await.unwrap().session_id, "s-1");
+    }
+
+    /// `last_message_id` 必须随文档往返（回复靠它发到话题里），而**旧文件**
+    /// 没有这个字段时仍要能读（缺失 → `None`，不报错、不丢条目）。
+    #[tokio::test]
+    async fn last_message_id_roundtrips_and_old_documents_still_deserialize() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("sessions.json");
+        let map = SessionMap::new(&path);
+        map.load().await.unwrap();
+        let now = chrono::Utc::now();
+        let key = SessionMap::key("feishu", "oc_1", Some("omt_2"));
+        map.insert(SessionMapEntry {
+            session_id: "s-1".into(),
+            platform: "feishu".into(),
+            chat_id: "oc_1".into(),
+            thread_id: Some("omt_2".into()),
+            created_at: now,
+            last_used_at: now,
+            last_message_id: Some("om_inbound".into()),
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            map.get(&key).await.unwrap().last_message_id.as_deref(),
+            Some("om_inbound")
+        );
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            raw.contains("\"last_message_id\": \"om_inbound\""),
+            "the field must be on disk: {raw}"
+        );
+        let reloaded = SessionMap::new(&path);
+        reloaded.load().await.unwrap();
+        assert_eq!(
+            reloaded.get(&key).await.unwrap().last_message_id.as_deref(),
+            Some("om_inbound"),
+            "last_message_id must survive a restart"
+        );
+
+        // 旧文档（没有 last_message_id 字段）仍可读：None，不报错、不丢条目。
+        let legacy = temp.path().join("legacy.json");
+        std::fs::write(
+            &legacy,
+            serde_json::json!({
+                "version": 1,
+                "sessions": {
+                    "feishu:oc_legacy": {
+                        "session_id": "s-legacy",
+                        "platform": "feishu",
+                        "chat_id": "oc_legacy",
+                        "thread_id": null,
+                        "created_at": now,
+                        "last_used_at": now,
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let legacy_map = SessionMap::new(&legacy);
+        legacy_map.load().await.unwrap();
+        let entry = legacy_map
+            .get("feishu:oc_legacy")
+            .await
+            .expect("legacy entry must survive the load");
+        assert_eq!(entry.session_id, "s-legacy");
+        assert_eq!(entry.last_message_id, None);
     }
 
     #[tokio::test]
@@ -282,6 +357,7 @@ mod tests {
             thread_id: None,
             created_at: now,
             last_used_at: now,
+            last_message_id: None,
         })
         .await
         .unwrap();
@@ -305,6 +381,7 @@ mod tests {
             thread_id: None,
             created_at: now,
             last_used_at: now,
+            last_message_id: None,
         })
         .await
         .unwrap();
@@ -332,6 +409,7 @@ mod tests {
             thread_id: None,
             created_at: now,
             last_used_at: now,
+            last_message_id: None,
         })
         .await
         .unwrap();
@@ -347,6 +425,7 @@ mod tests {
                 thread_id: None,
                 created_at: now,
                 last_used_at: now,
+                last_message_id: None,
             })
             .await;
         assert!(err.is_err(), "persist failure must surface as Err");
@@ -380,6 +459,7 @@ mod tests {
             thread_id: None,
             created_at: t0,
             last_used_at: t0,
+            last_message_id: None,
         })
         .await
         .unwrap();
@@ -390,6 +470,7 @@ mod tests {
             thread_id: None,
             created_at: t0,
             last_used_at: t1,
+            last_message_id: None,
         })
         .await
         .unwrap();
@@ -402,6 +483,7 @@ mod tests {
             thread_id: None,
             created_at: t1,
             last_used_at: t1,
+            last_message_id: None,
         })
         .await
         .unwrap();

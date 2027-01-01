@@ -2017,6 +2017,7 @@ impl DaemonState {
         vec![crate::daemon::connectors::ConnectorSpec {
             platform: "feishu".to_string(),
             enabled: cfg.enabled,
+            fingerprint: connector_config_fingerprint_of(cfg),
             factory,
         }]
     }
@@ -4096,5 +4097,57 @@ mod tests {
             .connected
             .load(std::sync::atomic::Ordering::SeqCst));
         assert!(crate::daemon::connectors::build_context("feishu", &state).is_some());
+    }
+
+    /// 回归（config 热生效）：`ConnectorSpec.fingerprint` 必须随 live settings
+    /// 变化——改 `allow_users` 后重新 `connector_specs()` 得到的指纹必须不同，
+    /// 否则 `reconcile` 无从判断"该重启运行中的 connector"，改白名单不生效。
+    #[tokio::test]
+    async fn feishu_spec_fingerprint_changes_when_allow_users_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = connector_test_state(&temp, |settings| {
+            let feishu = &mut settings.integrations.connectors.feishu;
+            feishu.enabled = true;
+            feishu.allow_users = vec!["ou_alice".into()];
+        })
+        .await;
+        let before = state.connector_specs(&state.settings_handle.read().unwrap().clone());
+
+        // 热改 live settings（= settings.json 被外部编辑器改动 → watcher 写入
+        // settings_handle → reconcile）——这里是同一个 settings_handle。
+        {
+            let mut settings = state.settings_handle.read().unwrap().clone();
+            settings.integrations.connectors.feishu.allow_users = vec!["ou_bob".into()];
+            *state.settings_handle.write().unwrap() = settings;
+        }
+        let after = state.connector_specs(&state.settings_handle.read().unwrap().clone());
+
+        assert_eq!(before.len(), 1);
+        assert_eq!(after.len(), 1);
+        assert_eq!(before[0].platform, "feishu");
+        assert!(
+            !before[0].fingerprint.is_empty(),
+            "feishu spec must carry a non-empty fingerprint"
+        );
+        assert_ne!(
+            before[0].fingerprint, after[0].fingerprint,
+            "changing allow_users in live settings must change the spec fingerprint"
+        );
+
+        // 指纹本身不敏感于列表顺序（allow_users 排序后参与指纹）。
+        let before_sorted = state.connector_specs(&{
+            let mut s = state.settings_handle.read().unwrap().clone();
+            s.integrations.connectors.feishu.allow_users = vec!["ou_bob".into(), "ou_carol".into()];
+            s
+        });
+        let before_reordered = state.connector_specs(&{
+            let mut s = state.settings_handle.read().unwrap().clone();
+            s.integrations.connectors.feishu.allow_users = vec!["ou_carol".into(), "ou_bob".into()];
+            s
+        });
+        assert_eq!(
+            before_sorted[0].fingerprint, before_reordered[0].fingerprint,
+            "the fingerprint must be stable under allow_users reordering"
+        );
     }
 }

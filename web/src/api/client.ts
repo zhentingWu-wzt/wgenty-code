@@ -435,8 +435,9 @@ export class DaemonClient {
     );
   }
 
-  /** GET /api/v1/connectors/:platform/audit — newest inbound records. The
-   *  daemon applies its own default when `limit` is omitted. */
+  /** GET /api/v1/connectors/:platform/audit — the last `limit` inbound records
+   *  in the `inbox.jsonl` window, returned **oldest → newest**. The daemon
+   *  applies its own default when `limit` is omitted. */
   async getConnectorAudit(platform: string, limit?: number): Promise<ConnectorAuditResponse> {
     const query = limit === undefined ? "" : `?limit=${encodeURIComponent(String(limit))}`;
     return jsonOrThrow(await this.authedFetch(this.connectorUrl(platform, `/audit${query}`)));

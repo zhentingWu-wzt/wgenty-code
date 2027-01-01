@@ -650,7 +650,8 @@ export interface ConnectorAuditRecord {
   text_digest: string;
 }
 
-/** Response of GET /api/v1/connectors/:platform/audit. */
+/** Response of GET /api/v1/connectors/:platform/audit. `records` holds the last
+ *  N inbound events, ordered **oldest → newest** (append order). */
 export interface ConnectorAuditResponse {
   platform: string;
   records: ConnectorAuditRecord[];

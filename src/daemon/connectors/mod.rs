@@ -95,6 +95,11 @@ pub type ConnectorFactory =
 pub struct ConnectorSpec {
     pub platform: String,
     pub enabled: bool,
+    /// 影响 connector 运行期语义的配置指纹（allowlist / 凭证引用 /
+    /// `permission_mode` / `api_base` …）。与运行中 runtime 的
+    /// `spec_fingerprint` 不同 → [`ConnectorManager::reconcile`] 停掉旧的再起
+    /// 新的，让改动对运行中的 connector 立即生效。不认识的平台用空串。
+    pub fingerprint: String,
     pub factory: Option<ConnectorFactory>,
 }
 
@@ -156,6 +161,8 @@ struct ConnectorRuntime {
     runtime_state: Arc<ConnectorRuntimeState>,
     cancel: tokio_util::sync::CancellationToken,
     handle: tokio::task::JoinHandle<()>,
+    /// 启动该 runtime 时的 [`ConnectorSpec::fingerprint`]；指纹变了必须重启。
+    spec_fingerprint: String,
 }
 
 /// Owns every connector's desired/live state and hot start/stop.
@@ -191,8 +198,14 @@ impl ConnectorManager {
         let _ = self.state.set(Arc::downgrade(state));
     }
 
-    /// Idempotent hot reconcile: stop what is disabled/removed, start what is
-    /// enabled and not yet running.
+    /// Idempotent hot reconcile: stop what is disabled/removed **or whose
+    /// config fingerprint drifted**, start what is enabled and not yet running.
+    ///
+    /// `fingerprint` 是「影响运行期语义的配置」的指纹：运行中 runtime 的
+    /// [`ConnectorRuntime::spec_fingerprint`] 与期望值不同就停掉它（下一步的
+    /// start 逻辑随即用新的 `ConnectorContext` 重新启动）——否则改
+    /// `allow_users` / 凭证 / `api_base` / `permission_mode` 都不会对运行中的
+    /// connector 生效（撤销白名单要等 disable+enable 或重启进程）。
     ///
     /// **锁纪律**：`runtimes` 锁只在极短的临界区持有（摘出要停的条目 / 快照
     /// 待启动集合 / 插入新 runtime）。`cancel` + `timeout(5s, handle).await`、
@@ -211,12 +224,22 @@ impl ConnectorManager {
 
         // 1) stop：摘出 disabled / 已从 desired 消失的运行中条目（拿所有权即
         //    从 map 移除），然后**立刻释放锁**再去 cancel + await。
+        //    配置指纹变化的运行中条目同样摘出：它们会被下一步用新的
+        //    `ConnectorContext` 重新启动。
         let mut stopped: Vec<(String, ConnectorRuntime)> = Vec::new();
         {
             let mut runtimes = self.runtimes.lock().await;
             let stop: Vec<String> = runtimes
                 .keys()
-                .filter(|p| !want.get(*p).is_some_and(|s| s.enabled))
+                .filter(|p| match want.get(*p) {
+                    // disabled 或已从 desired 消失 → 停
+                    None => true,
+                    Some(spec) if !spec.enabled => true,
+                    // enabled 但指纹变了 → 停（随后 start 会用新配置重启）
+                    Some(spec) => runtimes
+                        .get(*p)
+                        .is_some_and(|rt| rt.spec_fingerprint != spec.fingerprint),
+                })
                 .cloned()
                 .collect();
             for platform in stop {
@@ -285,6 +308,7 @@ impl ConnectorManager {
                     runtime_state: ctx.runtime.clone(),
                     cancel,
                     handle,
+                    spec_fingerprint: spec.fingerprint.clone(),
                 },
             ));
         }
@@ -502,11 +526,13 @@ mod tests {
             ConnectorSpec {
                 platform: "zzz".into(),
                 enabled: true,
+                fingerprint: String::new(),
                 factory: Some(factory.clone()),
             },
             ConnectorSpec {
                 platform: "aaa".into(),
                 enabled: false,
+                fingerprint: String::new(),
                 factory: Some(factory),
             },
         ])
@@ -551,6 +577,7 @@ mod tests {
         mgr.reconcile(vec![ConnectorSpec {
             platform: "fake".into(),
             enabled: true,
+            fingerprint: String::new(),
             factory: Some(Arc::new(|_ctx| {
                 Arc::new(Fake {
                     started: Arc::new(AtomicUsize::new(0)),
@@ -595,6 +622,7 @@ mod tests {
         let spec = |enabled: bool| ConnectorSpec {
             platform: "fake".into(),
             enabled,
+            fingerprint: String::new(),
             factory: Some(Arc::new({
                 let started = started.clone();
                 move |_ctx: Arc<ConnectorContext>| {
@@ -634,6 +662,7 @@ mod tests {
         mgr.reconcile(vec![ConnectorSpec {
             platform: "feishu".into(),
             enabled: true,
+            fingerprint: String::new(),
             factory: None,
         }])
         .await;
@@ -650,6 +679,133 @@ mod tests {
                 started: started.clone(),
             }) as Arc<dyn ImConnector>
         })
+    }
+
+    // ── 指纹热重启（Config 变更必须对运行中的 connector 生效）────────────────
+
+    #[derive(Default)]
+    struct Probe {
+        started: AtomicUsize,
+        stopped: AtomicUsize,
+    }
+
+    struct ProbeConnector {
+        probe: Arc<Probe>,
+    }
+
+    /// `run` 的 future 被丢弃（cancel 分支获胜 / 任务结束）时计数 +1。
+    struct StopGuard(Arc<Probe>);
+
+    impl Drop for StopGuard {
+        fn drop(&mut self) {
+            self.0
+                .stopped
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ImConnector for ProbeConnector {
+        fn platform(&self) -> &'static str {
+            "probe"
+        }
+
+        async fn run(self: Arc<Self>, _ctx: Arc<ConnectorContext>) {
+            self.probe
+                .started
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let _guard = StopGuard(self.probe.clone());
+            std::future::pending::<()>().await;
+        }
+    }
+
+    fn probe_factory(probe: &Arc<Probe>) -> ConnectorFactory {
+        let probe = probe.clone();
+        Arc::new(move |_ctx| {
+            Arc::new(ProbeConnector {
+                probe: probe.clone(),
+            }) as Arc<dyn ImConnector>
+        })
+    }
+
+    async fn wait_started_probe(probe: &Arc<Probe>, expected: usize) {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while probe.started.load(std::sync::atomic::Ordering::SeqCst) < expected {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("probe.started must reach the expected value");
+    }
+
+    /// 回归（config 热生效）：运行中的 connector 在 `ConnectorSpec.fingerprint`
+    /// 变化时必须被**停掉再起**（新的 `ConnectorContext`：`IdentityMap` 里的
+    /// allow_users、凭证、`api_base`、`permission_mode` 才会重新读一遍）。
+    /// 指纹不变则不得重启（避免每次 settings watcher tick 都抖动重连）。
+    #[tokio::test]
+    async fn reconcile_restarts_a_running_connector_when_the_spec_fingerprint_changes() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let state = test_state(&temp).await;
+        let ctx = test_ctx(&temp);
+        let mgr = ConnectorManager::new(Box::new({
+            let ctx = ctx.clone();
+            move |_platform, _state| Some(ctx.clone())
+        }));
+        mgr.bind_state(&state);
+        let probe = Arc::new(Probe::default());
+        let spec = |fingerprint: &str| ConnectorSpec {
+            platform: "p".into(),
+            enabled: true,
+            fingerprint: fingerprint.into(),
+            factory: Some(probe_factory(&probe)),
+        };
+
+        mgr.reconcile(vec![spec("a")]).await;
+        wait_started_probe(&probe, 1).await;
+
+        // 指纹不变 → 不重启
+        mgr.reconcile(vec![spec("a")]).await;
+        tokio::task::yield_now().await;
+        assert_eq!(
+            probe.started.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "unchanged fingerprint must not restart the connector"
+        );
+        assert_eq!(
+            probe.stopped.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "unchanged fingerprint must not cancel the running task"
+        );
+
+        // 指纹变了（例如 allow_users 被改了）→ 旧任务取消 + 新任务启动
+        mgr.reconcile(vec![spec("b")]).await;
+        wait_started_probe(&probe, 2).await;
+        assert_eq!(
+            probe.stopped.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the old task must be cancelled before the new one starts"
+        );
+        assert!(mgr.is_running("p").await);
+
+        // 新指纹稳定后再次 reconcile → 不再重启
+        mgr.reconcile(vec![spec("b")]).await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(
+            probe.started.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "a stable fingerprint must not restart the connector again"
+        );
+        assert_eq!(
+            probe.stopped.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "a stable fingerprint must not cancel the running task again"
+        );
+        mgr.shutdown_all().await;
+        assert_eq!(
+            probe.stopped.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "shutdown_all still cancels the restarted task"
+        );
     }
 
     /// 回归（Task 1.3 复审 Important）：`reconcile` 不得在持有 `runtimes`
@@ -677,6 +833,7 @@ mod tests {
                 mgr.reconcile(vec![ConnectorSpec {
                     platform: "fake".into(),
                     enabled: true,
+                    fingerprint: String::new(),
                     factory: Some(fake_factory(Arc::new(AtomicUsize::new(0)))),
                 }])
                 .await;
@@ -720,6 +877,7 @@ mod tests {
         let spec = || ConnectorSpec {
             platform: "fake".into(),
             enabled: true,
+            fingerprint: String::new(),
             factory: Some(fake_factory(started.clone())),
         };
         let first = tokio::spawn({

@@ -28,13 +28,16 @@ pub struct FeishuEndpoint {
 
 /// 解析凭证引用：`env:NAME` / `file:<path>` / 裸字符串（按环境变量名解析）。
 ///
+/// `file:` 形式支持前导 `~/`（或裸 `~`）展开成 [`crate::utils::home_dir`] ——
+/// 文档里的示例就是 `file:~/.wgenty-code/secrets/feishu_app_id`。
+///
 /// 错误消息里只带 `reference`，**不含** secret 值。
 pub fn resolve_ref(reference: &str) -> anyhow::Result<String> {
     if let Some(name) = reference.strip_prefix("env:") {
         return env_value(name, reference);
     }
     if let Some(path) = reference.strip_prefix("file:") {
-        let content = std::fs::read_to_string(path)
+        let content = std::fs::read_to_string(expand_tilde(path))
             .with_context(|| format!("credential ref {reference}: cannot read secret file"))?;
         let trimmed = content.trim_end_matches(['\n', '\r']).to_string();
         if trimmed.is_empty() {
@@ -44,6 +47,18 @@ pub fn resolve_ref(reference: &str) -> anyhow::Result<String> {
     }
     // 裸字符串：按环境变量名解析。
     env_value(reference, reference)
+}
+
+/// 展开前导 `~`（仅 `file:` 形式调用）：`~/x` 与裸 `~` 走
+/// [`crate::utils::home_dir`]，其余路径原样返回（中间出现 `~` 不展开）。
+fn expand_tilde(path: &str) -> std::path::PathBuf {
+    if let Some(rest) = path.strip_prefix("~/") {
+        return crate::utils::home_dir().join(rest);
+    }
+    if path == "~" {
+        return crate::utils::home_dir();
+    }
+    std::path::PathBuf::from(path)
 }
 
 fn env_value(name: &str, reference: &str) -> anyhow::Result<String> {
@@ -363,6 +378,57 @@ mod tests {
         std::env::set_var("WGENTY_TEST_FEISHU_EMPTY", "");
         let err = resolve_ref("env:WGENTY_TEST_FEISHU_EMPTY").unwrap_err();
         assert!(format!("{err:#}").contains("WGENTY_TEST_FEISHU_EMPTY"));
+    }
+
+    /// 文档里的示例就是 `file:~/.wgenty-code/secrets/feishu_app_id`：`file:` 形式
+    /// 必须把前导 `~/` 展开成 `home_dir()`（`WGENTY_HOME` 覆盖），否则文档示例
+    /// 的凭证永远解析不出来、connector 永远不启动。
+    ///
+    /// `WGENTY_HOME` 是进程级全局变量 → `#[serial_test::serial]`。
+    #[test]
+    #[serial_test::serial]
+    fn resolve_ref_file_expands_a_leading_tilde_against_home_dir() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join(".wgenty-code").join("secrets");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("feishu_app_id"), "cli_home_app_id\n").unwrap();
+
+        let previous = std::env::var_os("WGENTY_HOME");
+        std::env::set_var("WGENTY_HOME", temp.path());
+        let resolved = resolve_ref("file:~/.wgenty-code/secrets/feishu_app_id");
+        match previous {
+            Some(value) => std::env::set_var("WGENTY_HOME", value),
+            None => std::env::remove_var("WGENTY_HOME"),
+        }
+
+        assert_eq!(
+            resolved.expect("file:~ path must resolve against home_dir()"),
+            "cli_home_app_id"
+        );
+    }
+
+    /// 非 `~` 路径不受影响：绝对路径原样读取，中间夹着 `~` 的路径也不得展开。
+    #[test]
+    fn resolve_ref_file_leaves_non_tilde_paths_unchanged() {
+        let temp = tempfile::tempdir().unwrap();
+        let abs = temp.path().join("plain.txt");
+        std::fs::write(&abs, "plain-secret\n").unwrap();
+        assert_eq!(
+            resolve_ref(&format!("file:{}", abs.display())).unwrap(),
+            "plain-secret"
+        );
+
+        // `~` 只在**前导**位置展开：中间出现 `~` 的路径按字面读取。
+        let odd_dir = temp.path().join("dir~with~tilde");
+        std::fs::create_dir_all(&odd_dir).unwrap();
+        let odd = odd_dir.join("secret.txt");
+        std::fs::write(&odd, "odd-secret\n").unwrap();
+        assert_eq!(
+            resolve_ref(&format!("file:{}", odd.display())).unwrap(),
+            "odd-secret"
+        );
+        // 相对路径照旧按字面解析：不存在 → 报错（不 panic、不试图展开）。
+        assert!(resolve_ref("file:definitely/not/a/real/relative/secret.txt").is_err());
     }
 
     #[tokio::test]
