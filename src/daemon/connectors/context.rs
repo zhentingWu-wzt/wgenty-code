@@ -25,12 +25,16 @@ pub struct ChannelRef {
 
 /// Reserved chat commands handled by the connector itself instead of being
 /// forwarded to a session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReservedCommand {
     New,
     Status,
     Stop,
     Needs,
+    /// `/model [provider/name]` — show or switch this chat's session model.
+    /// `None` = show the current selection; `Some(arg)` = switch to the
+    /// `provider/model` pair (written as a session override, never global).
+    Model(Option<String>),
 }
 
 /// Parse a reserved command; any other `/xxx` text returns `None` so it passes
@@ -40,12 +44,14 @@ pub fn parse_reserved_command(text: &str) -> Option<ReservedCommand> {
     if !trimmed.starts_with('/') {
         return None;
     }
-    let token = trimmed.split_whitespace().next().unwrap_or("");
+    let mut tokens = trimmed.split_whitespace();
+    let token = tokens.next().unwrap_or("");
     match token.to_ascii_lowercase().as_str() {
         "/new" => Some(ReservedCommand::New),
         "/status" => Some(ReservedCommand::Status),
         "/stop" => Some(ReservedCommand::Stop),
         "/needs" => Some(ReservedCommand::Needs),
+        "/model" => Some(ReservedCommand::Model(tokens.next().map(str::to_string))),
         _ => None,
     }
 }
@@ -505,7 +511,7 @@ impl ConnectorContext {
     /// Execute one reserved command and reply into the originating chat.
     async fn handle_command(
         self: &std::sync::Arc<Self>,
-        state: &crate::daemon::state::DaemonState,
+        state: &std::sync::Arc<crate::daemon::state::DaemonState>,
         cmd: ReservedCommand,
         key: &str,
         channel: &ChannelRef,
@@ -594,6 +600,77 @@ impl ConnectorContext {
                         ));
                     }
                     reply(body).await;
+                }
+                InboundOutcome::CommandHandled
+            }
+            ReservedCommand::Model(arg) => {
+                let sid = self.sessions.get(key).await.map(|e| e.session_id);
+                let Some(sid) = sid else {
+                    reply("当前没有绑定会话，先发一条消息或 /new".to_string()).await;
+                    return InboundOutcome::CommandHandled;
+                };
+                let Some(arg) = arg else {
+                    // Show: the session's effective model and whether it is a
+                    // chat-scoped override or inherited from the global default.
+                    let is_override = state
+                        .resolve_session(&sid)
+                        .await
+                        .and_then(|(_, session)| session.model_override)
+                        .is_some();
+                    match state.resolve_session_model(&sid).await {
+                        Ok(settings) => {
+                            let active = settings.models.active_model.as_ref();
+                            let label = match active {
+                                Some(active) => format!("{}/{}", active.provider, active.model),
+                                None => settings.models.main.name.clone(),
+                            };
+                            reply(format!(
+                                "当前模型：{label}{}",
+                                if is_override {
+                                    "（会话级，不影响其他聊天）"
+                                } else {
+                                    "（跟随全局默认）"
+                                }
+                            ))
+                            .await;
+                        }
+                        Err(e) => {
+                            reply(format!("读取模型失败：{}", short_reason(&e.to_string()))).await;
+                        }
+                    }
+                    return InboundOutcome::CommandHandled;
+                };
+                // Switch: `provider/model`, written as this session's override.
+                let Some((provider, model)) = arg.split_once('/') else {
+                    reply("用法：/model <provider>/<model>，例如 /model Zhipu-Max/glm-5.4".to_string())
+                        .await;
+                    return InboundOutcome::CommandHandled;
+                };
+                let (provider, model) = (provider.trim(), model.trim());
+                if provider.is_empty() || model.is_empty() {
+                    reply("用法：/model <provider>/<model>，例如 /model Zhipu-Max/glm-5.4".to_string())
+                        .await;
+                    return InboundOutcome::CommandHandled;
+                }
+                use axum::extract::{Json, State};
+                let request = crate::daemon::models::SwitchModelRequest {
+                    provider: provider.to_string(),
+                    model: model.to_string(),
+                    profile: None,
+                    session_id: Some(sid.clone()),
+                };
+                match crate::daemon::handlers::switch_model(
+                    State(state.clone()),
+                    Json(request),
+                )
+                .await
+                {
+                    Ok(Json(resp)) => {
+                        reply(format!("已切换到 {}（仅本会话）", resp.label)).await;
+                    }
+                    Err((_, message)) => {
+                        reply(format!("切换失败：{}", short_reason(&message))).await;
+                    }
                 }
                 InboundOutcome::CommandHandled
             }
@@ -874,6 +951,14 @@ mod tests {
     }
 
     async fn harness(allow_users: Vec<String>) -> Harness {
+        harness_with(allow_users, |_settings| {}).await
+    }
+
+    /// `harness` with a hook to seed model providers before the state is built.
+    async fn harness_with(
+        allow_users: Vec<String>,
+        seed: impl FnOnce(&mut crate::config::Settings),
+    ) -> Harness {
         let temp = tempfile::tempdir().expect("tempdir");
         let mut settings = crate::config::Settings::default();
         settings.storage.working_dir = temp.path().to_path_buf();
@@ -882,6 +967,7 @@ mod tests {
             .codegraph
             .dismissed_paths
             .push(temp.path().to_path_buf());
+        seed(&mut settings);
         let app = crate::state::AppState::with_paths(
             settings,
             crate::utils::AppPaths {
@@ -922,6 +1008,51 @@ mod tests {
             sent,
             _temp: temp,
         }
+    }
+
+    /// Seed two vendor groups so `/model` has something to switch between.
+    fn seed_model_providers(settings: &mut crate::config::Settings) {
+        use crate::config::models::{ActiveModelRef, ModelTier, ProviderGroup, ProviderModel};
+        let mk_model = |name: &str, tier: Option<ModelTier>| ProviderModel {
+            name: name.to_string(),
+            profile_key: None,
+            tier,
+            api_key: None,
+            base_url: None,
+            context_window: None,
+            temperature: None,
+        };
+        settings.models.providers.insert(
+            "zhipu".to_string(),
+            ProviderGroup {
+                display_name: Some("Zhipu AI".to_string()),
+                base_url: "http://127.0.0.1:9".to_string(),
+                api_key: None,
+                protocol: Some("openai".to_string()),
+                models: vec![
+                    mk_model("glm-5.3", Some(ModelTier::Heavy)),
+                    mk_model("glm-5.3-flash", Some(ModelTier::Light)),
+                ],
+            },
+        );
+        settings.models.providers.insert(
+            "anthropic".to_string(),
+            ProviderGroup {
+                display_name: None,
+                base_url: "https://api.anthropic.com".to_string(),
+                api_key: None,
+                protocol: Some("anthropic".to_string()),
+                models: vec![mk_model("claude-sonnet-4-5", None)],
+            },
+        );
+        settings.models.active_model = Some(ActiveModelRef {
+            provider: "zhipu".to_string(),
+            model: "glm-5.3".to_string(),
+        });
+        settings.models.main = settings
+            .models
+            .resolve_endpoint("zhipu", "glm-5.3")
+            .expect("seed endpoint");
     }
 
     fn sid8(id: &str) -> String {
@@ -1134,6 +1265,176 @@ mod tests {
             other => panic!("expected Failed, got {other:?}"),
         }
         assert!(h.replies().is_empty());
+    }
+
+    // ── /model ──────────────────────────────────────────────────────────────
+
+    #[test]
+    fn model_command_parses_with_and_without_argument() {
+        assert_eq!(
+            parse_reserved_command("/model"),
+            Some(ReservedCommand::Model(None))
+        );
+        assert_eq!(
+            parse_reserved_command(" /MODEL "),
+            Some(ReservedCommand::Model(None))
+        );
+        assert_eq!(
+            parse_reserved_command("/model zhipu/glm-5.3"),
+            Some(ReservedCommand::Model(Some("zhipu/glm-5.3".to_string())))
+        );
+        // Extra tokens are ignored; only the first argument is the target.
+        assert_eq!(
+            parse_reserved_command("/model zhipu/glm-5.3 please"),
+            Some(ReservedCommand::Model(Some("zhipu/glm-5.3".to_string())))
+        );
+        // Not a reserved command: a prefix is not the command.
+        assert_eq!(parse_reserved_command("/models"), None);
+    }
+
+    #[tokio::test]
+    async fn model_command_without_mapping_tells_the_user_to_bind_first() {
+        let h = harness(vec!["ou_alice".into()]).await;
+        let outcome = h
+            .ctx
+            .handle_inbound(inbound("ou_alice", "/model", false, false))
+            .await;
+        assert_eq!(outcome, InboundOutcome::CommandHandled);
+        assert_eq!(h.replies(), vec!["当前没有绑定会话，先发一条消息或 /new".to_string()]);
+    }
+
+    /// Bind the harness chat to a freshly created session and return its id.
+    async fn bind_session(h: &Harness) -> String {
+        let outcome = h
+            .ctx
+            .handle_inbound(inbound("ou_alice", "/new", false, false))
+            .await;
+        assert_eq!(outcome, InboundOutcome::CommandHandled);
+        let key = SessionMap::key("feishu", "oc_chat", None);
+        h.ctx
+            .sessions
+            .get(&key)
+            .await
+            .expect("mapping after /new")
+            .session_id
+    }
+
+    #[tokio::test]
+    async fn model_command_without_arg_shows_the_global_default_inherited_by_the_session() {
+        let h = harness_with(vec!["ou_alice".into()], seed_model_providers).await;
+        let sid = bind_session(&h).await;
+        h.sent.sent.lock().expect("sent lock").clear();
+
+        let outcome = h
+            .ctx
+            .handle_inbound(inbound("ou_alice", "/model", false, false))
+            .await;
+        assert_eq!(outcome, InboundOutcome::CommandHandled);
+
+        let replies = h.replies();
+        assert_eq!(replies.len(), 1, "got {replies:?}");
+        assert!(
+            replies[0].contains("zhipu/glm-5.3"),
+            "expected the inherited global model, got {}",
+            replies[0]
+        );
+        assert!(
+            replies[0].contains("跟随全局默认"),
+            "expected the inherited marker, got {}",
+            replies[0]
+        );
+        // Showing must not write an override.
+        let (_, session) = h.state.resolve_session(&sid).await.expect("session");
+        assert!(session.model_override.is_none());
+    }
+
+    #[tokio::test]
+    async fn model_command_with_arg_switches_this_session_only() {
+        let h = harness_with(vec!["ou_alice".into()], seed_model_providers).await;
+        let sid = bind_session(&h).await;
+        h.sent.sent.lock().expect("sent lock").clear();
+
+        let outcome = h
+            .ctx
+            .handle_inbound(inbound("ou_alice", "/model anthropic/claude-sonnet-4-5", false, false))
+            .await;
+        assert_eq!(outcome, InboundOutcome::CommandHandled);
+
+        let replies = h.replies();
+        assert_eq!(replies.len(), 1, "got {replies:?}");
+        assert!(
+            replies[0].contains("claude-sonnet-4-5"),
+            "expected the switched-to model in the reply, got {}",
+            replies[0]
+        );
+        assert!(
+            replies[0].contains("仅本会话"),
+            "expected the session-scope marker, got {}",
+            replies[0]
+        );
+
+        // The override is persisted on the session and honoured by resolution.
+        let (_, session) = h.state.resolve_session(&sid).await.expect("session");
+        assert_eq!(
+            session.model_override.as_ref().map(|o| (o.provider.as_str(), o.model.as_str())),
+            Some(("anthropic", "claude-sonnet-4-5"))
+        );
+        let resolved = h.state.resolve_session_model(&sid).await.expect("resolve");
+        assert_eq!(resolved.models.main.name, "claude-sonnet-4-5");
+
+        // Global settings are untouched: another session still inherits zhipu/glm-5.3.
+        let global = h
+            .state
+            .settings_handle
+            .read()
+            .expect("settings lock")
+            .clone();
+        assert_eq!(global.models.active_model.as_ref().map(|a| a.model.as_str()), Some("glm-5.3"));
+        assert_eq!(global.models.main.name, "glm-5.3");
+    }
+
+    #[tokio::test]
+    async fn model_command_rejects_an_unknown_pair_without_writing_an_override() {
+        let h = harness_with(vec!["ou_alice".into()], seed_model_providers).await;
+        let sid = bind_session(&h).await;
+        h.sent.sent.lock().expect("sent lock").clear();
+
+        let outcome = h
+            .ctx
+            .handle_inbound(inbound("ou_alice", "/model zhipu/no-such-model", false, false))
+            .await;
+        assert_eq!(outcome, InboundOutcome::CommandHandled);
+
+        let replies = h.replies();
+        assert_eq!(replies.len(), 1, "got {replies:?}");
+        assert!(
+            replies[0].starts_with("切换失败"),
+            "expected a failure reply, got {}",
+            replies[0]
+        );
+        let (_, session) = h.state.resolve_session(&sid).await.expect("session");
+        assert!(session.model_override.is_none());
+    }
+
+    #[tokio::test]
+    async fn model_command_without_slash_shows_usage() {
+        let h = harness_with(vec!["ou_alice".into()], seed_model_providers).await;
+        bind_session(&h).await;
+        h.sent.sent.lock().expect("sent lock").clear();
+
+        let outcome = h
+            .ctx
+            .handle_inbound(inbound("ou_alice", "/model glm-5.3", false, false))
+            .await;
+        assert_eq!(outcome, InboundOutcome::CommandHandled);
+
+        let replies = h.replies();
+        assert_eq!(replies.len(), 1, "got {replies:?}");
+        assert!(
+            replies[0].starts_with("用法"),
+            "expected usage, got {}",
+            replies[0]
+        );
     }
 
     #[tokio::test]
