@@ -642,14 +642,20 @@ impl ConnectorContext {
                 };
                 // Switch: `provider/model`, written as this session's override.
                 let Some((provider, model)) = arg.split_once('/') else {
-                    reply("用法：/model <provider>/<model>，例如 /model Zhipu-Max/glm-5.4".to_string())
-                        .await;
+                    reply(
+                        "用法：/model <provider>/<model>，例如 /model Zhipu-Max/glm-5.4"
+                            .to_string(),
+                    )
+                    .await;
                     return InboundOutcome::CommandHandled;
                 };
                 let (provider, model) = (provider.trim(), model.trim());
                 if provider.is_empty() || model.is_empty() {
-                    reply("用法：/model <provider>/<model>，例如 /model Zhipu-Max/glm-5.4".to_string())
-                        .await;
+                    reply(
+                        "用法：/model <provider>/<model>，例如 /model Zhipu-Max/glm-5.4"
+                            .to_string(),
+                    )
+                    .await;
                     return InboundOutcome::CommandHandled;
                 }
                 use axum::extract::{Json, State};
@@ -659,11 +665,8 @@ impl ConnectorContext {
                     profile: None,
                     session_id: Some(sid.clone()),
                 };
-                match crate::daemon::handlers::switch_model(
-                    State(state.clone()),
-                    Json(request),
-                )
-                .await
+                match crate::daemon::handlers::switch_model(State(state.clone()), Json(request))
+                    .await
                 {
                     Ok(Json(resp)) => {
                         reply(format!("已切换到 {}（仅本会话）", resp.label)).await;
@@ -1300,7 +1303,10 @@ mod tests {
             .handle_inbound(inbound("ou_alice", "/model", false, false))
             .await;
         assert_eq!(outcome, InboundOutcome::CommandHandled);
-        assert_eq!(h.replies(), vec!["当前没有绑定会话，先发一条消息或 /new".to_string()]);
+        assert_eq!(
+            h.replies(),
+            vec!["当前没有绑定会话，先发一条消息或 /new".to_string()]
+        );
     }
 
     /// Bind the harness chat to a freshly created session and return its id.
@@ -1356,7 +1362,12 @@ mod tests {
 
         let outcome = h
             .ctx
-            .handle_inbound(inbound("ou_alice", "/model anthropic/claude-sonnet-4-5", false, false))
+            .handle_inbound(inbound(
+                "ou_alice",
+                "/model anthropic/claude-sonnet-4-5",
+                false,
+                false,
+            ))
             .await;
         assert_eq!(outcome, InboundOutcome::CommandHandled);
 
@@ -1376,7 +1387,10 @@ mod tests {
         // The override is persisted on the session and honoured by resolution.
         let (_, session) = h.state.resolve_session(&sid).await.expect("session");
         assert_eq!(
-            session.model_override.as_ref().map(|o| (o.provider.as_str(), o.model.as_str())),
+            session
+                .model_override
+                .as_ref()
+                .map(|o| (o.provider.as_str(), o.model.as_str())),
             Some(("anthropic", "claude-sonnet-4-5"))
         );
         let resolved = h.state.resolve_session_model(&sid).await.expect("resolve");
@@ -1389,7 +1403,14 @@ mod tests {
             .read()
             .expect("settings lock")
             .clone();
-        assert_eq!(global.models.active_model.as_ref().map(|a| a.model.as_str()), Some("glm-5.3"));
+        assert_eq!(
+            global
+                .models
+                .active_model
+                .as_ref()
+                .map(|a| a.model.as_str()),
+            Some("glm-5.3")
+        );
         assert_eq!(global.models.main.name, "glm-5.3");
     }
 
@@ -1401,7 +1422,12 @@ mod tests {
 
         let outcome = h
             .ctx
-            .handle_inbound(inbound("ou_alice", "/model zhipu/no-such-model", false, false))
+            .handle_inbound(inbound(
+                "ou_alice",
+                "/model zhipu/no-such-model",
+                false,
+                false,
+            ))
             .await;
         assert_eq!(outcome, InboundOutcome::CommandHandled);
 

@@ -332,9 +332,8 @@ async fn send_ack(
     // 与官方 SDK 一致：ACK 的 `data` 是 base64 编码的 JSON 字符串（不是嵌套对象）。
     // Go SDK 用 `Data []byte` 由 json.Marshal 自动转 base64；Python SDK 显式
     // base64.b64encode(JSON.marshal(result))。直接放对象会让客户端解析失败、点击报错。
-    let encoded = base64::engine::general_purpose::STANDARD.encode(
-        serde_json::to_vec(&data).context("feishu: serialize ack data")?,
-    );
+    let encoded = base64::engine::general_purpose::STANDARD
+        .encode(serde_json::to_vec(&data).context("feishu: serialize ack data")?);
     let body = serde_json::json!({"code": 200, "headers": {}, "data": encoded});
     frame.payload = serde_json::to_vec(&body).context("feishu: serialize ack payload")?;
     frame.set_header("biz_rt", received_at.elapsed().as_millis().to_string());
@@ -616,7 +615,9 @@ mod tests {
 
     /// ACK 的 `data` 是 base64 字符串：解码回 JSON 便于断言。
     fn decode_ack_data(payload: &serde_json::Value) -> serde_json::Value {
-        let encoded = payload["data"].as_str().expect("ACK data is a base64 string");
+        let encoded = payload["data"]
+            .as_str()
+            .expect("ACK data is a base64 string");
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(encoded)
             .expect("ACK data is valid base64");

@@ -1690,7 +1690,10 @@ mod tests {
             .expect("send_card succeeds");
 
         let card = api.calls("POST", "/open-apis/im/v1/messages")[0].card_content();
-        assert_eq!(card["config"]["update_multi"], true, "共享卡片：PATCH 更新要求");
+        assert_eq!(
+            card["config"]["update_multi"], true,
+            "共享卡片：PATCH 更新要求"
+        );
         let form = &card["elements"][1];
         assert_eq!(form["tag"], "form");
         assert_eq!(form["name"], "answer_form", "form 必须带 name（飞书要求）");
