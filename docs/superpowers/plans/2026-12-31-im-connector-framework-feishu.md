@@ -3185,7 +3185,7 @@ git commit -m "feat(web): add connector status panel and global page navigation"
 - Consumes: `SessionResponse.metadata`（`Record<string, unknown>`，`web/src/api/types.ts:509`）、`metadata.origin = "connector:<platform>"`、`metadata.connector_chat`、`metadata.connector_thread`。
 - Produces: Web `connectorSessionOrigin(metadata) -> { label, platform, chatId } | null`（**不**改 `automationSessionOrigin` 的返回形状）；`openSession.ts` 的 `setOrigin` 泛化为可存两种 origin（`originLabel` 统一给 tab 标题）；TUI `SessionOrigin` 增 `Connector { platform, chat_id }` 变体或并列字段，`label()` 返回 `Feishu · <chat 截断 8>`。
 
-- [ ] **Step 1: 写 Web 失败测试**
+- [x] **Step 1: 写 Web 失败测试**
 
 ```ts
 it("labels a connector-originated session with platform and chat", () => {
@@ -3208,12 +3208,12 @@ it("automation origin behaviour is unchanged", () => {
 });
 ```
 
-- [ ] **Step 2: 运行确认 RED**
+- [x] **Step 2: 运行确认 RED**
 
 Run: `cd web && npm test -- --run src/features/sessions/openSession.test.tsx`
 Expected: `connectorSessionOrigin` 未导出 → 失败。
 
-- [ ] **Step 3: 实现 Web 侧并转 GREEN**
+- [x] **Step 3: 实现 Web 侧并转 GREEN**
 
 - `openSession.ts` 新增 `export function connectorSessionOrigin(metadata)`：`origin` 以 `"connector:"` 开头 → `platform = origin.slice("connector:".length)`；`label = \`${capitalize(platform)}\` + (chat ? \` · ${chat.slice(-8)}\` : "")`。
 - 现有 `setOrigin(sessionId, origin)` 的入参类型从 `AutomationSessionOrigin | null` 放宽为联合（`{ label, ... }`），`sameOrigin` 比较 `label` 即可；`automationLabel` 字段保留（值取 `origin?.label`，覆盖两种来源，避免改所有消费方）→ 在 `openSession` 返回对象上补 `connectorLabel` 或复用 `automationLabel`。**决定**：复用现有 `automationLabel`（tab 标题只需 label），并在注释写明该字段现在承载任意 session 来源标签；`automationTriggeredAt` 仅 automation 有值。
@@ -3222,7 +3222,7 @@ Expected: `connectorSessionOrigin` 未导出 → 失败。
 Run: `cd web && npm test -- --run src/features/sessions/openSession.test.tsx && npm run typecheck`
 Expected: 新增 2 个测试 + 既有 origin 测试全 PASS；注意 `openSession.test.tsx:83` 既有断言 `Automation · standup` 必须仍然绿。
 
-- [ ] **Step 4: 写 TUI 失败测试**
+- [x] **Step 4: 写 TUI 失败测试**
 
 ```rust
 #[test]
@@ -3249,7 +3249,7 @@ fn automation_origin_label_is_unchanged() {
 }
 ```
 
-- [ ] **Step 5: 运行确认 RED → 实现 TUI → GREEN**
+- [x] **Step 5: 运行确认 RED → 实现 TUI → GREEN**
 
 `src/tui/app/mod.rs::SessionOrigin`：现有结构是 `{ automation_name, triggered_at }`，`from_metadata` 只认 `origin == "automation"`。扩展（**display-only，不动 `metadata()` 回写路径**）：
 
@@ -3271,7 +3271,7 @@ pub struct ConnectorOrigin { pub platform: String, pub chat_id: Option<String> }
 Run: `cargo test -p wgenty_code tui::app -- --nocapture`
 Expected: 新增 2 个测试 + 既有 `session_origin_*` 测试全 PASS（`session_origin_label_tolerates_malformed_triggered_at` 必须仍然绿：它用 struct 字面量构造 `SessionOrigin` → 加字段会让它编译失败，**同步在该测试补 `connector: None`**，不得改断言）。
 
-- [ ] **Step 6: connector session 可被现有客户端打开的集成断言**
+- [x] **Step 6: connector session 可被现有客户端打开的集成断言**
 
 ```rust
 #[tokio::test]
@@ -3302,7 +3302,7 @@ async fn connector_created_session_is_listable_with_origin_metadata() {
 Run: `cargo test -p wgenty_code --test integration connectors -- --nocapture`
 Expected: PASS。
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add web/src/features/sessions/openSession.ts web/src/features/sessions/openSession.test.tsx \
