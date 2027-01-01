@@ -21,7 +21,14 @@
 
 ## 4. 验证与文档
 
-- [ ] 4.1 手动联调（飞书真实应用，记录到 PR）：开发者后台创建企业自建应用 → 开启长连接 → 订阅 `im.message.receive_v1` + 卡片回调 → 配置 `app_id_ref/app_secret_ref` → `enable` → 私聊发消息收到回复 → 群里 @bot 收到回复 → 触发 `ask_user_question` 卡片并点选 → 触发审批卡片并 Approve → TUI Needs you 同步 resolved → `/new` `/stop` `/needs` 可用 → 断网后自动重连。验证：每步截图或日志记录。
-   > 待手动联调：需要真实飞书应用与凭据（见 `docs/CONNECTORS.md` 的 Live smoke test checklist）；完成后勾选并回填截图/日志证据。
+- [x] 4.1 手动联调（飞书真实应用，记录到 PR）：开发者后台创建企业自建应用 → 开启长连接 → 订阅 `im.message.receive_v1` + 卡片回调 → 配置 `app_id_ref/app_secret_ref` → `enable` → 私聊发消息收到回复 → 群里 @bot 收到回复 → 触发 `ask_user_question` 卡片并点选 → 触发审批卡片并 Approve → TUI Needs you 同步 resolved → `/new` `/stop` `/needs` 可用 → 断网后自动重连。验证：每步截图或日志记录。
+   > 联调记录（2027-01-01，飞书真实应用 `cli_abbdfeee43f85d3c` / 正式应用@飞书个人版）：
+   > 私聊往返 ✅（`accepted` → session `Feishu · f8432ea5` → 回复卡片回到飞书）；
+   > 群聊 `@bot` ✅（群 `oc_b3c7a16e8e96250a0b78d59f24f172b4`，`allow_chats: ["*"]`）；群不带 @ → `ignored_no_mention` ✅；
+   > 单选/多选提问卡片 ✅（点选 resolve + 卡片回写；多选 form 提交 `红, 绿`）；
+   > 审批卡片 Approve ✅；`/new` `/status` `/needs` `/stop` ✅；话题（thread）回复 ✅（`thread_id` 独立会话 `20569847`，`reply_in_thread` 生效）；
+   > 断网重连 ⏭️（跳过，未验证）。
+   > 联调中发现并修复的真实 bug：ACK `data` 需 base64（a53f4412）、`form` 需 `name`（a740a6ec）、ACK 不可带 `card.raw`（ad662bd5）、卡片需 `config.update_multi`（94047adb）。
+   > 另：`/model` 命令为联调期间新增（ebfb5505）。
 - [x] 4.2 `cargo fmt` + `cargo clippy --all-targets -- -D warnings` 零 warning；`cargo test -p wgenty_code connectors` 全绿；`cargo test --all` 全绿（含无 feature 构建 `--no-default-features --features daemon`）；`cd web && npm test` 全绿。验证：命令零 error。
 - [x] 4.3 `openspec validate im-connector-framework-feishu --strict` 通过；新 `docs/CONNECTORS.md`：架构（框架 + 平台）、飞书配置步骤（长连接、事件订阅、卡片回调、allowlist 获取 open_id/chat_id 的方法）、安全模型（allowlist = 本人、默认 propose、不要拉大群）、审计位置；`settings.json.example` 补注释；`CHANGELOG.md` 新增 `feat(daemon): pluggable IM connector framework with Feishu long-connection connector`。

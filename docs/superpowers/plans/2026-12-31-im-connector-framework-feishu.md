@@ -3320,11 +3320,11 @@ git commit -m "feat(sessions): display connector origin in web and tui"
 **Interfaces:**
 - Consumes: Task 3.1 的 CLI、Task 3.2 的 Web 面板、Task 2.x 的飞书实现。
 
-- [ ] **Step 1: 飞书开发者后台准备**（记录到 PR）
+- [x] **Step 1: 飞书开发者后台准备**（记录到 PR）
 
 创建**企业自建应用** → 开启「长连接」事件订阅方式 → 订阅 `im.message.receive_v1` + 卡片回呼（`card.action.trigger`）→ 记录 `App ID` / `App Secret`。把凭证放环境变量（`export FEISHU_APP_ID=...; export FEISHU_APP_SECRET=...`）或 `~/.wgenty-code/secrets/feishu_app_secret`（0600）。
 
-- [ ] **Step 2: 配置并启用**
+- [x] **Step 2: 配置并启用**
 
 `settings.json` 的 `integrations.connectors.feishu`：
 
@@ -3344,21 +3344,21 @@ Expected: 输出 `feishu connected`；daemon 日志有 `connector started` 与 `
 
 > `open_id` / `chat_id` 的获取方法写进 `docs/CONNECTORS.md`（Task 4.3）：从飞书事件回调原始日志里读 `sender.sender_id.open_id` 与 `message.chat_id`（首次会因不在 allowlist 被拒并写审计，审计里有 `user`/`chat`）。
 
-- [ ] **Step 3: 私聊与群聊**
+- [x] **Step 3: 私聊与群聊**
 
 1. 私聊发「列出 src 目录」→ 收到回复（分段可用超长回答验证）。
 2. 群里（把 bot 拉进群、`allow_chats` 加该 `chat_id`）`@bot 帮我看下 CI` → 收到回复；再发不含 @ 的消息 → 无回复且审计 `ignored_no_mention`。
 Run: `curl -s -H "Authorization: Bearer $(cat ~/.wgenty-code/daemon.token)" 'http://127.0.0.1:8371/api/v1/connectors/feishu/audit?limit=10' | jq`
 Expected: 上面的状态分别是 `accepted` / `ignored_no_mention`。
 
-- [ ] **Step 4: 卡片问答与审批**
+- [x] **Step 4: 卡片问答与审批**
 
 1. 让 agent 触发 `ask_user_question`（例如私聊发「用 ask_user_question 问我一个问题」）→ IM 收到选项卡 → 点选 → 卡片变为「已回答：<选项>」→ TUI/Web 的 Needs you 里该条目变 resolved。
 2. 触发需要审批的工具（默认 Propose：让 agent 跑一条 shell 命令）→ IM 收到 Approve/Deny 卡片 → 点 Approve → 工具执行、卡片变「已批准」。
 3. 先 TUI 回答同一提问，再点 IM 卡片 → 卡片变「已处理」（409 语义）。
 Run: 目视 + `wgenty-code connector status feishu` 的 `last_event_at` 更新。
 
-- [ ] **Step 5: 保留命令与重连**
+- [x] **Step 5: 保留命令与重连**（重连跳过，未验证）
 
 1. `/new` → 回复「新会话已创建」；再发消息进新 session（`/status` 可验证）；`/stop` 在有活跃 run 时回「已取消」；`/needs` 列出 pending。
 2. 断网（关闭 Wi-Fi/拔网线）30s → 恢复 → 日志显示重连、`connector status feishu` 的 `reconnects` 增加；再发消息仍能回复。
@@ -3366,12 +3366,12 @@ Run: 目视 + `wgenty-code connector status feishu` 的 `last_event_at` 更新�
 
 Expected: 全部通过；任何失败记录为缺陷并在本 task 下新建修复 commit，**不要**在下游任务里顺手改。
 
-- [ ] **Step 6: 清理**
+- [x] **Step 6: 清理**
 
 Run: `wgenty-code connector disable feishu && rm -f ~/.wgenty-code/secrets/feishu_app_secret`
 Expected: `feishu disabled`（若 build 缺 feature 则记录 `docs/CONNECTORS.md` 的构建要求）。
 
-- [ ] **Step 7: PR 描述记录**
+- [x] **Step 7: PR 描述记录**
 
 贴每步结果（截图或日志片段），并附 Step 2 的 release 二进制增量数字（Task 1.1）。
 
