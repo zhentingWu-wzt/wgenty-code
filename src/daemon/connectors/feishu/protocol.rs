@@ -226,9 +226,11 @@ pub fn parse_card_action(payload: &serde_json::Value) -> anyhow::Result<FeishuCa
 /// 这只是默认回执；handler 若返回 `Some(data)` 会用 handler 的值覆盖。
 pub fn card_action_ack_data(action: &FeishuCardAction) -> serde_json::Value {
     let _ = action;
+    // 只回 toast：卡片内容由点击处理后的 PATCH 更新（精确文案）。
+    // `card.type = "raw"` 必须同时带 `data`（完整卡片 JSON）替换卡片，
+    // 不带 data 的 raw 会被飞书判为非法响应、客户端弹报错——所以这里不带 card。
     serde_json::json!({
-        "toast": { "type": "info", "content": "已收到" },
-        "card": { "type": "raw" }
+        "toast": { "type": "info", "content": "已收到" }
     })
 }
 
@@ -321,10 +323,10 @@ mod tests {
         assert_eq!(action.channel.chat_id, "oc_ctx");
         assert_eq!(action.message_id, "om_ctx");
         assert_eq!(action.action.value, serde_json::json!("B"));
-        // 默认 ACK data 形态：toast + card
+        // 默认 ACK data 形态：只回 toast（不返回 card；raw 需要 data 才是合法响应）
         let ack = card_action_ack_data(&action);
         assert!(ack.get("toast").is_some_and(|t| t.is_object()));
-        assert!(ack.get("card").is_some());
+        assert!(ack.get("card").is_none());
     }
 
     #[test]
