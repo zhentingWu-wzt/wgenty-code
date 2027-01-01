@@ -3385,19 +3385,19 @@ Expected: `feishu disabled`（若 build 缺 feature 则记录 `docs/CONNECTORS.m
 **Interfaces:**
 - Consumes: 全部前序任务。
 
-- [ ] **Step 1: 格式与 lint**
+- [x] **Step 1: 格式与 lint**
 
 Run: `cargo fmt --all`
 Run: `cargo fmt --all -- --check`
 Run: `cargo clippy --all-targets -- -D warnings`
 Expected: `fmt --check` 无 diff；clippy 零 warning。常见点：`&Arc<T>` 参数改 `&T`（除非需要 clone）、`let Some(x) = ... else` 的 `return`、`OnceLock` 的 `get()` vs `get_or_init`、`clippy::too_many_arguments`（把 `build_context` 的参数收到结构体里）。
 
-- [ ] **Step 2: connectors 子集测试**
+- [x] **Step 2: connectors 子集测试**
 
 Run: `cargo test -p wgenty_code connectors -- --nocapture`
 Expected: 全绿（含 feishu、cards、chunk、handlers、identity、session_map、audit、context、mod）。
 
-- [ ] **Step 3: 全量 Rust 测试与无 feature 构建**
+- [x] **Step 3: 全量 Rust 测试与无 feature 构建**
 
 Run: `cargo test --all 2>&1 | tail -30`
 Run: `cargo check --no-default-features --features daemon 2>&1 | tail -5`
@@ -3405,18 +3405,18 @@ Expected: `cargo test --all` 全绿（含既有 TUI 双模式、automations、ne
 
 > `cargo test --all` 前确认 Task 1.1 的 feature 决定：若 `connector-feishu` 已移出 `default`，本步需额外跑 `cargo test --all --features connector-feishu`，并把前者跑出「feishu 相关测试被 `#[cfg]` 排除」的事实记进 PR。
 
-- [ ] **Step 4: Web 测试与类型检查**
+- [x] **Step 4: Web 测试与类型检查**
 
 Run: `cd web && npm test -- --run`
 Run: `cd web && npm run typecheck`
 Expected: 全绿、零 TS error。
 
-- [ ] **Step 5: release 二进制增量复查**
+- [x] **Step 5: release 二进制增量复查**
 
 Run: `cargo build --release 2>&1 | tail -3 && (stat -f '%z' target/release/wgenty-code 2>/dev/null || stat -c '%s' target/release/wgenty-code)`
 Expected: 与 Task 1.1 记录的增量一致（≤ 512000 bytes）；若超限按 Task 1.1 Step 5 的处置（移出 default + 文档）。若此刻才发现超限，**回到 Task 1.1 的 feature 决定重做**，不要在此处放宽阈值。
 
-- [ ] **Step 6: Commit（仅当有修复）**
+- [x] **Step 6: Commit（仅当有修复）**
 
 ```bash
 git add -A ':!docs/superpowers/plans' 
@@ -3437,7 +3437,7 @@ git commit -m "chore(connectors): satisfy fmt, clippy and full test suite"
 **Interfaces:**
 - Consumes: 前序任务的全部行为与 Task 4.1 的联调记录。
 
-- [ ] **Step 1: `docs/CONNECTORS.md`**
+- [x] **Step 1: `docs/CONNECTORS.md`**
 
 必须包含（按 tasks 4.3 与 design §风险）：
 1. **架构**：框架（`src/daemon/connectors/`）+ 平台（`connectors/feishu/`）分层；`ImConnector` trait；`ConnectorManager` 生命周期（`DaemonState::new` 构造、`start_connectors` 在 `daemon::run` 与 `tui::spawn_embedded_daemon` 调用、`reconcile_connectors` 幂等热启停）；数据流图（入站 → allowlist → 命令 → session 映射 → run → watcher → 回复；trace_hub → 卡片泵 → 卡片回调 → resolve）。
@@ -3448,7 +3448,7 @@ git commit -m "chore(connectors): satisfy fmt, clippy and full test suite"
 6. **故障排查**：凭证解析失败（`feishu connector: app_id_ref/app_secret_ref unresolved`）、`bot/v3/info` 失败降级（有 mention 即算 @）、`subagent_progress` TTL 60s 导致旧子代理审批卡片跳过、重连期重复事件按 `event_id` 去重、若 `connector-feishu` 被移出 `default` 则需 `--features connector-feishu` 构建。
 7. **审计与状态查询**：`wgenty-code connector status [platform] [--json]`、`curl .../api/v1/connectors/feishu/audit?limit=20`。
 
-- [ ] **Step 2: `docs/API.md` + `settings.json.example` + `CHANGELOG.md`**
+- [x] **Step 2: `docs/API.md` + `settings.json.example` + `CHANGELOG.md`**
 
 - `docs/API.md`：在 automations 表之后加一行组（与 Task 3.1 的路由逐字对应）：
 
@@ -3486,14 +3486,14 @@ git commit -m "chore(connectors): satisfy fmt, clippy and full test suite"
 
   正文按本仓库 changelog 风格写 4–6 条要点（默认关闭 + allowlist；session 映射与回复路由；提问/审批卡片；`connector status/enable/disable` 与 Web 面板；审计路径；feature `connector-feishu` 与二进制增量数字）。
 
-- [ ] **Step 3: OpenSpec 校验与任务勾选**
+- [x] **Step 3: OpenSpec 校验与任务勾选**
 
 Run: `openspec validate im-connector-framework-feishu --strict`
 Expected: `valid`（无 error）。若因 spec delta 未覆盖某 Requirement 报错，**改实现或补测试**，不得改 spec 文本规避。
 
 在 `openspec/changes/im-connector-framework-feishu/tasks.md` 把 13 项（1.1–1.5、2.1–2.3、3.1–3.2、4.1–4.3）的 `- [ ]` 改为 `- [x]`；4.1 的 CHECKBOX 只有在 PR 里已有联调证据时才能勾。
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add docs/CONNECTORS.md docs/API.md settings.json.example CHANGELOG.md \
