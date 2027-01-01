@@ -32,6 +32,8 @@ httpdate = "1"
 bytes = "1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+# 飞书长连接 ACK 的 data 字段是 base64 编码的 JSON（对齐官方 SDK）。
+base64 = "0.22"
 # Optional: Rhai scripting engine for the run_script tool (heavy to compile).
 rhai = { version = "1", optional = true }
 

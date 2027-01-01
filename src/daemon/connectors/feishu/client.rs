@@ -1,5 +1,6 @@
 //! 飞书长连接主循环：握手、心跳、拼包、ACK 回写、指数退避重连。
 
+use base64::Engine as _;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -328,7 +329,13 @@ async fn send_ack(
     data: serde_json::Value,
     received_at: Instant,
 ) -> anyhow::Result<()> {
-    let body = serde_json::json!({"code": 200, "headers": {}, "data": data});
+    // 与官方 SDK 一致：ACK 的 `data` 是 base64 编码的 JSON 字符串（不是嵌套对象）。
+    // Go SDK 用 `Data []byte` 由 json.Marshal 自动转 base64；Python SDK 显式
+    // base64.b64encode(JSON.marshal(result))。直接放对象会让客户端解析失败、点击报错。
+    let encoded = base64::engine::general_purpose::STANDARD.encode(
+        serde_json::to_vec(&data).context("feishu: serialize ack data")?,
+    );
+    let body = serde_json::json!({"code": 200, "headers": {}, "data": encoded});
     frame.payload = serde_json::to_vec(&body).context("feishu: serialize ack payload")?;
     frame.set_header("biz_rt", received_at.elapsed().as_millis().to_string());
     sink.send(Message::Binary(frame.encode()))
@@ -606,6 +613,15 @@ impl<'a> EventProcessor<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ACK 的 `data` 是 base64 字符串：解码回 JSON 便于断言。
+    fn decode_ack_data(payload: &serde_json::Value) -> serde_json::Value {
+        let encoded = payload["data"].as_str().expect("ACK data is a base64 string");
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .expect("ACK data is valid base64");
+        serde_json::from_slice(&bytes).expect("ACK data decodes to JSON")
+    }
     use crate::daemon::connectors::feishu::proto::Header;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
@@ -1005,6 +1021,12 @@ mod tests {
         let ack_payload: serde_json::Value = serde_json::from_slice(&ack.payload).unwrap();
         assert_eq!(ack_payload["code"], 200);
         assert!(ack_payload["headers"].is_object());
+        // ACK 的 data 是 base64 编码的 JSON 字符串（不是嵌套对象）——对齐官方 SDK。
+        assert!(
+            ack_payload["data"].is_string(),
+            "ACK data must be a base64 string, got {}",
+            ack_payload["data"]
+        );
         assert!(ack.header("biz_rt").is_some());
 
         server.push_frame(card_action_frame("req-1")).await;
@@ -1234,7 +1256,8 @@ mod tests {
         let ack = server.next_client_frame().await.expect("ack frame");
         let ack_payload: serde_json::Value = serde_json::from_slice(&ack.payload).unwrap();
         assert_eq!(ack_payload["code"], 200);
-        assert_eq!(ack_payload["data"]["ignored"], "unsupported");
+        let ack_data = decode_ack_data(&ack_payload);
+        assert_eq!(ack_data["ignored"], "unsupported");
         cancel.cancel();
         let _ = tokio::time::timeout(Duration::from_secs(5), task).await;
     }
@@ -1361,8 +1384,9 @@ mod tests {
         let ack = server.next_client_frame().await.expect("ack frame");
         let payload: serde_json::Value = serde_json::from_slice(&ack.payload).unwrap();
         assert_eq!(payload["code"], 200);
-        assert_eq!(payload["data"]["toast"]["type"], "success");
-        assert_eq!(payload["data"]["toast"]["content"], "已回答：A");
+        let data = decode_ack_data(&payload);
+        assert_eq!(data["toast"]["type"], "success");
+        assert_eq!(data["toast"]["content"], "已回答：A");
         assert!(ack.header("biz_rt").is_some());
         cancel.cancel();
         let _ = tokio::time::timeout(Duration::from_secs(5), task).await;
