@@ -267,7 +267,12 @@ fn snippet(text: &str, max_chars: usize) -> String {
 
 /// 最小 markdown 卡片（回复与卡片回写共用）。
 fn markdown_card(text: &str) -> Value {
-    json!({ "elements": [{ "tag": "markdown", "content": text }] })
+    // `config.update_multi=true` = 共享卡片：PATCH 更新卡片要求更新前后都显式声明它
+    // （否则卡片按独享卡片处理，更新对接收者不可见 / 被拒）。
+    json!({
+        "config": { "update_multi": true },
+        "elements": [{ "tag": "markdown", "content": text }],
+    })
 }
 
 /// `CardSpec` → 飞书交互卡片 JSON。
@@ -319,6 +324,8 @@ fn card_json(card: &CardSpec) -> Value {
         }
     }
     json!({
+        // 共享卡片：PATCH 回写卡片要求更新前后都带 update_multi=true。
+        "config": { "update_multi": true },
         "header": { "title": { "tag": "plain_text", "content": card.title } },
         "elements": elements,
     })
@@ -1683,6 +1690,7 @@ mod tests {
             .expect("send_card succeeds");
 
         let card = api.calls("POST", "/open-apis/im/v1/messages")[0].card_content();
+        assert_eq!(card["config"]["update_multi"], true, "共享卡片：PATCH 更新要求");
         let form = &card["elements"][1];
         assert_eq!(form["tag"], "form");
         assert_eq!(form["name"], "answer_form", "form 必须带 name（飞书要求）");
@@ -1719,6 +1727,10 @@ mod tests {
         assert_eq!(patches[0].path, "/open-apis/im/v1/messages/om_card_1");
         assert_eq!(patches[0].json()["msg_type"], "interactive");
         let card = patches[0].card_content();
+        assert_eq!(
+            card["config"]["update_multi"], true,
+            "PATCH 更新要求更新前后都声明 update_multi=true"
+        );
         assert_eq!(card["elements"][0]["tag"], "markdown");
         assert_eq!(card["elements"][0]["content"], "已回答：B");
         assert!(patches[0]
