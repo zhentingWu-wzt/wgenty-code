@@ -22,5 +22,5 @@
 ## 4. 验证与文档
 
 - [ ] 4.1 手动联调（飞书真实应用，记录到 PR）：开发者后台创建企业自建应用 → 开启长连接 → 订阅 `im.message.receive_v1` + 卡片回调 → 配置 `app_id_ref/app_secret_ref` → `enable` → 私聊发消息收到回复 → 群里 @bot 收到回复 → 触发 `ask_user_question` 卡片并点选 → 触发审批卡片并 Approve → TUI Needs you 同步 resolved → `/new` `/stop` `/needs` 可用 → 断网后自动重连。验证：每步截图或日志记录。
-- [ ] 4.2 `cargo fmt` + `cargo clippy --all-targets -- -D warnings` 零 warning；`cargo test -p wgenty_code connectors` 全绿；`cargo test --all` 全绿（含无 feature 构建 `--no-default-features --features daemon`）；`cd web && npm test` 全绿。验证：命令零 error。
-- [ ] 4.3 `openspec validate im-connector-framework-feishu --strict` 通过；新 `docs/CONNECTORS.md`：架构（框架 + 平台）、飞书配置步骤（长连接、事件订阅、卡片回调、allowlist 获取 open_id/chat_id 的方法）、安全模型（allowlist = 本人、默认 propose、不要拉大群）、审计位置；`settings.json.example` 补注释；`CHANGELOG.md` 新增 `feat(daemon): pluggable IM connector framework with Feishu long-connection connector`。
+- [x] 4.2 `cargo fmt` + `cargo clippy --all-targets -- -D warnings` 零 warning；`cargo test -p wgenty_code connectors` 全绿；`cargo test --all` 全绿（含无 feature 构建 `--no-default-features --features daemon`）；`cd web && npm test` 全绿。验证：命令零 error。
+- [x] 4.3 `openspec validate im-connector-framework-feishu --strict` 通过；新 `docs/CONNECTORS.md`：架构（框架 + 平台）、飞书配置步骤（长连接、事件订阅、卡片回调、allowlist 获取 open_id/chat_id 的方法）、安全模型（allowlist = 本人、默认 propose、不要拉大群）、审计位置；`settings.json.example` 补注释；`CHANGELOG.md` 新增 `feat(daemon): pluggable IM connector framework with Feishu long-connection connector`。
