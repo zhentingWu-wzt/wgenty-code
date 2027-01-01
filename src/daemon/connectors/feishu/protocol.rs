@@ -85,11 +85,13 @@ pub fn parse_message_event(
         "group" => true,
         "p2p" => false,
         other => {
+            // 未知/缺失的 chat_type 保守按群聊处理（fail closed）：群聊必须 @bot 且命中
+            // allow_chats；若当 DM 处理会同时绕过这两道门。
             tracing::warn!(
                 chat_type = other,
-                "feishu event: unknown chat_type, treating as direct"
+                "feishu event: unknown chat_type, treating as group (fail closed)"
             );
-            false
+            true
         }
     };
 
@@ -286,6 +288,34 @@ mod tests {
         );
         // `@_user_1` 占位符从正文剥离
         assert!(!strict.message.text.contains("@_user_1"));
+    }
+
+    /// 未知 / 缺失的 `chat_type` 必须按群聊处理（fail closed），否则会绕过 @bot 与 allow_chats 两道门。
+    #[test]
+    fn unknown_chat_type_fails_closed_as_group() {
+        for value in [serde_json::json!(null), serde_json::json!("weird")] {
+            let mut payload = serde_json::json!({
+              "schema": "2.0",
+              "header": { "event_id": "evt-9", "event_type": "im.message.receive_v1" },
+              "event": { "sender": { "sender_id": { "open_id": "ou_alice" } },
+                "message": { "message_id": "om_9", "chat_id": "oc_x",
+                             "message_type": "text",
+                             "content": "{\"text\":\"hi\"}",
+                             "mentions": [] } }
+            });
+            if value.is_string() {
+                payload["event"]["message"]["chat_type"] = value;
+            }
+            let parsed = parse_message_event(&payload, Some("ou_bot")).unwrap();
+            assert!(
+                parsed.message.is_group,
+                "unknown/missing chat_type must be treated as group"
+            );
+            assert!(
+                !parsed.message.mentions_bot,
+                "group without mention is not a bot mention"
+            );
+        }
     }
 
     #[test]

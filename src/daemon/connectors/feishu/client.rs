@@ -75,11 +75,22 @@ struct Tunables {
     reconnect_interval: Duration,
 }
 
+/// 平台下发的间隔上下限（秒）。上限防止 `ping_interval * 2` / `Instant + interval`
+/// 溢出 panic，也防止被极端值拖成“永远不 ping”。
+const MIN_INTERVAL_SECS: u64 = 1;
+const MAX_INTERVAL_SECS: u64 = 600;
+
+fn clamp_interval_secs(secs: u64) -> u64 {
+    secs.clamp(MIN_INTERVAL_SECS, MAX_INTERVAL_SECS)
+}
+
 impl Tunables {
     fn from_endpoint(ep: &FeishuEndpoint) -> Self {
         Self {
-            ping_interval: Duration::from_secs(ep.ping_interval_secs.max(1)),
-            reconnect_interval: Duration::from_secs(ep.reconnect_interval_secs.max(1)),
+            ping_interval: Duration::from_secs(clamp_interval_secs(ep.ping_interval_secs)),
+            reconnect_interval: Duration::from_secs(clamp_interval_secs(
+                ep.reconnect_interval_secs,
+            )),
         }
     }
 }
@@ -137,6 +148,8 @@ pub async fn run_connection_loop(
 
     let mut backoff = MIN_BACKOFF;
     let mut had_connection = false;
+    // 去重环必须跨重连保留：平台在连接断开后会重推未确认的事件。
+    let mut seen_events = DedupeRing::default();
 
     loop {
         if cancel.is_cancelled() {
@@ -165,6 +178,7 @@ pub async fn run_connection_loop(
         let outcome = run_session(
             &endpoint,
             &mut tunables,
+            &mut seen_events,
             &mut backoff,
             &mut had_connection,
             &cfg,
@@ -215,6 +229,7 @@ pub async fn run_connection_loop(
 async fn run_session(
     endpoint: &FeishuEndpoint,
     tunables: &mut Tunables,
+    seen_events: &mut DedupeRing,
     backoff: &mut Duration,
     had_connection: &mut bool,
     cfg: &FeishuClientConfig,
@@ -239,7 +254,13 @@ async fn run_session(
 
     let (mut sink, mut read) = ws.split();
     let device_id = query_param(&endpoint.url, "device_id");
-    let mut processor = EventProcessor::new(handler, runtime, bot_open_id, cfg.split_packet_ttl);
+    let mut processor = EventProcessor::new(
+        handler,
+        runtime,
+        bot_open_id,
+        cfg.split_packet_ttl,
+        seen_events,
+    );
 
     let mut read_timeout = read_timeout_for(tunables.ping_interval);
     let mut read_deadline = tokio::time::Instant::now() + read_timeout;
@@ -292,14 +313,16 @@ async fn run_session(
                     METHOD_CONTROL => {
                         if let Some(update) = control_update(&frame) {
                             if let Some(secs) = update.ping_interval_secs {
-                                tunables.ping_interval = Duration::from_secs(secs);
+                                tunables.ping_interval =
+                                    Duration::from_secs(clamp_interval_secs(secs));
                                 let now = tokio::time::Instant::now();
                                 next_ping = now + tunables.ping_interval;
                                 read_timeout = read_timeout_for(tunables.ping_interval);
                                 read_deadline = now + read_timeout;
                             }
                             if let Some(secs) = update.reconnect_interval_secs {
-                                tunables.reconnect_interval = Duration::from_secs(secs);
+                                tunables.reconnect_interval =
+                                    Duration::from_secs(clamp_interval_secs(secs));
                             }
                             tracing::debug!(
                                 ping_secs = tunables.ping_interval.as_secs(),
@@ -343,7 +366,9 @@ async fn send_ack(
 }
 
 fn read_timeout_for(ping_interval: Duration) -> Duration {
-    ping_interval * 2 + READ_TIMEOUT_SLACK
+    ping_interval
+        .saturating_mul(2)
+        .saturating_add(READ_TIMEOUT_SLACK)
 }
 
 fn ping_frame(endpoint: &FeishuEndpoint, device_id: Option<&str>) -> Frame {
@@ -436,7 +461,8 @@ struct EventProcessor<'a> {
     bot_open_id: Option<&'a str>,
     split_packet_ttl: Duration,
     chunks: HashMap<String, ChunkAssembly>,
-    seen_events: DedupeRing,
+    /// 跨重连保留的 `event_id` 去重环（由 `run_connection_loop` 持有并借用）。
+    seen_events: &'a mut DedupeRing,
 }
 
 impl<'a> EventProcessor<'a> {
@@ -445,6 +471,7 @@ impl<'a> EventProcessor<'a> {
         runtime: &'a Arc<ConnectorRuntimeState>,
         bot_open_id: Option<&'a str>,
         split_packet_ttl: Duration,
+        seen_events: &'a mut DedupeRing,
     ) -> Self {
         Self {
             handler,
@@ -452,7 +479,7 @@ impl<'a> EventProcessor<'a> {
             bot_open_id,
             split_packet_ttl,
             chunks: HashMap::new(),
-            seen_events: DedupeRing::default(),
+            seen_events,
         }
     }
 
@@ -1221,6 +1248,60 @@ mod tests {
             1,
             "同一 event_id 只回调一次"
         );
+        cancel.cancel();
+        let _ = tokio::time::timeout(Duration::from_secs(5), task).await;
+    }
+
+    /// 平台下发的 ping 间隔必须有上下界，否则 `ping_interval * 2` 会溢出 panic。
+    #[test]
+    fn ping_interval_is_clamped_from_below_and_above() {
+        assert_eq!(clamp_interval_secs(0), 1);
+        assert_eq!(clamp_interval_secs(1), 1);
+        assert_eq!(clamp_interval_secs(90), 90);
+        assert_eq!(clamp_interval_secs(600), 600);
+        assert_eq!(clamp_interval_secs(u64::MAX), 600);
+        // 极端 interval 也不能让 read_timeout 溢出
+        let _ = read_timeout_for(Duration::from_secs(u64::MAX));
+    }
+
+    /// 去重环跨重连保留：服务端重连后重推同一 `event_id` 不得二次触发 handler。
+    #[tokio::test]
+    async fn duplicate_event_id_after_reconnect_is_still_deduped() {
+        let (url, server) = spawn_fake_wss().await;
+        let base = fake_http(url, 15).await;
+        let http = Arc::new(FeishuHttp::with_base(base));
+        let recorder = Arc::new(RecordingHandler::default());
+        let runtime = Arc::new(ConnectorRuntimeState::default());
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(run_connection_loop(
+            http,
+            cfg(),
+            recorder.clone(),
+            runtime.clone(),
+            cancel.clone(),
+        ));
+
+        server
+            .push_frame(message_frame("om_reconn", "ou_alice", "oc_dm"))
+            .await;
+        wait_until(|| !recorder.messages.lock().unwrap().is_empty()).await;
+        let _ = server.next_client_frame().await.expect("first ack");
+        assert_eq!(recorder.messages.lock().unwrap().len(), 1);
+
+        // 断开 → 客户端重连（connections 计数增加），再重推同一事件。
+        server.close_connection().await;
+        wait_until(|| runtime.reconnects.load(Ordering::SeqCst) >= 1).await;
+        wait_until(|| server.connections.load(Ordering::SeqCst) >= 2).await;
+        server
+            .push_frame(message_frame("om_reconn", "ou_alice", "oc_dm"))
+            .await;
+        let _ = server.next_client_frame().await.expect("duplicate ack");
+        assert_eq!(
+            recorder.messages.lock().unwrap().len(),
+            1,
+            "重连后重推同一 event_id 必须仍被去重"
+        );
+
         cancel.cancel();
         let _ = tokio::time::timeout(Duration::from_secs(5), task).await;
     }
