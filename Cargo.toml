@@ -142,8 +142,11 @@ serial_test = "3"
 tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect", "handshake"] }
 
 [features]
-default = ["i18n", "daemon", "bundled-skills", "connector-feishu"]
-# IM connector：飞书长连接（WSS + 手写 protobuf 帧）。仅 release 增量 >500KB 时才移出 default。
+default = ["i18n", "daemon", "bundled-skills"]
+# IM connector：飞书长连接（WSS + 手写 protobuf 帧）。
+# 移出 default：开启后 release 二进制增量约 +1.1MB（37.78MB → 38.92MB），
+# 超出 AGENTS.md 的 500KB 预算；关闭时增量约 +317KB（≤500KB）。
+# 需要飞书 connector 时用 `--features connector-feishu` 构建（见 docs/CONNECTORS.md）。
 connector-feishu = ["dep:tokio-tungstenite"]
 wasm = ["wasm-bindgen", "wasm-bindgen-futures", "js-sys", "web-sys"]
 daemon = ["axum", "tower", "tower-http", "tokio-stream", "rust-embed"]
