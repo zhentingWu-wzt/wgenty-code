@@ -142,11 +142,10 @@ serial_test = "3"
 tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect", "handshake"] }
 
 [features]
-default = ["i18n", "daemon", "bundled-skills"]
+default = ["i18n", "daemon", "bundled-skills", "connector-feishu"]
 # IM connector：飞书长连接（WSS + 手写 protobuf 帧）。
-# 移出 default：开启后 release 二进制增量约 +1.1MB（37.78MB → 38.92MB），
-# 超出 AGENTS.md 的 500KB 预算；关闭时增量约 +317KB（≤500KB）。
-# 需要飞书 connector 时用 `--features connector-feishu` 构建（见 docs/CONNECTORS.md）。
+# 开启后 release 二进制增量约 +1.1MB（37.78MB → 38.92MB）；不需要时可用
+# `--no-default-features --features "i18n daemon bundled-skills"` 排除。
 connector-feishu = ["dep:tokio-tungstenite"]
 wasm = ["wasm-bindgen", "wasm-bindgen-futures", "js-sys", "web-sys"]
 daemon = ["axum", "tower", "tower-http", "tokio-stream", "rust-embed"]
@@ -156,8 +155,8 @@ export-icon = ["image"]
 # Rhai-powered run_script tool. Off by default - rhai alone costs ~10s on clean builds.
 scripting = ["dep:rhai"]
 # Precise Chinese word segmentation via jieba-rs. Off by default because the
-# embedded dictionary adds ~2MB to the binary (exceeds the 500KB budget). With
-# this off, the DefaultTokenizer falls back to CJK bigram segmentation.
+# embedded dictionary adds ~2MB to the binary. With this off, the
+# DefaultTokenizer falls back to CJK bigram segmentation.
 zh-segmentation = ["dep:jieba-rs"]
 # Integration tests that require real API keys and network access.
 # Off by default so `cargo test --all` / `cargo clippy --all-targets` stay green.

@@ -41,12 +41,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     新增 `wgenty-code connector status|enable|disable` CLI；Web 新增 Connectors 面板
     （顶栏入口 + `#/connectors` 深链 + 页码互斥）展示状态、enable 开关与最近 20 条审计；
     TUI/Web 的 session 来源识别 `origin = connector:<platform>` 显示 `Feishu · <chat>`。
-  - feature `connector-feishu`（`dep:tokio-tungstenite`，启用 `rustls-tls-native-roots`）：
-    因开启后 release 二进制约 +1.1MB（37.78MB → 38.92MB）超出 500KB 预算，**移出
-    default**；默认构建约 +317KB（≤500KB）。需 `--features connector-feishu` 构建后才
-    启用飞书平台，否则 `enable` 只 warn。配置 `integrations.connectors.feishu` 全部
-    serde default（`enabled=false, app_id_ref, app_secret_ref, allow_users,
-    allow_chats, display_names, permission_mode: null, api_base: null`）。
+  - feature `connector-feishu`（`dep:tokio-tungstenite`，启用 `rustls-tls-native-roots`），
+    **在 `default` 内**，开启后 release 二进制约 +1.1MB（37.78MB → 38.92MB）；不需要时可用
+    `--no-default-features --features "i18n daemon bundled-skills"` 排除（不含飞书平台，
+    此时 `enable` 只 warn）。配置 `integrations.connectors.feishu` 全部 serde default
+    （`enabled=false, app_id_ref, app_secret_ref, allow_users, allow_chats,
+    display_names, permission_mode: null, api_base: null`）。
 
 - `feat(daemon): automation scheduler with cron, precheck, missed-run grace and run history`
 

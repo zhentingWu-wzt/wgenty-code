@@ -5,18 +5,18 @@ wgenty session and answer its questions/approvals without a terminal.
 The first built-in platform is **Feishu (Lark)** over the long connection
 (outbound WebSocket — no inbound port, no public webhook URL).
 
-**Opt-in build feature:** the Feishu connector is compiled behind
-`connector-feishu`, which is **not** in `default` because enabling it grows
-the release binary by ~1.1 MB (37.78 MB → 38.92 MB, over the 500 KB budget).
-Build with `--features connector-feishu` to use it:
+**Build feature:** the Feishu connector is compiled behind `connector-feishu`,
+which **is** in `default` (so a normal build includes it). It adds ~1.1 MB to
+the release binary (37.78 MB → 38.92 MB); to build without it, exclude the
+feature:
 
 ```bash
-cargo build --release --features connector-feishu
+cargo build --release --no-default-features --features "i18n daemon bundled-skills"
 ```
 
-The rest of the framework (session mapping, audit, card pump, HTTP/CLI/Web
-status) compiles without the feature; `enable` then warns that the platform is
-not compiled in.
+Without the feature the rest of the framework (session mapping, audit, card
+pump, HTTP/CLI/Web status) still compiles; `enable` then warns that the
+platform is not compiled in.
 
 ## Architecture
 

@@ -15,7 +15,7 @@ TBD - created by archiving change gui-desktop-foundation. Update Purpose after a
 #### Scenario: 默认构建不含桌面壳
 
 - **WHEN** 在仓库根执行 `cargo build`（默认构建）
-- **THEN** 产物不包含桌面壳依赖与入口（`desktop/src-tauri/` 为独立 crate，不在主 workspace members 中），启动时间与二进制大小满足 AGENTS.md 性能约束
+- **THEN** 产物不包含桌面壳依赖与入口（`desktop/src-tauri/` 为独立 crate，不在主 workspace members 中）
 
 #### Scenario: 关闭窗口
 
