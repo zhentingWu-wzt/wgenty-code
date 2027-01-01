@@ -15,7 +15,7 @@ BUSL-1.1 engine is used.
   `--message-format=json` injection.
 - Git: `status`, `log`, `diff`, `show`, `branch`, `stash list`,
   `worktree list`.
-- Cargo: `build`, `check`, `test`, `clippy`.
+- Cargo: `build`, `check`, `test`, `clippy`, `install`, `nextest`.
 - Declarative TOML engine with all 62 Apache-2.0 rule files and inline
   tests embedded under `src/rtk/rules/`.
 - JavaScript/TypeScript: `npm`/`npx`, `tsc`, `vitest`/`jest`, `prettier`,
@@ -26,6 +26,8 @@ BUSL-1.1 engine is used.
 - .NET/JVM/PHP: `dotnet build`, `dotnet test`, Maven/Gradle build output,
   `phpunit`, `phpstan`, `pint`, `artisan`, `php -l`.
 - Data/cloud: `psql` table compaction and AWS CLI JSON output.
+- Containers: `docker ps`/`docker images` table compaction and `kubectl`
+  JSON/table compaction.
 - System/JSON/search: `jq`, `tree`, `wc`, `ls`, `grep`/`rg`/`ag`, compact
   and schema JSON rendering, and `file_read` compact full-file JSON.
 - Integration: `run_shell_command`, completed `background` results,
@@ -41,7 +43,7 @@ BUSL-1.1 engine is used.
   argument-injection plans, Scala `sbt`, remaining JavaScript
   package-manager commands, and remaining Python tools.
 - Cloud/container filters and their safe argument-injection plans
-  (`gh`, `glab`, `docker`, `kubectl`, remaining `aws` subcommands, etc.).
+  (`gh`, `glab`, richer `docker`/`kubectl`, remaining `aws` subcommands, etc.).
 - Streaming/live filtering for `start_shell_session` mid-run chunks and
   `write_stdin` (currently completed sessions are filtered only).
 - Additional native file/search tool adapters and broader coverage

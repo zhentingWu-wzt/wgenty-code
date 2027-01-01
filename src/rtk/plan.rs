@@ -103,6 +103,16 @@ pub enum CommandKind {
     Psql,
     /// `aws` output.
     Aws,
+    /// `docker ps` output.
+    DockerPs,
+    /// `docker images` / compose output.
+    Docker,
+    /// `kubectl` output.
+    Kubectl,
+    /// `cargo install` output.
+    CargoInstall,
+    /// `cargo nextest` output.
+    CargoNextest,
 }
 
 impl CommandKind {
@@ -155,6 +165,11 @@ impl CommandKind {
             CommandKind::Artisan => "artisan",
             CommandKind::Psql => "psql",
             CommandKind::Aws => "aws",
+            CommandKind::DockerPs => "docker ps",
+            CommandKind::Docker => "docker",
+            CommandKind::Kubectl => "kubectl",
+            CommandKind::CargoInstall => "cargo install",
+            CommandKind::CargoNextest => "cargo nextest",
         }
     }
 }

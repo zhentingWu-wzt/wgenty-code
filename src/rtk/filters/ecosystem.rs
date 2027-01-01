@@ -681,6 +681,207 @@ fn compact_aws_json(value: &Value, depth: usize) -> String {
     }
 }
 
+// ── docker / kubectl ────────────────────────────────────────────────────
+
+fn compact_ports(ports: &str) -> String {
+    let cleaned = ports.trim();
+    if cleaned.is_empty() || cleaned == "-" {
+        return "-".to_string();
+    }
+    let mut tcp: Vec<String> = Vec::new();
+    let mut udp: Vec<String> = Vec::new();
+    for entry in cleaned.split(',') {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        let (port, proto) = match entry.rsplit_once('/') {
+            Some((port, proto)) => (port, proto),
+            None => (entry, "tcp"),
+        };
+        if proto.eq_ignore_ascii_case("udp") {
+            if !udp.contains(&port.to_string()) {
+                udp.push(port.to_string());
+            }
+        } else if !tcp.contains(&port.to_string()) {
+            tcp.push(port.to_string());
+        }
+    }
+    let mut out = tcp.join(",");
+    if !udp.is_empty() {
+        if !out.is_empty() {
+            out.push(',');
+        }
+        out.push_str(&udp.join(","));
+        out.push_str("/udp");
+    }
+    if out.is_empty() {
+        "-".to_string()
+    } else {
+        out
+    }
+}
+
+/// Filter `docker ps` default table output without re-running docker.
+pub(crate) fn filter_docker_ps_output(output: &str) -> String {
+    let clean = strip_ansi(output);
+    let lines: Vec<&str> = clean
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    if lines.is_empty() {
+        return "docker ps: No containers".to_string();
+    }
+    let header = lines[0];
+    let header_upper = header.to_uppercase();
+    if !header_upper.contains("CONTAINER") || !header_upper.contains("IMAGE") {
+        return clean.trim().to_string();
+    }
+    let mut containers = Vec::new();
+    for line in lines.iter().skip(1) {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 5 {
+            continue;
+        }
+        let id = parts[0];
+        let image = parts[1];
+        let name = parts[parts.len() - 1];
+        let status_index = parts.iter().position(|part| {
+            part.starts_with("Up")
+                || part.starts_with("Exited")
+                || part.starts_with("Created")
+                || part.starts_with("Restarting")
+                || part.starts_with("Dead")
+        });
+        let ports_index = parts.iter().position(|part| {
+            part.contains('/') || part.contains("->") || part.starts_with("0.0.0.0")
+        });
+        let status_start = status_index.unwrap_or(2);
+        let content_end = parts.len().saturating_sub(1); // exclude name
+        let ports_and_after_start = ports_index
+            .filter(|idx| *idx > status_start && *idx < content_end)
+            .unwrap_or(content_end);
+        let status_end = ports_and_after_start.max(status_start);
+        let status = if status_end > status_start {
+            parts[status_start..status_end].join(" ")
+        } else {
+            parts[status_start..content_end.min(parts.len())].join(" ")
+        };
+        let short_image = image.rsplit('/').next().unwrap_or(image);
+        let ports = if let Some(index) = ports_index {
+            if index < content_end {
+                compact_ports(parts[index])
+            } else {
+                "-".to_string()
+            }
+        } else {
+            "-".to_string()
+        };
+        containers.push(format!(
+            "  {} {} ({}) {} [{}]",
+            &id[..id.len().min(12)],
+            name,
+            short_image,
+            status,
+            ports
+        ));
+    }
+    if containers.is_empty() {
+        return clean.trim().to_string();
+    }
+    let mut result = format!("[docker] {} containers:", containers.len());
+    for line in containers.iter().take(20) {
+        result.push('\n');
+        result.push_str(line);
+    }
+    if containers.len() > 20 {
+        result.push_str(&format!("\n  … +{} more", containers.len() - 20));
+    }
+    result
+}
+
+/// Compact kubectl JSON output (pods/services/get -o json).
+pub(crate) fn filter_kubectl_output(output: &str) -> String {
+    let trimmed = output.trim_start_matches('\u{feff}');
+    if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+        return compact_k8s_json(&value, 0);
+    }
+    let clean = strip_ansi(output);
+    let mut lines = Vec::new();
+    for line in clean.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed == "NAME"
+            || trimmed.starts_with("NAMESPACE")
+            || trimmed.starts_with("No resources found")
+        {
+            lines.push(trimmed.to_string());
+            continue;
+        }
+        if trimmed
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
+        {
+            lines.push(trimmed.to_string());
+        }
+    }
+    if lines.is_empty() {
+        clean.trim().to_string()
+    } else {
+        lines.join("\n")
+    }
+}
+
+fn compact_k8s_json(value: &Value, depth: usize) -> String {
+    let indent = "  ".repeat(depth);
+    match value {
+        Value::Array(items) => {
+            if items.is_empty() {
+                format!("{indent}[]")
+            } else if items.len() > 20 {
+                let first = compact_k8s_json(&items[0], depth + 1);
+                format!(
+                    "{indent}[{},\n{indent}  … +{} more items]",
+                    first.trim_start(),
+                    items.len() - 1
+                )
+            } else {
+                let rendered: Vec<String> = items
+                    .iter()
+                    .map(|item| compact_k8s_json(item, depth + 1))
+                    .collect();
+                format!("{indent}[\n{}\n{indent}]", rendered.join(",\n"))
+            }
+        }
+        Value::Object(map) => {
+            if map.is_empty() {
+                format!("{indent}{{}}")
+            } else {
+                let mut keys: Vec<_> = map.keys().collect();
+                keys.sort();
+                let mut lines = Vec::new();
+                for (index, key) in keys.iter().enumerate() {
+                    if index >= 30 {
+                        lines.push(format!("{indent}  … +{} more keys", keys.len() - index));
+                        break;
+                    }
+                    let rendered = compact_k8s_json(&map[*key], depth + 1);
+                    if rendered.contains('\n') {
+                        lines.push(format!("{indent}  {key}:\n{rendered}"));
+                    } else {
+                        lines.push(format!("{indent}  {key}: {}", rendered.trim()));
+                    }
+                }
+                format!("{indent}{{\n{}\n{indent}}}", lines.join(",\n"))
+            }
+        }
+        other => format!("{indent}{other}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -746,5 +947,22 @@ mod tests {
         let filtered = filter_aws_json_output(output);
         assert!(filtered.contains("Reservations"));
         assert!(filtered.contains("InstanceId"));
+    }
+
+    #[test]
+    fn docker_ps_table_is_compacted() {
+        let output = "CONTAINER ID   IMAGE          COMMAND   CREATED      STATUS          PORTS     NAMES\nabc123def456   nginx:latest   nginx     2 hours ago  Up 2 hours      80/tcp    web\n";
+        let filtered = filter_docker_ps_output(output);
+        assert!(filtered.contains("[docker] 1 containers"));
+        assert!(filtered.contains("abc123def456"));
+        assert!(filtered.contains("web"));
+    }
+
+    #[test]
+    fn kubectl_json_is_compacted() {
+        let output = r#"{"items":[{"metadata":{"name":"web"},"status":{"phase":"Running"}}]}"#;
+        let filtered = filter_kubectl_output(output);
+        assert!(filtered.contains("metadata"));
+        assert!(filtered.contains("Running"));
     }
 }

@@ -27,6 +27,8 @@ CLI installer, or `engine/` code. No BUSL-1.1 source is included.
 | `src/cmds/{dotnet/dotnet_cmd,jvm/mvn_cmd,jvm/gradle_cmd}.rs` | `src/rtk/filters/ecosystem.rs` | adapted | Pure .NET build/test and Maven/Gradle output compaction; no binary-log or JSON flag injection in this batch. |
 | `src/cmds/php/{phpunit,phpstan,pint,artisan,php}_cmd.rs` | `src/rtk/filters/ecosystem.rs` | adapted | Pure PHPUnit/PHPStan/Pint/Artisan/PHP lint output filters. |
 | `src/cmds/cloud/{psql_cmd,aws_cmd}.rs` | `src/rtk/filters/ecosystem.rs` | adapted | Pure psql table compaction and AWS CLI JSON folding; no AWS flag injection. |
+| `src/cmds/cloud/container.rs` | `src/rtk/filters/ecosystem.rs` | adapted | Pure `docker ps` table parsing and `kubectl` JSON/table compaction; no re-execution of Docker/Kubectl. |
+| `src/cmds/rust/cargo_cmd.rs` (`install`, `nextest`) | `src/rtk/filters/cargo.rs` | adapted | Pure install summary/error and nextest summary/failure filters. |
 | `src/core/filter.rs` (JSON portion used by `file_read`) | `src/rtk/filters/system.rs`, `src/tools/filesystem/file_read.rs` | adapted | Full-file `.json` reads can use compact/recall behavior; ranged reads and non-JSON files stay unchanged. |
 
 The remaining Rust modules in `src/rtk/` (`config`, `plan`, `execute`, `recall`,

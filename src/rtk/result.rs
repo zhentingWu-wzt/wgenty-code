@@ -166,6 +166,11 @@ pub fn filter(
         CommandKind::Artisan => ecosystem_filter::filter_artisan_output(&input),
         CommandKind::Psql => ecosystem_filter::filter_psql_output(&input),
         CommandKind::Aws => ecosystem_filter::filter_aws_json_output(&input),
+        CommandKind::DockerPs => ecosystem_filter::filter_docker_ps_output(&input),
+        CommandKind::Docker => ecosystem_filter::filter_docker_ps_output(&input),
+        CommandKind::Kubectl => ecosystem_filter::filter_kubectl_output(&input),
+        CommandKind::CargoInstall => cargo_filter::filter_cargo_install(&input),
+        CommandKind::CargoNextest => cargo_filter::filter_cargo_nextest(&input),
     };
     if filtered.trim().is_empty() {
         return None;

@@ -225,6 +225,8 @@ fn classify(tokens: &[Token]) -> Option<CommandKind> {
             (TokenKind::Arg, "build") => CommandKind::CargoBuild,
             (TokenKind::Arg, "check") => CommandKind::CargoCheck,
             (TokenKind::Arg, "clippy") => CommandKind::CargoClippy,
+            (TokenKind::Arg, "install") => CommandKind::CargoInstall,
+            (TokenKind::Arg, "nextest") => CommandKind::CargoNextest,
             _ => return None,
         },
         "npm" => CommandKind::Npm,
@@ -314,6 +316,12 @@ fn classify(tokens: &[Token]) -> Option<CommandKind> {
         },
         "psql" => CommandKind::Psql,
         "aws" => CommandKind::Aws,
+        "docker" => match args.next().map(|t| t.value.as_str()) {
+            Some("ps") => CommandKind::DockerPs,
+            Some("images") | Some("build") | Some("logs") | Some("compose") => CommandKind::Docker,
+            _ => return None,
+        },
+        "kubectl" => CommandKind::Kubectl,
         _ => {
             let source = match tokens.first() {
                 Some(first) if tokens.len() > 1 => {
@@ -670,6 +678,14 @@ pub(crate) mod tests {
             kinds(&plan_of("git worktree list")),
             [CommandKind::GitWorktreeList]
         );
+        assert_eq!(
+            kinds(&plan_of("cargo install ripgrep")),
+            [CommandKind::CargoInstall]
+        );
+        assert_eq!(
+            kinds(&plan_of("cargo nextest run")),
+            [CommandKind::CargoNextest]
+        );
         assert_eq!(kinds(&plan_of("deno test")), [CommandKind::Deno]);
         assert_eq!(kinds(&plan_of("next build")), [CommandKind::NextBuild]);
         assert_eq!(kinds(&plan_of("ng build")), [CommandKind::NgBuild]);
@@ -688,6 +704,9 @@ pub(crate) mod tests {
         assert_eq!(kinds(&plan_of("php artisan test")), [CommandKind::Artisan]);
         assert_eq!(kinds(&plan_of("psql -c 'select 1'")), [CommandKind::Psql]);
         assert_eq!(kinds(&plan_of("aws s3 ls")), [CommandKind::Aws]);
+        assert_eq!(kinds(&plan_of("docker ps -a")), [CommandKind::DockerPs]);
+        assert_eq!(kinds(&plan_of("docker images")), [CommandKind::Docker]);
+        assert_eq!(kinds(&plan_of("kubectl get pods")), [CommandKind::Kubectl]);
         assert!(plan("go run .").is_none());
     }
 

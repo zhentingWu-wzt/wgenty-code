@@ -35,6 +35,13 @@ static BLOCK_END_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     .expect("valid block end regex")
 });
 
+static NEXTEST_SUMMARY_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(
+        r"Summary \[\s*([\d.]+)s\]\s+(\d+) tests? run:\s+(\d+) passed(?:\s+\([^)]*\))?(?:,\s+(\d+) failed)?(?:,\s+(\d+) exec failed)?(?:,\s+(\d+) timed out)?(?:,\s+(\d+) skipped)?",
+    )
+    .expect("valid nextest summary regex")
+});
+
 fn strip_ansi(input: &str) -> String {
     ANSI_RE.replace_all(input, "").into_owned()
 }
@@ -526,6 +533,258 @@ pub(crate) fn filter_cargo_clippy(output: &str, exit_code: i32) -> String {
     result.trim().to_string()
 }
 
+/// Pure `cargo install` filter: keep crate identity, install result, warnings,
+/// and bounded error blocks; drop dependency compilation/download noise.
+pub(crate) fn filter_cargo_install(output: &str) -> String {
+    let clean = strip_ansi(output);
+    let mut errors: Vec<String> = Vec::new();
+    let mut current_error: Vec<String> = Vec::new();
+    let mut in_error = false;
+    let mut compiled = 0usize;
+    let mut installed_crate = String::new();
+    let mut installed_version = String::new();
+    let mut replaced_lines: Vec<String> = Vec::new();
+    let mut already_installed = None::<String>;
+
+    for line in clean.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("Compiling") {
+            compiled += 1;
+            continue;
+        }
+        if trimmed.starts_with("Downloading")
+            || trimmed.starts_with("Downloaded")
+            || trimmed.starts_with("Locking")
+            || trimmed.starts_with("Updating")
+            || trimmed.starts_with("Adding")
+            || trimmed.starts_with("Finished")
+            || trimmed.starts_with("Blocking waiting for file lock")
+        {
+            continue;
+        }
+        if trimmed.starts_with("Installing") {
+            let rest = trimmed.trim_start_matches("Installing").trim();
+            if !rest.is_empty() && !rest.starts_with('/') {
+                if let Some((name, version)) = rest.split_once(' ') {
+                    installed_crate = name.to_string();
+                    installed_version = version.trim().trim_start_matches('v').to_string();
+                } else {
+                    installed_crate = rest.to_string();
+                }
+            }
+            continue;
+        }
+        if trimmed.starts_with("Installed") && installed_crate.is_empty() {
+            let rest = trimmed.trim_start_matches("Installed").trim();
+            let mut parts = rest.split_whitespace();
+            if let (Some(name), Some(version)) = (parts.next(), parts.next()) {
+                installed_crate = name.to_string();
+                installed_version = version.to_string();
+            }
+            continue;
+        }
+        if trimmed.starts_with("Replacing") || trimmed.starts_with("Replaced") {
+            replaced_lines.push(trimmed.to_string());
+            continue;
+        }
+        if trimmed.starts_with("Ignored package") {
+            already_installed = Some(trimmed.to_string());
+            continue;
+        }
+        if line.starts_with("warning:") {
+            if !(line.contains("generated") && line.contains("warning")) {
+                replaced_lines.push(line.to_string());
+            }
+            continue;
+        }
+        if line.starts_with("error[") || line.starts_with("error:") {
+            if line.contains("aborting due to") || line.contains("could not compile") {
+                continue;
+            }
+            if in_error && !current_error.is_empty() {
+                errors.push(current_error.join("\n"));
+                current_error.clear();
+            }
+            in_error = true;
+            current_error.push(line.to_string());
+        } else if in_error {
+            if line.trim().is_empty() && current_error.len() > 3 {
+                errors.push(current_error.join("\n"));
+                current_error.clear();
+                in_error = false;
+            } else {
+                current_error.push(line.to_string());
+            }
+        }
+    }
+    if !current_error.is_empty() {
+        errors.push(current_error.join("\n"));
+    }
+
+    if let Some(ignored) = already_installed {
+        let info = ignored.split('`').nth(1).unwrap_or(&ignored);
+        return format!("cargo install: {} already installed", info);
+    }
+    let crate_info = if installed_crate.is_empty() {
+        String::new()
+    } else if installed_version.is_empty() {
+        installed_crate.clone()
+    } else {
+        format!("{installed_crate} {installed_version}")
+    };
+    let deps_info = if compiled > 0 {
+        format!(", {compiled} deps compiled")
+    } else {
+        String::new()
+    };
+    if !errors.is_empty() {
+        let mut result = if crate_info.is_empty() {
+            format!(
+                "cargo install: {} error{}{}\n",
+                errors.len(),
+                if errors.len() == 1 { "" } else { "s" },
+                deps_info
+            )
+        } else {
+            format!(
+                "cargo install {crate_info}: {} error{}{}\n",
+                errors.len(),
+                if errors.len() == 1 { "" } else { "s" },
+                deps_info
+            )
+        };
+        for error in errors.iter().take(CAP_ERRORS) {
+            result.push_str(error);
+            result.push('\n');
+        }
+        return result.trim().to_string();
+    }
+    let mut result = String::new();
+    if !crate_info.is_empty() {
+        result.push_str(&format!("cargo install {crate_info}: installed{deps_info}"));
+    } else {
+        result.push_str("cargo install: completed");
+    }
+    for line in replaced_lines.iter().take(5) {
+        result.push('\n');
+        result.push_str(line);
+    }
+    result
+}
+
+/// Pure `cargo nextest` filter: summary plus failed test headers/error lines.
+pub(crate) fn filter_cargo_nextest(output: &str) -> String {
+    let clean = strip_ansi(output);
+    let mut failures: Vec<String> = Vec::new();
+    let mut in_failure = false;
+    let mut current_failure: Vec<String> = Vec::new();
+    let mut summary = None::<String>;
+    let mut past_summary = false;
+    for line in clean.lines() {
+        let trimmed = line.trim();
+        if past_summary {
+            continue;
+        }
+        if trimmed.starts_with("Compiling")
+            || trimmed.starts_with("Downloading")
+            || trimmed.starts_with("Finished")
+            || trimmed.starts_with("Locking")
+            || trimmed.starts_with("Updating")
+            || trimmed.starts_with("────")
+        {
+            continue;
+        }
+        if trimmed.starts_with("Starting") {
+            continue;
+        }
+        let is_failure = trimmed.starts_with("FAIL")
+            || trimmed.starts_with("TIMEOUT")
+            || trimmed.starts_with("TMT")
+            || trimmed.contains(" FAIL [")
+            || trimmed.contains(" TIMEOUT [")
+            || trimmed.contains(" TMT [");
+        let is_pass = trimmed.starts_with("PASS") || trimmed.contains(" PASS [");
+        if is_failure || is_pass {
+            if !current_failure.is_empty() {
+                failures.push(current_failure.join("\n").trim_end().to_string());
+                current_failure.clear();
+            }
+            in_failure = is_failure;
+            if is_failure {
+                current_failure.push(trimmed.to_string());
+            }
+            continue;
+        }
+        if trimmed.starts_with("Summary") {
+            summary = Some(trimmed.to_string());
+            past_summary = true;
+            if !current_failure.is_empty() {
+                failures.push(current_failure.join("\n").trim_end().to_string());
+                current_failure.clear();
+            }
+            in_failure = false;
+            continue;
+        }
+        if in_failure {
+            if trimmed.is_empty() && current_failure.len() > 2 {
+                failures.push(current_failure.join("\n").trim_end().to_string());
+                current_failure.clear();
+                in_failure = false;
+            } else {
+                current_failure.push(line.to_string());
+            }
+        }
+    }
+    if !current_failure.is_empty() {
+        failures.push(current_failure.join("\n").trim_end().to_string());
+    }
+
+    let mut result = String::new();
+    if let Some(summary) = &summary {
+        if let Some(caps) = NEXTEST_SUMMARY_RE.captures(summary) {
+            let ran = &caps[2];
+            let passed = &caps[3];
+            let failed = caps.get(4).map(|m| m.as_str()).unwrap_or("0");
+            let mut line = format!("cargo nextest: {passed} passed, {failed} failed ({ran} run)");
+            if let Some(skipped) = caps.get(7) {
+                if skipped.as_str() != "0" {
+                    line.push_str(&format!(", {} skipped", skipped.as_str()));
+                }
+            }
+            result.push_str(&line);
+        } else {
+            result.push_str(summary);
+        }
+    } else if failures.is_empty() {
+        return "ok".to_string();
+    }
+    for failure in failures.iter().take(CAP_WARNINGS) {
+        result.push('\n');
+        let mut lines = failure.lines();
+        if let Some(header) = lines.next() {
+            result.push_str(header);
+        }
+        for line in lines.take(4) {
+            let trimmed = line.trim();
+            if trimmed.starts_with("stderr:")
+                || trimmed.starts_with("assert")
+                || trimmed.starts_with("Error")
+                || trimmed.starts_with("---- ")
+                || trimmed.contains("panicked")
+            {
+                result.push_str(&format!("\n  {}", truncate_chars(trimmed, 120)));
+            }
+        }
+    }
+    if failures.len() > CAP_WARNINGS {
+        result.push_str(&format!(
+            "\n… +{} more failures",
+            failures.len() - CAP_WARNINGS
+        ));
+    }
+    result.trim_end().to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -641,5 +900,35 @@ warning: unnecessary clone
         let output = r#"{"reason":"compiler-message","message":{"level":"error","message":"boom","rendered":"\u001b[31merror: boom\u001b[0m"}}"#;
         let filtered = filter_cargo_build(output, "build", 1);
         assert!(filtered.contains("error: boom"));
+    }
+
+    #[test]
+    fn cargo_install_summary_and_failure() {
+        let ok = "   Compiling serde v1.0\n   Compiling ripgrep v14.0\n    Finished `release` profile\n  Installing ripgrep v14.0.0\n   Replaced /usr/bin/rg\n";
+        let filtered = filter_cargo_install(ok);
+        assert!(filtered.contains("cargo install ripgrep 14.0.0"));
+        assert!(filtered.contains("2 deps compiled"));
+        assert!(!filtered.contains("Compiling"));
+
+        let fail = "error[E0432]: unresolved import `foo`\n  --> src/main.rs:1:5\nerror: could not compile `x` (bin) due to 1 previous error\n";
+        let filtered = filter_cargo_install(fail);
+        assert!(filtered.contains("error[E0432]"));
+    }
+
+    #[test]
+    fn cargo_nextest_summary_and_failure() {
+        let output = "\
+    Finished test [unoptimized]
+     Running tests/a.rs
+        PASS [0.001s] tests::ok
+        FAIL [0.002s] tests::bad
+  stderr:
+  assertion failed: left == right
+  Summary [0.010s] 2 tests run: 1 passed, 1 failed
+";
+        let filtered = filter_cargo_nextest(output);
+        assert!(filtered.contains("cargo nextest: 1 passed, 1 failed (2 run)"));
+        assert!(filtered.contains("FAIL [0.002s]"));
+        assert!(filtered.contains("assertion failed"));
     }
 }
