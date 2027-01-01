@@ -185,6 +185,32 @@ Maintained for future work — the wire format is the official Go SDK's
 | Card shows "已处理" twice | `*Resolved` trace events trigger a generic update; the precise text comes from the click callback's PATCH. |
 | Turn finished via tool calls looks truncated | `TurnDone{finish_reason:"tool_calls"}` is a round boundary, not a terminal state; the watcher keeps accumulating `ContentDelta` until a terminal `TurnDone`. |
 
+## Live smoke test checklist
+
+This checklist is the manual end-to-end verification that needs a real Feishu
+app and credentials (tasks.md 4.1). Run it after building with
+`--features connector-feishu`.
+
+1. Developer console: create an enterprise self-built app, enable the long
+   connection, subscribe `im.message.receive_v1` and `card.action.trigger`.
+2. Put `app_id` / `app_secret` in `~/.wgenty-code/secrets/` (0600) and point
+   `app_id_ref` / `app_secret_ref` at them (`file:` or `env:`).
+3. `wgenty-code connector enable feishu`; `wgenty-code connector status feishu`
+   should reach `connected`.
+4. DM the bot: a reply arrives; the audit log shows `accepted`.
+5. Group chat: `@bot …` gets a reply; a message without the mention is ignored
+   and audited as `ignored_no_mention`.
+6. Trigger a `ask_user_question` — the question card appears; pick an option —
+   the card updates and TUI/Web Needs you shows it resolved. Multi-select card
+   submits the joined answer.
+7. Trigger a permission ask — the approval card appears; Approve/Deny works and
+   updates the card.
+8. `/new`, `/status`, `/stop`, `/needs` work in the chat.
+9. Disconnect the network briefly — the connector reconnects and `reconnects`
+   increments; no duplicate runs.
+
+Record screenshots or log lines in the PR when checking off tasks.md 4.1.
+
 ## Status & audit queries
 
 ```bash
