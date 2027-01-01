@@ -285,6 +285,8 @@ fn card_json(card: &CardSpec) -> Value {
             .collect();
         elements.push(json!({
             "tag": "form",
+            // 飞书要求 form 必须带非空 name（否则 230099 / 11310 拒绝发卡）。
+            "name": "answer_form",
             "elements": [
                 {
                     "tag": "multi_select_static",
@@ -1683,6 +1685,7 @@ mod tests {
         let card = api.calls("POST", "/open-apis/im/v1/messages")[0].card_content();
         let form = &card["elements"][1];
         assert_eq!(form["tag"], "form");
+        assert_eq!(form["name"], "answer_form", "form 必须带 name（飞书要求）");
         let select = &form["elements"][0];
         assert_eq!(select["tag"], "multi_select_static");
         assert_eq!(select["options"][0]["text"]["content"], "A");
