@@ -25,6 +25,7 @@ BUSL-1.1 engine is used.
 - Ruby: `rspec`, `rubocop`.
 - .NET/JVM/PHP: `dotnet build`, `dotnet test`, Maven/Gradle build output,
   `phpunit`, `phpstan`, `pint`, `artisan`, `php -l`.
+- Scala/JS lint: `sbt test`, `sbt compile`, ESLint JSON output.
 - Data/cloud: `psql` table compaction and AWS CLI JSON output.
 - Containers: `docker ps`/`docker images` table compaction and `kubectl`
   JSON/table compaction.
@@ -40,7 +41,7 @@ BUSL-1.1 engine is used.
   (for example `cargo nextest`, `cargo install`, broader Cargo diagnostic
   flags).
 - Remaining language ecosystems: broader .NET/JVM/Gradle/phpstan
-  argument-injection plans, Scala `sbt`, remaining JavaScript
+  argument-injection plans, remaining JavaScript
   package-manager commands, and remaining Python tools.
 - Cloud/container filters and their safe argument-injection plans
   (`gh`, `glab`, richer `docker`/`kubectl`, remaining `aws` subcommands, etc.).

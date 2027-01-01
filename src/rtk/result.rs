@@ -171,6 +171,9 @@ pub fn filter(
         CommandKind::Kubectl => ecosystem_filter::filter_kubectl_output(&input),
         CommandKind::CargoInstall => cargo_filter::filter_cargo_install(&input),
         CommandKind::CargoNextest => cargo_filter::filter_cargo_nextest(&input),
+        CommandKind::SbtTest => ecosystem_filter::filter_sbt_test_output(&input),
+        CommandKind::SbtCompile => ecosystem_filter::filter_sbt_compile_output(&input),
+        CommandKind::Eslint => ecosystem_filter::filter_eslint_json(&input),
     };
     if filtered.trim().is_empty() {
         return None;

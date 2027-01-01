@@ -113,6 +113,12 @@ pub enum CommandKind {
     CargoInstall,
     /// `cargo nextest` output.
     CargoNextest,
+    /// `sbt test` output.
+    SbtTest,
+    /// `sbt compile` output.
+    SbtCompile,
+    /// `eslint` output.
+    Eslint,
 }
 
 impl CommandKind {
@@ -170,6 +176,9 @@ impl CommandKind {
             CommandKind::Kubectl => "kubectl",
             CommandKind::CargoInstall => "cargo install",
             CommandKind::CargoNextest => "cargo nextest",
+            CommandKind::SbtTest => "sbt test",
+            CommandKind::SbtCompile => "sbt compile",
+            CommandKind::Eslint => "eslint",
         }
     }
 }

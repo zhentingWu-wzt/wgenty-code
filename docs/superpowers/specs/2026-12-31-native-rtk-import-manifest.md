@@ -29,6 +29,8 @@ CLI installer, or `engine/` code. No BUSL-1.1 source is included.
 | `src/cmds/cloud/{psql_cmd,aws_cmd}.rs` | `src/rtk/filters/ecosystem.rs` | adapted | Pure psql table compaction and AWS CLI JSON folding; no AWS flag injection. |
 | `src/cmds/cloud/container.rs` | `src/rtk/filters/ecosystem.rs` | adapted | Pure `docker ps` table parsing and `kubectl` JSON/table compaction; no re-execution of Docker/Kubectl. |
 | `src/cmds/rust/cargo_cmd.rs` (`install`, `nextest`) | `src/rtk/filters/cargo.rs` | adapted | Pure install summary/error and nextest summary/failure filters. |
+| `src/cmds/scala/sbt_cmd.rs` | `src/rtk/filters/ecosystem.rs` | adapted | Pure `sbt test`/`sbt compile` summary, error, and timing filters. |
+| `src/cmds/js/lint_cmd.rs` (ESLint JSON) | `src/rtk/filters/ecosystem.rs` | adapted | Pure ESLint JSON grouping by rule and file. |
 | `src/core/filter.rs` (JSON portion used by `file_read`) | `src/rtk/filters/system.rs`, `src/tools/filesystem/file_read.rs` | adapted | Full-file `.json` reads can use compact/recall behavior; ranged reads and non-JSON files stay unchanged. |
 
 The remaining Rust modules in `src/rtk/` (`config`, `plan`, `execute`, `recall`,

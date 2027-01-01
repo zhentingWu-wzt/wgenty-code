@@ -322,6 +322,17 @@ fn classify(tokens: &[Token]) -> Option<CommandKind> {
             _ => return None,
         },
         "kubectl" => CommandKind::Kubectl,
+        "sbt" => match args.next().map(|t| t.value.as_str()) {
+            None => CommandKind::SbtTest,
+            Some("compile") => CommandKind::SbtCompile,
+            Some(task)
+                if task == "test" || task.ends_with("/test") || task.contains("testOnly") =>
+            {
+                CommandKind::SbtTest
+            }
+            _ => return None,
+        },
+        "eslint" => CommandKind::Eslint,
         _ => {
             let source = match tokens.first() {
                 Some(first) if tokens.len() > 1 => {
@@ -707,6 +718,9 @@ pub(crate) mod tests {
         assert_eq!(kinds(&plan_of("docker ps -a")), [CommandKind::DockerPs]);
         assert_eq!(kinds(&plan_of("docker images")), [CommandKind::Docker]);
         assert_eq!(kinds(&plan_of("kubectl get pods")), [CommandKind::Kubectl]);
+        assert_eq!(kinds(&plan_of("sbt test")), [CommandKind::SbtTest]);
+        assert_eq!(kinds(&plan_of("sbt compile")), [CommandKind::SbtCompile]);
+        assert_eq!(kinds(&plan_of("eslint src")), [CommandKind::Eslint]);
         assert!(plan("go run .").is_none());
     }
 

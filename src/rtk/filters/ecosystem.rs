@@ -882,6 +882,228 @@ fn compact_k8s_json(value: &Value, depth: usize) -> String {
     }
 }
 
+// ── Scala / sbt ─────────────────────────────────────────────────────────
+
+static SBT_TEST_SUMMARY_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"Tests: succeeded (\d+), failed (\d+), canceled (\d+), ignored (\d+), pending (\d+)",
+    )
+    .expect("valid sbt test summary")
+});
+static SBT_MUNIT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\[info\] (?:Passed|Failed): Total \d+, Failed (\d+), Errors (\d+), Passed (\d+)")
+        .expect("valid munit summary")
+});
+static SBT_COMPILE_COUNT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\[info\] Compiling (\d+) Scala source").expect("valid sbt compile count")
+});
+static SBT_SUCCESS_TIME_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\[success\] Total time: ([\d.]+) ?s").expect("valid sbt success time")
+});
+static SBT_NOISE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^\[info\] (welcome to sbt|loading |set current project|Updating |Resolved |Fetching |downloading |Done |compiling )",
+    )
+    .expect("valid sbt noise regex")
+});
+
+/// Filter `sbt test` output into summary + bounded failure lines.
+pub(crate) fn filter_sbt_test_output(output: &str) -> String {
+    let clean = strip_ansi(output);
+    let mut duration = None::<String>;
+    let mut passed = 0usize;
+    let mut failed = 0usize;
+    let mut canceled = 0usize;
+    let mut ignored = 0usize;
+    let mut failures = Vec::new();
+    let mut in_failures = false;
+
+    for line in clean.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(caps) = SBT_TEST_SUMMARY_RE.captures(trimmed) {
+            passed = caps[1].parse().unwrap_or(0);
+            failed = caps[2].parse().unwrap_or(0);
+            canceled = caps[3].parse().unwrap_or(0);
+            ignored = caps[4].parse().unwrap_or(0);
+            failures.clear();
+            continue;
+        }
+        if let Some(caps) = SBT_MUNIT_RE.captures(trimmed) {
+            failed = caps[1].parse().unwrap_or(0);
+            passed = caps[3].parse().unwrap_or(0);
+            continue;
+        }
+        if line.starts_with("Run completed in ") {
+            duration = Some(line.trim().to_string());
+            continue;
+        }
+        if trimmed.starts_with("Failed:") || trimmed.starts_with("Suites: completed") {
+            continue;
+        }
+        if trimmed == "*** FAILED ***" || trimmed.contains("*** FAILED ***") {
+            in_failures = true;
+            if !trimmed.starts_with("***") {
+                failures.push(trimmed.to_string());
+            }
+            continue;
+        }
+        if in_failures {
+            if trimmed.starts_with("Run completed") || trimmed.starts_with("[error]") {
+                if trimmed.starts_with("[error]") {
+                    failures.push(trimmed.to_string());
+                }
+            } else if !trimmed.is_empty() && failures.len() < CAP_WARNINGS {
+                failures.push(truncate(trimmed, 120));
+            }
+        }
+    }
+    if passed == 0 && failed == 0 && canceled == 0 && ignored == 0 {
+        return clean.trim().to_string();
+    }
+    let mut result = format!("sbt test: {passed} passed");
+    if failed > 0 {
+        result.push_str(&format!(", {failed} failed"));
+    }
+    if canceled > 0 {
+        result.push_str(&format!(", {canceled} canceled"));
+    }
+    if ignored > 0 {
+        result.push_str(&format!(", {ignored} ignored"));
+    }
+    if let Some(duration) = duration {
+        result.push_str(&format!(" ({duration})"));
+    }
+    for failure in failures.iter().take(CAP_WARNINGS) {
+        result.push_str(&format!("\n  {failure}"));
+    }
+    result
+}
+
+/// Filter `sbt compile` output into errors + compile summary.
+pub(crate) fn filter_sbt_compile_output(output: &str) -> String {
+    let clean = strip_ansi(output);
+    let mut compiled = 0usize;
+    let mut errors = Vec::new();
+    let mut warnings = 0usize;
+    let mut elapsed = None::<String>;
+    for line in clean.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || SBT_NOISE_RE.is_match(trimmed) {
+            continue;
+        }
+        if let Some(caps) = SBT_COMPILE_COUNT_RE.captures(trimmed) {
+            compiled += caps[1].parse().unwrap_or(0) as usize;
+            continue;
+        }
+        if let Some(caps) = SBT_SUCCESS_TIME_RE.captures(trimmed) {
+            elapsed = Some(format!("{}s", &caps[1]));
+            continue;
+        }
+        if trimmed.starts_with("[error]") {
+            errors.push(trimmed.to_string());
+        } else if trimmed.starts_with("[warn]") && trimmed.contains("deprecation") {
+            warnings += 1;
+        }
+    }
+    if errors.is_empty() && compiled == 0 && elapsed.is_none() {
+        return clean.trim().to_string();
+    }
+    let mut result = if errors.is_empty() {
+        format!("sbt compile: success ({compiled} sources)")
+    } else {
+        format!("sbt compile: {} errors", errors.len())
+    };
+    if let Some(elapsed) = elapsed {
+        result.push_str(&format!(" in {elapsed}"));
+    }
+    if warnings > 0 {
+        result.push_str(&format!(", {warnings} deprecation warnings"));
+    }
+    for error in errors.iter().take(CAP_ERRORS) {
+        result.push_str(&format!("\n  {}", truncate(error, 120)));
+    }
+    result
+}
+
+// ── ESLint ──────────────────────────────────────────────────────────────
+
+/// Filter ESLint JSON output into grouped counts by rule and file.
+pub(crate) fn filter_eslint_json(output: &str) -> String {
+    let values: Vec<Value> = match serde_json::from_str(output) {
+        Ok(values) => values,
+        Err(_) => return output.trim().to_string(),
+    };
+    let mut total_errors = 0usize;
+    let mut total_warnings = 0usize;
+    let mut by_rule: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut by_file: Vec<(String, usize)> = Vec::new();
+    for value in &values {
+        let file = value
+            .get("filePath")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown");
+        let mut count = 0usize;
+        if let Some(messages) = value.get("messages").and_then(|v| v.as_array()) {
+            for message in messages {
+                count += 1;
+                match message.get("severity").and_then(|v| v.as_u64()) {
+                    Some(2) => total_errors += 1,
+                    _ => total_warnings += 1,
+                }
+                if let Some(rule) = message.get("ruleId").and_then(|v| v.as_str()) {
+                    *by_rule.entry(rule.to_string()).or_insert(0) += 1;
+                }
+            }
+        }
+        if count > 0 {
+            by_file.push((file.to_string(), count));
+        }
+    }
+    if total_errors == 0 && total_warnings == 0 {
+        return "ESLint: No issues found".to_string();
+    }
+    by_file.sort_by_key(|entry| std::cmp::Reverse(entry.1));
+    let mut result = format!(
+        "ESLint: {total_errors} errors, {total_warnings} warnings in {} files",
+        by_file.len()
+    );
+    let mut rules: Vec<_> = by_rule.into_iter().collect();
+    rules.sort_by_key(|entry| std::cmp::Reverse(entry.1));
+    if !rules.is_empty() {
+        result.push_str("\nTop rules:");
+        for (rule, count) in rules.iter().take(CAP_WARNINGS) {
+            result.push_str(&format!("\n  {rule} ({count}x)"));
+        }
+    }
+    for (file, count) in by_file.iter().take(CAP_WARNINGS) {
+        result.push_str(&format!("\n  {} ({count} issues)", short_path(file)));
+    }
+    if by_file.len() > CAP_WARNINGS {
+        result.push_str(&format!(
+            "\n  … +{} more files",
+            by_file.len() - CAP_WARNINGS
+        ));
+    }
+    result
+}
+
+fn short_path(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    if !path.starts_with('/') {
+        return path;
+    }
+    if let Some(pos) = path.rfind("/src/") {
+        return format!("src/{}", &path[pos + 5..]);
+    }
+    if let Some(pos) = path.rfind("/tests/") {
+        return format!("tests/{}", &path[pos + 7..]);
+    }
+    path.rsplit('/').next().unwrap_or(&path).to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -964,5 +1186,40 @@ mod tests {
         let filtered = filter_kubectl_output(output);
         assert!(filtered.contains("metadata"));
         assert!(filtered.contains("Running"));
+    }
+
+    #[test]
+    fn sbt_test_and_compile_filters() {
+        let test_output = "\
+[info] compiling 3 Scala sources
+[info] Tests: succeeded 12, failed 1, canceled 0, ignored 2, pending 0
+[info] *** 1 TEST FAILED ***
+[error] Failed: Total 13, Failed 1, Errors 0, Passed 12
+Run completed in 3 seconds.
+";
+        let filtered = filter_sbt_test_output(test_output);
+        assert!(filtered.contains("sbt test: 12 passed, 1 failed"));
+        assert!(filtered.contains("ignored") || filtered.contains("3 seconds"));
+
+        let compile = "\
+[info] welcome to sbt
+[info] compiling 3 Scala sources
+[warn] deprecation warning
+[error] src/A.scala:1:1: not found
+[success] Total time: 2.3 s
+";
+        let filtered = filter_sbt_compile_output(compile);
+        assert!(filtered.contains("sbt compile: 1 errors"));
+        assert!(filtered.contains("not found"));
+        assert!(filtered.contains("2.3s"));
+    }
+
+    #[test]
+    fn eslint_json_groups_by_rule_and_file() {
+        let output = r#"[{"filePath":"/repo/src/a.ts","messages":[{"ruleId":"no-unused-vars","severity":2},{"ruleId":"semi","severity":1}]}]"#;
+        let filtered = filter_eslint_json(output);
+        assert!(filtered.contains("ESLint: 1 errors, 1 warnings in 1 files"));
+        assert!(filtered.contains("no-unused-vars (1x)"));
+        assert!(filtered.contains("src/a.ts"));
     }
 }
