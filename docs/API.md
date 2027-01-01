@@ -404,7 +404,7 @@ missing or wrong token is a `401`). User-facing guide: `docs/CONNECTORS.md`.
 |:--|:--|:--|:--|
 | `GET` | `/api/v1/connectors` | `200` | `{"connectors": [ConnectorStatus, …]}` (every known platform, enabled or not) |
 | `GET` | `/api/v1/connectors/:platform` | `200` / `404` | one `ConnectorStatus` / `{"error": "unknown connector"}` |
-| `PUT` | `/api/v1/connectors/:platform` | `200` / `404` | body `{"enabled": bool}` → updated `ConnectorStatus`; persists to settings.json, updates the live handle, reconciles (hot start/stop) and publishes `config_changed` |
+| `PUT` | `/api/v1/connectors/:platform` | `200` / `404` | body `{"enabled": bool}` → updated `ConnectorStatus`; persists to settings.json, updates the live handle, reconciles (hot start/stop; a running connector whose config fingerprint changed is also restarted, e.g. after allowlist/credential edits) and publishes `config_changed` |
 | `GET` | `/api/v1/connectors/:platform/audit?limit=N` | `200` / `404` | `{"platform": …, "records": [InboundRecord, …]}` oldest-first (`limit` default 20, max 200) |
 
 `/api/v1/connectors/:platform/audit` is registered before `/:platform` so the
