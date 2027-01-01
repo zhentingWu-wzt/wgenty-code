@@ -333,6 +333,20 @@ fn classify(tokens: &[Token]) -> Option<CommandKind> {
             _ => return None,
         },
         "eslint" => CommandKind::Eslint,
+        "gh" => {
+            let group = args.next().map(|t| t.value.as_str()).unwrap_or("");
+            let action = args.next().map(|t| t.value.as_str()).unwrap_or("");
+            match (group, action) {
+                ("pr", "list") => CommandKind::GhPrList,
+                ("issue", "list") => CommandKind::GhIssueList,
+                ("run", "list") => CommandKind::GhRunList,
+                ("pr", "status") | ("pr", "checks") | ("run", "view") => CommandKind::GhStatus,
+                ("pr", "view") => CommandKind::GhPrList,
+                ("issue", "view") => CommandKind::GhIssueList,
+                _ => return None,
+            }
+        }
+        "glab" => CommandKind::Glab,
         _ => {
             let source = match tokens.first() {
                 Some(first) if tokens.len() > 1 => {
@@ -721,6 +735,22 @@ pub(crate) mod tests {
         assert_eq!(kinds(&plan_of("sbt test")), [CommandKind::SbtTest]);
         assert_eq!(kinds(&plan_of("sbt compile")), [CommandKind::SbtCompile]);
         assert_eq!(kinds(&plan_of("eslint src")), [CommandKind::Eslint]);
+        assert_eq!(
+            kinds(&plan_of("gh pr list --json number,title,state,author")),
+            [CommandKind::GhPrList]
+        );
+        assert_eq!(
+            kinds(&plan_of("gh issue list --json number,title,state")),
+            [CommandKind::GhIssueList]
+        );
+        assert_eq!(
+            kinds(&plan_of(
+                "gh run list --json databaseId,name,status,conclusion"
+            )),
+            [CommandKind::GhRunList]
+        );
+        assert_eq!(kinds(&plan_of("gh pr status")), [CommandKind::GhStatus]);
+        assert_eq!(kinds(&plan_of("glab mr list")), [CommandKind::Glab]);
         assert!(plan("go run .").is_none());
     }
 

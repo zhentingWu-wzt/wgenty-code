@@ -31,6 +31,8 @@ CLI installer, or `engine/` code. No BUSL-1.1 source is included.
 | `src/cmds/rust/cargo_cmd.rs` (`install`, `nextest`) | `src/rtk/filters/cargo.rs` | adapted | Pure install summary/error and nextest summary/failure filters. |
 | `src/cmds/scala/sbt_cmd.rs` | `src/rtk/filters/ecosystem.rs` | adapted | Pure `sbt test`/`sbt compile` summary, error, and timing filters. |
 | `src/cmds/js/lint_cmd.rs` (ESLint JSON) | `src/rtk/filters/ecosystem.rs` | adapted | Pure ESLint JSON grouping by rule and file. |
+| `src/cmds/git/gh_cmd.rs` | `src/rtk/filters/ecosystem.rs` | adapted | Pure gh PR/issue/run list JSON formatters and status/run view text filters; no `--json` injection. |
+| `src/cmds/git/glab_cmd.rs` (list output) | `src/rtk/filters/ecosystem.rs` | adapted | Pure glab JSON list formatting and bounded table output. |
 | `src/core/filter.rs` (JSON portion used by `file_read`) | `src/rtk/filters/system.rs`, `src/tools/filesystem/file_read.rs` | adapted | Full-file `.json` reads can use compact/recall behavior; ranged reads and non-JSON files stay unchanged. |
 
 The remaining Rust modules in `src/rtk/` (`config`, `plan`, `execute`, `recall`,

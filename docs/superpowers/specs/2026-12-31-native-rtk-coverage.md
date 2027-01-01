@@ -26,6 +26,9 @@ BUSL-1.1 engine is used.
 - .NET/JVM/PHP: `dotnet build`, `dotnet test`, Maven/Gradle build output,
   `phpunit`, `phpstan`, `pint`, `artisan`, `php -l`.
 - Scala/JS lint: `sbt test`, `sbt compile`, ESLint JSON output.
+- GitHub/GitLab CLI: `gh pr list`/`gh issue list`/`gh run list` JSON
+  formatting, `gh pr status`/`gh run view` text filtering, and `glab`
+  JSON/table compaction.
 - Data/cloud: `psql` table compaction and AWS CLI JSON output.
 - Containers: `docker ps`/`docker images` table compaction and `kubectl`
   JSON/table compaction.
@@ -43,8 +46,8 @@ BUSL-1.1 engine is used.
 - Remaining language ecosystems: broader .NET/JVM/Gradle/phpstan
   argument-injection plans, remaining JavaScript
   package-manager commands, and remaining Python tools.
-- Cloud/container filters and their safe argument-injection plans
-  (`gh`, `glab`, richer `docker`/`kubectl`, remaining `aws` subcommands, etc.).
+- Cloud/container argument-injection plans (JSON flags) and richer
+  `docker`/`kubectl`/`aws` subcommands.
 - Streaming/live filtering for `start_shell_session` mid-run chunks and
   `write_stdin` (currently completed sessions are filtered only).
 - Additional native file/search tool adapters and broader coverage

@@ -1104,6 +1104,197 @@ fn short_path(path: &str) -> String {
     path.rsplit('/').next().unwrap_or(&path).to_string()
 }
 
+// ── GitHub CLI / GitLab CLI ──────────────────────────────────────────────
+
+fn gh_state_icon(state: &str) -> &'static str {
+    match state {
+        "OPEN" | "open" | "opened" | "OPENED" => "[open]",
+        "MERGED" | "merged" => "[merged]",
+        "CLOSED" | "closed" => "[closed]",
+        _ => "[unknown]",
+    }
+}
+
+/// Format `gh pr list --json number,title,state,author` output if the caller
+/// already requested JSON. Returns the original text when it is not JSON.
+pub(crate) fn filter_gh_pr_list(output: &str) -> String {
+    let Ok(json) = serde_json::from_str::<Value>(output.trim_start_matches('\u{feff}')) else {
+        return output.trim().to_string();
+    };
+    let Some(prs) = json.as_array() else {
+        return output.trim().to_string();
+    };
+    if prs.is_empty() {
+        return "No Pull Requests".to_string();
+    }
+    let mut lines = Vec::new();
+    for pr in prs {
+        let number = pr["number"].as_i64().unwrap_or(0);
+        let title = pr["title"].as_str().unwrap_or("???");
+        let state = pr["state"].as_str().unwrap_or("???");
+        let author = pr["author"]["login"].as_str().unwrap_or("???");
+        lines.push(format!(
+            "  {} #{} {} ({})",
+            gh_state_icon(state),
+            number,
+            truncate(title, 60),
+            author
+        ));
+    }
+    let mut result = format!("Pull Requests ({})", lines.len());
+    for line in lines.iter().take(CAP_WARNINGS) {
+        result.push('\n');
+        result.push_str(line);
+    }
+    if lines.len() > CAP_WARNINGS {
+        result.push_str(&format!("\n  … +{} more", lines.len() - CAP_WARNINGS));
+    }
+    result
+}
+
+/// Format `gh issue list --json number,title,state` output if already JSON.
+pub(crate) fn filter_gh_issue_list(output: &str) -> String {
+    let Ok(json) = serde_json::from_str::<Value>(output.trim_start_matches('\u{feff}')) else {
+        return output.trim().to_string();
+    };
+    let Some(issues) = json.as_array() else {
+        return output.trim().to_string();
+    };
+    if issues.is_empty() {
+        return "No Issues".to_string();
+    }
+    let mut lines = Vec::new();
+    for issue in issues {
+        let number = issue["number"].as_i64().unwrap_or(0);
+        let title = issue["title"].as_str().unwrap_or("???");
+        let state = issue["state"].as_str().unwrap_or("???");
+        lines.push(format!(
+            "  {} #{} {}",
+            gh_state_icon(state),
+            number,
+            truncate(title, 60)
+        ));
+    }
+    let mut result = format!("Issues ({})", lines.len());
+    for line in lines.iter().take(CAP_WARNINGS) {
+        result.push('\n');
+        result.push_str(line);
+    }
+    if lines.len() > CAP_WARNINGS {
+        result.push_str(&format!("\n  … +{} more", lines.len() - CAP_WARNINGS));
+    }
+    result
+}
+
+/// Format `gh run list --json databaseId,name,status,conclusion` output.
+pub(crate) fn filter_gh_run_list(output: &str) -> String {
+    let Ok(json) = serde_json::from_str::<Value>(output.trim_start_matches('\u{feff}')) else {
+        return output.trim().to_string();
+    };
+    let Some(runs) = json.as_array() else {
+        return output.trim().to_string();
+    };
+    if runs.is_empty() {
+        return "No Workflow Runs".to_string();
+    }
+    let mut result = format!("Workflow Runs ({})", runs.len());
+    for run in runs.iter().take(CAP_WARNINGS) {
+        let id = run["databaseId"].as_i64().unwrap_or(0);
+        let name = run["name"].as_str().unwrap_or("???");
+        let status = run["status"].as_str().unwrap_or("???");
+        let conclusion = run["conclusion"].as_str().unwrap_or("");
+        let icon = match conclusion {
+            "success" => "[ok]",
+            "failure" => "[FAIL]",
+            "cancelled" => "[X]",
+            _ if status == "in_progress" => "[time]",
+            _ => "[pending]",
+        };
+        result.push_str(&format!("\n  {} {} [{}]", icon, truncate(name, 50), id));
+    }
+    if runs.len() > CAP_WARNINGS {
+        result.push_str(&format!("\n  … +{} more", runs.len() - CAP_WARNINGS));
+    }
+    result
+}
+
+/// Format `gh pr status` / `gh run view` plain text output conservatively.
+pub(crate) fn filter_gh_status_output(output: &str) -> String {
+    let clean = strip_ansi(output);
+    let mut lines = Vec::new();
+    for line in clean.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.contains("Current branch")
+            || trimmed.contains("Created by you")
+            || trimmed.contains("Requesting a review")
+            || trimmed.contains("Checks")
+            || trimmed.contains("Status:")
+            || trimmed.contains("Conclusion:")
+            || trimmed.contains("JOBS")
+            || trimmed.contains("[FAIL]")
+            || trimmed.contains("fail")
+        {
+            lines.push(trimmed.to_string());
+        }
+    }
+    if lines.is_empty() {
+        clean.trim().to_string()
+    } else {
+        lines.join("\n")
+    }
+}
+
+/// Format `glab mr list` / `glab issue list` JSON or table output.
+pub(crate) fn filter_glab_list_output(output: &str) -> String {
+    let trimmed = output.trim_start_matches('\u{feff}');
+    if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+        if let Some(items) = value.as_array() {
+            if items.is_empty() {
+                return "No items".to_string();
+            }
+            let mut lines = Vec::new();
+            for item in items {
+                let id = item["iid"]
+                    .as_i64()
+                    .or_else(|| item["id"].as_i64())
+                    .unwrap_or(0);
+                let title = item["title"].as_str().unwrap_or("???");
+                let state = item["state"].as_str().unwrap_or("???");
+                lines.push(format!(
+                    "  {} !{} {}",
+                    gh_state_icon(state),
+                    id,
+                    truncate(title, 60)
+                ));
+            }
+            let mut result = format!("Items ({})", lines.len());
+            for line in lines.iter().take(CAP_WARNINGS) {
+                result.push('\n');
+                result.push_str(line);
+            }
+            if lines.len() > CAP_WARNINGS {
+                result.push_str(&format!("\n  … +{} more", lines.len() - CAP_WARNINGS));
+            }
+            return result;
+        }
+    }
+    let clean = strip_ansi(output);
+    let lines: Vec<&str> = clean
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    if lines.len() > 30 {
+        let mut result = lines[..30].join("\n");
+        result.push_str(&format!("\n… +{} more lines", lines.len() - 30));
+        result
+    } else {
+        lines.join("\n")
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1221,5 +1412,35 @@ Run completed in 3 seconds.
         assert!(filtered.contains("ESLint: 1 errors, 1 warnings in 1 files"));
         assert!(filtered.contains("no-unused-vars (1x)"));
         assert!(filtered.contains("src/a.ts"));
+    }
+
+    #[test]
+    fn gh_json_lists_are_compacted() {
+        let prs =
+            r#"[{"number":12,"title":"Add feature","state":"OPEN","author":{"login":"alice"}}]"#;
+        let filtered = filter_gh_pr_list(prs);
+        assert!(filtered.contains("Pull Requests (1)"));
+        assert!(filtered.contains("[open] #12 Add feature (alice)"));
+
+        let issues = r#"[{"number":3,"title":"Bug report","state":"CLOSED"}]"#;
+        let filtered = filter_gh_issue_list(issues);
+        assert!(filtered.contains("Issues (1)"));
+        assert!(filtered.contains("[closed] #3 Bug report"));
+
+        let runs = r#"[{"databaseId":99,"name":"CI","status":"completed","conclusion":"failure"}]"#;
+        let filtered = filter_gh_run_list(runs);
+        assert!(filtered.contains("Workflow Runs (1)"));
+        assert!(filtered.contains("[FAIL] CI [99]"));
+    }
+
+    #[test]
+    fn glab_json_and_table_outputs() {
+        let json = r#"[{"iid":7,"title":"Fix bug","state":"opened"}]"#;
+        let filtered = filter_glab_list_output(json);
+        assert!(filtered.contains("Items (1)"));
+        assert!(filtered.contains("[open] !7 Fix bug"));
+
+        let table = "ID  Title\n7   Fix bug\n";
+        assert!(filter_glab_list_output(table).contains("Fix bug"));
     }
 }

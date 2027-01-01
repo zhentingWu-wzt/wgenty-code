@@ -119,6 +119,16 @@ pub enum CommandKind {
     SbtCompile,
     /// `eslint` output.
     Eslint,
+    /// `gh pr list` output.
+    GhPrList,
+    /// `gh issue list` output.
+    GhIssueList,
+    /// `gh run list` output.
+    GhRunList,
+    /// `gh pr status` output.
+    GhStatus,
+    /// `glab` output.
+    Glab,
 }
 
 impl CommandKind {
@@ -179,6 +189,11 @@ impl CommandKind {
             CommandKind::SbtTest => "sbt test",
             CommandKind::SbtCompile => "sbt compile",
             CommandKind::Eslint => "eslint",
+            CommandKind::GhPrList => "gh pr list",
+            CommandKind::GhIssueList => "gh issue list",
+            CommandKind::GhRunList => "gh run list",
+            CommandKind::GhStatus => "gh status",
+            CommandKind::Glab => "glab",
         }
     }
 }
