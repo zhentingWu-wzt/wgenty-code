@@ -147,6 +147,10 @@ pub enum CommandKind {
     PrismaDbPush,
     /// `uv run` output.
     UvRun,
+    /// `wget` output.
+    Wget,
+    /// `golangci-lint` output.
+    GolangciLint,
 }
 
 impl CommandKind {
@@ -221,6 +225,8 @@ impl CommandKind {
             CommandKind::PrismaMigrateDeploy => "prisma migrate deploy",
             CommandKind::PrismaDbPush => "prisma db push",
             CommandKind::UvRun => "uv run",
+            CommandKind::Wget => "wget",
+            CommandKind::GolangciLint => "golangci-lint",
         }
     }
 }
@@ -294,19 +300,31 @@ pub fn validate_plan(plan: &ExecutionPlan) -> Option<ExecutionPlan> {
         if segment.args.adjusted
             && !matches!(
                 segment.kind,
-                CommandKind::CargoBuild | CommandKind::CargoCheck
+                CommandKind::CargoBuild
+                    | CommandKind::CargoCheck
+                    | CommandKind::GhPrList
+                    | CommandKind::GhIssueList
+                    | CommandKind::GhRunList
             )
         {
             return None;
         }
-        if segment.args.adjusted
-            && !segment
-                .args
-                .argv
-                .iter()
-                .any(|arg| arg == "--message-format=json")
-        {
-            return None;
+        if segment.args.adjusted {
+            let has_json = if matches!(
+                segment.kind,
+                CommandKind::GhPrList | CommandKind::GhIssueList | CommandKind::GhRunList
+            ) {
+                segment.args.argv.iter().any(|arg| arg == "--json")
+            } else {
+                segment
+                    .args
+                    .argv
+                    .iter()
+                    .any(|arg| arg == "--message-format=json")
+            };
+            if !has_json {
+                return None;
+            }
         }
     }
     let original_risk = crate::runtime::guardian::classify_risk(&plan.original);

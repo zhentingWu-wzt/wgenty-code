@@ -38,6 +38,8 @@ CLI installer, or `engine/` code. No BUSL-1.1 source is included.
 | `src/cmds/python/sqlfluff_cmd.rs` | `src/rtk/filters/ecosystem.rs` | adapted | Pure `sqlfluff lint --format json` grouping by rule/file; no flag injection. |
 | `src/cmds/js/prisma_cmd.rs` | `src/rtk/filters/ecosystem.rs` | adapted | Pure Prisma generate/migrate/db-push output compaction; no flag injection. |
 | `src/cmds/python/uv_cmd.rs` | `src/rtk/filters/ecosystem.rs` | adapted | Bounded `uv run` output and traceback/error folding. |
+| `src/cmds/cloud/wget_cmd.rs` | `src/rtk/filters/ecosystem.rs` | adapted | Pure wget progress condensation and failure-line preservation. |
+| `src/cmds/go/golangci_cmd.rs` | `src/rtk/filters/ecosystem.rs` | adapted | Pure golangci-lint JSON grouping by linter/file; JSON injection is planned separately for GitHub CLI only. |
 | `src/core/filter.rs` (JSON portion used by `file_read`) | `src/rtk/filters/system.rs`, `src/tools/filesystem/file_read.rs` | adapted | Full-file `.json` reads can use compact/recall behavior; ranged reads and non-JSON files stay unchanged. |
 
 The remaining Rust modules in `src/rtk/` (`config`, `plan`, `execute`, `recall`,

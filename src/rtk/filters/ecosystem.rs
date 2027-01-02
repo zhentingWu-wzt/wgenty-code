@@ -1642,6 +1642,136 @@ pub(crate) fn filter_uv_run_output(output: &str) -> String {
     result
 }
 
+// ── wget ────────────────────────────────────────────────────────────────
+
+/// Filter wget progress output while keeping failure diagnostics.
+pub(crate) fn filter_wget_output(output: &str) -> String {
+    let clean = strip_ansi(output);
+    let mut result = Vec::new();
+    let mut interesting = false;
+    for line in clean.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.contains("%") && (trimmed.contains("==>") || trimmed.contains("...")) {
+            interesting = true;
+            continue;
+        }
+        if trimmed.starts_with("--")
+            || trimmed.starts_with("Saving to")
+            || trimmed.starts_with("Sauvegarde en")
+        {
+            continue;
+        }
+        if trimmed.starts_with("HTTP request sent")
+            || trimmed.starts_with("Resolving ")
+            || trimmed.starts_with("Connecting to ")
+            || trimmed.starts_with("Length:")
+        {
+            continue;
+        }
+        if trimmed.contains("ERROR")
+            || trimmed.contains("failed")
+            || trimmed.contains("404")
+            || trimmed.contains("403")
+            || trimmed.contains("saved")
+            || trimmed.contains("Saving")
+            || trimmed.starts_with("Error")
+        {
+            result.push(truncate(trimmed, 120));
+        }
+    }
+    if result.is_empty() {
+        if interesting {
+            return "ok".to_string();
+        }
+        return clean.trim().to_string();
+    }
+    result.join("\n")
+}
+
+// ── golangci-lint ───────────────────────────────────────────────────────
+
+#[derive(Debug, Deserialize)]
+struct GolangciPosition {
+    #[serde(rename = "Filename")]
+    filename: String,
+    #[serde(rename = "Line", default)]
+    line: usize,
+}
+
+#[derive(Debug, Deserialize)]
+struct GolangciIssue {
+    #[serde(rename = "FromLinter", default)]
+    from_linter: String,
+    #[serde(rename = "Text", default)]
+    text: String,
+    #[serde(rename = "Pos")]
+    pos: GolangciPosition,
+}
+
+#[derive(Debug, Deserialize)]
+struct GolangciReport {
+    #[serde(rename = "Issues", default)]
+    issues: Vec<GolangciIssue>,
+}
+
+/// Filter `golangci-lint run --out-format=json`/v2 JSON output.
+pub(crate) fn filter_golangci_json(output: &str) -> String {
+    let json = output
+        .lines()
+        .find(|line| line.trim_start().starts_with('{'))
+        .unwrap_or(output);
+    let Ok(report) = serde_json::from_str::<GolangciReport>(json) else {
+        return output.trim().to_string();
+    };
+    if report.issues.is_empty() {
+        return "golangci-lint: No issues found".to_string();
+    }
+    let mut by_linter: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut by_file: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for issue in &report.issues {
+        *by_linter.entry(issue.from_linter.clone()).or_insert(0) += 1;
+        *by_file.entry(issue.pos.filename.clone()).or_insert(0) += 1;
+    }
+    let mut linters: Vec<_> = by_linter.into_iter().collect();
+    linters.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let mut files: Vec<_> = by_file.into_iter().collect();
+    files.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+
+    let mut result = format!(
+        "golangci-lint: {} issues in {} files",
+        report.issues.len(),
+        files.len()
+    );
+    result.push_str("\nTop linters:");
+    for (linter, count) in linters.iter().take(CAP_WARNINGS) {
+        result.push_str(&format!("\n  {linter} ({count}x)"));
+    }
+    result.push_str("\nTop files:");
+    for (file, count) in files.iter().take(CAP_WARNINGS) {
+        result.push_str(&format!("\n  {} ({count} issues)", short_path(file)));
+        for (shown, issue) in report
+            .issues
+            .iter()
+            .filter(|issue| &issue.pos.filename == file)
+            .enumerate()
+        {
+            if shown >= 3 {
+                break;
+            }
+            result.push_str(&format!(
+                "\n    L{} {}: {}",
+                issue.pos.line,
+                issue.from_linter,
+                truncate(issue.text.trim(), 80)
+            ));
+        }
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1859,5 +1989,22 @@ Run completed in 3 seconds.
         assert!(filtered.contains("Traceback"));
         assert!(filtered.contains("Error: boom"));
         assert!(filtered.contains("omitted"));
+    }
+
+    #[test]
+    fn wget_progress_is_condensed() {
+        let output = "--2024-01-01--  https://example.com/f.zip\nResolving example.com...\nConnecting to example.com|1.2.3.4|:443... connected.\nHTTP request sent, awaiting response... 200 OK\nLength: 1024 (1.0K)\nSaving to: 'f.zip'\n\nf.zip 100%[==>] 1.0K --.-KB/s in 0s\n\n2024-01-01 saved [1024/1024]\n";
+        let filtered = filter_wget_output(output);
+        assert!(!filtered.contains("Resolving"));
+        assert!(filtered.contains("saved") || filtered.contains("ok"));
+    }
+
+    #[test]
+    fn golangci_lint_json_groups_issues() {
+        let output = r#"{"Issues":[{"FromLinter":"errcheck","Text":"unchecked error","Pos":{"Filename":"/repo/pkg/a.go","Line":12}},{"FromLinter":"errcheck","Text":"unchecked error","Pos":{"Filename":"/repo/pkg/a.go","Line":14}}]}"#;
+        let filtered = filter_golangci_json(output);
+        assert!(filtered.contains("golangci-lint: 2 issues in 1 files"));
+        assert!(filtered.contains("errcheck (2x)"));
+        assert!(filtered.contains("a.go"));
     }
 }

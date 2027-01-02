@@ -33,6 +33,11 @@ BUSL-1.1 engine is used.
   output condensation, and `sqlfluff` JSON grouping.
 - Prisma/uv: `prisma generate`/`migrate status`/`migrate deploy`/`db push`
   and `uv run` output folding.
+- Wget/golangci-lint: `wget` progress condensation and `golangci-lint`
+  JSON issue grouping.
+- Parameter plan: `gh pr list`/`gh issue list`/`gh run list` JSON field
+  injection when the user did not request custom output; `--jq`, `--json`,
+  `--template`, and `--web` stay untouched.
 - Data/cloud: `psql` table compaction and AWS CLI JSON output.
 - Containers: `docker ps`/`docker images` table compaction and `kubectl`
   JSON/table compaction.
@@ -50,8 +55,8 @@ BUSL-1.1 engine is used.
 - Remaining language ecosystems: broader .NET/JVM/Gradle/phpstan
   argument-injection plans, remaining JavaScript package-manager commands,
   and remaining Python tools.
-- Cloud/container argument-injection plans (JSON flags) and richer
-  `docker`/`kubectl`/`aws` subcommands.
+- Cloud/container argument-injection plans (JSON flags) for `glab`,
+  `docker`, `kubectl`, and richer `aws` subcommands.
 - Streaming/live filtering for `start_shell_session` mid-run chunks; completed
   `write_stdin` chunks now use the session's original command for filtering.
 - Additional native file/search tool adapters and broader coverage

@@ -358,6 +358,8 @@ fn classify(tokens: &[Token]) -> Option<CommandKind> {
             _ => return None,
         },
         "curl" => CommandKind::Curl,
+        "wget" => CommandKind::Wget,
+        "golangci-lint" => CommandKind::GolangciLint,
         "sqlfluff" => CommandKind::Sqlfluff,
         "prisma" => match args.next().map(|t| t.value.as_str()) {
             Some("generate") => CommandKind::PrismaGenerate,
@@ -546,6 +548,30 @@ fn build_execution_args(
             argv.insert(insert_at, "--message-format=json".to_string());
             adjusted = true;
             adjustment_reason = Some("structured cargo diagnostics".to_string());
+        }
+    }
+
+    if matches!(
+        kind,
+        CommandKind::GhPrList | CommandKind::GhIssueList | CommandKind::GhRunList
+    ) {
+        let has_custom_output = argv.iter().any(|arg| {
+            arg == "--json"
+                || arg == "--jq"
+                || arg == "--template"
+                || arg == "--web"
+                || arg.starts_with("--json=")
+        });
+        if !has_custom_output {
+            let fields = match kind {
+                CommandKind::GhPrList => "number,title,state,author",
+                CommandKind::GhIssueList => "number,title,state",
+                _ => "databaseId,name,status,conclusion",
+            };
+            argv.push("--json".to_string());
+            argv.push(fields.to_string());
+            adjusted = true;
+            adjustment_reason = Some("structured gh list output".to_string());
         }
     }
 
@@ -765,6 +791,17 @@ pub(crate) mod tests {
             kinds(&plan_of("gh pr list --json number,title,state,author")),
             [CommandKind::GhPrList]
         );
+        let injected = plan_of("gh pr list");
+        assert!(injected.adjusted);
+        assert_eq!(
+            injected.final_command,
+            "gh pr list --json number,title,state,author"
+        );
+        let custom = plan_of("gh pr list --json number,title");
+        assert!(!custom.adjusted);
+        assert_eq!(custom.final_command, "gh pr list --json number,title");
+        let jq = plan_of("gh pr list --jq .title");
+        assert!(!jq.adjusted);
         assert_eq!(
             kinds(&plan_of("gh issue list --json number,title,state")),
             [CommandKind::GhIssueList]
@@ -801,6 +838,14 @@ pub(crate) mod tests {
             [CommandKind::PrismaDbPush]
         );
         assert_eq!(kinds(&plan_of("uv run pytest")), [CommandKind::UvRun]);
+        assert_eq!(
+            kinds(&plan_of("wget https://example.com/f.zip")),
+            [CommandKind::Wget]
+        );
+        assert_eq!(
+            kinds(&plan_of("golangci-lint run")),
+            [CommandKind::GolangciLint]
+        );
         assert!(plan("go run .").is_none());
     }
 
