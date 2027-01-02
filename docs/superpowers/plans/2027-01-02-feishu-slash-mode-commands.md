@@ -482,7 +482,7 @@ git commit -m "feat(connectors): add admin_users gate to IdentityMap"
   - `SessionMapEntry::requested_by: Option<String>`（`#[serde(default)]`，与 `last_message_id` 同样的向后兼容写法）
   - `SessionMap::entries_for_user(&self, platform: &str, user_id: &str) -> Vec<SessionMapEntry>`（`platform` 相等 且 `requested_by == Some(user_id)`；按 map key 升序返回，结果确定）。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `src/daemon/connectors/session_map.rs` 的 `mod tests` 末尾加入：
 
@@ -590,12 +590,12 @@ git commit -m "feat(connectors): add admin_users gate to IdentityMap"
     }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test --lib connectors::session_map`
 Expected: FAIL — `no field \`requested_by\`` / `no method named entries_for_user`。
 
-- [ ] **Step 3: 加字段与取数方法**
+- [x] **Step 3: 加字段与取数方法**
 
 `src/daemon/connectors/session_map.rs`，结构体末尾（`last_message_id` 之后）加：
 
@@ -626,7 +626,7 @@ Expected: FAIL — `no field \`requested_by\`` / `no method named entries_for_us
     }
 ```
 
-- [ ] **Step 4: 两处生产构造写入 `requested_by`**
+- [x] **Step 4: 两处生产构造写入 `requested_by`**
 
 `src/daemon/connectors/context.rs`：
 
@@ -645,7 +645,7 @@ Expected: FAIL — `no field \`requested_by\`` / `no method named entries_for_us
 
 **不要**改动 416-427 行「已有映射 touch」那段：它只更新 `last_used_at` / `last_message_id`，`requested_by` 必须保持原值（旧条目尤其不得被回填）。
 
-- [ ] **Step 5: 补齐所有测试构造**
+- [x] **Step 5: 补齐所有测试构造**
 
 以下 10 处 `SessionMapEntry { … }` 字面量都需要补 `requested_by` 字段（`None` 即可，除非用例本身要测归属）：
 
@@ -654,12 +654,12 @@ Expected: FAIL — `no field \`requested_by\`` / `no method named entries_for_us
 - `src/daemon/connectors/cards.rs` 661、729 行
 - `src/daemon/connectors/feishu/mod.rs` 1252 行
 
-- [ ] **Step 6: 运行测试确认通过**
+- [x] **Step 6: 运行测试确认通过**
 
 Run: `cargo test --lib connectors`
 Expected: PASS（`session_map` 两个新用例 + 既有全部用例）。
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add src/daemon/connectors/session_map.rs src/daemon/connectors/context.rs \
