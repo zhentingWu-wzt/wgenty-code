@@ -456,6 +456,60 @@ pub(crate) fn filter_pnpm_install_output(output: &str) -> String {
     }
 }
 
+/// Filter the stdout of a failed `pnpm install`.
+///
+/// Unlike [`filter_pnpm_install_output`] (which keeps a few summary lines of a
+/// green install), this drops only what is known to be noise — progress lines,
+/// the `+++`/`---` bar, and pnpm's update notifier — and keeps every other
+/// line: failure reasons arrive in shapes no keyword list covers (`%2F` in a
+/// scoped 404, `ELIFECYCLE`, a lockfile mismatch, a script's own output,
+/// `│`-prefixed peer-dependency trees and build logs).
+pub(crate) fn filter_pnpm_failure_output(output: &str) -> String {
+    let mut result: Vec<&str> = Vec::new();
+    let mut frame: Option<Vec<&str>> = None;
+
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if let Some(rows) = frame.as_mut() {
+            rows.push(line);
+            if trimmed.starts_with('╰') {
+                let rows = frame.take().unwrap_or_default();
+                if !rows.iter().any(|row| row.contains("Update available")) {
+                    rows.into_iter()
+                        .for_each(|row| keep_pnpm_line(&mut result, row));
+                }
+            }
+            continue;
+        }
+        if trimmed.starts_with('╭') {
+            frame = Some(vec![line]);
+            continue;
+        }
+        let is_progress = trimmed.starts_with("Progress:") || trimmed.contains("| Progress:");
+        let is_bar = !trimmed.is_empty() && trimmed.chars().all(|c| c == '+' || c == '-');
+        if is_progress || is_bar {
+            continue;
+        }
+        keep_pnpm_line(&mut result, line);
+    }
+    // A frame that never closed is not a notifier we recognise: keep it.
+    frame
+        .into_iter()
+        .flatten()
+        .for_each(|row| keep_pnpm_line(&mut result, row));
+    while result.last().is_some_and(|l| l.trim().is_empty()) {
+        result.pop();
+    }
+    result.join("\n")
+}
+
+fn keep_pnpm_line<'a>(result: &mut Vec<&'a str>, line: &'a str) {
+    if line.trim().is_empty() && result.last().is_none_or(|l| l.trim().is_empty()) {
+        return;
+    }
+    result.push(line);
+}
+
 fn strip_ansi(input: &str) -> String {
     crate::rtk::filters::git::strip_ansi(input)
 }
@@ -789,7 +843,6 @@ pub(crate) fn filter_pytest_output(output: &str) -> String {
     let mut summary_line = String::new();
     let mut failures: Vec<String> = Vec::new();
     let mut current_failure: Vec<String> = Vec::new();
-    let mut failure_count = 0usize;
 
     for line in clean.lines() {
         let trimmed = line.trim();
@@ -824,7 +877,6 @@ pub(crate) fn filter_pytest_output(output: &str) -> String {
         }
         if in_summary {
             if trimmed.starts_with("FAILED") || trimmed.starts_with("ERROR") {
-                failure_count += 1;
                 failures.push(trimmed.to_string());
             }
             continue;
@@ -886,30 +938,134 @@ pub(crate) fn filter_pytest_output(output: &str) -> String {
     if counts.failed == 0 && counts.errors == 0 {
         return summary;
     }
-    if failure_count > 0 || !failures.is_empty() {
-        let mut result = summary;
-        result.push_str("\nFailures:\n");
-        for failure in failures.iter().take(CAP_WARNINGS) {
-            let first_line = failure.lines().next().unwrap_or("").trim();
-            if !first_line.starts_with("FAILED") && !first_line.starts_with("ERROR") {
-                result.push_str(&format!("  {}\n", truncate(first_line, 120)));
-            }
-            for line in failure.lines().skip(1).take(4) {
-                let trimmed = line.trim();
-                if trimmed.starts_with("E ") || trimmed.contains(".py:") {
-                    result.push_str(&format!("    {}\n", truncate(trimmed, 100)));
-                }
-            }
-        }
-        if failures.len() > CAP_WARNINGS {
-            result.push_str(&format!(
-                "... +{} more failures\n",
-                failures.len() - CAP_WARNINGS
-            ));
-        }
-        return result.trim_end().to_string();
+    if failures.is_empty() {
+        return summary;
     }
-    summary
+
+    const MAX_PYTEST_FAILURES: usize = CAP_WARNINGS;
+    const MAX_TRACEBACK_LINES: usize = 3;
+    const MAX_ERROR_LINES: usize = 4;
+
+    let mut result = summary;
+    result.push_str("\nFailures:\n");
+    for (i, failure) in failures.iter().take(MAX_PYTEST_FAILURES).enumerate() {
+        let lines: Vec<&str> = failure.lines().collect();
+
+        // A header line identifies the test/collection step; a short-summary
+        // line carries the failure name and its message on one line.
+        if let Some(first_line) = lines.first() {
+            if is_pytest_block_header(first_line) {
+                let test_name = first_line.trim_matches('_').trim();
+                match test_name.strip_prefix("ERROR ") {
+                    Some(what) => result.push_str(&format!("{}. [ERROR] {}\n", i + 1, what)),
+                    None => result.push_str(&format!("{}. [FAIL] {}\n", i + 1, test_name)),
+                }
+            } else if first_line.starts_with("FAILED") || first_line.starts_with("ERROR") {
+                let parts: Vec<&str> = first_line.split(" - ").collect();
+                if let Some(test_path) = parts.first() {
+                    let (label, test_name) = match test_path.strip_prefix("ERROR ") {
+                        Some(name) => ("ERROR", name),
+                        None => ("FAIL", test_path.trim_start_matches("FAILED ")),
+                    };
+                    result.push_str(&format!("{}. [{label}] {}\n", i + 1, test_name));
+                }
+                if parts.len() > 1 {
+                    result.push_str(&format!("     {}\n", truncate(parts[1], 100)));
+                }
+                continue;
+            }
+        }
+
+        // Show the failing frame and error lines, bounded, without dropping
+        // the collection-stage diagnostic (ImportError/SyntaxError).
+        let (body, collecting) = match lines.first() {
+            Some(first_line) if is_pytest_block_header(first_line) => {
+                (&lines[1..], first_line.contains(" ERROR collecting "))
+            }
+            _ => (&lines[..], false),
+        };
+        let traceback_end = body
+            .iter()
+            .position(|line| is_pytest_captured_section(line))
+            .unwrap_or(body.len());
+        let traceback = &body[..traceback_end];
+        let frame = |line: &&str| !is_pytest_error_line(line) && pytest_frame_file(line).is_some();
+        let location = traceback.iter().rposition(frame);
+        let location_file = location.and_then(|at| pytest_frame_file(traceback[at]));
+        let anchor = traceback
+            .iter()
+            .position(frame)
+            .filter(|&at| !collecting && pytest_frame_file(traceback[at]) != location_file);
+        let error_total = traceback
+            .iter()
+            .filter(|line| is_pytest_error_line(line))
+            .count();
+        let error_shown = error_total.min(MAX_ERROR_LINES);
+        let error_head = error_shown / 2;
+        let error_tail_start = error_total - (error_shown - error_head);
+        let mut context_left = MAX_TRACEBACK_LINES.saturating_sub(
+            error_shown + usize::from(location.is_some()) + usize::from(anchor.is_some()),
+        );
+        let mut error_index = 0usize;
+        for (index, line) in body.iter().enumerate() {
+            let show = if index < traceback_end && is_pytest_error_line(line) {
+                error_index += 1;
+                if error_index == error_head + 1 && error_tail_start > error_head {
+                    let hidden = error_tail_start - error_head;
+                    let noun = if hidden == 1 { "line" } else { "lines" };
+                    result.push_str(&format!("     … +{hidden} more E {noun}\n"));
+                }
+                error_index <= error_head || error_index > error_tail_start
+            } else if Some(index) == location || Some(index) == anchor {
+                true
+            } else {
+                let trimmed = line.trim();
+                let lower = line.to_lowercase();
+                let is_relevant = trimmed.starts_with('>')
+                    || trimmed.starts_with('E')
+                    || lower.contains("assert")
+                    || lower.contains("error")
+                    || line.contains(".py:");
+                let fits = is_relevant && context_left > 0;
+                if fits {
+                    context_left -= 1;
+                }
+                fits
+            };
+            if show {
+                result.push_str(&format!("     {}\n", truncate(line.trim(), 100)));
+            }
+        }
+        if i + 1 < failures.len().min(MAX_PYTEST_FAILURES) {
+            result.push('\n');
+        }
+    }
+    if failures.len() > MAX_PYTEST_FAILURES {
+        result.push_str(&format!(
+            "\n… +{} more failures",
+            failures.len() - MAX_PYTEST_FAILURES
+        ));
+    }
+    result.trim_end().to_string()
+}
+
+fn is_pytest_error_line(line: &str) -> bool {
+    line.strip_prefix("E ")
+        .is_some_and(|rest| !rest.trim_start().starts_with("= "))
+}
+
+fn pytest_frame_file(line: &str) -> Option<&str> {
+    if line.starts_with(|c: char| c.is_whitespace() || c == '>') {
+        return None;
+    }
+    line.match_indices(".py:")
+        .find(|(at, _)| line[at + 4..].starts_with(|c: char| c.is_ascii_digit()))
+        .map(|(at, _)| &line[..at + 3])
+        .filter(|file| !file.contains(" = "))
+}
+
+fn is_pytest_captured_section(line: &str) -> bool {
+    line.starts_with("---") && line.contains(" Captured ")
 }
 
 fn is_pytest_block_header(line: &str) -> bool {

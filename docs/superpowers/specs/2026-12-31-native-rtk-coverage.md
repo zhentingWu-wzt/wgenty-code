@@ -115,6 +115,19 @@ BUSL-1.1 engine is used.
 - Argument plans (batch 23): `pip list` / `pip list --outdated` / `pip3 list`
   / `uv pip list` get `--format=json` unless a `--format`/`-f` is already
   present, matching the existing JSON inventory filters.
+- Full differential fixtures (batch 24): all upstream Apache-2.0 fixture
+  captures whose commands are implemented are vendored under
+  `tests/fixtures/rtk/` (162 files, manifest in `FIXTURES.txt`) and exercised
+  by `tests/rtk_fixture_diff.rs` (`cargo test --test rtk_fixture_diff --
+  --nocapture`). The harness asserts never-worse output and required
+  failure-diagnostic markers, and prints per-kind savings: 162 fixtures,
+  151 filtered, 390171 -> 86913 bytes (**77.7% saved**).
+- Differential findings fixed: `pnpm install` failures now use a
+  failure-preserving filter path keyed on non-zero exit (keeps `ELIFECYCLE`,
+  `ERR_PNPM_*`, `%2F` scoped 404s, postinstall/build logs, peer-dep trees)
+  instead of the green-install summary; `pytest` collection failures now keep
+  the failing frame and `E` lines (ImportError/SyntaxError diagnostics) using
+  the upstream error-block algorithm.
 - Integration: `run_shell_command`, completed `background` results,
   detailed `grep`/search results, completed `start_shell_session` reads,
   project-scoped recall store, and `recall_output`.
@@ -133,6 +146,7 @@ BUSL-1.1 engine is used.
   path remain unimplemented because they require a binary-log dependency or a
   report-file side effect.
 - Additional native file/search tool adapters and broader coverage
-  fixtures for the remaining `src/cmds` catalog.
-- Full catalog differential fixtures and generated coverage checks
-  against every upstream Apache-2.0 module.
+  fixtures for the remaining unimplemented `src/cmds` catalog (the
+  implemented modules are now fixture-covered by `tests/rtk_fixture_diff.rs`).
+- Generated coverage checks against upstream modules that have no fixture or
+  are deliberately excluded (e.g. `pipe`, `summary`, `format`, `local_llm`).

@@ -143,7 +143,13 @@ pub fn filter(
             }
         }
         CommandKind::Vitest => lang_filter::filter_vitest_output(&input),
-        CommandKind::PnpmInstall => lang_filter::filter_pnpm_install_output(&input),
+        CommandKind::PnpmInstall => {
+            if raw.exit_code != 0 {
+                lang_filter::filter_pnpm_failure_output(&input)
+            } else {
+                lang_filter::filter_pnpm_install_output(&input)
+            }
+        }
         CommandKind::Jq => system_filter::filter_jq_output(plan_source, &input),
         CommandKind::Tree => system_filter::filter_tree_output(&input),
         CommandKind::Wc => system_filter::filter_wc_output(plan_source, &input),
