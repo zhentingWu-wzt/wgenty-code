@@ -107,6 +107,11 @@ BUSL-1.1 engine is used.
   Compose BuildKit progress, npm/pnpm fetch/progress). Running
   `start_shell_session`/`write_stdin` chunks use it; completed chunks still use
   the full lossless/lossy filters with recall.
+- .NET TRX (batch 22): a pure string scanner parses `UnitTestResult`,
+  `Counters`, and `Times` from a `.trx` file into total/passed/failed/skipped
+  counts plus bounded failure names/messages/stack lines. Full-file `.trx`
+  reads through `file_read` use it with recall recovery; ranged reads and
+  non-TRX files stay unchanged. Added without a new XML dependency.
 - Integration: `run_shell_command`, completed `background` results,
   detailed `grep`/search results, completed `start_shell_session` reads,
   project-scoped recall store, and `recall_output`.
@@ -121,7 +126,9 @@ BUSL-1.1 engine is used.
   and remaining Python tools.
 - Cloud/container argument-injection plans (JSON flags) for richer `aws`
   subcommands and remaining `docker`/`kubectl` verbs.
-
+- Upstream `dotnet` MSBuild `binlog` reader and `dotnet format` JSON report
+  path remain unimplemented because they require a binary-log dependency or a
+  report-file side effect.
 - Additional native file/search tool adapters and broader coverage
   fixtures for the remaining `src/cmds` catalog.
 - Full catalog differential fixtures and generated coverage checks

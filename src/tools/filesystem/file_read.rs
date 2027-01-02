@@ -228,16 +228,26 @@ impl RtkFileReadTool {
             );
         }
 
-        let rtk_json = if self.rtk.enabled
+        let extension = path.extension().and_then(|ext| ext.to_str());
+        let rtk_compact = if self.rtk.enabled
             && !truncated
             && start_line == 1
             && end_line.is_none()
-            && path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
-        {
-            let compact = crate::rtk::filters::system::filter_json_compact(&content, 5);
+            && extension.is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("json") || ext.eq_ignore_ascii_case("trx")
+            }) {
+            let (compact, filter_name) =
+                if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("trx")) {
+                    (
+                        Some(crate::rtk::filters::ecosystem::filter_trx_output(&content)),
+                        "trx-summary",
+                    )
+                } else {
+                    (
+                        crate::rtk::filters::system::filter_json_compact(&content, 5),
+                        "json-compact",
+                    )
+                };
             match (compact, self.recall.as_deref()) {
                 (Some(compact), Some(recall)) if compact.len() < content.len() => {
                     match recall.save(
@@ -248,7 +258,7 @@ impl RtkFileReadTool {
                         "",
                         0,
                     ) {
-                        Ok(recall_id) => Some((compact, recall_id)),
+                        Ok(recall_id) => Some((compact, recall_id, filter_name)),
                         Err(_) => None,
                     }
                 }
@@ -265,7 +275,7 @@ impl RtkFileReadTool {
         metadata.insert("total_lines".to_string(), serde_json::json!(total_lines));
         metadata.insert("truncated".to_string(), serde_json::json!(truncated));
 
-        if let Some((compact, recall_id)) = rtk_json {
+        if let Some((compact, recall_id, filter_name)) = rtk_compact {
             let numbered = compact
                 .lines()
                 .enumerate()
@@ -273,7 +283,7 @@ impl RtkFileReadTool {
                 .collect::<Vec<_>>()
                 .join("\n");
             metadata.insert("rtk_filtered".to_string(), serde_json::json!(true));
-            metadata.insert("rtk_filter".to_string(), serde_json::json!("json-compact"));
+            metadata.insert("rtk_filter".to_string(), serde_json::json!(filter_name));
             metadata.insert(
                 "rtk_recall_id".to_string(),
                 serde_json::json!(recall_id.as_str()),
@@ -426,5 +436,43 @@ mod rtk_tests {
             .unwrap();
         assert!(!out.metadata.contains_key("rtk_filtered"));
         assert!(out.content.contains("\"a\": 1"));
+    }
+
+    #[tokio::test]
+    async fn rtk_enabled_summarizes_trx_read_and_saves_recall() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("results.trx");
+        let trx = r#"<?xml version="1.0" encoding="utf-8"?>
+<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Results>
+    <UnitTestResult testName="Tests.Add" outcome="Passed" />
+    <UnitTestResult testName="Tests.Divide" outcome="Failed">
+      <Output><ErrorInfo><Message>Assert.Equal() Failure</Message></ErrorInfo></Output>
+    </UnitTestResult>
+  </Results>
+  <ResultSummary><Counters total="2" passed="1" failed="1" /></ResultSummary>
+</TestRun>"#;
+        std::fs::write(&path, trx).unwrap();
+        let settings = crate::config::RtkSettings {
+            enabled: true,
+            ..Default::default()
+        };
+        let tool = RtkFileReadTool::new()
+            .with_rtk(settings)
+            .with_rtk_recall(temp.path());
+        let root = AgentExecutionContext::root(SessionId::new("trx-session"));
+        let invocation = ToolInvocationId::new("trx-inv");
+        let context = ctx(&root, &invocation);
+        let out = tool
+            .execute_with_context(&context, json!({"path": path.to_string_lossy()}))
+            .await
+            .unwrap();
+        assert_eq!(
+            out.metadata.get("rtk_filter").and_then(|v| v.as_str()),
+            Some("trx-summary")
+        );
+        assert!(out.content.contains("TRX: 1, 1 failed"));
+        assert!(out.content.contains("Tests.Divide"));
+        assert!(out.content.contains("rtk_recall_id="));
     }
 }

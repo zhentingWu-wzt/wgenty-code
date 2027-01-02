@@ -2933,6 +2933,213 @@ pub(crate) fn filter_phpt_output(raw: &str) -> String {
     phpt_build_summary(&parsed)
 }
 
+// ── .NET TRX (Visual Studio test results XML) ───────────────────────────
+
+/// A failed test extracted from a TRX file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TrxFailedTest {
+    pub name: String,
+    pub details: Vec<String>,
+}
+
+/// Compact summary of a TRX test run.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct TrxSummary {
+    pub total: usize,
+    pub passed: usize,
+    pub failed: usize,
+    pub skipped: usize,
+    pub duration_text: Option<String>,
+    pub failed_tests: Vec<TrxFailedTest>,
+}
+
+fn xml_attr(tag: &str, key: &str) -> Option<String> {
+    let pattern = format!("{key}=\"");
+    let start = tag.find(&pattern)? + pattern.len();
+    let rest = &tag[start..];
+    let end = rest.find('"')?;
+    Some(
+        rest[..end]
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&"),
+    )
+}
+
+fn xml_unescape(text: &str) -> String {
+    text.replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+        .replace("&#xD;", "\n")
+        .replace("&#13;", "\n")
+        .replace('\r', "\n")
+}
+
+fn trx_duration(start: &str, finish: &str) -> Option<String> {
+    let start_dt = chrono::DateTime::parse_from_rfc3339(start).ok()?;
+    let finish_dt = chrono::DateTime::parse_from_rfc3339(finish).ok()?;
+    let millis = finish_dt.signed_duration_since(start_dt).num_milliseconds();
+    if millis <= 0 {
+        return None;
+    }
+    if millis >= 1_000 {
+        Some(format!("{:.1} s", millis as f64 / 1_000.0))
+    } else {
+        Some(format!("{millis} ms"))
+    }
+}
+
+/// Parse TRX (Visual Studio Test Results XML) into a compact summary.
+///
+/// Pure string scanning — the TRX shape is a flat sequence of `UnitTestResult`
+/// elements under `Results`. Returns `None` when the text is not a TRX run.
+pub(crate) fn parse_trx_content(content: &str) -> Option<TrxSummary> {
+    if !content.contains("<TestRun") {
+        return None;
+    }
+    let mut summary = TrxSummary::default();
+
+    if let Some(times_start) = content.find("<Times ") {
+        if let Some(end) = content[times_start..].find('>') {
+            let tag = &content[times_start..times_start + end];
+            if let (Some(start), Some(finish)) = (xml_attr(tag, "start"), xml_attr(tag, "finish")) {
+                summary.duration_text = trx_duration(&start, &finish);
+            }
+        }
+    }
+
+    if let Some(counters_start) = content.find("<Counters ") {
+        if let Some(end) = content[counters_start..].find('>') {
+            let tag = &content[counters_start..counters_start + end];
+            let parse = |key: &str| {
+                xml_attr(tag, key)
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .unwrap_or(0)
+            };
+            summary.total = parse("total");
+            summary.passed = parse("passed");
+            summary.failed = parse("failed");
+        }
+    }
+
+    let mut cursor = 0usize;
+    while let Some(rel) = content[cursor..].find("<UnitTestResult ") {
+        let start = cursor + rel;
+        let Some(gt_rel) = content[start..].find('>') else {
+            break;
+        };
+        let tag_end = start + gt_rel;
+        let tag = &content[start..=tag_end];
+        let outcome = xml_attr(tag, "outcome").unwrap_or_else(|| "Unknown".to_string());
+        let name = xml_attr(tag, "testName").unwrap_or_else(|| "unknown".to_string());
+        let self_closing = tag.ends_with("/>");
+
+        if self_closing {
+            if outcome == "Failed" {
+                summary.failed_tests.push(TrxFailedTest {
+                    name: xml_unescape(&name).trim().to_string(),
+                    details: Vec::new(),
+                });
+            }
+            cursor = tag_end + 1;
+            continue;
+        }
+
+        // Find the matching </UnitTestResult> (TRX never nests them).
+        let Some(close_rel) = content[tag_end..].find("</UnitTestResult>") else {
+            break;
+        };
+        let close = tag_end + close_rel;
+        let body = &content[tag_end + 1..close];
+        if outcome == "Failed" {
+            let mut details = Vec::new();
+            if let Some(msg) = extract_xml_element(body, "Message") {
+                let msg = xml_unescape(&msg);
+                let msg = msg.trim();
+                if !msg.is_empty() {
+                    details.push(msg.to_string());
+                }
+            }
+            if let Some(stack) = extract_xml_element(body, "StackTrace") {
+                let stack = xml_unescape(&stack);
+                let lines: Vec<&str> = stack
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .take(3)
+                    .collect();
+                if !lines.is_empty() {
+                    details.push(lines.join("\n"));
+                }
+            }
+            summary.failed_tests.push(TrxFailedTest {
+                name: xml_unescape(&name).trim().to_string(),
+                details,
+            });
+        }
+        cursor = close + "</UnitTestResult>".len();
+    }
+
+    if summary.total > 0 {
+        summary.skipped = summary
+            .total
+            .saturating_sub(summary.passed + summary.failed);
+    }
+    Some(summary)
+}
+
+fn extract_xml_element(body: &str, element: &str) -> Option<String> {
+    let open = format!("<{element}");
+    let close = format!("</{element}>");
+    let start = body.find(&open)?;
+    let open_end = body[start..].find('>')? + start;
+    if body[start..=open_end].ends_with("/>") {
+        return None;
+    }
+    let content_start = open_end + 1;
+    let close_start = body[content_start..].find(&close)? + content_start;
+    Some(body[content_start..close_start].to_string())
+}
+
+/// Render a compact TRX summary comparable to the upstream `dotnet` output.
+pub(crate) fn format_trx_summary(summary: &TrxSummary) -> String {
+    let mut result = format!("TRX: {}", summary.passed);
+    if summary.failed > 0 {
+        result.push_str(&format!(", {} failed", summary.failed));
+    }
+    if summary.skipped > 0 {
+        result.push_str(&format!(", {} skipped", summary.skipped));
+    }
+    if let Some(duration) = &summary.duration_text {
+        result.push_str(&format!(" ({duration})"));
+    }
+    for failed in summary.failed_tests.iter().take(CAP_WARNINGS) {
+        result.push_str(&format!("\n  {}", truncate(&failed.name, 120)));
+        for detail in &failed.details {
+            result.push_str(&format!("\n    {}", truncate(detail, 160)));
+        }
+    }
+    if summary.failed_tests.len() > CAP_WARNINGS {
+        result.push_str(&format!(
+            "\n  … +{} more failed",
+            summary.failed_tests.len() - CAP_WARNINGS
+        ));
+    }
+    result
+}
+
+/// Filter the raw contents of a `.trx` file into a compact summary.
+pub(crate) fn filter_trx_output(content: &str) -> String {
+    match parse_trx_content(content) {
+        Some(summary) => format_trx_summary(&summary),
+        None => content.trim().to_string(),
+    }
+}
+
 // ── Ruby / Minitest ─────────────────────────────────────────────────────
 
 const MAX_RAKE_FAILURES: usize = CAP_WARNINGS;
@@ -4159,5 +4366,46 @@ Tests passed : 0\nTests failed : 1\n";
             filter_phpt_output(raw),
             "Could not open input file: run-tests.php"
         );
+    }
+
+    #[test]
+    fn trx_summarizes_counts_and_failures() {
+        let trx = r#"<?xml version="1.0" encoding="utf-8"?>
+<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Results>
+    <UnitTestResult testName="Tests.Add" outcome="Passed" />
+    <UnitTestResult testName="Tests.Divide" outcome="Failed">
+      <Output><ErrorInfo>
+        <Message>Assert.Equal() Failure</Message>
+        <StackTrace>at Tests.Divide() in C:\src\Calc.cs:line 12</StackTrace>
+      </ErrorInfo></Output>
+    </UnitTestResult>
+    <UnitTestResult testName="Tests.Skip" outcome="NotExecuted" />
+  </Results>
+  <ResultSummary>
+    <Counters total="3" passed="1" failed="1" />
+  </ResultSummary>
+</TestRun>"#;
+        let parsed = parse_trx_content(trx).expect("trx");
+        assert_eq!(parsed.total, 3);
+        assert_eq!(parsed.passed, 1);
+        assert_eq!(parsed.failed, 1);
+        assert_eq!(parsed.skipped, 1);
+        assert_eq!(parsed.failed_tests.len(), 1);
+        assert_eq!(parsed.failed_tests[0].name, "Tests.Divide");
+        assert!(parsed.failed_tests[0]
+            .details
+            .iter()
+            .any(|d| d.contains("Assert.Equal() Failure")));
+
+        let filtered = filter_trx_output(trx);
+        assert!(filtered.contains("TRX: 1, 1 failed, 1 skipped"));
+        assert!(filtered.contains("Tests.Divide"));
+    }
+
+    #[test]
+    fn trx_non_trx_input_passes_through() {
+        let raw = "not a trx file\n";
+        assert_eq!(filter_trx_output(raw), "not a trx file");
     }
 }
