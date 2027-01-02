@@ -225,6 +225,7 @@ pub fn filter(
         CommandKind::Rake => ecosystem_filter::filter_rake_minitest_output(&input),
         CommandKind::GtLog => ecosystem_filter::filter_gt_log_output(&input),
         CommandKind::Oc => ecosystem_filter::filter_kubectl_output(&input),
+        CommandKind::PnpmList => lang_filter::filter_pnpm_list_json(&input),
     };
     if filtered.trim().is_empty() {
         return None;

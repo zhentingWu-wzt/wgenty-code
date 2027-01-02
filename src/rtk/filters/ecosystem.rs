@@ -234,6 +234,52 @@ pub(crate) fn filter_dotnet_test_output(output: &str) -> String {
     result.trim_end().to_string()
 }
 
+fn format_pint_json(json: &Value) -> String {
+    let Some(items) = json["files"].as_array() else {
+        return "Pint: ok".to_string();
+    };
+    if items.is_empty() {
+        return "Pint: ok".to_string();
+    }
+    let mut files: Vec<(String, Vec<String>)> = items
+        .iter()
+        .map(|item| {
+            let name = item["name"]
+                .as_str()
+                .or_else(|| item["path"].as_str())
+                .unwrap_or("?")
+                .to_string();
+            let fixers = item["appliedFixers"]
+                .as_array()
+                .or_else(|| item["fixers"].as_array())
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            (name, fixers)
+        })
+        .collect();
+    files.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
+    let total_rules: usize = files.iter().map(|(_, fixers)| fixers.len()).sum();
+    let mut result = format!("pint: {total_rules} changes in {} files", files.len());
+    for (name, fixers) in files.iter().take(CAP_WARNINGS) {
+        result.push_str(&format!("\n  {} ({})", short_path(name), fixers.len()));
+        let rules: Vec<String> = fixers.iter().take(5).cloned().collect();
+        if !rules.is_empty() {
+            result.push_str(&format!(": {}", rules.join(", ")));
+        }
+        if fixers.len() > 5 {
+            result.push_str(&format!(", … +{} more", fixers.len() - 5));
+        }
+    }
+    if files.len() > CAP_WARNINGS {
+        result.push_str(&format!("\n  … +{} more files", files.len() - CAP_WARNINGS));
+    }
+    result
+}
+
 fn extract_number_after(haystack: &str, label: &str) -> Option<usize> {
     let position = haystack.find(label)?;
     haystack[position + label.len()..]
@@ -446,6 +492,55 @@ pub(crate) fn filter_phpunit_output(output: &str) -> String {
     result
 }
 
+type PhpstanFileEntry = (String, u64, Vec<(u64, String)>);
+
+fn format_phpstan_json(json: &Value) -> String {
+    let file_errors = json["totals"]["file_errors"].as_u64().unwrap_or(0);
+    let global_errors = json["totals"]["errors"].as_u64().unwrap_or(0);
+    if file_errors == 0 && global_errors == 0 {
+        return "PHPStan: ok".to_string();
+    }
+    let mut files: Vec<PhpstanFileEntry> = Vec::new();
+    if let Some(map) = json["files"].as_object() {
+        for (path, entry) in map {
+            let count = entry["errors"].as_u64().unwrap_or(0);
+            let mut messages: Vec<(u64, String)> = entry["messages"]
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .map(|msg| {
+                            (
+                                msg["line"].as_u64().unwrap_or(0),
+                                msg["message"].as_str().unwrap_or("").to_string(),
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            messages.sort_by_key(|(line, _)| *line);
+            files.push((path.clone(), count, messages));
+        }
+    }
+    files.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mut result = format!("PHPStan: {file_errors} errors in {} files", files.len());
+    if let Some(globals) = json["errors"].as_array() {
+        for error in globals.iter().filter_map(|v| v.as_str()) {
+            result.push_str(&format!("\n  {}", truncate(error, 120)));
+        }
+    }
+    for (path, count, messages) in files.iter().take(CAP_WARNINGS) {
+        result.push_str(&format!("\n  {} ({count} errors)", short_path(path)));
+        for (line, message) in messages.iter().take(3) {
+            result.push_str(&format!("\n    L{line}: {}", truncate(message, 100)));
+        }
+    }
+    if files.len() > CAP_WARNINGS {
+        result.push_str(&format!("\n  … +{} more files", files.len() - CAP_WARNINGS));
+    }
+    result
+}
+
 /// Degraded parser for Playwright's human-readable line reporter output.
 fn filter_playwright_text(output: &str) -> String {
     let clean = strip_ansi(output);
@@ -505,6 +600,12 @@ fn filter_playwright_text(output: &str) -> String {
 
 /// Filter `phpstan` output.
 pub(crate) fn filter_phpstan_output(output: &str) -> String {
+    let trimmed_input = output.trim();
+    if trimmed_input.starts_with('{') {
+        if let Ok(json) = serde_json::from_str::<Value>(trimmed_input) {
+            return format_phpstan_json(&json);
+        }
+    }
     let clean = strip_ansi(output);
     let mut issues = Vec::new();
     let mut summary = None;
@@ -543,6 +644,12 @@ pub(crate) fn filter_phpstan_output(output: &str) -> String {
 
 /// Filter `pint` output.
 pub(crate) fn filter_pint_output(output: &str) -> String {
+    let trimmed_input = output.trim();
+    if trimmed_input.starts_with('{') {
+        if let Ok(json) = serde_json::from_str::<Value>(trimmed_input) {
+            return format_pint_json(&json);
+        }
+    }
     let clean = strip_ansi(output);
     let mut summary = Vec::new();
     let mut files = Vec::new();
@@ -3570,6 +3677,30 @@ Run completed in 3 seconds.
         let filtered = filter_php_lint_output(out);
         assert!(filtered.contains("Errors parsing app/Foo.php"));
         assert!(filtered.contains("Parse error"));
+    }
+
+    #[test]
+    fn phpstan_json_groups_by_file() {
+        let raw = r#"{"totals":{"errors":0,"file_errors":2},"files":{"src/A.php":{"errors":2,"messages":[{"message":"Undefined variable $x","line":10},{"message":"Call to undefined method","line":20}]}},"errors":[]}"#;
+        let filtered = filter_phpstan_output(raw);
+        assert!(filtered.contains("PHPStan: 2 errors in 1 files"));
+        assert!(filtered.contains("src/A.php (2 errors)"));
+        assert!(filtered.contains("L10: Undefined variable $x"));
+        assert!(filtered.contains("L20: Call to undefined method"));
+
+        let clean = r#"{"totals":{"errors":0,"file_errors":0},"files":{},"errors":[]}"#;
+        assert_eq!(filter_phpstan_output(clean), "PHPStan: ok");
+    }
+
+    #[test]
+    fn pint_json_lists_files_and_rules() {
+        let raw = r#"{"files":[{"name":"app/Foo.php","appliedFixers":["no_unused_imports","single_quote"]}]}"#;
+        let filtered = filter_pint_output(raw);
+        assert!(filtered.contains("pint: 2 changes in 1 files"));
+        assert!(filtered.contains("app/Foo.php (2)"));
+        assert!(filtered.contains("no_unused_imports"));
+
+        assert_eq!(filter_pint_output(r#"{"files":[]}"#), "Pint: ok");
     }
 
     #[test]

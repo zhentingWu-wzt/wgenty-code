@@ -191,6 +191,8 @@ pub enum CommandKind {
     GtLog,
     /// `oc` (OpenShift CLI) output, sharing the kubectl formatter.
     Oc,
+    /// `pnpm list` / `pnpm outdated` JSON output.
+    PnpmList,
 }
 
 impl CommandKind {
@@ -287,6 +289,7 @@ impl CommandKind {
             CommandKind::Rake => "rake",
             CommandKind::GtLog => "gt log",
             CommandKind::Oc => "oc",
+            CommandKind::PnpmList => "pnpm list",
         }
     }
 }
@@ -372,6 +375,13 @@ pub fn validate_plan(plan: &ExecutionPlan) -> Option<ExecutionPlan> {
                     | CommandKind::Aws
                     | CommandKind::DockerPs
                     | CommandKind::PlaywrightTest
+                    | CommandKind::GolangciLint
+                    | CommandKind::Pytest
+                    | CommandKind::RuffCheck
+                    | CommandKind::Sqlfluff
+                    | CommandKind::Phpstan
+                    | CommandKind::Pint
+                    | CommandKind::PnpmList
             )
         {
             return None;
@@ -414,6 +424,57 @@ pub fn validate_plan(plan: &ExecutionPlan) -> Option<ExecutionPlan> {
                     .argv
                     .iter()
                     .any(|arg| arg == "--reporter" || arg.starts_with("--reporter="))
+            } else if segment.kind == CommandKind::GolangciLint {
+                let argv = &segment.args.argv;
+                argv.iter().any(|arg| arg == "--out-format=json")
+                    || argv
+                        .windows(2)
+                        .any(|pair| pair[0] == "--out-format" && pair[1] == "json")
+                    || argv.iter().any(|arg| arg.starts_with("--output.json.path"))
+            } else if segment.kind == CommandKind::Pytest {
+                segment
+                    .args
+                    .argv
+                    .iter()
+                    .any(|arg| arg == "--tb=short" || arg == "-q")
+            } else if segment.kind == CommandKind::RuffCheck {
+                segment
+                    .args
+                    .argv
+                    .windows(2)
+                    .any(|pair| pair[0] == "--output-format" && pair[1] == "json")
+                    || segment
+                        .args
+                        .argv
+                        .iter()
+                        .any(|arg| arg == "--output-format=json")
+            } else if segment.kind == CommandKind::Sqlfluff {
+                segment
+                    .args
+                    .argv
+                    .windows(2)
+                    .any(|pair| pair[0] == "--format" && pair[1] == "json")
+                    || segment.args.argv.iter().any(|arg| arg == "--format=json")
+            } else if segment.kind == CommandKind::Phpstan {
+                segment
+                    .args
+                    .argv
+                    .windows(2)
+                    .any(|pair| pair[0] == "--error-format" && pair[1] == "json")
+                    || segment
+                        .args
+                        .argv
+                        .iter()
+                        .any(|arg| arg == "--error-format=json")
+            } else if segment.kind == CommandKind::Pint {
+                segment.args.argv.iter().any(|arg| arg == "--format=json")
+            } else if segment.kind == CommandKind::PnpmList {
+                let argv = &segment.args.argv;
+                argv.iter().any(|arg| arg == "--json")
+                    || argv
+                        .windows(2)
+                        .any(|pair| pair[0] == "--format" && pair[1] == "json")
+                    || argv.iter().any(|arg| arg == "--format=json")
             } else {
                 if segment.kind == CommandKind::Aws {
                     segment

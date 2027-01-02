@@ -460,6 +460,99 @@ fn strip_ansi(input: &str) -> String {
     crate::rtk::filters::git::strip_ansi(input)
 }
 
+/// A pnpm dependency tree node (list JSON and nested dependencies).
+#[derive(Debug, Deserialize)]
+struct PnpmListNode {
+    #[serde(default)]
+    version: Option<String>,
+    #[serde(default)]
+    dependencies: HashMap<String, PnpmListNode>,
+    #[serde(default, rename = "devDependencies")]
+    dev_dependencies: HashMap<String, PnpmListNode>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PnpmListPackage {
+    #[serde(flatten)]
+    package: PnpmListNode,
+}
+
+fn collect_pnpm_deps(
+    name: &str,
+    node: &PnpmListNode,
+    is_dev: bool,
+    deps: &mut Vec<(String, String, bool)>,
+    seen: &mut std::collections::HashSet<String>,
+) {
+    if let Some(version) = &node.version {
+        let key = format!("{name}@{version}");
+        if seen.insert(key) {
+            deps.push((name.to_string(), version.clone(), is_dev));
+        }
+    }
+    for (dep, node) in &node.dependencies {
+        collect_pnpm_deps(dep, node, is_dev, deps, seen);
+    }
+    for (dep, node) in &node.dev_dependencies {
+        collect_pnpm_deps(dep, node, true, deps, seen);
+    }
+}
+
+fn format_pnpm_dependencies(mut deps: Vec<(String, String, bool)>) -> String {
+    if deps.is_empty() {
+        return "pnpm: 0 packages".to_string();
+    }
+    deps.sort_by(|a, b| a.0.cmp(&b.0));
+    let prod = deps.iter().filter(|d| !d.2).count();
+    let dev = deps.iter().filter(|d| d.2).count();
+    let mut result = format!("{} packages ({prod} prod / {dev} dev)", deps.len());
+    for (name, version, is_dev) in deps.iter().take(30) {
+        let scope = if *is_dev { "dev" } else { "prod" };
+        result.push_str(&format!("\n  {name} {version} ({scope})"));
+    }
+    if deps.len() > 30 {
+        result.push_str(&format!("\n  … +{} more", deps.len() - 30));
+    }
+    result
+}
+
+/// Filter `pnpm list`/`pnpm outdated` JSON output.
+pub(crate) fn filter_pnpm_list_json(output: &str) -> String {
+    let trimmed = output.trim();
+    if trimmed.is_empty() {
+        return "pnpm: no packages".to_string();
+    }
+    if let Ok(packages) = serde_json::from_str::<Vec<PnpmListPackage>>(trimmed) {
+        let mut deps = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for pkg in &packages {
+            for (dep, node) in &pkg.package.dependencies {
+                collect_pnpm_deps(dep, node, false, &mut deps, &mut seen);
+            }
+            for (dep, node) in &pkg.package.dev_dependencies {
+                collect_pnpm_deps(dep, node, true, &mut deps, &mut seen);
+            }
+        }
+        return format_pnpm_dependencies(deps);
+    }
+    if let Ok(map) = serde_json::from_str::<HashMap<String, serde_json::Value>>(trimmed) {
+        let mut deps = Vec::new();
+        for (name, value) in &map {
+            let current = value["current"].as_str().unwrap_or("?");
+            let latest = value["latest"].as_str().unwrap_or("?");
+            let version = if current == latest {
+                current.to_string()
+            } else {
+                format!("{current} → {latest}")
+            };
+            let is_dev = value["dependencyType"].as_str() == Some("devDependencies");
+            deps.push((name.clone(), version, is_dev));
+        }
+        return format_pnpm_dependencies(deps);
+    }
+    output.trim().to_string()
+}
+
 fn truncate(input: &str, max_chars: usize) -> String {
     if input.chars().count() <= max_chars {
         return input.to_string();
@@ -1625,6 +1718,25 @@ mod tests {
         let output = "src/a.ts (modified)\nsrc/b.ts (modified)\n";
         let filtered = filter_prettier_output(output);
         assert!(filtered.contains("Prettier: 2 files formatted"));
+    }
+
+    #[test]
+    fn pnpm_list_json_lists_dependencies() {
+        let raw = r#"[{"name":"app","version":"1.0.0","dependencies":{"zeta":{"version":"2.0.0"},"alpha":{"version":"1.0.0","dependencies":{"inner":{"version":"0.1.0"}}}},"devDependencies":{"vitest":{"version":"1.6.0"}}}]"#;
+        let filtered = filter_pnpm_list_json(raw);
+        assert!(filtered.contains("4 packages (3 prod / 1 dev)"));
+        assert!(filtered.contains("alpha 1.0.0 (prod)"));
+        assert!(filtered.contains("inner 0.1.0 (prod)"));
+        assert!(filtered.contains("vitest 1.6.0 (dev)"));
+    }
+
+    #[test]
+    fn pnpm_outdated_json_marks_upgrades() {
+        let raw = r#"{"alpha":{"current":"1.0.0","latest":"2.0.0","wanted":"1.5.0"},"beta":{"current":"3.0.0","latest":"3.0.0","dependencyType":"devDependencies"}}"#;
+        let filtered = filter_pnpm_list_json(raw);
+        assert!(filtered.contains("2 packages (1 prod / 1 dev)"));
+        assert!(filtered.contains("alpha 1.0.0 → 2.0.0 (prod)"));
+        assert!(filtered.contains("beta 3.0.0 (dev)"));
     }
 
     #[test]

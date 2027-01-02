@@ -282,6 +282,7 @@ fn classify(tokens: &[Token]) -> Option<CommandKind> {
         "vitest" | "jest" => CommandKind::Vitest,
         "pnpm" => match args.next().map(|t| t.value.as_str()) {
             Some("install") | Some("i") | None => CommandKind::PnpmInstall,
+            Some("list" | "ls" | "outdated") => CommandKind::PnpmList,
             _ => return None,
         },
         "jq" => CommandKind::Jq,
@@ -720,6 +721,146 @@ fn build_execution_args(
             argv.push("--reporter=json".to_string());
             adjusted = true;
             adjustment_reason = Some("structured playwright output".to_string());
+        }
+    }
+
+    // `golangci-lint run`: request JSON output to stdout unless the user
+    // already configured any output sink. Two spellings: 2.x uses
+    // `--output.json.path stdouts`; 1.x uses `--out-format=json`.
+    if kind == CommandKind::GolangciLint {
+        let has_output = argv.iter().any(|arg| {
+            arg == "--output.json.path"
+                || arg.starts_with("--output.json.path=")
+                || arg == "--out-format"
+                || arg.starts_with("--out-format=")
+                || arg.starts_with("--output.")
+        });
+        if !has_output {
+            let insert_at = if argv.first().map(String::as_str) == Some("run") {
+                1
+            } else {
+                0
+            };
+            argv.insert(insert_at, "--out-format=json".to_string());
+            adjusted = true;
+            adjustment_reason = Some("structured golangci-lint output".to_string());
+        }
+    }
+
+    // `pytest`: short tracebacks, quiet mode, and xfail/xpass summary unless
+    // the user already chose those flags.
+    if kind == CommandKind::Pytest {
+        let has_flag = |short: &str, long: &str| {
+            argv.iter().any(|arg| {
+                arg == short
+                    || arg == long
+                    || arg.starts_with(&format!("{long}="))
+                    || (short == "-r" && arg.starts_with("-r") && arg.len() > 2)
+            })
+        };
+        let has_tb = argv
+            .iter()
+            .any(|arg| arg == "--tb" || arg.starts_with("--tb="));
+        let mut injected = Vec::new();
+        if !has_tb {
+            injected.push("--tb=short".to_string());
+        }
+        if !has_flag("-q", "--quiet") {
+            injected.push("-q".to_string());
+        }
+        if !has_flag("-r", "--report-chars") {
+            injected.push("-rxX".to_string());
+        }
+        if !injected.is_empty() {
+            argv.extend(injected);
+            adjusted = true;
+            adjustment_reason = Some("compact pytest output".to_string());
+        }
+    }
+
+    // `ruff check`: request JSON output unless the user set a format.
+    if kind == CommandKind::RuffCheck {
+        let has_format = argv
+            .iter()
+            .any(|arg| arg == "--output-format" || arg.starts_with("--output-format="));
+        if !has_format {
+            argv.push("--output-format".to_string());
+            argv.push("json".to_string());
+            adjusted = true;
+            adjustment_reason = Some("structured ruff output".to_string());
+        }
+    }
+
+    // `sqlfluff lint`: request JSON output unless the user set a format.
+    if kind == CommandKind::Sqlfluff {
+        let has_format = argv.iter().any(|arg| {
+            arg == "--format"
+                || arg == "-f"
+                || arg.starts_with("--format=")
+                || arg.starts_with("-f=")
+        });
+        let is_lint = argv.first().map(String::as_str) == Some("lint") || argv.is_empty();
+        if is_lint && !has_format {
+            let insert_at = if argv.first().map(String::as_str) == Some("lint") {
+                1
+            } else {
+                0
+            };
+            argv.insert(insert_at, "--format".to_string());
+            argv.insert(insert_at + 1, "json".to_string());
+            adjusted = true;
+            adjustment_reason = Some("structured sqlfluff output".to_string());
+        }
+    }
+
+    // `phpstan analyse`: request JSON error format unless the user chose one.
+    if kind == CommandKind::Phpstan {
+        let has_format = argv
+            .iter()
+            .any(|arg| arg == "--error-format" || arg.starts_with("--error-format="));
+        let is_analyse = argv.iter().any(|arg| arg == "analyse" || arg == "analyze");
+        if is_analyse && !has_format {
+            argv.push("--error-format".to_string());
+            argv.push("json".to_string());
+            adjusted = true;
+            adjustment_reason = Some("structured phpstan output".to_string());
+        }
+    }
+
+    // `pint`: request JSON report unless the user chose a format or is only
+    // asking for help/version.
+    if kind == CommandKind::Pint {
+        let has_format = argv
+            .iter()
+            .any(|arg| arg == "--format" || arg.starts_with("--format="));
+        let is_utility = argv
+            .first()
+            .is_some_and(|arg| matches!(arg.as_str(), "--version" | "-V" | "--help" | "-h"));
+        if !has_format && !is_utility {
+            argv.insert(0, "--format=json".to_string());
+            adjusted = true;
+            adjustment_reason = Some("structured pint output".to_string());
+        }
+    }
+
+    // `pnpm list` / `pnpm outdated`: request JSON output unless already asked.
+    // `list` accepts `--json`; `outdated` uses `--format json`.
+    if kind == CommandKind::PnpmList {
+        let is_outdated = argv.first().map(String::as_str) == Some("outdated");
+        let has_json = argv.iter().any(|arg| arg == "--json")
+            || argv
+                .windows(2)
+                .any(|pair| pair[0] == "--format" && pair[1] == "json")
+            || argv.iter().any(|arg| arg == "--format=json");
+        if !has_json {
+            if is_outdated {
+                argv.push("--format".to_string());
+                argv.push("json".to_string());
+            } else {
+                argv.push("--json".to_string());
+            }
+            adjusted = true;
+            adjustment_reason = Some("structured pnpm output".to_string());
         }
     }
 
@@ -1210,5 +1351,78 @@ pub(crate) mod tests {
         assert_eq!(kinds(&plan_of("pip3 list")), [CommandKind::PipList]);
         assert_eq!(kinds(&plan_of("oc get pods")), [CommandKind::KubectlPods]);
         assert_eq!(kinds(&plan_of("oc logs pod/api")), [CommandKind::Oc]);
+    }
+
+    #[test]
+    fn injects_structured_flags_for_new_tools() {
+        let p = plan_of("golangci-lint run ./...");
+        assert!(p.adjusted);
+        assert_eq!(p.final_command, "golangci-lint run --out-format=json ./...");
+        assert!(crate::rtk::plan::validate_plan(&p).is_some());
+        // Existing output configuration vetoes injection.
+        let p = plan_of("golangci-lint run --out-format=json ./...");
+        assert!(!p.adjusted);
+        let p = plan_of("golangci-lint run --output.json.path stdout ./...");
+        assert!(!p.adjusted);
+
+        let p = plan_of("pytest tests/");
+        assert!(p.adjusted);
+        assert!(p.segments[0].args.argv.contains(&"--tb=short".to_string()));
+        assert!(p.segments[0].args.argv.contains(&"-q".to_string()));
+        assert!(p.segments[0].args.argv.contains(&"-rxX".to_string()));
+        assert!(crate::rtk::plan::validate_plan(&p).is_some());
+        let p = plan_of("pytest -q --tb=long tests/");
+        // `-rxX` is still injected because the user did not pick a report flag.
+        assert!(p.adjusted);
+        assert!(!p.segments[0].args.argv.contains(&"--tb=short".to_string()));
+        assert!(p.segments[0].args.argv.contains(&"-rxX".to_string()));
+        let p = plan_of("pytest -q --tb=long -rxX tests/");
+        assert!(!p.adjusted);
+
+        let p = plan_of("ruff check .");
+        assert!(p.adjusted);
+        assert_eq!(p.final_command, "ruff check . --output-format json");
+        assert!(crate::rtk::plan::validate_plan(&p).is_some());
+        let p = plan_of("ruff check --output-format concise .");
+        assert!(!p.adjusted);
+        let p = plan_of("ruff format .");
+        assert!(!p.adjusted);
+
+        let p = plan_of("sqlfluff lint models/");
+        assert!(p.adjusted);
+        assert_eq!(p.final_command, "sqlfluff lint --format json models/");
+        assert!(crate::rtk::plan::validate_plan(&p).is_some());
+        let p = plan_of("sqlfluff lint --format human models/");
+        assert!(!p.adjusted);
+        let p = plan_of("sqlfluff fix models/");
+        assert!(!p.adjusted);
+
+        let p = plan_of("phpstan analyse src");
+        assert!(p.adjusted);
+        assert_eq!(p.final_command, "phpstan analyse src --error-format json");
+        assert!(crate::rtk::plan::validate_plan(&p).is_some());
+        let p = plan_of("phpstan analyse --error-format=table src");
+        assert!(!p.adjusted);
+        let p = plan_of("phpstan --version");
+        assert_eq!(kinds(&p), [CommandKind::Phpstan]);
+        assert!(!p.adjusted);
+
+        let p = plan_of("pint app/");
+        assert!(p.adjusted);
+        assert_eq!(p.final_command, "pint --format=json app/");
+        assert!(crate::rtk::plan::validate_plan(&p).is_some());
+        let p = plan_of("pint --format=txt app/");
+        assert!(!p.adjusted);
+        let p = plan_of("pint --version");
+        assert!(!p.adjusted);
+
+        let p = plan_of("pnpm list");
+        assert!(p.adjusted);
+        assert_eq!(p.final_command, "pnpm list --json");
+        assert!(crate::rtk::plan::validate_plan(&p).is_some());
+        let p = plan_of("pnpm list --json");
+        assert!(!p.adjusted);
+        let p = plan_of("pnpm install");
+        assert!(!p.adjusted);
     }
 }

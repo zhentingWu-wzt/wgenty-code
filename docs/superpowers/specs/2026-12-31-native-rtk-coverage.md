@@ -77,6 +77,14 @@ BUSL-1.1 engine is used.
   pytest/mypy`, `pip3`, `bundle exec rspec/rubocop/rake/rails`, and `oc`
   (OpenShift CLI, sharing the kubectl formatters) are classified by the
   native planner.
+- Argument plans (batch 17): attested argv injection for `golangci-lint run`
+  (`--out-format=json`), `pytest` (`--tb=short`, `-q`, `-rxX`), `ruff check`
+  (`--output-format json`), `sqlfluff lint` (`--format json`), `phpstan
+  analyse` (`--error-format json`), `pint` (`--format=json`), and `pnpm
+  list`/`outdated` (`--json`/`--format json`), each gated on the user not
+  having supplied a conflicting flag and re-validated by `validate_plan`.
+- `phpstan`/`pint`/`pnpm list`/`pnpm outdated` now also have JSON-output
+  formatters matching the injected structured output.
 - Integration: `run_shell_command`, completed `background` results,
   detailed `grep`/search results, completed `start_shell_session` reads,
   project-scoped recall store, and `recall_output`.
