@@ -108,7 +108,12 @@ pub async fn execute_tool(
                     tool_name,
                     args,
                 ));
-        crate::permissions::propose_gate(mode_entry.effective_mode, tool.as_deref(), cache_hit)
+        crate::permissions::propose_gate(
+            mode_entry.effective_mode,
+            tool.as_deref(),
+            args,
+            cache_hit,
+        )
     };
     let decision = if propose_decision == crate::permissions::ProposeDecision::ForceAsk {
         let request =

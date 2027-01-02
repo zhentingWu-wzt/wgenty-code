@@ -55,6 +55,7 @@ import { useUiStore } from "./state/uiStore";
 import { UsageStatsView } from "./features/usage/UsageStatsView";
 import { ToolMetricsView } from "./features/tool-metrics/ToolMetricsView";
 import { AutomationsPanel } from "./features/automations/AutomationsPanel";
+import { ConnectorPanel } from "./features/connectors/ConnectorPanel";
 import { openDaemonSession } from "./features/sessions/openSession";
 import type { SessionInfo, SessionResponse } from "./api/types";
 
@@ -66,7 +67,7 @@ import type { SessionInfo, SessionResponse } from "./api/types";
 const RECENT_SESSION_LIMIT = 5;
 
 /** Hash routes that address a global page rather than the chat shell. */
-const GLOBAL_PAGE_HASHES = ["#/usage", "#/tool-metrics", "#/automations"];
+const GLOBAL_PAGE_HASHES = ["#/usage", "#/tool-metrics", "#/automations", "#/connectors"];
 
 /**
  * App — wires the per-session agent runners to the UI stores.
@@ -117,19 +118,22 @@ export function App() {
   const setToolMetricsPageOpen = useUiStore((s) => s.setToolMetricsPageOpen);
   const automationsPageOpen = useUiStore((s) => s.automationsPageOpen);
   const setAutomationsPageOpen = useUiStore((s) => s.setAutomationsPageOpen);
+  const connectorsPageOpen = useUiStore((s) => s.connectorsPageOpen);
+  const setConnectorsPageOpen = useUiStore((s) => s.setConnectorsPageOpen);
 
-  // Hash routes deep-link to global pages (and back/forward works). All three
+  // Hash routes deep-link to global pages (and back/forward works). All four
   // page states are mutually exclusive in uiStore as well as in this hash sync.
   useEffect(() => {
     const syncFromHash = () => {
       setUsagePageOpen(window.location.hash === "#/usage");
       setToolMetricsPageOpen(window.location.hash === "#/tool-metrics");
       setAutomationsPageOpen(window.location.hash === "#/automations");
+      setConnectorsPageOpen(window.location.hash === "#/connectors");
     };
     syncFromHash();
     window.addEventListener("hashchange", syncFromHash);
     return () => window.removeEventListener("hashchange", syncFromHash);
-  }, [setUsagePageOpen, setToolMetricsPageOpen, setAutomationsPageOpen]);
+  }, [setUsagePageOpen, setToolMetricsPageOpen, setAutomationsPageOpen, setConnectorsPageOpen]);
 
   useEffect(() => {
     // Read the live store instead of the render closure: StrictMode re-runs
@@ -137,16 +141,19 @@ export function App() {
     // stale (false) even though the deep-linked hash is already correct.
     const {
       automationsPageOpen: automationsOpen,
+      connectorsPageOpen: connectorsOpen,
       toolMetricsPageOpen: toolMetricsOpen,
       usagePageOpen: usageOpen,
     } = useUiStore.getState();
     const targetHash = automationsOpen
       ? "#/automations"
-      : toolMetricsOpen
-        ? "#/tool-metrics"
-        : usageOpen
-          ? "#/usage"
-          : null;
+      : connectorsOpen
+        ? "#/connectors"
+        : toolMetricsOpen
+          ? "#/tool-metrics"
+          : usageOpen
+            ? "#/usage"
+            : null;
     // Always compare against the live location: a hashchange that re-derived
     // this state already put the right entry in history.
     if (window.location.hash === (targetHash ?? "")) return;
@@ -158,7 +165,7 @@ export function App() {
     if (GLOBAL_PAGE_HASHES.includes(window.location.hash)) {
       window.history.replaceState(null, "", base);
     }
-  }, [usagePageOpen, toolMetricsPageOpen, automationsPageOpen]);
+  }, [usagePageOpen, toolMetricsPageOpen, automationsPageOpen, connectorsPageOpen]);
 
   const openAutomationSession = useCallback(
     async (full: SessionResponse) => {
@@ -577,6 +584,19 @@ export function App() {
                         </div>
                         <AutomationsPanel client={client} onOpenSession={openAutomationSession} />
                       </div>
+                    ) : connectorsPageOpen ? (
+                      <div className="flex flex-col">
+                        <div className="mx-auto flex w-full max-w-5xl justify-end px-3 pt-3 sm:px-5">
+                          <button
+                            type="button"
+                            className="rounded-sm border border-border bg-background px-2 py-1 text-[12px] text-muted-foreground shadow-sm hover:bg-accent"
+                            onClick={() => setConnectorsPageOpen(false)}
+                          >
+                            Back to chat
+                          </button>
+                        </div>
+                        <ConnectorPanel client={client} />
+                      </div>
                     ) : toolMetricsPageOpen ? (
                       <ToolMetricsView
                         client={client}
@@ -622,6 +642,7 @@ export function App() {
                 {!usagePageOpen &&
                   !toolMetricsPageOpen &&
                   !automationsPageOpen &&
+                  !connectorsPageOpen &&
                   !showWelcome &&
                   !subagentTabMeta &&
                   !previewTabMeta &&
@@ -634,6 +655,7 @@ export function App() {
               {!usagePageOpen &&
                 !toolMetricsPageOpen &&
                 !automationsPageOpen &&
+                !connectorsPageOpen &&
                 !showWelcome &&
                 !subagentTabMeta &&
                 !previewTabMeta &&
@@ -642,6 +664,7 @@ export function App() {
               {!usagePageOpen &&
                 !toolMetricsPageOpen &&
                 !automationsPageOpen &&
+                !connectorsPageOpen &&
                 !showWelcome &&
                 !subagentTabMeta &&
                 !previewTabMeta &&
@@ -654,6 +677,7 @@ export function App() {
               {!usagePageOpen &&
                 !toolMetricsPageOpen &&
                 !automationsPageOpen &&
+                !connectorsPageOpen &&
                 !showWelcome &&
                 !previewTabMeta &&
                 !diffTabMeta &&

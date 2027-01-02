@@ -97,6 +97,8 @@ pub struct IntegrationsConfig {
     pub sandbox: super::SandboxSettings,
     #[serde(default)]
     pub rtk: RtkSettings,
+    #[serde(default)]
+    pub connectors: ConnectorsConfig,
 }
 
 /// Native RTK integration settings. Disabled by default: when `enabled` is
@@ -141,6 +143,52 @@ impl Default for RtkRecallSettings {
             retention_days: default_rtk_recall_retention_days(),
         }
     }
+}
+
+/// IM connector framework configuration: one entry per platform under
+/// `integrations.connectors`. Opt-in — every platform defaults to disabled.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ConnectorsConfig {
+    #[serde(default)]
+    pub feishu: FeishuConnectorConfig,
+}
+
+/// Feishu long-connection connector settings.
+///
+/// `app_id_ref`/`app_secret_ref` are credential *references* (`env:NAME`,
+/// `file:<path>`), never the secret itself, so `settings.json` stays safe to
+/// share. `permission_mode: None` is equivalent to `Propose` at runtime.
+/// `admin_users` is the open_id allowlist allowed to run `/mode`; it defaults
+/// to empty (fail-closed: nobody can switch the permission mode) and is
+/// independent of `allow_users`, which only governs who may chat.
+/// `Default` keeps every platform disabled with `permission_mode: None` and an
+/// empty `admin_users`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct FeishuConnectorConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub app_id_ref: Option<String>,
+    #[serde(default)]
+    pub app_secret_ref: Option<String>,
+    #[serde(default)]
+    pub allow_users: Vec<String>,
+    #[serde(default)]
+    pub allow_chats: Vec<String>,
+    /// 管理员 open_id 白名单：只有这些发送者可以执行 `/mode`（查看/切换权限
+    /// 模式）。缺省空数组 = 无人可切（fail-closed）。与 `allow_users` 相互
+    /// 独立：`allow_users` 只决定谁可以对话，不会自动授予管理员权限。
+    /// 精确匹配（区分大小写），`*` 在这里不作通配符。
+    #[serde(default)]
+    pub admin_users: Vec<String>,
+    #[serde(default)]
+    pub display_names: std::collections::HashMap<String, String>,
+    /// `None` → `Propose` at runtime (never `Normal`: connector input is
+    /// untrusted chat text).
+    #[serde(default)]
+    pub permission_mode: Option<crate::config::agent::RootPermissionMode>,
+    #[serde(default)]
+    pub api_base: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -335,5 +383,59 @@ mod tests {
         let json = r#"{"mcp_servers":[],"hooks":null}"#;
         let cfg: IntegrationsConfig = serde_json::from_str(json).unwrap();
         assert!(cfg.codegraph.dismissed_paths.is_empty());
+    }
+
+    #[test]
+    fn connectors_config_defaults_are_disabled_and_propose() {
+        let settings: crate::config::Settings =
+            serde_json::from_value(serde_json::json!({})).unwrap();
+        let feishu = &settings.integrations.connectors.feishu;
+        assert!(!feishu.enabled);
+        assert!(feishu.app_id_ref.is_none());
+        assert!(feishu.app_secret_ref.is_none());
+        assert!(feishu.allow_users.is_empty());
+        assert!(feishu.allow_chats.is_empty());
+        assert!(feishu.display_names.is_empty());
+        assert!(feishu.permission_mode.is_none()); // None → 运行时按 Propose 落地
+        assert!(feishu.api_base.is_none());
+
+        // 显式 JSON 形状
+        let parsed: crate::config::services::FeishuConnectorConfig =
+            serde_json::from_value(serde_json::json!({
+                "enabled": true, "app_id_ref": "env:FEISHU_APP_ID", "app_secret_ref": "file:~/.wgenty-code/secrets/feishu.txt",
+                "allow_users": ["ou_alice"], "allow_chats": ["*"], "display_names": {"ou_alice": "Alice"},
+                "permission_mode": "propose", "api_base": "https://open.feishu.cn"
+            }))
+            .unwrap();
+        assert!(parsed.enabled);
+        assert_eq!(
+            parsed.permission_mode,
+            Some(crate::config::agent::RootPermissionMode::Propose)
+        );
+        assert_eq!(parsed.display_names["ou_alice"], "Alice");
+        // 未知字段不能导致解析失败
+        let tolerant: crate::config::services::FeishuConnectorConfig =
+            serde_json::from_value(serde_json::json!({"enabled": false, "future_field": 1}))
+                .unwrap();
+        assert!(!tolerant.enabled);
+    }
+
+    /// `admin_users` 缺省为空（fail-closed：没人能切 `/mode`），且能往返。
+    #[test]
+    fn admin_users_defaults_to_empty_and_roundtrips() {
+        let settings: crate::config::Settings =
+            serde_json::from_value(serde_json::json!({})).unwrap();
+        let feishu = &settings.integrations.connectors.feishu;
+        assert!(!feishu.enabled);
+        assert!(
+            feishu.admin_users.is_empty(),
+            "缺省 admin_users 必须是空数组（fail-closed）"
+        );
+
+        let parsed: crate::config::services::FeishuConnectorConfig =
+            serde_json::from_value(serde_json::json!({"admin_users": ["ou_admin"]})).unwrap();
+        assert_eq!(parsed.admin_users, vec!["ou_admin".to_string()]);
+        let back = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(back["admin_users"], serde_json::json!(["ou_admin"]));
     }
 }

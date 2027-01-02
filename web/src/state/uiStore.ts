@@ -62,6 +62,8 @@ interface UiState {
   toolMetricsPageOpen: boolean;
   /** 自动化调度全局页；与 usage / tool metrics 页互斥。 */
   automationsPageOpen: boolean;
+  /** IM connector 全局页；与 usage / tool metrics / automations 页互斥。 */
+  connectorsPageOpen: boolean;
   /** Session origin metadata lives beside entries; this revision makes its
    * asynchronous hydration visible to tab-title subscribers. */
   sessionOriginsRevision: number;
@@ -82,6 +84,8 @@ interface UiState {
   toggleToolMetricsPage: () => void;
   setAutomationsPageOpen: (open: boolean) => void;
   toggleAutomationsPage: () => void;
+  setConnectorsPageOpen: (open: boolean) => void;
+  toggleConnectorsPage: () => void;
   /** 点已激活的图标 = 收起右栏；点其他图标 = 切换面板。 */
   toggleRightPanel: (p: RightPanelId) => void;
   setTodoPillExpanded: (expanded: boolean) => void;
@@ -127,6 +131,7 @@ export const useUiStore = create<UiState>((set) => ({
   usagePageOpen: false,
   toolMetricsPageOpen: false,
   automationsPageOpen: false,
+  connectorsPageOpen: false,
   sessionOriginsRevision: 0,
   bumpSessionOriginsRevision: () =>
     set((state) => ({ sessionOriginsRevision: state.sessionOriginsRevision + 1 })),
@@ -143,35 +148,58 @@ export const useUiStore = create<UiState>((set) => ({
   setUsagePageOpen: (usagePageOpen) =>
     set({
       usagePageOpen,
-      ...(usagePageOpen ? { toolMetricsPageOpen: false, automationsPageOpen: false } : {}),
+      ...(usagePageOpen
+        ? { toolMetricsPageOpen: false, automationsPageOpen: false, connectorsPageOpen: false }
+        : {}),
     }),
   toggleUsagePage: () =>
     set((s) => ({
       usagePageOpen: !s.usagePageOpen,
       toolMetricsPageOpen: false,
       automationsPageOpen: false,
+      connectorsPageOpen: false,
     })),
   setToolMetricsPageOpen: (toolMetricsPageOpen) =>
     set({
       toolMetricsPageOpen,
-      ...(toolMetricsPageOpen ? { usagePageOpen: false, automationsPageOpen: false } : {}),
+      ...(toolMetricsPageOpen
+        ? { usagePageOpen: false, automationsPageOpen: false, connectorsPageOpen: false }
+        : {}),
     }),
   toggleToolMetricsPage: () =>
     set((s) => ({
       toolMetricsPageOpen: !s.toolMetricsPageOpen,
       usagePageOpen: false,
       automationsPageOpen: false,
+      connectorsPageOpen: false,
     })),
   setAutomationsPageOpen: (automationsPageOpen) =>
     set({
       automationsPageOpen,
-      ...(automationsPageOpen ? { usagePageOpen: false, toolMetricsPageOpen: false } : {}),
+      ...(automationsPageOpen
+        ? { usagePageOpen: false, toolMetricsPageOpen: false, connectorsPageOpen: false }
+        : {}),
     }),
   toggleAutomationsPage: () =>
     set((s) => ({
       automationsPageOpen: !s.automationsPageOpen,
       usagePageOpen: false,
       toolMetricsPageOpen: false,
+      connectorsPageOpen: false,
+    })),
+  setConnectorsPageOpen: (connectorsPageOpen) =>
+    set({
+      connectorsPageOpen,
+      ...(connectorsPageOpen
+        ? { usagePageOpen: false, toolMetricsPageOpen: false, automationsPageOpen: false }
+        : {}),
+    }),
+  toggleConnectorsPage: () =>
+    set((s) => ({
+      connectorsPageOpen: !s.connectorsPageOpen,
+      usagePageOpen: false,
+      toolMetricsPageOpen: false,
+      automationsPageOpen: false,
     })),
   toggleRightPanel: (p) => set((s) => ({ rightPanel: s.rightPanel === p ? null : p })),
   setTodoPillExpanded: (expanded) => set({ todoPillExpanded: expanded }),

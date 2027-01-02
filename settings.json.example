@@ -252,6 +252,38 @@
       "enabled": true,
       "defaults_by_mode": {},
       "fail_mode_by_mode": {}
+    },
+    // IM connectors (docs/CONNECTORS.md). The Feishu platform requires a build
+    // with `--features connector-feishu`; `enabled` alone only starts it in such
+    // a build. See docs/CONNECTORS.md for the setup and security model.
+    "connectors": {
+      "feishu": {
+        // Master switch. Disabled by default; can be toggled at runtime with
+        // `wgenty-code connector enable feishu` (persisted back to this file).
+        "enabled": false,
+        // Credential refs: "env:NAME" | "file:<path>" | bare env-var name.
+        // Unresolvable refs warn and skip starting (daemon stays healthy).
+        "app_id_ref": null,
+        "app_secret_ref": null,
+        // REQUIRED allowlist of Feishu open_ids; empty denies everyone.
+        // These users are treated as *you*.
+        "allow_users": [],
+        // Group chats allowed to drive sessions; "*" allows any group.
+        // Direct messages ignore this list. Do not use "*" in large groups.
+        "allow_chats": [],
+        // Admin open_ids allowed to run /mode in chat (view/switch permission
+        // mode). Empty (default) = nobody can. Exact match, case-sensitive,
+        // no "*" wildcard; being in allow_users does NOT grant admin.
+        "admin_users": [],
+        // Optional open_id -> display name for the [asked by <name> via feishu]
+        // prefix; unset falls back to the truncated open_id.
+        "display_names": {},
+        // null = propose (default; writes and shell need approval).
+        // Any RootPermissionMode value applies to connector-created sessions.
+        "permission_mode": null,
+        // Feishu open-API base override (default https://open.feishu.cn).
+        "api_base": null
+      }
     }
   },
   "daemon": {

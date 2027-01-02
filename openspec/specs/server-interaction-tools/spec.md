@@ -24,7 +24,7 @@ The daemon's server-side agent loop SHALL support `ask_user_question` (and futur
 
 ### Requirement: Interaction prompt push via trace SSE
 
-The daemon SHALL broadcast interaction prompts (and their resolutions) on the existing trace hub (`trace_hub`) so frontends already subscribed to `/api/v1/subagents/trace/stream` receive them without a new SSE connection or polling. Prompt payloads SHALL be tolerant of malformed tool arguments: a snake_case `multi_select` key MUST be accepted, and a missing or non-string `question` MUST fall back to a readable default question text instead of an empty prompt.
+The daemon SHALL broadcast interaction prompts (and their resolutions) on the existing trace hub (`trace_hub`) so frontends already subscribed to `/api/v1/subagents/trace/stream` receive them without a new SSE connection or polling. Prompt payloads SHALL be tolerant of malformed tool arguments: a snake_case `multi_select` key MUST be accepted, and a missing or non-string `question` MUST fall back to a readable default question text instead of an empty prompt. In-process consumers (such as IM connectors) MAY subscribe to the same hub directly and render prompts as actionable cards; their answers go through the same resolve endpoints as browser clients.
 
 #### Scenario: Prompt pushed to subscribers
 
@@ -46,6 +46,12 @@ The daemon SHALL broadcast interaction prompts (and their resolutions) on the ex
 
 - **WHEN** the tool arguments lack a usable `question` string
 - **THEN** the pushed question payload carries a readable default question text, not an empty string
+
+#### Scenario: In-process connector consumes the same hub
+
+- **WHEN** an IM connector is running and a `question_pending` event is published
+- **THEN** the connector receives the same payload a browser would
+- **AND** its card-button answer resolves the prompt through `POST /api/v1/interactions/:request_id/resolve`
 
 ### Requirement: Interaction resolve endpoint
 

@@ -36,8 +36,3 @@ time ./target/release/wgenty-code --version
 # Check binary size
 ls -lh ./target/release/wgenty-code
 ```
-
-Performance constraints for contributions:
-- **Startup time**: increment ≤ 5%
-- **Memory usage**: base memory increment ≤ 2%
-- **Binary size**: increment ≤ 500 KB

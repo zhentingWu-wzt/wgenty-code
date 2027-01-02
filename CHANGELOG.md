@@ -9,6 +9,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `feat(daemon): pluggable IM connector framework with Feishu long-connection connector`
+
+  **IM connector（daemon）**：在 daemon 内交付可插拔的 IM connector 框架，首个平台为飞书
+  （长连接，出站 WSS，无需入站端口），把聊天消息映射到 wgenty session，并让提问/审批以
+  可点选卡片回到原渠道。
+
+  - 框架：`ImConnector` trait + `ConnectorManager`（`DaemonState::new` 只构造不 spawn；
+    `start_connectors` 在 `daemon::run` 与 `tui::spawn_embedded_daemon` 调用；
+    `reconcile_connectors` 幂等热启停）；allowlist（`allow_users` 必填、空拒一切；群聊需
+    `allow_chats` 命中或 `"*"`，DM 不查）、chat↔session 映射
+    （`~/.wgenty-code/connectors/sessions.json`，0600，临时文件 + rename）、入站审计
+    （`connectors/<platform>/inbox.jsonl`，0600，只存 `text_digest` 不存原文）。
+  - 入站流水线：未 @ 的群消息与非文本消息审计后忽略；保留命令
+    `/new /status /stop /needs /model /mode /help`；
+    首次消息创建 session 并应用 `permission_mode`（默认 `propose`），后续复用；消息以
+    `[asked by <name> via feishu]` + `<system-reminder>` 外部内容提示进入 session；预铸
+    `run_id` 且先订阅再 `post_run(queue=true)`；run watcher 累计 `ContentDelta`，终态按
+    4000 字符分块回传（代码块不切）。
+  - 交互卡片：订阅 `trace_hub`，`QuestionPending`/`PermissionPending` 反查 channel 后发
+    卡片（单选按钮 / 多选表单、审批 Approve/Deny），`*Resolved` 更新卡片；按钮回调校验
+    operator 在 allowlist 后调用进程内 resolve（与 TUI/Web 同一路径、同 409 语义），并
+    PATCH 卡片为 已回答/已批准/已拒绝/已处理/已过期；连接建立/重连时从 Needs you 收件箱
+    补发 pending 卡片并按 `request_id` 去重。
+  - 会话内斜杠命令：`/mode [mode] [--all] [--confirm]` 在聊天里查看/切换权限模式，由新增
+    `integrations.connectors.feishu.admin_users` 门禁（默认空 = fail-closed，谁都不能切；
+    在 `allow_users` 里不等于管理员）；支持 `normal|accept_edits|propose|yolo`，其中 `yolo`
+    必须显式 `--confirm`；`--all` 只作用于该发送者在同一平台创建的会话（归属未知的旧映射
+    保守跳过）；写入经 `set_session_mode_internal`，与 TUI/Web 切换权限模式同一路径。
+    `/help` 列出全部保留命令（`/new /status /stop /needs /model /mode /help`），`/model`
+    可查看/切换当前会话模型（会话级 override，不改全局）；`/status` 回复新增当前权限模式；
+    `/mode` 查询回复标明当前模式来自会话级 override 还是跟随全局默认。
+  - 飞书协议栈：手写 `pbbp2.Frame` protobuf 编解码（不引入 `prost`/`protoc`）、
+    `POST /callback/ws/endpoint` 握手、Control ping/pong 心跳（读超时 `2*ping+5s`）、
+    数据帧 ACK 回写（含 `biz_rt`）、`sum>1` 拼包、事件去重、1s→60s 指数退避重连；
+    `bot/v3/info` 取 bot `open_id`（失败降级为有 mention 即算 @）。
+  - 新增受保护 HTTP 端点：`GET /api/v1/connectors`、`GET/PUT
+    /api/v1/connectors/:platform`（PUT 持久化到 settings.json + 更新 live handle +
+    reconcile + 广播 `config_changed`）、`GET /api/v1/connectors/:platform/audit?limit=N`；
+    新增 `wgenty-code connector status|enable|disable` CLI；Web 新增 Connectors 面板
+    （顶栏入口 + `#/connectors` 深链 + 页码互斥）展示状态、enable 开关与最近 20 条审计；
+    TUI/Web 的 session 来源识别 `origin = connector:<platform>` 显示 `Feishu · <chat>`。
+  - feature `connector-feishu`（`dep:tokio-tungstenite`，启用 `rustls-tls-native-roots`），
+    **在 `default` 内**，开启后 release 二进制约 +1.1MB（37.78MB → 38.92MB）；不需要时可用
+    `--no-default-features --features "i18n daemon bundled-skills"` 排除（不含飞书平台，
+    此时 `enable` 只 warn）。配置 `integrations.connectors.feishu` 全部 serde default
+    （`enabled=false, app_id_ref, app_secret_ref, allow_users, allow_chats,
+    admin_users: [], display_names, permission_mode: null, api_base: null`）。
+
 - `feat(daemon): automation scheduler with cron, precheck, missed-run grace and run history`
 
   **自动化调度（daemon）**：在 daemon 内交付可持久化的 cron 自动化，按计划或手动触发

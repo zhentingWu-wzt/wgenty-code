@@ -93,7 +93,7 @@ pub struct InboundMessage { platform, user_id, user_name, chat_id, thread_id: Op
 ## Risks / Trade-offs
 
 - [长连接协议细节与飞书文档不一致导致连不上] → tasks 中先用假 WSS 服务器覆盖握手/ACK/ping；真机联调作为手动验证项并记录。
-- [`connector-feishu` 默认开启增加二进制体积] → `tokio-tungstenite` 已在 dev 依赖树，release 构建测量增量；超 500KB 则改为非默认 feature 并在文档说明 `--features connector-feishu`。
+- [`connector-feishu` 默认开启增加二进制体积] → `tokio-tungstenite` 已在 dev 依赖树，release 构建实测增量约 +1.1MB（37.78MB → 38.92MB）；已确认接受该增量，feature 留在 `default`（可用 `--no-default-features --features "i18n daemon bundled-skills"` 排除）。
 - [IM 里的审批卡片被 allowlist 内的人误点] → 他们 = 本人（决策 C）；卡片文案包含完整 `human_summary`；所有回答进审计。
 - [群聊里 bot 回复泄露敏感内容] → 回复只发到原 chat；`allow_chats` 控制哪些群可用；文档提醒不要把 bot 拉进大群。
 - [长回复分块乱序] → 串行发送，等待上一条 ack 再发下一条。

@@ -862,12 +862,22 @@ impl RootToolPort {
             perm.reason.clone(),
             perm.session_rule.clone(),
         );
+        // The root port's `from` IS the session id; stating it explicitly
+        // keeps attribution uniform with subagent asks (`from` = agent id,
+        // `root_session_id` = owning session) for every consumer.
+        approval.root_session_id = Some(self.session_id.clone());
         // Prefer path-shaped session rules as paths for structured consumers.
         if let Some(path) = perm.session_rule.strip_prefix("path:") {
             approval.paths = vec![path.to_string()];
         } else if let Some(cmd) = perm.session_rule.strip_prefix("command:") {
             approval.command = Some(cmd.to_string());
         }
+        // Propose rules (`propose:{tool}:{digest}`) carry no argument text, and
+        // other modes may have filled nothing: fill command/paths from the
+        // actual tool arguments so IM cards and the Needs you inbox show what
+        // is being approved instead of a blind "needs approval".
+        approval.describe_args(&perm.tool_name, args);
+        approval.human_summary = crate::teams::permission_bridge::summarize_approval(&approval);
 
         // Propose (design D2/D6): remember which cache key this pending ask
         // corresponds to, so the resolve handler (Task 5) can learn the key
@@ -995,7 +1005,12 @@ impl ToolPort for RootToolPort {
                         &req.name,
                         &req.arguments,
                     ));
-            crate::permissions::propose_gate(permission.effective_mode, tool.as_deref(), cache_hit)
+            crate::permissions::propose_gate(
+                permission.effective_mode,
+                tool.as_deref(),
+                &req.arguments,
+                cache_hit,
+            )
         };
         let decision = if gate == crate::permissions::ProposeDecision::ForceAsk {
             // ForceAsk skips policy entirely and raises the synthetic
@@ -8712,6 +8727,46 @@ body text\n\
     }
 
     #[tokio::test]
+    async fn propose_shell_approval_carries_the_command_for_display() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (port, bridge, _rules, _cache) = propose_gate_setup(&temp, propose_entry()).await;
+        let executing = {
+            let port = Arc::clone(&port);
+            tokio::spawn(async move {
+                port.execute(ToolRequest {
+                    name: "run_shell_command".into(),
+                    arguments: serde_json::json!({"command": "touch note.txt"}),
+                    session_id: "test".into(),
+                    turn_id: None,
+                    invocation_id: None,
+                    parallel: false,
+                })
+                .await
+            })
+        };
+
+        let pending = wait_for_pending(&bridge).await;
+        assert_eq!(pending.len(), 1);
+        assert_eq!(
+            pending[0].command.as_deref(),
+            Some("touch note.txt"),
+            "Propose shell approval must carry the command text for the card/inbox"
+        );
+        assert!(
+            pending[0].human_summary.contains("touch note.txt"),
+            "human summary should show the command: {}",
+            pending[0].human_summary
+        );
+        assert!(
+            pending[0].policy_reason.contains("touch note.txt"),
+            "propose reason should carry the argument digest: {}",
+            pending[0].policy_reason
+        );
+        bridge.resolve(&pending[0].request_id, false).await;
+        let _ = executing.await;
+    }
+
+    #[tokio::test]
     async fn propose_root_port_forces_ask_for_write_despite_session_rule() {
         // T-Gate: a session rule that would Allow the write in Normal mode
         // (`path:<canonical target>` — the exact rule `resolve_ask` inserts on
@@ -8796,6 +8851,61 @@ body text\n\
         assert!(bridge.pending().await.is_empty(), "grep must not ask");
         assert!(resp.success, "{resp:?}");
         assert!(resp.content.contains("search.txt:1: needle"), "{resp:?}");
+    }
+
+    #[tokio::test]
+    async fn propose_root_port_read_only_shell_command_runs_without_ask() {
+        // P2a: a provably read-only shell inspection bypasses the blanket
+        // Propose gate for `run_shell_command`; mutating commands keep asking.
+        let temp = tempfile::tempdir().expect("tempdir");
+        std::fs::write(temp.path().join("seed.txt"), "hello\n").expect("seed file");
+        let (port, bridge, _rules, _cache) = propose_gate_setup(&temp, propose_entry()).await;
+
+        let resp = port
+            .execute(ToolRequest {
+                name: "run_shell_command".into(),
+                arguments: serde_json::json!({"command": "ls"}),
+                session_id: "test".into(),
+                turn_id: None,
+                invocation_id: None,
+                parallel: false,
+            })
+            .await;
+        assert!(bridge.pending().await.is_empty(), "ls must not ask");
+        assert!(resp.success, "{resp:?}");
+        assert!(resp.content.contains("seed.txt"), "{resp:?}");
+    }
+
+    #[tokio::test]
+    async fn propose_root_port_mutating_shell_command_still_asks() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (port, bridge, _rules, _cache) = propose_gate_setup(&temp, propose_entry()).await;
+        let executing = {
+            let port = Arc::clone(&port);
+            tokio::spawn(async move {
+                port.execute(ToolRequest {
+                    name: "run_shell_command".into(),
+                    arguments: serde_json::json!({"command": "touch blocked.txt"}),
+                    session_id: "test".into(),
+                    turn_id: None,
+                    invocation_id: None,
+                    parallel: false,
+                })
+                .await
+            })
+        };
+
+        let pending = wait_for_pending(&bridge).await;
+        assert_eq!(pending.len(), 1);
+        assert!(
+            pending[0]
+                .session_rule
+                .starts_with("propose:run_shell_command:"),
+            "{}",
+            pending[0].session_rule
+        );
+        bridge.resolve(&pending[0].request_id, false).await;
+        let _ = executing.await;
     }
 
     #[tokio::test]

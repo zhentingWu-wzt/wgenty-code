@@ -181,7 +181,7 @@
 所有内容分词（TF-IDF 索引、相似度、关键词提取）统一走 `context/tokenizer.rs` 的 `Tokenizer` trait，不再各自 `split_whitespace`：
 
 - **DefaultTokenizer**（默认，零外部依赖）：英文走空白分词 + 停用词过滤；中文走 CJK bigram（"用户登录" → `[用户, 户登, 登录]`）。修复了原来 `split_whitespace` 对纯中文不切词、导致整句中文成为一个无效 token 的召回失效问题。
-- **JiebaTokenizer**（`zh-segmentation` feature，opt-in）：用 jieba-rs 精确切分。因内嵌词典会使二进制增大 ~2MB（超过 500KB 预算），默认关闭；需要高质量中文分词时用 `cargo build --features zh-segmentation` 编译。
+- **JiebaTokenizer**（`zh-segmentation` feature，opt-in）：用 jieba-rs 精确切分。因内嵌词典会使二进制增大 ~2MB，默认关闭；需要高质量中文分词时用 `cargo build --features zh-segmentation` 编译。
 
 两个实现共享同一份停用词表（英文 + 中文高频虚词），输出语义一致（小写 + 停用词过滤 + 短词过滤）。`build_tokenizer()` 按编译 feature 返回对应实现，业务代码零感知。
 

@@ -265,6 +265,9 @@ export interface PruneResult {
 export interface StructuredApproval {
   request_id: string;
   from: string;
+  /** Owning root session id when known (subagent asks); `from` is the child
+   *  agent id then. Root-tool asks leave it unset and use `from` as session. */
+  root_session_id?: string | null;
   kind: string;
   tool: string;
   policy_reason: string;
@@ -527,6 +530,9 @@ export interface PendingSubagentPermission {
   policy_reason: string;
   session_rule: string;
   human_summary: string;
+  /** Owning root session id (server-resolved; `from` is the child agent id
+   *  for subagent asks). Absent/null when the daemon could not attribute it. */
+  session_id?: string | null;
 }
 
 /** User's decision for a `permission_required` prompt. */
@@ -614,6 +620,47 @@ export interface Automation {
 
 export interface AutomationListResponse {
   automations: Automation[];
+}
+
+/** Live + desired state of one IM connector (mirrors `ConnectorStatus` in
+ *  `src/daemon/connectors/mod.rs` — field names are snake_case on the wire). */
+export interface ConnectorStatus {
+  platform: string;
+  enabled: boolean;
+  connected: boolean;
+  last_event_at: string | null;
+  reconnects: number;
+  last_error: string | null;
+}
+
+/** Response of GET /api/v1/connectors. */
+export interface ConnectorListResponse {
+  connectors: ConnectorStatus[];
+}
+
+/** One audited inbound platform event (mirrors `InboundRecord`). Carries a
+ *  digest of the message text, never the raw text. */
+export interface ConnectorAuditRecord {
+  received_at: string;
+  user: string;
+  chat: string;
+  thread?: string | null;
+  session_id?: string | null;
+  status:
+    | "accepted"
+    | "rejected_allowlist"
+    | "rejected_disabled"
+    | "command"
+    | "ignored_no_mention"
+    | "ignored_unsupported";
+  text_digest: string;
+}
+
+/** Response of GET /api/v1/connectors/:platform/audit. `records` holds the last
+ *  N inbound events, ordered **oldest → newest** (append order). */
+export interface ConnectorAuditResponse {
+  platform: string;
+  records: ConnectorAuditRecord[];
 }
 
 /** POST /automations request. Omitted optional fields retain daemon defaults. */
@@ -955,6 +1002,9 @@ export interface PendingSubagentPermission {
   policy_reason: string;
   session_rule: string;
   human_summary: string;
+  /** Owning root session id (server-resolved; `from` is the child agent id
+   *  for subagent asks). Absent/null when the daemon could not attribute it. */
+  session_id?: string | null;
 }
 
 export interface ListPendingPermissionsResponse {

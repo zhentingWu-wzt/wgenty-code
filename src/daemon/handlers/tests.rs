@@ -6561,6 +6561,333 @@ async fn resolve_permission_forgets_propose_key_on_deny_and_tolerates_missing_ke
     assert!(waiter.await.expect("join"));
 }
 
+/// A Needs you inbox entry for the resolve-path tests (Task 1.4): the bridges
+/// normally mint these, but the late-answer/late-resolve paths start from a
+/// restored inbox entry whose waiter is already gone.
+fn needs_you_entry_for_test(
+    id: &str,
+    kind: crate::teams::needs_you_sink::NeedsYouKind,
+) -> crate::teams::needs_you_sink::NeedsYouEntry {
+    crate::teams::needs_you_sink::NeedsYouEntry {
+        id: id.to_string(),
+        kind,
+        session_id: "s-needs-you".into(),
+        project: String::new(),
+        summary: "pick one".into(),
+        payload: serde_json::json!({}),
+        status: crate::teams::needs_you_sink::NeedsYouStatus::Pending,
+        created_at: chrono::Utc::now(),
+        resolved_at: None,
+        resolution: None,
+        delivered_at: None,
+    }
+}
+
+/// Task 1.4 Step 1 baseline (1/3): `POST /interactions/:id/resolve` 回答一次 →
+/// `{resolved:true}`；再答同 id → 409 且 body 含首次答案；未知 id → 404。
+/// Bodies are compared field-for-field so the extraction into
+/// `resolve_interaction_internal` cannot drift the HTTP contract.
+#[tokio::test]
+async fn interaction_resolve_http_contract_is_exact_for_first_duplicate_and_unknown() {
+    let (state, _temp) = test_app_state_default().await;
+    let state = Arc::new(state);
+    let (_health, mut app) =
+        crate::daemon::routes::create_routers(state.clone(), "test-token".to_string());
+
+    let payload = crate::daemon::interaction_bridge::QuestionPayload::from_args(
+        &serde_json::json!({
+            "question": "pick one",
+            "options": [{"label": "A", "description": ""}]
+        }),
+        "s-interaction-http",
+    );
+    let request_id = payload.request_id.clone();
+    let bridge = state.interaction_bridge.clone();
+    let waiter = tokio::spawn(async move { bridge.request(payload).await });
+    for _ in 0..200 {
+        if !state.interaction_bridge.pending().await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+
+    let url = format!("/api/v1/interactions/{request_id}/resolve");
+    let (status, body) = post_json(&mut app, &url, serde_json::json!({ "answer": "A" })).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, serde_json::json!({ "resolved": true }));
+    assert_eq!(waiter.await.expect("waiter joins"), "A");
+
+    // Duplicate answer → 409 carrying the standing (first) answer.
+    let (status, body) = post_json(&mut app, &url, serde_json::json!({ "answer": "B" })).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        body,
+        serde_json::json!({ "resolved": false, "answer": "A" })
+    );
+
+    // Unknown id → 404.
+    let (status, body) = post_json(
+        &mut app,
+        "/api/v1/interactions/never-existed/resolve",
+        serde_json::json!({ "answer": "{}" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body, serde_json::json!({ "error": "unknown interaction" }));
+}
+
+/// Task 1.4 Step 1 baseline (2/3): `resolve_subagent_permission` 的首答是
+/// `{success:true,resolved:true}`；重复答案 → 409 且 `approved` 等于首次决定；
+/// 未知 id → 404 `{success:false,resolved:false}`。
+#[tokio::test]
+async fn resolve_permission_http_contract_is_exact_for_first_duplicate_and_unknown() {
+    let (state, _temp) = test_app_state_default().await;
+    let state = Arc::new(state);
+    let (_health, mut app) =
+        crate::daemon::routes::create_routers(state.clone(), "test-token".to_string());
+
+    let approval = crate::teams::permission_bridge::StructuredApproval::policy_ask(
+        "req-http-contract",
+        "s-http-contract",
+        "run_shell_command",
+        "not in rules",
+        "command:cargo test",
+    );
+    let waiter = tokio::spawn({
+        let bridge = Arc::clone(&state.permission_bridge);
+        async move { bridge.request_indefinite(approval).await }
+    });
+    for _ in 0..200 {
+        if !state.permission_bridge.pending().await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+
+    let (status, body) = post_json(
+        &mut app,
+        "/api/v1/tools/resolve-permission",
+        serde_json::json!({
+            "request_id": "req-http-contract",
+            "approved": true,
+            "always": false
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        serde_json::json!({ "success": true, "resolved": true })
+    );
+    assert!(waiter.await.expect("waiter joins"));
+
+    // Duplicate (contradictory) answer → 409 with the standing decision.
+    let (status, body) = post_json(
+        &mut app,
+        "/api/v1/tools/resolve-permission",
+        serde_json::json!({ "request_id": "req-http-contract", "approved": false }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        body,
+        serde_json::json!({ "success": false, "resolved": true, "approved": true })
+    );
+
+    // Unknown id → 404.
+    let (status, body) = post_json(
+        &mut app,
+        "/api/v1/tools/resolve-permission",
+        serde_json::json!({ "request_id": "nope", "approved": true }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        body,
+        serde_json::json!({ "success": false, "resolved": false })
+    );
+}
+
+/// Task 1.4 Step 1 baseline (3/3): 迟到回答（waiter 已消失、inbox 仍有 pending
+/// 条目）在两个端点上的响应体必须逐字段不变。
+#[tokio::test]
+async fn late_answers_http_contract_is_exact_for_interactions_and_permissions() {
+    use crate::teams::needs_you_sink::NeedsYouKind;
+
+    let (state, _temp) = test_app_state_default().await;
+    state
+        .needs_you_store
+        .upsert_pending(needs_you_entry_for_test(
+            "req-late-http",
+            NeedsYouKind::Question,
+        ));
+    state
+        .needs_you_store
+        .upsert_pending(needs_you_entry_for_test(
+            "req-late-perm-http",
+            NeedsYouKind::Permission,
+        ));
+    let state = Arc::new(state);
+    let (_health, mut app) =
+        crate::daemon::routes::create_routers(state.clone(), "test-token".to_string());
+
+    let (status, body) = post_json(
+        &mut app,
+        "/api/v1/interactions/req-late-http/resolve",
+        serde_json::json!({ "answer": "B" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        serde_json::json!({ "resolved": true, "late": true, "delivery": "next_turn" })
+    );
+
+    let (status, body) = post_json(
+        &mut app,
+        "/api/v1/tools/resolve-permission",
+        serde_json::json!({
+            "request_id": "req-late-perm-http",
+            "approved": true,
+            "always": false
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        serde_json::json!({ "success": true, "resolved": true, "late": true })
+    );
+}
+
+/// Task 1.4 Step 2 (1/3): the in-process resolution path wakes the real
+/// InteractionBridge waiter and distinguishes a duplicate answer
+/// (409 semantics) from an unknown id.
+#[tokio::test]
+async fn resolve_interaction_internal_wakes_bridge_waiter() {
+    let (state, _temp) = test_app_state_default().await;
+    let state = Arc::new(state);
+    let payload = crate::daemon::interaction_bridge::QuestionPayload::from_args(
+        &serde_json::json!({"question":"pick one","options":[{"label":"A","description":""}]}),
+        "sess-1",
+    );
+    let request_id = payload.request_id.clone();
+    let bridge = state.interaction_bridge.clone();
+    let waiter = tokio::spawn(async move { bridge.request(payload).await });
+    tokio::task::yield_now().await;
+    for _ in 0..200 {
+        if !state.interaction_bridge.pending().await.is_empty() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        resolve_interaction_internal(&state, &request_id, "A".to_string()).await,
+        InteractionResolution::Resolved
+    );
+    assert_eq!(waiter.await.unwrap(), "A");
+    // Second answer is AlreadyResolved (409 semantics), not NotFound.
+    assert_eq!(
+        resolve_interaction_internal(&state, &request_id, "B".to_string()).await,
+        InteractionResolution::AlreadyResolved("A".to_string())
+    );
+    // Never-seen id: no live waiter and no inbox entry.
+    assert_eq!(
+        resolve_interaction_internal(&state, "never-existed", "A".to_string()).await,
+        InteractionResolution::NotFound
+    );
+}
+
+/// Task 1.4 Step 2 (2/3): the in-process permission path wakes the real
+/// PermissionBridge waiter, never learns a rule when `always == false`
+/// (connector semantics), and reports duplicate/unknown ids.
+#[tokio::test]
+async fn resolve_permission_internal_wakes_bridge_waiter_and_does_not_learn_rules() {
+    let (state, _temp) = test_app_state_default().await;
+    let state = Arc::new(state);
+    let approval = crate::teams::permission_bridge::StructuredApproval::policy_ask(
+        "req-1",
+        "sess-1",
+        "run_shell_command",
+        "not in rules",
+        "command:cargo test",
+    );
+    let bridge = state.permission_bridge.clone();
+    let waiter = tokio::spawn(async move { bridge.request_indefinite(approval).await });
+    tokio::task::yield_now().await;
+    for _ in 0..200 {
+        if !state.permission_bridge.pending().await.is_empty() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        resolve_permission_internal(&state, "req-1", true, false).await,
+        PermissionResolution::Resolved
+    );
+    assert!(waiter.await.unwrap());
+    assert!(
+        !state
+            .tool_executor
+            .session_rules_handle()
+            .read()
+            .await
+            .contains("command:cargo test"),
+        "always=false must never learn a session rule"
+    );
+    assert_eq!(
+        resolve_permission_internal(&state, "req-1", false, false).await,
+        PermissionResolution::AlreadyResolved(true)
+    );
+    assert_eq!(
+        resolve_permission_internal(&state, "nope", true, true).await,
+        PermissionResolution::NotFound
+    );
+}
+
+/// Task 1.4 Step 2 (3/3): a late answer (waiter gone, inbox entry still
+/// pending) records the decision in the durable inbox and reports the `late`
+/// outcome so the HTTP handler can keep emitting `late: true` /
+/// `delivery: "next_turn"`.
+#[tokio::test]
+async fn late_answer_records_needs_you_and_reports_late() {
+    use crate::teams::needs_you_sink::{NeedsYouKind, NeedsYouStatus};
+
+    let (state, _temp) = test_app_state_default().await;
+    let state = Arc::new(state);
+    state
+        .needs_you_store
+        .upsert_pending(needs_you_entry_for_test("req-late", NeedsYouKind::Question));
+    let out = resolve_interaction_internal(&state, "req-late", "B".to_string()).await;
+    assert_eq!(out, InteractionResolution::ResolvedLate);
+    let entry = state.needs_you_store.get("req-late").unwrap();
+    assert_eq!(entry.status, NeedsYouStatus::Resolved);
+    assert_eq!(entry.resolution.unwrap()["answer"], "B");
+
+    // Permission side: same late path, `{approved, late}` recorded.
+    state
+        .needs_you_store
+        .upsert_pending(needs_you_entry_for_test(
+            "req-late-perm",
+            NeedsYouKind::Permission,
+        ));
+    let out = resolve_permission_internal(&state, "req-late-perm", true, false).await;
+    assert_eq!(out, PermissionResolution::ResolvedLate);
+    let entry = state.needs_you_store.get("req-late-perm").unwrap();
+    assert_eq!(entry.status, NeedsYouStatus::Resolved);
+    assert_eq!(entry.resolution.unwrap()["approved"], true);
+
+    // Answering an already-resolved inbox entry is a conflict (409), not 404.
+    assert_eq!(
+        resolve_interaction_internal(&state, "req-late", "C".to_string()).await,
+        InteractionResolution::AlreadyResolved("B".to_string())
+    );
+    assert_eq!(
+        resolve_permission_internal(&state, "req-late-perm", false, false).await,
+        PermissionResolution::AlreadyResolved(true)
+    );
+}
+
 /// `POST /api/v1/tools/execute` is the third policy caller: a Propose write
 /// must return `permission_required` carrying the synthetic `propose:` rule
 /// even when `tool:file_write` is approved. The response itself is the ask
@@ -8099,4 +8426,105 @@ async fn set_session_mode_internal_maps_propose_to_unattended_profile() {
     let entry = state.effective_permission("mode-propose").await;
     assert_eq!(entry.root_mode, crate::config::RootPermissionMode::Propose);
     assert_eq!(entry.effective_mode, crate::sandbox::EffectiveMode::Propose);
+}
+
+/// P1a: pending approvals expose the owning root session so clients never have
+/// to guess which conversation a prompt belongs to.
+#[tokio::test]
+async fn pending_permissions_report_root_session_for_root_and_subagent_asks() {
+    use crate::teams::permission_bridge::StructuredApproval;
+
+    let (state, _temp) = test_app_state_default().await;
+    let state = Arc::new(state);
+    let (_health, mut app) =
+        crate::daemon::routes::create_routers(state.clone(), "test-token".to_string());
+
+    // Root-tool ask: `from` IS the session id.
+    let root_ask = StructuredApproval::policy_ask(
+        "req-root",
+        "sess-root",
+        "run_shell_command",
+        "not in rules",
+        "command:ls",
+    );
+    // Subagent ask: `from` is the child agent id; the owning root session is
+    // carried explicitly (and also discoverable via subagent_progress).
+    let mut sub_ask = StructuredApproval::policy_ask(
+        "req-sub",
+        "agent-child",
+        "run_shell_command",
+        "not in rules",
+        "command:ls",
+    );
+    sub_ask.root_session_id = Some("sess-sub".to_string());
+    // Legacy subagent ask without `root_session_id`: resolved via progress map.
+    let legacy_ask = StructuredApproval::policy_ask(
+        "req-legacy",
+        "agent-legacy",
+        "file_write",
+        "outside workspace",
+        "path:/tmp/x",
+    );
+    state.subagent_progress.write().await.insert(
+        "sess-legacy".to_string(),
+        std::collections::HashMap::from([(
+            "agent-legacy".to_string(),
+            crate::progress::SubagentProgress {
+                node_id: "agent-legacy".to_string(),
+                parent_id: None,
+                label: "legacy".to_string(),
+                status: crate::progress::SubagentStatus::Running,
+                round: None,
+                max_rounds: None,
+                current_tool: None,
+                current_params: None,
+                action_log: Vec::new(),
+                text_snapshot: None,
+                started_at: 0,
+                elapsed_ms: 0,
+                metadata: None,
+                progress_delta: None,
+                token_budget_k: None,
+                cumulative_tokens: 0,
+                error_details: None,
+                events: Vec::new(),
+                messages: Vec::new(),
+                consumed_message_ids: Vec::new(),
+                text_delta: None,
+                reasoning_delta: None,
+                llm_phase: None,
+                model_routing: None,
+            },
+        )]),
+    );
+
+    for ask in [root_ask, sub_ask, legacy_ask] {
+        let bridge = Arc::clone(&state.permission_bridge);
+        tokio::spawn(async move {
+            let _ = bridge.request_indefinite(ask).await;
+        });
+    }
+    for _ in 0..200 {
+        if state.permission_bridge.pending().await.len() == 3 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+
+    let (status, body) = get_json(&mut app, "/api/v1/tools/pending-permissions").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let pending = body["pending"].as_array().expect("pending array");
+    assert_eq!(pending.len(), 3, "{body}");
+    let by_request = |id: &str| -> String {
+        pending
+            .iter()
+            .find(|p| p["request_id"] == id)
+            .unwrap_or_else(|| panic!("missing {id} in {pending:?}"))["session_id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{id} session_id missing"))
+            .to_string()
+    };
+    assert_eq!(by_request("req-root"), "sess-root");
+    assert_eq!(by_request("req-sub"), "sess-sub");
+    assert_eq!(by_request("req-legacy"), "sess-legacy");
 }

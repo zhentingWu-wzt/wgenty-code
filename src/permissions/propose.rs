@@ -41,12 +41,16 @@ pub enum ProposeDecision {
 
 /// Decide whether a tool call must be escalated before policy runs.
 ///
-/// Order: mode → read-only → cache. `tool == None` (unknown tool) bypasses:
+/// Order: mode → read-only → cache. The read-only check is per-call
+/// ([`Tool::is_read_only_call`]): a tool may accept a specific read-only call
+/// (e.g. `run_shell_command` running `git status`) while still asking for
+/// mutating calls. `tool == None` (unknown tool) bypasses:
 /// `validate_tool_call_shared` already returns `Allow` for unknown tools and
 /// the registry returns not-found, unchanged behaviour.
 pub fn propose_gate(
     mode: EffectiveMode,
     tool: Option<&dyn Tool>,
+    args: &serde_json::Value,
     cache_hit: bool,
 ) -> ProposeDecision {
     if mode != EffectiveMode::Propose {
@@ -55,7 +59,7 @@ pub fn propose_gate(
     let Some(tool) = tool else {
         return ProposeDecision::Bypass;
     };
-    if tool.is_read_only() || cache_hit {
+    if tool.is_read_only_call(args) || cache_hit {
         ProposeDecision::Bypass
     } else {
         ProposeDecision::ForceAsk
@@ -121,11 +125,61 @@ pub fn propose_permission_request(
     let key = cache_key_scoped(scope, tool_name, args);
     let digest_hex = key.rsplit(':').next().unwrap_or("");
     let short = &digest_hex[..digest_hex.len().min(16)];
+    // Reason carries an argument digest too: Needs you inbox and IM cards show
+    // `body` even when the structured `command`/`paths` fields are empty, and a
+    // blind "needs approval" gives the user nothing to decide on.
+    let digest = args_digest(tool_name, args);
+    let reason = match digest {
+        Some(digest) => format!("propose mode: {tool_name}: {digest} needs approval"),
+        None => format!("propose mode: {tool_name} is not read-only and needs approval"),
+    };
     PermissionRequest {
         tool_name: tool_name.to_string(),
-        reason: format!("propose mode: {tool_name} is not read-only and needs approval"),
+        reason,
         session_rule: format!("{PROPOSE_RULE_PREFIX}{tool_name}:{short}"),
     }
+}
+
+/// One-line digest of the arguments that matter for a Proposal approval
+/// (command text / path / git operation). Kept conservative: no digest when
+/// there is nothing meaningful to show, so the reason falls back to the plain
+/// `is not read-only` wording.
+fn args_digest(tool_name: &str, args: &serde_json::Value) -> Option<String> {
+    let text = |key: &str| {
+        args.get(key)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let digest = match tool_name {
+        "run_shell_command" | "start_shell_session" | "background" => text("command"),
+        "write_stdin" => text("chars"),
+        "file_write" | "file_edit" | "apply_patch" => text("path").or_else(|| text("file_path")),
+        "git_operations" => match text("operation") {
+            Some(op) => {
+                let rest = args
+                    .get("args")
+                    .and_then(|v| v.as_array())
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|v| v.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                    .unwrap_or_default();
+                Some(if rest.is_empty() {
+                    format!("git {op}")
+                } else {
+                    format!("git {op} {rest}")
+                })
+            }
+            None => None,
+        },
+        _ => None,
+    }?;
+    Some(crate::teams::needs_you_sink::truncate_chars(&digest, 120))
 }
 
 /// Verify that a `propose:{tool}:{short digest}` rule authorises exactly the
@@ -355,6 +409,9 @@ mod tests {
 
     struct ReadOnly;
     struct WriteOnly;
+    /// Shell-like fake: tool-level non-read-only, per-call read-only only for
+    /// the literal command `"ls"`.
+    struct ConditionalShell;
 
     #[async_trait]
     impl Tool for ReadOnly {
@@ -391,28 +448,73 @@ mod tests {
         }
     }
 
+    #[async_trait]
+    impl Tool for ConditionalShell {
+        fn name(&self) -> &str {
+            "run_shell_command"
+        }
+        fn description(&self) -> &str {
+            ""
+        }
+        fn input_schema(&self) -> serde_json::Value {
+            serde_json::json!({"type":"object"})
+        }
+        fn is_read_only_call(&self, args: &serde_json::Value) -> bool {
+            args.get("command").and_then(serde_json::Value::as_str) == Some("ls")
+        }
+        async fn execute(&self, _input: serde_json::Value) -> Result<ToolOutput, ToolError> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn gate_uses_the_per_call_read_only_classification() {
+        let shell = ConditionalShell;
+        assert_eq!(
+            propose_gate(
+                EffectiveMode::Propose,
+                Some(&shell),
+                &serde_json::json!({"command": "ls"}),
+                false,
+            ),
+            ProposeDecision::Bypass,
+            "a read-only call of a shell tool must bypass the Propose gate"
+        );
+        assert_eq!(
+            propose_gate(
+                EffectiveMode::Propose,
+                Some(&shell),
+                &serde_json::json!({"command": "rm -rf x"}),
+                false,
+            ),
+            ProposeDecision::ForceAsk,
+            "a mutating call of the same tool must still ask"
+        );
+    }
+
     #[test]
     fn gate_forces_ask_only_for_non_read_only_in_propose() {
         let ro = ReadOnly;
         let wr = WriteOnly;
+        let empty = serde_json::json!({});
         assert_eq!(
-            propose_gate(EffectiveMode::Propose, Some(&ro), false),
+            propose_gate(EffectiveMode::Propose, Some(&ro), &empty, false),
             ProposeDecision::Bypass
         );
         assert_eq!(
-            propose_gate(EffectiveMode::Propose, Some(&wr), false),
+            propose_gate(EffectiveMode::Propose, Some(&wr), &empty, false),
             ProposeDecision::ForceAsk
         );
         assert_eq!(
-            propose_gate(EffectiveMode::Normal, Some(&wr), false),
+            propose_gate(EffectiveMode::Normal, Some(&wr), &empty, false),
             ProposeDecision::Bypass
         );
         assert_eq!(
-            propose_gate(EffectiveMode::Plan, Some(&wr), false),
+            propose_gate(EffectiveMode::Plan, Some(&wr), &empty, false),
             ProposeDecision::Bypass
         );
         assert_eq!(
-            propose_gate(EffectiveMode::Propose, None, false),
+            propose_gate(EffectiveMode::Propose, None, &empty, false),
             ProposeDecision::Bypass
         );
     }
@@ -436,13 +538,14 @@ mod tests {
     #[test]
     fn gate_downgrades_to_bypass_on_cache_hit() {
         let wr = WriteOnly;
+        let empty = serde_json::json!({});
         assert_eq!(
-            propose_gate(EffectiveMode::Propose, Some(&wr), true),
+            propose_gate(EffectiveMode::Propose, Some(&wr), &empty, true),
             ProposeDecision::Bypass
         );
         // Mode is checked before the cache: a hit never leaks into other modes.
         assert_eq!(
-            propose_gate(EffectiveMode::Normal, Some(&wr), true),
+            propose_gate(EffectiveMode::Normal, Some(&wr), &empty, true),
             ProposeDecision::Bypass
         );
     }
@@ -463,6 +566,39 @@ mod tests {
         assert!(is_propose_rule(&req.session_rule));
         assert!(!is_propose_rule("tool:file_write"));
         assert!(!is_propose_rule("path:/x"));
+    }
+
+    #[test]
+    fn reason_carries_argument_digest_and_truncates() {
+        let scope = ProposeScope::new("session-a", "/project-a");
+        let shell = propose_permission_request(
+            &scope,
+            "run_shell_command",
+            &serde_json::json!({ "command": "git push --force" }),
+        );
+        assert!(
+            shell.reason.contains("git push --force"),
+            "reason: {}",
+            shell.reason
+        );
+        assert!(shell.reason.contains("propose mode"));
+        assert!(shell.reason.contains("run_shell_command"));
+
+        let long = "x".repeat(500);
+        let truncated = propose_permission_request(
+            &scope,
+            "run_shell_command",
+            &serde_json::json!({ "command": long }),
+        );
+        assert!(
+            truncated.reason.chars().count() <= 200,
+            "reason must stay short: {}",
+            truncated.reason.chars().count()
+        );
+
+        // No arguments to digest → original wording preserved.
+        let bare = propose_permission_request(&scope, "unknown_tool", &serde_json::json!({}));
+        assert!(bare.reason.contains("is not read-only and needs approval"));
     }
 
     #[test]
@@ -494,10 +630,12 @@ mod tests {
             "project B must not reuse project A's approval"
         );
         let tool = WriteOnly;
+        let args = serde_json::json!({"path":"notes.txt","content":"x"});
         assert_eq!(
             propose_gate(
                 EffectiveMode::Propose,
                 Some(&tool),
+                &args,
                 cache.contains(&project_b_key),
             ),
             ProposeDecision::ForceAsk,
@@ -519,10 +657,12 @@ mod tests {
         let worktree_key = cache_key_scoped(&worktree, "file_write", &args);
         assert!(!cache.contains(&worktree_key));
         let tool = WriteOnly;
+        let args = serde_json::json!({"path":"notes.txt","content":"x"});
         assert_eq!(
             propose_gate(
                 EffectiveMode::Propose,
                 Some(&tool),
+                &args,
                 cache.contains(&worktree_key),
             ),
             ProposeDecision::ForceAsk,
@@ -532,6 +672,7 @@ mod tests {
             propose_gate(
                 EffectiveMode::Propose,
                 Some(&tool),
+                &args,
                 cache.contains(&cache_key_scoped(&main_root, "file_write", &args)),
             ),
             ProposeDecision::Bypass,

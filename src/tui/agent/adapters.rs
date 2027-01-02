@@ -280,6 +280,7 @@ impl DaemonToolPort {
         let tx = self.event_tx.clone();
         let client = self.client.clone();
         let session_id = self.session_id.clone();
+        let poller_session_id = self.session_id.clone();
         let max_duration = Duration::from_secs(self.subagent_timeout_secs);
         let generation = self.agent_generation;
         tokio::spawn(async move {
@@ -296,6 +297,20 @@ impl DaemonToolPort {
                 if let Ok(pending) = client.list_pending_permissions().await {
                     for item in pending {
                         if !prompted.insert(item.request_id.clone()) {
+                            continue;
+                        }
+                        // Only the approval of the conversation this TUI is
+                        // showing may pop up a prompt: the trace hub and this
+                        // endpoint are process-global, so another session's
+                        // ask (another TUI tab, a connector/IM session, a
+                        // subagent of a different root) must not interrupt —
+                        // approving here would act on a conversation the user
+                        // is not looking at. `session_id` is the root session
+                        // for subagent asks (`from` is then the agent id);
+                        // when the daemon could not attribute it, `from` is the
+                        // only hint left and an unmatched id simply stays silent.
+                        let owner = item.session_id.as_deref().unwrap_or(item.from.as_str());
+                        if owner != poller_session_id {
                             continue;
                         }
                         let (resp_tx, resp_rx) = tokio::sync::oneshot::channel();

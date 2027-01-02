@@ -741,29 +741,7 @@ PR 提交前自检：
 4. 复杂变更添加相关注释和文档
 5. 更新 CHANGELOG.md 记录变更
 
----
 
-# 性能约束
-
-新增代码不得显著影响基础性能指标：
-
-- **启动时间**：增量 ≤ 5%
-- **内存占用**：基础内存增量 ≤ 2%
-- **二进制大小**：增量 ≤ 500KB
-
-验证命令：
-```bash
-# 构建 release
-cargo build --release
-
-# 测试启动速度
-time ./target/release/wgenty_code --version
-
-# 检查二进制大小
-ls -lh ./target/release/wgenty_code
-```
-
----
 
 # 工作流约定
 

@@ -14,6 +14,7 @@ pub mod auth;
 pub mod automations;
 pub mod catalog;
 pub mod change_artifacts;
+pub mod connectors;
 pub(crate) mod fs;
 pub mod global_events;
 pub mod handlers;
@@ -68,6 +69,9 @@ pub async fn run(
     // Cron scheduling is daemon-owned, never router-owned: embedded routers
     // and repeated router construction must not start duplicate loops.
     daemon_state.start_automation_scheduler();
+    // IM connectors：绑定 state 并按当前 settings reconcile（默认全禁用 →
+    // 不建立任何连接）。只需要 `Arc<DaemonState>`，测试构造的 state 不走这里。
+    daemon_state.start_connectors();
 
     // Recover persisted sessions as lightweight index entries so the
     // `list_sessions` API returns historical sessions quickly. Full message

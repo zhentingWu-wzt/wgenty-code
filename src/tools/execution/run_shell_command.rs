@@ -231,6 +231,12 @@ impl Tool for RunShellCommandTool {
         "run_shell_command"
     }
 
+    fn is_read_only_call(&self, args: &serde_json::Value) -> bool {
+        args.get("command")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(crate::permissions::is_read_only_shell_command)
+    }
+
     fn description(&self) -> &str {
         "Execute a shell command and block until it completes or times out (sandboxed when available). This is the default for one-shot commands, including long-running ones (builds, tests, sleep, watches) — set timeout (seconds, default 120) for commands that may exceed it. The effective limit is your timeout plus a 30s buffer, never below 120s. Returns full stdout on success; returns an error on non-zero exit or timeout. Alternatives: background when you do not need the result right away (it runs in parallel and notifies you on completion); start_shell_session when you must write to stdin or read output incrementally."
     }

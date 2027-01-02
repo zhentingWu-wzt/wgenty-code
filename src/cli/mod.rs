@@ -8,6 +8,7 @@ pub mod args;
 pub mod automation_admin;
 pub mod branding;
 pub mod commands;
+pub mod connector_admin;
 pub mod daemon_admin;
 pub mod headless_runtime;
 pub mod org_graph;
@@ -17,6 +18,7 @@ pub mod usage;
 
 pub use args::Cli;
 pub use automation_admin::AutomationCommands;
+pub use connector_admin::ConnectorCommands;
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -150,6 +152,12 @@ pub enum Commands {
     Automation {
         #[command(subcommand)]
         action: Box<AutomationCommands>,
+    },
+
+    /// Inspect and toggle IM connectors through the running daemon
+    Connector {
+        #[command(subcommand)]
+        action: Box<ConnectorCommands>,
     },
 
     /// Run an agent

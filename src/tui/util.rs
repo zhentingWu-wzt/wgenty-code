@@ -386,6 +386,8 @@ async fn spawn_embedded_daemon(
     // Settings watcher：MCP 配置指纹变化 → reload_mcp（热重载），与独立
     // daemon（daemon::run）行为一致。必须在 Arc 构造后调用。
     daemon_state.start_settings_watcher();
+    // IM connectors：与独立 daemon（daemon::run）行为一致，Arc 已具备。
+    daemon_state.start_connectors();
     crate::utils::startup_timing::mark("daemon: DaemonState created");
 
     {

@@ -177,7 +177,12 @@ impl ToolPort for RegistryToolPort {
             let cache_hit = self
                 .propose_cache
                 .contains(&propose_cache_key(&req.name, &req.arguments));
-            propose_gate(self.effective_mode, tool.as_deref(), cache_hit)
+            propose_gate(
+                self.effective_mode,
+                tool.as_deref(),
+                &req.arguments,
+                cache_hit,
+            )
         };
         if gate == ProposeDecision::ForceAsk {
             let root = self.project_root.to_string_lossy().to_string();

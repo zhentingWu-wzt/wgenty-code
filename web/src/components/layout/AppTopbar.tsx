@@ -6,6 +6,7 @@ import {
   Moon,
   PanelLeft,
   PanelRight,
+  Radio,
   Sun,
 } from "lucide-react";
 import { useUiStore } from "../../state/uiStore";
@@ -32,6 +33,8 @@ export function AppTopbar() {
   const toggleToolMetricsPage = useUiStore((s) => s.toggleToolMetricsPage);
   const automationsPageOpen = useUiStore((s) => s.automationsPageOpen);
   const toggleAutomationsPage = useUiStore((s) => s.toggleAutomationsPage);
+  const connectorsPageOpen = useUiStore((s) => s.connectorsPageOpen);
+  const toggleConnectorsPage = useUiStore((s) => s.toggleConnectorsPage);
 
   return (
     <header className="flex h-10 shrink-0 items-center gap-1 border-b border-border bg-background px-2">
@@ -48,6 +51,15 @@ export function AppTopbar() {
         aria-pressed={automationsPageOpen}
       >
         <CalendarClock size={15} />
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon"
+        onClick={toggleConnectorsPage}
+        title="Connectors"
+        aria-pressed={connectorsPageOpen}
+      >
+        <Radio size={15} />
       </Button>
       <Button
         variant="ghost"

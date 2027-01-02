@@ -3,6 +3,8 @@ comet_change: im-connector-framework-feishu
 role: technical-design
 canonical_spec: openspec
 status: final
+archived-with: 2027-01-02-im-connector-framework-feishu
+status: final
 ---
 
 # IM Connector Framework + Feishu Connector 技术设计

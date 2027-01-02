@@ -394,6 +394,72 @@ override / `$HOME` stand-in in tests). A missing file means empty
 definitions/history; a corrupt definitions file is a `500` that never
 overwrites it; a corrupt history line is skipped with a warning.
 
+### Connectors API
+
+IM connector status, enable/disable and inbound audit. All routes are on the
+**protected router** — every one requires `Authorization: Bearer <token>` (a
+missing or wrong token is a `401`). User-facing guide: `docs/CONNECTORS.md`.
+
+| Method | Path | Success | Body / result |
+|:--|:--|:--|:--|
+| `GET` | `/api/v1/connectors` | `200` | `{"connectors": [ConnectorStatus, …]}` (every known platform, enabled or not) |
+| `GET` | `/api/v1/connectors/:platform` | `200` / `404` | one `ConnectorStatus` / `{"error": "unknown connector"}` |
+| `PUT` | `/api/v1/connectors/:platform` | `200` / `404` | body `{"enabled": bool}` → updated `ConnectorStatus`; persists to settings.json, updates the live handle, reconciles (hot start/stop; a running connector whose config fingerprint changed is also restarted, e.g. after allowlist/credential edits) and publishes `config_changed` |
+| `GET` | `/api/v1/connectors/:platform/audit?limit=N` | `200` / `404` | `{"platform": …, "records": [InboundRecord, …]}` oldest-first (`limit` default 20, max 200) |
+
+`/api/v1/connectors/:platform/audit` is registered before `/:platform` so the
+static `audit` segment is never captured as a platform name.
+
+#### `ConnectorStatus`
+
+```json
+{
+  "platform": "feishu",
+  "enabled": true,
+  "connected": false,
+  "last_event_at": "2026-12-31T10:00:00Z",
+  "reconnects": 3,
+  "last_error": null
+}
+```
+
+`connected` is the live WSS state; `enabled && !connected` renders as
+"connecting" in the CLI/Web. `last_error` carries the last disconnect reason.
+
+#### `InboundRecord`
+
+```json
+{
+  "received_at": "2026-12-31T10:00:00Z",
+  "user": "ou_alice",
+  "chat": "oc_team",
+  "thread": null,
+  "session_id": "a1b2c3d4-…",
+  "status": "accepted",
+  "text_digest": "9f2c…"
+}
+```
+
+`status` is one of `accepted`, `rejected_allowlist`, `rejected_disabled`,
+`command`, `ignored_no_mention`, `ignored_unsupported`. `text_digest` is the
+lowercase hex SHA-256 of the first 120 chars of the message — the plaintext is
+never persisted.
+
+#### Error responses
+
+| Status | When |
+|:--|:--|
+| `401` | Missing or wrong bearer token (middleware plain-text body, as elsewhere). |
+| `404` | Unknown platform on GET/PUT/audit (`{"error": "unknown connector"}`); the platform allowlist is checked before any config write. |
+| `500` | Persisting settings.json failed (PUT: the live handle is left unchanged and no reconcile runs), or the audit log could not be read. |
+
+#### Files
+
+| Path | Content | Perms |
+|:--|:--|:--|
+| `~/.wgenty-code/connectors/sessions.json` | `{"version":1,"sessions":{…}}` chat → session map, atomically replaced | `0600` |
+| `~/.wgenty-code/connectors/<platform>/inbox.jsonl` | Append-only inbound audit (one `InboundRecord` per line, digest only) | `0600` |
+
 ### Daemon discovery file
 
 `~/.wgenty-code/daemon.json` lets UI processes reuse an already-running

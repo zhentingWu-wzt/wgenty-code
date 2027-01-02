@@ -77,7 +77,7 @@ TBD - created by archiving change daemon-session-orchestration. Update Purpose a
 
 ### Requirement: 向后兼容
 
-现有端点（server-side run/events/cancel 与旧 chat_stream/tools 路径）MUST 保持原语义可用；TUI 的 client-side 与 server-side 两种模式行为均不变。调度器创建的 session SHALL 与手动 session 走完全相同的 run/events/cancel 路径，仅额外携带 `origin: "automation"` 与 `automation_id` 元数据；现有客户端读取这些 session 时未识别该元数据 MUST 不影响展示与操作。
+现有端点（server-side run/events/cancel 与旧 chat_stream/tools 路径）MUST 保持原语义可用；TUI 的 client-side 与 server-side 两种模式行为均不变。connector 创建的 session SHALL 带 `origin: "connector:<platform>"` 与 chat/thread 元数据，走与手动 session 完全相同的 run/events/cancel 路径；connector 发起 run 时 MUST 经 daemon 内部函数或受保护 API，MUST NOT 绕过鉴权层暴露新的无 token 入口。connector 默认关闭，关闭时路由与行为与改动前完全一致。
 
 #### Scenario: 双模式回归
 
@@ -109,11 +109,24 @@ TBD - created by archiving change daemon-session-orchestration. Update Purpose a
 - **AND** plan mode 能阻止写工具并展示计划
 - **AND** 子代理运行时其进度在 subagent 面板可见
 
+#### Scenario: connector session 可被现有客户端打开
+
+- **WHEN** TUI/Web 打开一个由 connector 创建的 session
+- **THEN** 历史与事件正常加载
+- **AND** 界面显示其来源为 connector（平台名 + chat 标识）
+- **AND** 来源标识来自 `metadata.origin = "connector:<platform>"` 与 `connector_chat` 字段，未识别该 metadata 的旧客户端 SHALL 仍能正常展示与操作
+
 #### Scenario: 自动化 session 可被现有客户端打开
 
 - **WHEN** TUI/Web 打开一个由自动化创建的 session
 - **THEN** 历史与事件正常加载
 - **AND** 界面显示其来源为自动化（名称 + 触发时间）
+
+#### Scenario: 关闭 connector 行为不变
+
+- **WHEN** 所有 connector `enabled == false`
+- **THEN** daemon 不建立任何 IM 连接
+- **AND** 路由、鉴权与事件流与改动前一致
 
 ### Requirement: 普通 daemon 运行自动摘要压缩
 

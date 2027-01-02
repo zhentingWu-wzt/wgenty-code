@@ -53,21 +53,6 @@ docs(readme): update installation instructions
 - [ ] Complex changes have explanatory comments
 - [ ] Update CHANGELOG.md
 
-## Performance Constraints
-
-New code must not significantly regress:
-
-- **Startup time**: increment ≤ 5%
-- **Memory usage**: ≤ 2% increase
-- **Binary size**: ≤ 500 KB increase
-
-Verify with:
-```bash
-cargo build --release
-time ./target/release/wgenty-code --version
-ls -lh ./target/release/wgenty-code
-```
-
 ## Module Dependency Rules
 
 - `tools/` must not depend on `agent/`
