@@ -44,8 +44,9 @@ BUSL-1.1 engine is used.
 - Interactive sessions: intermediate `start_shell_session` chunks strip ANSI
   and carriage-return progress redraws only, without touching buffered bytes
   or offsets; completed chunks use the full native filter.
-- Playwright: JSON reporter output (stats + failures) is formatted when the
-  caller already requested JSON; no `--reporter=json` injection in this batch.
+- Playwright: `playwright test` gets an attested `--reporter=json` injection
+  when the user did not choose a reporter and did not pass `--list`; both JSON
+  reporter output and the line-reporter text fallback are formatted.
 - Docker `ps`: `--format json` is planned only when the user did not choose
   `--format`; NDJSON output is parsed and compacted.
 - Docker Compose: `compose ps` (tab table), `compose logs` (dedup + bounded),

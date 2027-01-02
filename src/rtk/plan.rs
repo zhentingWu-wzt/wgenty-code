@@ -329,6 +329,7 @@ pub fn validate_plan(plan: &ExecutionPlan) -> Option<ExecutionPlan> {
                     | CommandKind::Glab
                     | CommandKind::Aws
                     | CommandKind::DockerPs
+                    | CommandKind::PlaywrightTest
             )
         {
             return None;
@@ -365,6 +366,12 @@ pub fn validate_plan(plan: &ExecutionPlan) -> Option<ExecutionPlan> {
                     .argv
                     .iter()
                     .any(|arg| arg == "--format" || arg.starts_with("--format="))
+            } else if segment.kind == CommandKind::PlaywrightTest {
+                segment
+                    .args
+                    .argv
+                    .iter()
+                    .any(|arg| arg == "--reporter" || arg.starts_with("--reporter="))
             } else {
                 if segment.kind == CommandKind::Aws {
                     segment

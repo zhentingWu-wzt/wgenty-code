@@ -657,6 +657,20 @@ fn build_execution_args(
         }
     }
 
+    // `playwright test`: request JSON reporter only when the user did not
+    // pick a reporter and did not ask for a non-run mode.
+    if kind == CommandKind::PlaywrightTest {
+        let has_reporter = argv
+            .iter()
+            .any(|arg| arg == "--reporter" || arg.starts_with("--reporter="));
+        let has_list = argv.iter().any(|arg| arg == "--list");
+        if !has_reporter && !has_list {
+            argv.push("--reporter=json".to_string());
+            adjusted = true;
+            adjustment_reason = Some("structured playwright output".to_string());
+        }
+    }
+
     Some(crate::rtk::plan::ExecutionArgs {
         program,
         argv,
@@ -939,6 +953,11 @@ pub(crate) mod tests {
             kinds(&plan_of("playwright test")),
             [CommandKind::PlaywrightTest]
         );
+        let playwright = plan_of("playwright test");
+        assert!(playwright.adjusted);
+        assert!(playwright.final_command.contains("--reporter=json"));
+        let custom_reporter = plan_of("playwright test --reporter=line");
+        assert!(!custom_reporter.adjusted);
         let kubectl = plan_of("kubectl get pods");
         assert!(kubectl.adjusted);
         assert_eq!(kubectl.final_command, "kubectl get pods -o json");

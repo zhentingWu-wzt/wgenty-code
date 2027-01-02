@@ -446,6 +446,63 @@ pub(crate) fn filter_phpunit_output(output: &str) -> String {
     result
 }
 
+/// Degraded parser for Playwright's human-readable line reporter output.
+fn filter_playwright_text(output: &str) -> String {
+    let clean = strip_ansi(output);
+    let summary_re = Regex::new(r"(\d+)\s+(passed|failed|flaky|skipped)").expect("valid regex");
+    let duration_re = Regex::new(r"\((\d+(?:\.\d+)?)(ms|s)\)").expect("valid regex");
+    let mut passed = 0usize;
+    let mut failed = 0usize;
+    let mut skipped = 0usize;
+    for caps in summary_re.captures_iter(&clean) {
+        let count: usize = caps[1].parse().unwrap_or(0);
+        match &caps[2] {
+            "passed" => passed = count,
+            "failed" => failed = count,
+            "skipped" => skipped = count,
+            _ => {}
+        }
+    }
+    let duration_ms = duration_re.captures(&clean).and_then(|caps| {
+        let value: f64 = caps[1].parse().ok()?;
+        Some(match &caps[2] {
+            "ms" => value as u64,
+            _ => (value * 1000.0) as u64,
+        })
+    });
+    let total = passed + failed + skipped;
+    if total == 0 {
+        return clean.trim().to_string();
+    }
+    let mut result =
+        format!("Playwright: {passed} passed, {failed} failed, {skipped} skipped ({total} total)");
+    if let Some(ms) = duration_ms {
+        result.push_str(&format!(" in {ms}ms"));
+    }
+    let failure_re =
+        Regex::new(r"[×✗]\s+(.+?)\s*(?:›\s*(.+))?$").expect("valid playwright failure regex");
+    let mut shown = 0usize;
+    for line in clean.lines() {
+        let trimmed = line.trim();
+        if let Some(caps) = failure_re.captures(trimmed) {
+            let title = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
+            let file = caps.get(2).map(|m| m.as_str().trim()).unwrap_or("");
+            if title.is_empty() {
+                continue;
+            }
+            result.push_str(&format!("\n  ✗ {title}"));
+            if !file.is_empty() {
+                result.push_str(&format!(" [{}]", short_path(file)));
+            }
+            shown += 1;
+            if shown >= CAP_WARNINGS {
+                break;
+            }
+        }
+    }
+    result
+}
+
 /// Filter `phpstan` output.
 pub(crate) fn filter_phpstan_output(output: &str) -> String {
     let clean = strip_ansi(output);
@@ -1906,10 +1963,14 @@ fn collect_playwright_failures(
 
 /// Filter Playwright `--reporter=json` output when the caller already requested it.
 pub(crate) fn filter_playwright_json(output: &str) -> String {
-    let Ok(json) = serde_json::from_str::<PlaywrightJson>(output.trim_start_matches('\u{feff}'))
-    else {
-        return output.trim().to_string();
-    };
+    if let Ok(json) = serde_json::from_str::<PlaywrightJson>(output.trim_start_matches('\u{feff}'))
+    {
+        return format_playwright_json(&json);
+    }
+    filter_playwright_text(output)
+}
+
+fn format_playwright_json(json: &PlaywrightJson) -> String {
     let mut failures = Vec::new();
     collect_playwright_failures(&json.suites, &mut failures);
     let total = json.stats.expected + json.stats.unexpected + json.stats.skipped;
@@ -2427,6 +2488,17 @@ Run completed in 3 seconds.
         assert!(filtered.contains("3519ms"));
         assert!(filtered.contains("logs in"));
         assert!(filtered.contains("Expected 200, got 500"));
+    }
+
+    #[test]
+    fn playwright_text_fallback_parses_summary() {
+        let output =
+            "  1 failed\n  3 passed (4.5s)\n  ✗ login should work › auth/login.spec.ts:12\n";
+        let filtered = filter_playwright_json(output);
+        assert!(filtered.contains("Playwright: 3 passed, 1 failed"));
+        assert!(filtered.contains("4500ms"));
+        assert!(filtered.contains("login should work"));
+        assert!(filtered.contains("auth/login.spec.ts"));
     }
 
     #[test]
