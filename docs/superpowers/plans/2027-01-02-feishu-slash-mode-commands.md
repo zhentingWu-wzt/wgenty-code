@@ -1906,7 +1906,7 @@ git commit -m "docs(connectors): document /mode, /help and admin_users"
 - Consumes: `spawn_daemon_isolated(|settings| …)`（`tests/integration/daemon_harness.rs:40`）、`wgenty_code::daemon::connectors::build_context("feishu", &d.state)`、`handle_inbound`、`InboundMessage`、`InboundOutcome`、`SessionMap::key`、`d.state.effective_permission(&sid)`、`d.state.sessions`/`d.state.session_runs`（该文件 585-640 行的既有用例是模板）。
 - Produces: 一条经**真实 `build_context`**（即 `cfg.admin_users` → `IdentityMap`）的端到端用例，证明 `admin_users` 配置 → 命令门禁 → `set_session_mode_internal` → `effective_permission` 的整条链路。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `tests/integration/connectors.rs` 末尾追加：
 
@@ -2004,21 +2004,21 @@ async fn mode_command_switches_permission_mode_only_for_configured_admins() {
 }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test --test integration connectors::mode_command_switches_permission_mode_only_for_configured_admins`
 Expected: FAIL — `admin_users` 不存在（若 Task 1 未做）或 `requested_by` 不存在（若 Task 4 未做）或非管理员被错误允许。
 
-- [ ] **Step 3: 不新增实现**
+- [x] **Step 3: 不新增实现**
 
 本 Task 不写实现代码：链路（`admin_users` → `IdentityMap` → 门禁 → `set_session_mode_internal`）已由 Task 1/3/8 完成。若本用例失败，说明前面某个 Task 的接线有缺口——**修实现，不要改断言**。
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cargo test --test integration connectors::`
 Expected: PASS（含既有 connector 集成用例：`disabled_connector_creates_no_task_and_status_is_visible`、`connector_created_session_is_listable_with_origin_metadata` 等）。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add tests/integration/connectors.rs
