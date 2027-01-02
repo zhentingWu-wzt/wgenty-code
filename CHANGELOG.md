@@ -38,8 +38,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     必须显式 `--confirm`；`--all` 只作用于该发送者在同一平台创建的会话（归属未知的旧映射
     保守跳过）；写入经 `set_session_mode_internal`，与 TUI/Web 切换权限模式同一路径。
     `/help` 列出全部保留命令（`/new /status /stop /needs /model /mode /help`），`/model`
-    可查看/切换当前会话模型（会话级 override，不改全局）；`/status` 回复新增当前权限模式
-    （并标注会话级 override 还是跟随全局默认）。
+    可查看/切换当前会话模型（会话级 override，不改全局）；`/status` 回复新增当前权限模式；
+    `/mode` 查询回复标明当前模式来自会话级 override 还是跟随全局默认。
   - 飞书协议栈：手写 `pbbp2.Frame` protobuf 编解码（不引入 `prost`/`protoc`）、
     `POST /callback/ws/endpoint` 握手、Control ping/pong 心跳（读超时 `2*ping+5s`）、
     数据帧 ACK 回写（含 `biz_rt`）、`sum>1` 拼包、事件去重、1s→60s 指数退避重连；
