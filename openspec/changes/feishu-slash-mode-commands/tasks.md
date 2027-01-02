@@ -9,7 +9,7 @@
 ## 2. 会话映射与模式写入
 
 - [x] 2.1 `src/daemon/connectors/session_map.rs`：`SessionMapEntry` 增加 `#[serde(default)] pub requested_by: Option<String>`；新增 `pub async fn entries_for_user(&self, platform: &str, user_id: &str) -> Vec<SessionMapEntry>`（筛选 `platform` 匹配且 `requested_by == Some(user_id)`）；`context.rs` 两处构造 `SessionMapEntry` 时写入 `msg.user_id`（旧文件字段缺失 → None，`--all` 跳过）。验证：单测——往返读写保留/缺省字段；`entries_for_user` 只返回该用户该平台条目；旧格式（无 `requested_by`）load 不报错。
-- [ ] 2.2 抽取/复用读取当前 mode 的小 helper（如 `context.rs` 内 `current_mode_snapshot(state, sid) -> (RootPermissionMode, bool)`，与 `permission_mode_snapshot` 语义一致），供 `/status` 与 `/mode` 查询使用。验证：单测——session 有 override 时返回 override 且 is_override=true；否则返回全局/项目默认且 false。
+- [x] 2.2 抽取/复用读取当前 mode 的小 helper（如 `context.rs` 内 `current_mode_snapshot(state, sid) -> (RootPermissionMode, bool)`，与 `permission_mode_snapshot` 语义一致），供 `/status` 与 `/mode` 查询使用。验证：单测——session 有 override 时返回 override 且 is_override=true；否则返回全局/项目默认且 false。
 
 ## 3. `/mode` 与 `/help` 命令
 

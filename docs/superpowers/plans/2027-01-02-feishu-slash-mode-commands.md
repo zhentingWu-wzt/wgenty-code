@@ -678,7 +678,7 @@ git commit -m "feat(connectors): track session ownership and list a user's sessi
 - Consumes: 既有 `permission_mode_snapshot(state, session_id, session) -> (PermissionModeEntry, bool)`（`permissions.rs:524`，模块私有）、`DaemonState::resolve_session`、`DaemonState::session_workdir`、`DaemonState::session_project_root`、`DaemonState::projects.main_root`、`DaemonState::permission_modes.get(&PathBuf)`。
 - Produces: `pub(crate) async fn permission_mode_snapshot_for(state: &DaemonState, session_id: &str) -> (PermissionModeEntry, bool)`，并在 `context.rs` 内 `async fn current_mode_snapshot(state: &DaemonState, sid: &str) -> (PermissionModeEntry, bool)` 转发它。语义与 `GET /api/v1/permission-mode` 完全一致：有 `session.permission_override` → `(entry, true)`；否则按 workdir / 项目 root 查 `permission_modes` → `(entry, false)`。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `src/daemon/connectors/context.rs` 的 `mod tests` 末尾加入：
 
@@ -722,12 +722,12 @@ git commit -m "feat(connectors): track session ownership and list a user's sessi
 
 > 本用例只依赖本 Task 引入的 `current_mode_snapshot`，不依赖 Task 6 的 `mode_label`；两个 Task 可按任意顺序实施。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test --lib connectors::context::tests::current_mode_snapshot_reports_override_and_project_default`
 Expected: FAIL — `no function or associated item named current_mode_snapshot`。
 
-- [ ] **Step 3: 抽出 `permission_mode_snapshot_for`**
+- [x] **Step 3: 抽出 `permission_mode_snapshot_for`**
 
 `src/daemon/handlers/permissions.rs`，在 `permission_mode_snapshot` 之后加入：
 
@@ -756,7 +756,7 @@ pub(crate) async fn permission_mode_snapshot_for(
 
 （`handlers/mod.rs:64` 的 `pub use permissions::*;` 会把 `pub(crate)` 项一并带出，因此 `crate::daemon::handlers::permission_mode_snapshot_for` 可直接调用。）
 
-- [ ] **Step 4: 在 `context.rs` 内加转发 helper**
+- [x] **Step 4: 在 `context.rs` 内加转发 helper**
 
 `src/daemon/connectors/context.rs`，放在 `handle_command` 之前（`impl ConnectorContext` 之外，作为模块级私有函数）：
 
@@ -772,14 +772,14 @@ async fn current_mode_snapshot(
 }
 ```
 
-- [ ] **Step 5: 运行测试确认通过**
+- [x] **Step 5: 运行测试确认通过**
 
 Run: `cargo test --lib connectors::context::tests::current_mode_snapshot_reports_override_and_project_default`
 Expected: PASS。
 
 再跑 `cargo test --lib daemon::handlers::tests` 确认 `get_permission_mode` 的重构无回归。
 
-- [ ] **Step 6: Commit（`permissions.rs` 已被无关改动污染 → 用 `git add -p`）**
+- [x] **Step 6: Commit（`permissions.rs` 已被无关改动污染 → 用 `git add -p`）**
 
 ```bash
 git add -p src/daemon/handlers/permissions.rs   # 只暂存本 Task 的 hunk（permission_mode_snapshot_for + get_permission_mode 那三行）
