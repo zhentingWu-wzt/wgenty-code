@@ -690,3 +690,98 @@ async fn connector_created_session_is_listable_with_origin_metadata() {
 
     d.state.connectors.shutdown_all().await;
 }
+
+// ── /mode end-to-end through build_context (tasks.md 4.3) ────────────────────
+
+/// delta spec `im-connector-framework`「Permission mode slash command is
+/// admin-gated」 + `feishu-connector`「Admin users gate permission mode
+/// changes」: the real `build_context` must build the `IdentityMap` from
+/// `admin_users`, and `/mode` must funnel into `set_session_mode_internal` so
+/// `state.effective_permission` reflects the switch.
+#[tokio::test]
+async fn mode_command_switches_permission_mode_only_for_configured_admins() {
+    use wgenty_code::config::RootPermissionMode as M;
+    use wgenty_code::daemon::connectors::context::{InboundMessage, InboundOutcome};
+    use wgenty_code::daemon::connectors::session_map::SessionMap;
+
+    let d = spawn_daemon_isolated(|settings| {
+        let feishu = &mut settings.integrations.connectors.feishu;
+        feishu.allow_users = vec!["ou_alice".into(), "ou_bob".into()];
+        // 只有 ou_alice 是管理员；ou_bob 在白名单内但不是。
+        feishu.admin_users = vec!["ou_alice".into()];
+    })
+    .await;
+    let ctx = wgenty_code::daemon::connectors::build_context("feishu", &d.state)
+        .expect("feishu connector context");
+
+    let message = |user: &str, text: &str| InboundMessage {
+        platform: "feishu".into(),
+        user_id: user.into(),
+        user_name: user.into(),
+        chat_id: "oc_1234567890".into(),
+        thread_id: None,
+        text: text.into(),
+        mentions_bot: false,
+        is_group: false,
+        message_id: Some("om_1".into()),
+    };
+
+    // 1) `/new` 建会话并写入映射（归属者 = ou_alice）。
+    assert_eq!(
+        ctx.handle_inbound(message("ou_alice", "/new")).await,
+        InboundOutcome::CommandHandled
+    );
+    let key = SessionMap::key("feishu", "oc_1234567890", None);
+    let mapped = ctx.sessions.get(&key).await.expect("session mapping");
+    let sid = mapped.session_id.clone();
+    assert_eq!(
+        mapped.requested_by.as_deref(),
+        Some("ou_alice"),
+        "建会话时必须记下归属者（--all 依赖它）"
+    );
+    assert_eq!(
+        d.state.effective_permission(&sid).await.root_mode,
+        M::Propose,
+        "connector 建的会话初始为 Propose"
+    );
+
+    // 2) 白名单内但非管理员：拒绝，模式不变。
+    assert_eq!(
+        ctx.handle_inbound(message("ou_bob", "/mode accept_edits"))
+            .await,
+        InboundOutcome::CommandHandled
+    );
+    assert_eq!(
+        d.state.effective_permission(&sid).await.root_mode,
+        M::Propose,
+        "非管理员不得切换模式"
+    );
+
+    // 3) 管理员：切换生效。
+    assert_eq!(
+        ctx.handle_inbound(message("ou_alice", "/mode accept_edits"))
+            .await,
+        InboundOutcome::CommandHandled
+    );
+    assert_eq!(
+        d.state.effective_permission(&sid).await.root_mode,
+        M::AcceptEdits
+    );
+
+    // 4) yolo 需 --confirm：先拒绝，再生效。
+    ctx.handle_inbound(message("ou_alice", "/mode yolo")).await;
+    assert_eq!(
+        d.state.effective_permission(&sid).await.root_mode,
+        M::AcceptEdits,
+        "缺 --confirm 不得切到 yolo"
+    );
+    ctx.handle_inbound(message("ou_alice", "/mode yolo --confirm"))
+        .await;
+    assert_eq!(d.state.effective_permission(&sid).await.root_mode, M::Yolo);
+
+    // 5) `/status` 反映当前模式。
+    ctx.handle_inbound(message("ou_alice", "/status")).await;
+    // （回复 sink 未在此用例安装，故只断言持久化状态。）
+
+    d.state.connectors.shutdown_all().await;
+}
