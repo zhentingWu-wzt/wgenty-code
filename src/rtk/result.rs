@@ -226,6 +226,7 @@ pub fn filter(
         CommandKind::GtLog => ecosystem_filter::filter_gt_log_output(&input),
         CommandKind::Oc => ecosystem_filter::filter_kubectl_output(&input),
         CommandKind::PnpmList => lang_filter::filter_pnpm_list_json(&input),
+        CommandKind::Phpt => ecosystem_filter::filter_phpt_output(&input),
     };
     if filtered.trim().is_empty() {
         return None;

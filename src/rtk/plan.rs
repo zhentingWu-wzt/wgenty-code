@@ -193,6 +193,8 @@ pub enum CommandKind {
     Oc,
     /// `pnpm list` / `pnpm outdated` JSON output.
     PnpmList,
+    /// `php run-tests.php` (.phpt) output.
+    Phpt,
 }
 
 impl CommandKind {
@@ -290,6 +292,7 @@ impl CommandKind {
             CommandKind::GtLog => "gt log",
             CommandKind::Oc => "oc",
             CommandKind::PnpmList => "pnpm list",
+            CommandKind::Phpt => "phpt",
         }
     }
 }
@@ -382,6 +385,8 @@ pub fn validate_plan(plan: &ExecutionPlan) -> Option<ExecutionPlan> {
                     | CommandKind::Phpstan
                     | CommandKind::Pint
                     | CommandKind::PnpmList
+                    | CommandKind::GoTest
+                    | CommandKind::Phpt
             )
         {
             return None;
@@ -475,6 +480,18 @@ pub fn validate_plan(plan: &ExecutionPlan) -> Option<ExecutionPlan> {
                         .windows(2)
                         .any(|pair| pair[0] == "--format" && pair[1] == "json")
                     || argv.iter().any(|arg| arg == "--format=json")
+            } else if segment.kind == CommandKind::GoTest {
+                segment
+                    .args
+                    .argv
+                    .iter()
+                    .any(|arg| arg == "-json" || arg == "--json")
+            } else if segment.kind == CommandKind::Phpt {
+                segment
+                    .args
+                    .argv
+                    .iter()
+                    .any(|arg| arg == "--show-diff" || arg == "--show-all")
             } else {
                 if segment.kind == CommandKind::Aws {
                     segment

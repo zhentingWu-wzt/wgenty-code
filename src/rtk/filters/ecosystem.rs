@@ -2606,6 +2606,333 @@ pub(crate) fn filter_ecs_output(output: &str) -> String {
     }
 }
 
+// ── PHP phpt (php run-tests.php) ────────────────────────────────────────
+
+const PHPT_MAX_FAILURES_SHOWN: usize = 20;
+const PHPT_MAX_DIFF_LINES: usize = 6;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PhptStatus {
+    Pass,
+    Fail,
+    Skip,
+    Bork,
+    Warn,
+    Leak,
+    Xfail,
+    Xleak,
+}
+
+#[derive(Default, Debug, Clone)]
+struct PhptCounts {
+    pass: usize,
+    fail: usize,
+    skip: usize,
+    bork: usize,
+    warn: usize,
+    leak: usize,
+    xfail: usize,
+    xleak: usize,
+}
+
+impl PhptCounts {
+    fn inc(&mut self, status: PhptStatus) {
+        match status {
+            PhptStatus::Pass => self.pass += 1,
+            PhptStatus::Fail => self.fail += 1,
+            PhptStatus::Skip => self.skip += 1,
+            PhptStatus::Bork => self.bork += 1,
+            PhptStatus::Warn => self.warn += 1,
+            PhptStatus::Leak => self.leak += 1,
+            PhptStatus::Xfail => self.xfail += 1,
+            PhptStatus::Xleak => self.xleak += 1,
+        }
+    }
+
+    fn total(&self) -> usize {
+        self.pass
+            + self.fail
+            + self.skip
+            + self.bork
+            + self.warn
+            + self.leak
+            + self.xfail
+            + self.xleak
+    }
+
+    fn broken_total(&self) -> usize {
+        self.fail + self.bork + self.leak
+    }
+}
+
+#[derive(Default, Debug)]
+struct PhptEnv {
+    version: String,
+    sapi: String,
+    os: String,
+}
+
+#[derive(Debug)]
+struct PhptFailure {
+    path: String,
+    description: String,
+    diff: Vec<String>,
+    diff_total: usize,
+}
+
+#[derive(Default, Debug)]
+struct PhptParsed {
+    env: PhptEnv,
+    scanned: PhptCounts,
+    summary: Option<PhptCounts>,
+    total_tests: Option<usize>,
+    time_seconds: Option<f64>,
+    failures: Vec<PhptFailure>,
+}
+
+impl PhptParsed {
+    fn looks_like_run_tests(&self) -> bool {
+        self.summary.is_some() || self.scanned.total() > 0 || !self.env.version.is_empty()
+    }
+}
+
+fn phpt_after_colon(s: &str) -> String {
+    s.find(':')
+        .map(|i| s[i + 1..].trim().to_string())
+        .unwrap_or_default()
+}
+
+fn phpt_parse(stripped: &str) -> PhptParsed {
+    static STATUS_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?:^|\])(PASS|FAIL|SKIP|BORK|WARN|XLEAK|LEAK|XFAIL)\s+(.*?)\s*\[([^\[\]]+\.phpt)\]",
+        )
+        .expect("valid phpt status regex")
+    });
+    static STAT_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"^\s*(Tests passed|Tests failed|Tests skipped|Tests warned|Expected fail|Expected leak|Tests leaked|Tests borked)\s*:\s*(\d+)",
+        )
+        .expect("valid phpt stat regex")
+    });
+    static NUMBER_OF_TESTS_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^\s*Number of tests\s*:\s*(\d+)").expect("valid phpt number regex")
+    });
+    static TIME_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^\s*Time taken\s*:\s*([0-9.]+)").expect("valid phpt time regex")
+    });
+
+    let mut parsed = PhptParsed::default();
+    let mut diff_buf: Vec<String> = Vec::new();
+    let mut diff_total = 0usize;
+    let mut pending_diff: Option<(Vec<String>, usize)> = None;
+    let mut in_diff = false;
+
+    for raw_line in stripped.lines() {
+        let line = raw_line.trim_end();
+        if line == "========DIFF========" {
+            diff_buf.clear();
+            diff_total = 0;
+            in_diff = true;
+            continue;
+        }
+        if line == "========DONE========" {
+            in_diff = false;
+            pending_diff = Some((std::mem::take(&mut diff_buf), diff_total));
+            continue;
+        }
+        if in_diff {
+            diff_total += 1;
+            if diff_buf.len() < PHPT_MAX_DIFF_LINES {
+                diff_buf.push(line.to_string());
+            }
+            continue;
+        }
+
+        if parsed.env.version.is_empty() {
+            if let Some(rest) = line.strip_prefix("PHP_VERSION") {
+                parsed.env.version = phpt_after_colon(rest);
+            }
+        }
+        if parsed.env.sapi.is_empty() {
+            if let Some(rest) = line.strip_prefix("PHP_SAPI") {
+                parsed.env.sapi = phpt_after_colon(rest);
+            }
+        }
+        if parsed.env.os.is_empty() {
+            if let Some(rest) = line.strip_prefix("PHP_OS") {
+                let val = phpt_after_colon(rest);
+                parsed.env.os = val.split(" - ").next().unwrap_or(&val).trim().to_string();
+            }
+        }
+
+        if let Some(cap) = STATUS_RE.captures(line) {
+            let status = match &cap[1] {
+                "PASS" => PhptStatus::Pass,
+                "FAIL" => PhptStatus::Fail,
+                "SKIP" => PhptStatus::Skip,
+                "BORK" => PhptStatus::Bork,
+                "WARN" => PhptStatus::Warn,
+                "LEAK" => PhptStatus::Leak,
+                "XFAIL" => PhptStatus::Xfail,
+                "XLEAK" => PhptStatus::Xleak,
+                _ => continue,
+            };
+            parsed.scanned.inc(status);
+            if matches!(
+                status,
+                PhptStatus::Fail | PhptStatus::Bork | PhptStatus::Leak
+            ) {
+                let (diff, diff_total) = pending_diff.take().unwrap_or_default();
+                parsed.failures.push(PhptFailure {
+                    path: cap[3].to_string(),
+                    description: cap[2].trim().to_string(),
+                    diff,
+                    diff_total,
+                });
+            } else {
+                pending_diff = None;
+            }
+            continue;
+        }
+
+        if let Some(cap) = NUMBER_OF_TESTS_RE.captures(line) {
+            parsed.total_tests = cap[1].parse().ok();
+            continue;
+        }
+        if let Some(cap) = TIME_RE.captures(line) {
+            parsed.time_seconds = cap[1].parse().ok();
+            continue;
+        }
+        if let Some(cap) = STAT_RE.captures(line) {
+            let n: usize = cap[2].parse().unwrap_or(0);
+            let counts = parsed.summary.get_or_insert_with(PhptCounts::default);
+            match &cap[1] {
+                "Tests passed" => counts.pass = n,
+                "Tests failed" => counts.fail = n,
+                "Tests skipped" => counts.skip = n,
+                "Tests warned" => counts.warn = n,
+                "Expected fail" => counts.xfail = n,
+                "Expected leak" => counts.xleak = n,
+                "Tests leaked" => counts.leak = n,
+                "Tests borked" => counts.bork = n,
+                _ => {}
+            }
+        }
+    }
+    parsed
+}
+
+fn phpt_build_summary(parsed: &PhptParsed) -> String {
+    let counts = parsed
+        .summary
+        .clone()
+        .unwrap_or_else(|| parsed.scanned.clone());
+    if counts.total() == 0 {
+        return "phpt: no tests ran".to_string();
+    }
+    let mut out = String::new();
+    let total_n = parsed.total_tests.unwrap_or_else(|| counts.total());
+    out.push_str(&format!("phpt: {} passed", counts.pass));
+    if counts.fail > 0 {
+        out.push_str(&format!(", {} failed", counts.fail));
+    }
+    if counts.skip > 0 {
+        out.push_str(&format!(", {} skipped", counts.skip));
+    }
+    if counts.xfail > 0 {
+        out.push_str(&format!(", {} xfailed", counts.xfail));
+    }
+    if counts.warn > 0 {
+        out.push_str(&format!(", {} warned", counts.warn));
+    }
+    if counts.bork > 0 {
+        out.push_str(&format!(", {} borked", counts.bork));
+    }
+    if counts.leak > 0 {
+        out.push_str(&format!(", {} leaked", counts.leak));
+    }
+    if counts.xleak > 0 {
+        out.push_str(&format!(", {} xleaked", counts.xleak));
+    }
+    out.push_str(&format!("  ({total_n} total"));
+    if let Some(t) = parsed.time_seconds {
+        out.push_str(&format!(", {t:.1}s"));
+    }
+    out.push_str(")\n");
+
+    let mut env_parts: Vec<String> = Vec::new();
+    if !parsed.env.version.is_empty() {
+        env_parts.push(format!("PHP {}", parsed.env.version));
+    }
+    if !parsed.env.sapi.is_empty() {
+        env_parts.push(format!("SAPI {}", parsed.env.sapi));
+    }
+    if !parsed.env.os.is_empty() {
+        env_parts.push(format!("OS {}", parsed.env.os));
+    }
+    if !env_parts.is_empty() {
+        out.push_str(&env_parts.join("  "));
+        out.push('\n');
+    }
+
+    if counts.broken_total() == 0 {
+        return out.trim_end().to_string();
+    }
+
+    out.push('\n');
+    out.push_str(&format!("FAILURES ({}):\n", counts.broken_total()));
+    if parsed.failures.is_empty() {
+        out.push_str("  (per-test details unavailable — output truncated)\n");
+        return out.trim_end().to_string();
+    }
+    for (i, failure) in parsed
+        .failures
+        .iter()
+        .take(PHPT_MAX_FAILURES_SHOWN)
+        .enumerate()
+    {
+        if i > 0 {
+            out.push('\n');
+        }
+        out.push_str("  ");
+        out.push_str(&failure.path);
+        if !failure.description.is_empty() {
+            out.push_str(" -- ");
+            out.push_str(&failure.description);
+        }
+        out.push('\n');
+        for line in &failure.diff {
+            out.push_str("    ");
+            out.push_str(line);
+            out.push('\n');
+        }
+        if failure.diff_total > failure.diff.len() {
+            out.push_str(&format!(
+                "    ... +{} more diff lines\n",
+                failure.diff_total - failure.diff.len()
+            ));
+        }
+    }
+    if parsed.failures.len() > PHPT_MAX_FAILURES_SHOWN {
+        out.push_str(&format!(
+            "\n... +{} more failures\n",
+            parsed.failures.len() - PHPT_MAX_FAILURES_SHOWN
+        ));
+    }
+    out.trim_end().to_string()
+}
+
+/// Filter `php run-tests.php` (.phpt) output.
+pub(crate) fn filter_phpt_output(raw: &str) -> String {
+    let stripped = strip_ansi(raw).replace('\r', "\n");
+    let parsed = phpt_parse(&stripped);
+    if !parsed.looks_like_run_tests() {
+        return stripped.trim_end().to_string();
+    }
+    phpt_build_summary(&parsed)
+}
+
 // ── Ruby / Minitest ─────────────────────────────────────────────────────
 
 const MAX_RAKE_FAILURES: usize = CAP_WARNINGS;
@@ -3796,5 +4123,41 @@ Total Test time (real) =   0.03 sec
         assert!(filtered.contains("failing_case"));
         assert!(filtered.contains("expected: 42"));
         assert!(filtered.contains("actual:   41"));
+    }
+
+    #[test]
+    fn phpt_summarizes_pass_and_failures() {
+        let pass = "PHP_VERSION: 8.3.0\nPHP_SAPI: cli\nPHP_OS: Linux\n\
+TEST 1/2 [a.phpt]PASS desc [a.phpt]\n\
+TEST 2/2 [b.phpt]PASS desc [b.phpt]\n\
+Number of tests : 2\nTests passed : 2\nTests failed : 0\nTime taken : 0.50\n";
+        let filtered = filter_phpt_output(pass);
+        assert!(filtered.contains("phpt: 2 passed"));
+        assert!(filtered.contains("PHP 8.3.0"));
+        assert!(!filtered.contains("TEST 1/2"));
+
+        let fail = "PHP_VERSION: 8.3.0\n\
+TEST 1/1 [x.phpt]\n\
+========DIFF========\n\
+-expected\n\
++actual\n\
+========DONE========\n\
+FAIL desc [x.phpt]\n\
+Tests passed : 0\nTests failed : 1\n";
+        let filtered = filter_phpt_output(fail);
+        assert!(filtered.contains("phpt: 0 passed, 1 failed"));
+        assert!(filtered.contains("FAILURES (1)"));
+        assert!(filtered.contains("x.phpt -- desc"));
+        assert!(filtered.contains("-expected"));
+        assert!(filtered.contains("+actual"));
+    }
+
+    #[test]
+    fn phpt_passes_through_non_phpt_output() {
+        let raw = "Could not open input file: run-tests.php\n";
+        assert_eq!(
+            filter_phpt_output(raw),
+            "Could not open input file: run-tests.php"
+        );
     }
 }

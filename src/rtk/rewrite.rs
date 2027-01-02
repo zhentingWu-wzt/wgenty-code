@@ -322,6 +322,8 @@ fn classify(tokens: &[Token]) -> Option<CommandKind> {
             let first = rest.first().copied();
             if first == Some("artisan") {
                 CommandKind::Artisan
+            } else if first == Some("run-tests.php") {
+                CommandKind::Phpt
             } else if first.is_none() {
                 CommandKind::Phpstan
             } else if rest
@@ -861,6 +863,33 @@ fn build_execution_args(
             }
             adjusted = true;
             adjustment_reason = Some("structured pnpm output".to_string());
+        }
+    }
+
+    // `go test`: request JSON event stream unless the user already asked for
+    // `-json` (or a benchmark, whose output shape is unstable under `-json`).
+    if kind == CommandKind::GoTest {
+        let has_json = argv.iter().any(|arg| arg == "-json" || arg == "--json");
+        let has_bench = argv
+            .iter()
+            .any(|arg| arg == "-bench" || arg.starts_with("-bench="));
+        if !has_json && !has_bench {
+            argv.push("-json".to_string());
+            adjusted = true;
+            adjustment_reason = Some("structured go test events".to_string());
+        }
+    }
+
+    // `php run-tests.php`: request failure diffs unless the user already asked
+    // for them (`--show-diff`/`--show-all`).
+    if kind == CommandKind::Phpt {
+        let has_show_diff = argv
+            .iter()
+            .any(|arg| arg == "--show-diff" || arg == "--show-all");
+        if !has_show_diff {
+            argv.push("--show-diff".to_string());
+            adjusted = true;
+            adjustment_reason = Some("phpt failure diffs".to_string());
         }
     }
 
@@ -1423,6 +1452,27 @@ pub(crate) mod tests {
         let p = plan_of("pnpm list --json");
         assert!(!p.adjusted);
         let p = plan_of("pnpm install");
+        assert!(!p.adjusted);
+    }
+
+    #[test]
+    fn injects_go_test_json_and_phpt_show_diff() {
+        let p = plan_of("go test ./...");
+        assert!(p.adjusted);
+        assert_eq!(p.final_command, "go test ./... -json");
+        assert!(crate::rtk::plan::validate_plan(&p).is_some());
+        let p = plan_of("go test -json ./...");
+        assert!(!p.adjusted);
+        let p = plan_of("go test -bench=. ./...");
+        assert!(!p.adjusted);
+
+        let p = plan_of("php run-tests.php tests/");
+        assert!(p.adjusted);
+        assert_eq!(p.final_command, "php run-tests.php tests/ --show-diff");
+        assert!(crate::rtk::plan::validate_plan(&p).is_some());
+        let p = plan_of("php run-tests.php --show-diff");
+        assert!(!p.adjusted);
+        let p = plan_of("php run-tests.php --show-all");
         assert!(!p.adjusted);
     }
 }

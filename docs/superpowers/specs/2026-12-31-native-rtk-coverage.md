@@ -90,6 +90,12 @@ BUSL-1.1 engine is used.
   no disk storage, telemetry, or command contents; `run_shell_command`,
   background results, completed session chunks, and `write_stdin` record into
   the global registry when filtering applies.
+- Argument plans and phpt (batch 19): `go test` gets an attested `-json`
+  injection unless `-json`/`--json` or `-bench` is already present, and
+  `php run-tests.php` gets `--show-diff` unless `--show-diff`/`--show-all` is
+  present. `phpt` output is summarized (pass/fail/skip counts, env header,
+  bounded failure diffs) and passed through untouched when it does not look
+  like a run-tests.php run.
 - Integration: `run_shell_command`, completed `background` results,
   detailed `grep`/search results, completed `start_shell_session` reads,
   project-scoped recall store, and `recall_output`.
