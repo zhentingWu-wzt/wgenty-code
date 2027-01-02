@@ -39,7 +39,7 @@ Data flow:
 
 ```
 chat message ─▶ platform normalises ─▶ handle_inbound
-  audit → allowlist → reserved command (/new /status /stop /needs)
+  audit → allowlist → reserved command (/new /status /stop /needs /model /mode /help)
         → chat↔session map (create on first message)
         → prompt ([asked by <name> via feishu] + external-content reminder)
         → pre-minted run_id + subscribe session events → post_run(queue=true)
@@ -71,6 +71,7 @@ trace_hub (QuestionPending / PermissionPending) ─▶ card pump
       "app_secret_ref": "env:FEISHU_APP_SECRET",
       "allow_users": ["ou_xxxxxxxx"],
       "allow_chats": ["oc_xxxxxxxx"],
+      "admin_users": ["ou_xxxxxxxx"],
       "display_names": { "ou_xxxxxxxx": "alice" },
       "permission_mode": null,
       "api_base": null
@@ -84,21 +85,23 @@ trace_hub (QuestionPending / PermissionPending) ─▶ card pump
 | `enabled` | Master switch. New configs default `false`. Can also be toggled at runtime with `wgenty-code connector enable feishu` / the Web panel (persisted back to settings.json). |
 | `app_id_ref` / `app_secret_ref` | `env:NAME`, `file:<path>` or a bare env-var name. `file:` paths accept a leading `~/` (expanded against your home dir — so `file:~/.wgenty-code/secrets/feishu_app_id` works). Unresolvable → warn, connector not started (daemon stays healthy). |
 | `allow_users` | **Required allowlist** of Feishu `open_id`s. Empty list denies everyone. These users are treated as *you*. |
+| `admin_users` | **Required for `/mode`** — list of `open_id`s allowed to view or switch a session's permission mode from the chat. Empty (the default) means nobody can: `/mode` replies 「无权限」 to everyone, **including** users in `allow_users`. Exact match, case-sensitive, no `"*"` wildcard. Being in `allow_users` never implies admin. |
 | `allow_chats` | Group chats allowed to drive sessions; `"*"` allows any group. Direct messages do not check this list. |
 | `display_names` | Optional `open_id` → display name for the `[asked by <name> via feishu]` prefix. Unset falls back to the truncated `open_id`. |
 | `permission_mode` | `null` = `propose` (default; writes and shell need human approval). Any other `RootPermissionMode` value applies to sessions the connector creates. |
 | `api_base` | Override for the Feishu open-API base (default `https://open.feishu.cn`). |
 
 **Config changes take effect live.** `allow_users`, `allow_chats`,
-`display_names`, the credential refs, `permission_mode` and `api_base` are
-fingerprinted (`integrations.connectors.feishu` normalized JSON). When the
-fingerprint changes — via the settings watcher on the next tick, or a
-`PUT /api/v1/connectors/:platform` — `reconcile` **hot-restarts** the running
-connector with a freshly built context, so e.g. removing someone from
-`allow_users` revokes their access immediately (no need to disable+enable or
-restart the daemon). A change that only reorders `allow_users` /
-`display_names`, or flips `permission_mode` between `null` and `propose`, does
-**not** restart anything (identical runtime semantics).
+`display_names`, the credential refs, `permission_mode`, `api_base` and
+`admin_users` are fingerprinted (`integrations.connectors.feishu` normalized
+JSON). When the fingerprint changes — via the settings watcher on the next
+tick, or a `PUT /api/v1/connectors/:platform` — `reconcile` **hot-restarts**
+the running connector with a freshly built context, so e.g. removing someone
+from `allow_users` revokes their access immediately, or adding an `admin_users`
+entry immediately grants `/mode` (no need to disable+enable or restart the
+daemon). A change that only reorders `allow_users` / `allow_chats` /
+`admin_users` / `display_names`, or flips `permission_mode` between `null` and
+`propose`, does **not** restart anything (identical runtime semantics).
 
 4. Start the daemon (built with `--features connector-feishu`) and enable the
    connector:
@@ -123,10 +126,57 @@ The same information is available over HTTP:
 `curl -sS -H "Authorization: Bearer $TOKEN" \
  "http://127.0.0.1:8371/api/v1/connectors/feishu/audit?limit=20"`.
 
+## Chat commands
+
+Reserved commands are handled by the connector itself and never reach the
+session; any other `/…` text (e.g. `/comet build`) is forwarded as ordinary
+prose. Send `/help` in the chat for the list.
+
+| Command | What it does |
+|:--|:--|
+| `/new` | Create a fresh session and bind this chat to it. |
+| `/status` | Report the bound session's state (running/idle) **and** its current permission mode. |
+| `/stop` | Cancel the session's active run. |
+| `/needs` | List the pending *Needs you* items for this session. |
+| `/model [provider/name]` | Show or switch **this session's** model (session override, never global). |
+| `/mode [mode]` | Show or switch this session's permission mode. **Admin-only.** |
+| `/help` | List these commands. |
+
+### `/mode`
+
+`/mode` is gated by `admin_users` (see the config table). With an empty
+`admin_users` it is unavailable to everyone. Accepted values are `normal`,
+`accept_edits`, `propose` and `yolo` (case-insensitive); `plan` is **not**
+accepted — connector sessions never use it.
+
+```
+/mode                      # show the current mode + where it comes from
+/mode accept_edits         # switch the session bound to THIS chat
+/mode --all accept_edits   # switch every session this user created on this platform
+/mode yolo --confirm       # yolo always needs the explicit --confirm
+/mode --all yolo --confirm # batch escalation: admin + --confirm, both required
+```
+
+- **`yolo` needs `--confirm`.** `/mode yolo` alone replies
+  「yolo 需要二次确认」 and changes nothing.
+- **`--all` scope** = the sessions *you* created on *this* platform
+  (`requested_by == your open_id`). Sessions created before this field existed
+  have no recorded owner and are deliberately skipped — send `/new` to rebind,
+  or switch them one at a time from their own chat.
+- **`/mode` never creates a session.** A chat with no mapping yet is told to
+  send a message or `/new` first.
+- Switches are written through the same path as the Web/TUI permission-mode
+  endpoint, so both clients update live and the override persists with the
+  session.
+
 ## Security model
 
 - **Allowlist == you.** Anyone in `allow_users` can drive a session with your
   permissions model. Add only your own ids.
+- **Chat-driven escalation needs an admin.** `/mode` is refused unless the
+  sender is in `admin_users`; `yolo` additionally requires `--confirm`. Keep
+  `admin_users` empty (or strictly to your own `open_id`) on shared bots —
+  `allow_users` alone grants conversation, not mode switching.
 - **Default `propose`.** Connector-created sessions start in the propose
   permission mode: shell commands and writes need an explicit approval, which
   arrives as an Approve/Deny card in the chat.
@@ -206,6 +256,11 @@ app and credentials (tasks.md 4.1). Run it after building with
 7. Trigger a permission ask — the approval card appears; Approve/Deny works and
    updates the card.
 8. `/new`, `/status`, `/stop`, `/needs` work in the chat.
+8a. Non-admin in `allow_users`: `/mode accept_edits` replies 「无权限」 and the
+    Web/TUI permission chip does not change. Admin: `/mode` shows the current
+    mode, `/mode accept_edits` switches it and the chip updates live;
+    `/mode yolo` is refused, `/mode yolo --confirm` applies. `/help` lists all
+    seven commands.
 9. Disconnect the network briefly — the connector reconnects and `reconnects`
    increments; no duplicate runs.
 
