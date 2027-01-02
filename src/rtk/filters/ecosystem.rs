@@ -685,10 +685,148 @@ fn is_psql_row_count(line: &str) -> bool {
 
 /// Filter AWS CLI JSON output: compact JSON, or fold large lists.
 pub(crate) fn filter_aws_json_output(output: &str) -> String {
-    if let Ok(value) = serde_json::from_str::<Value>(output.trim_start_matches('\u{feff}')) {
-        return compact_aws_json(&value, 0);
+    let Ok(value) = serde_json::from_str::<Value>(output.trim_start_matches('\u{feff}')) else {
+        return output.trim().to_string();
+    };
+    // Subcommand-specific compact views before falling back to generic folding.
+    if let Some(services) = value["services"].as_array() {
+        return format_aws_services(services);
     }
-    output.trim().to_string()
+    if let Some(dbs) = value["DBInstances"].as_array() {
+        return format_aws_rds(dbs);
+    }
+    if let Some(stacks) = value["StackSummaries"]
+        .as_array()
+        .or_else(|| value["Stacks"].as_array())
+    {
+        return format_aws_stacks(stacks);
+    }
+    if let Some(events) = value["events"].as_array() {
+        return format_aws_log_events(events);
+    }
+    if let Some(reservations) = value["Reservations"].as_array() {
+        let instances: Vec<Value> = reservations
+            .iter()
+            .filter_map(|r| r["Instances"].as_array())
+            .flatten()
+            .cloned()
+            .collect();
+        return format_aws_instances(&instances);
+    }
+    compact_aws_json(&value, 0)
+}
+
+fn format_aws_services(services: &[Value]) -> String {
+    if services.is_empty() {
+        return "aws ecs: No services".to_string();
+    }
+    let mut lines = Vec::new();
+    for service in services.iter().take(20) {
+        let name = service["serviceName"].as_str().unwrap_or("?");
+        let status = service["status"].as_str().unwrap_or("?");
+        let running = service["runningCount"].as_i64().unwrap_or(0);
+        let desired = service["desiredCount"].as_i64().unwrap_or(0);
+        let launch = service["launchType"].as_str().unwrap_or("?");
+        lines.push(format!("  {name} {status} {running}/{desired} ({launch})"));
+    }
+    let mut result = format!("aws ecs: {} services", services.len());
+    for line in &lines {
+        result.push('\n');
+        result.push_str(line);
+    }
+    if services.len() > 20 {
+        result.push_str(&format!("\n  … +{} more services", services.len() - 20));
+    }
+    result
+}
+
+fn format_aws_rds(dbs: &[Value]) -> String {
+    if dbs.is_empty() {
+        return "aws rds: No instances".to_string();
+    }
+    let mut result = format!("aws rds: {} instances", dbs.len());
+    for db in dbs.iter().take(20) {
+        let name = db["DBInstanceIdentifier"].as_str().unwrap_or("?");
+        let engine = db["Engine"].as_str().unwrap_or("?");
+        let version = db["EngineVersion"].as_str().unwrap_or("?");
+        let class = db["DBInstanceClass"].as_str().unwrap_or("?");
+        let status = db["DBInstanceStatus"].as_str().unwrap_or("?");
+        let endpoint = db["Endpoint"]["Address"].as_str().unwrap_or("-");
+        let port = db["Endpoint"]["Port"].as_i64().unwrap_or(0);
+        result.push_str(&format!(
+            "\n  {name} {engine} {version} {class} {status} {endpoint}:{port}"
+        ));
+    }
+    if dbs.len() > 20 {
+        result.push_str(&format!("\n  … +{} more instances", dbs.len() - 20));
+    }
+    result
+}
+
+fn format_aws_stacks(stacks: &[Value]) -> String {
+    if stacks.is_empty() {
+        return "aws cloudformation: No stacks".to_string();
+    }
+    let mut result = format!("aws cloudformation: {} stacks", stacks.len());
+    for stack in stacks.iter().take(20) {
+        let name = stack["StackName"].as_str().unwrap_or("?");
+        let status = stack["StackStatus"].as_str().unwrap_or("?");
+        let date = stack["LastUpdatedTime"]
+            .as_str()
+            .or_else(|| stack["CreationTime"].as_str())
+            .unwrap_or("?");
+        let short_date = date.split('T').next().unwrap_or(date);
+        result.push_str(&format!("\n  {name} {status} {short_date}"));
+        if let Some(outputs) = stack["Outputs"].as_array() {
+            for output in outputs.iter().take(5) {
+                let key = output["OutputKey"].as_str().unwrap_or("?");
+                let value = output["OutputValue"].as_str().unwrap_or("?");
+                result.push_str(&format!("\n    {key}={value}"));
+            }
+        }
+    }
+    if stacks.len() > 20 {
+        result.push_str(&format!("\n  … +{} more stacks", stacks.len() - 20));
+    }
+    result
+}
+
+fn format_aws_log_events(events: &[Value]) -> String {
+    if events.is_empty() {
+        return "aws logs: No events".to_string();
+    }
+    let mut result = format!("aws logs: {} events", events.len());
+    for event in events.iter().take(30) {
+        let timestamp = event["timestamp"]
+            .as_i64()
+            .and_then(chrono::DateTime::from_timestamp_millis)
+            .map(|dt| dt.format("%Y-%m-%d %H:%M:%S").to_string())
+            .unwrap_or_else(|| "??:??:??".to_string());
+        let message = event["message"].as_str().unwrap_or("").trim_end();
+        result.push_str(&format!("\n  {timestamp} {}", truncate(message, 160)));
+    }
+    if events.len() > 30 {
+        result.push_str(&format!("\n  … +{} more events", events.len() - 30));
+    }
+    result
+}
+
+fn format_aws_instances(instances: &[Value]) -> String {
+    if instances.is_empty() {
+        return "aws ec2: No instances".to_string();
+    }
+    let mut result = format!("aws ec2: {} instances", instances.len());
+    for instance in instances.iter().take(20) {
+        let id = instance["InstanceId"].as_str().unwrap_or("?");
+        let state = instance["State"]["Name"].as_str().unwrap_or("?");
+        let instance_type = instance["InstanceType"].as_str().unwrap_or("?");
+        let private_ip = instance["PrivateIpAddress"].as_str().unwrap_or("-");
+        result.push_str(&format!("\n  {id} {state} {instance_type} {private_ip}"));
+    }
+    if instances.len() > 20 {
+        result.push_str(&format!("\n  … +{} more instances", instances.len() - 20));
+    }
+    result
 }
 
 fn compact_aws_json(value: &Value, depth: usize) -> String {
@@ -2302,8 +2440,32 @@ mod tests {
         let output =
             r#"{"Reservations":[{"Instances":[{"InstanceId":"i-1"},{"InstanceId":"i-2"}]}]}"#;
         let filtered = filter_aws_json_output(output);
-        assert!(filtered.contains("Reservations"));
-        assert!(filtered.contains("InstanceId"));
+        assert!(filtered.contains("aws ec2: 2 instances"));
+        assert!(filtered.contains("i-1"));
+        assert!(filtered.contains("i-2"));
+    }
+
+    #[test]
+    fn aws_subcommand_specific_formatters() {
+        let ecs = r#"{"services":[{"serviceName":"api","status":"ACTIVE","runningCount":2,"desiredCount":3,"launchType":"FARGATE"}]}"#;
+        let filtered = filter_aws_json_output(ecs);
+        assert!(filtered.contains("aws ecs: 1 services"));
+        assert!(filtered.contains("api ACTIVE 2/3 (FARGATE)"));
+
+        let rds = r#"{"DBInstances":[{"DBInstanceIdentifier":"db1","Engine":"postgres","EngineVersion":"15","DBInstanceClass":"db.t3.micro","DBInstanceStatus":"available","Endpoint":{"Address":"db.local","Port":5432}}]}"#;
+        let filtered = filter_aws_json_output(rds);
+        assert!(filtered.contains("aws rds: 1 instances"));
+        assert!(filtered.contains("db1 postgres 15 db.t3.micro available db.local:5432"));
+
+        let stacks = r#"{"StackSummaries":[{"StackName":"prod","StackStatus":"CREATE_COMPLETE","CreationTime":"2024-01-01T00:00:00Z"}]}"#;
+        let filtered = filter_aws_json_output(stacks);
+        assert!(filtered.contains("aws cloudformation: 1 stacks"));
+        assert!(filtered.contains("prod CREATE_COMPLETE 2024-01-01"));
+
+        let logs = r#"{"events":[{"timestamp":1700000000000,"message":"hello world"}]}"#;
+        let filtered = filter_aws_json_output(logs);
+        assert!(filtered.contains("aws logs: 1 events"));
+        assert!(filtered.contains("hello world"));
     }
 
     #[test]

@@ -972,10 +972,22 @@ pub(crate) fn filter_prettier_output(output: &str) -> String {
     if files.is_empty() && output.contains("All matched files use Prettier") {
         return "Prettier: All files formatted correctly".to_string();
     }
+    if files.is_empty() && (output.contains("modified") || output.contains("formatted")) {
+        let count = output
+            .lines()
+            .filter(|line| line.contains("modified") || line.contains("formatted"))
+            .count();
+        return format!("Prettier: {count} files formatted");
+    }
     if files.is_empty() {
         return output.trim().to_string();
     }
-    let mut result = format!("Prettier: {} files need formatting\n", files.len());
+    let is_write_mode = output.contains("(modified)") || output.contains("(formatted)");
+    let mut result = if is_write_mode {
+        format!("Prettier: {} files formatted\n", files.len())
+    } else {
+        format!("Prettier: {} files need formatting\n", files.len())
+    };
     for (index, file) in files.iter().take(CAP_WARNINGS).enumerate() {
         result.push_str(&format!("{}. {}\n", index + 1, file));
     }
@@ -1606,6 +1618,13 @@ mod tests {
             "Checking formatting...\nsrc/a.ts\nAll matched files use Prettier code style!\n";
         let filtered = filter_prettier_output(output);
         assert!(filtered.contains("Prettier: 1 files need formatting"));
+    }
+
+    #[test]
+    fn prettier_write_mode_reports_formatted_files() {
+        let output = "src/a.ts (modified)\nsrc/b.ts (modified)\n";
+        let filtered = filter_prettier_output(output);
+        assert!(filtered.contains("Prettier: 2 files formatted"));
     }
 
     #[test]

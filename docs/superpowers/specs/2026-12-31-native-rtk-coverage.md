@@ -51,6 +51,11 @@ BUSL-1.1 engine is used.
   `--format`; NDJSON output is parsed and compacted.
 - Docker Compose: `compose ps` (tab table), `compose logs` (dedup + bounded),
   and `compose build` (summary/services/steps) are pure output filters.
+- AWS: dedicated compact formatters for ECS services, RDS instances,
+  CloudFormation stacks, CloudWatch log events, and EC2 instances, with
+  generic JSON folding as fallback.
+- Prettier: check mode lists files needing formatting; write mode reports
+  formatted files when `(modified)`/`(formatted)` lines are present.
 - Kubernetes: `kubectl get pods`/`services` use dedicated JSON formatters
   (status aggregation, port mapping) with `-o json` injection when unset.
 - Native glob/list_files/view tools remain unchanged because they already
