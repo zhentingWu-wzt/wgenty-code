@@ -1865,7 +1865,7 @@ accepted — connector sessions never use it.
   session.
 ````
 
-- [ ] **Step 6: Security model 加一条**
+- [x] **Step 6: Security model 加一条**
 
 在 `## Security model` 的 `**Allowlist == you.**` 条目之后插入：
 
@@ -1876,7 +1876,7 @@ accepted — connector sessions never use it.
   `allow_users` alone grants conversation, not mode switching.
 ```
 
-- [ ] **Step 7: 联调清单加两条**
+- [x] **Step 7: 联调清单加两条**
 
 在 `## Live smoke test checklist` 的第 8 条之后插入：
 
@@ -1888,7 +1888,7 @@ accepted — connector sessions never use it.
     seven commands.
 ```
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add docs/CONNECTORS.md
