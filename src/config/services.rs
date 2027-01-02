@@ -112,7 +112,11 @@ pub struct ConnectorsConfig {
 /// `app_id_ref`/`app_secret_ref` are credential *references* (`env:NAME`,
 /// `file:<path>`), never the secret itself, so `settings.json` stays safe to
 /// share. `permission_mode: None` is equivalent to `Propose` at runtime.
-/// `Default` keeps every platform disabled with `permission_mode: None`.
+/// `admin_users` is the open_id allowlist allowed to run `/mode`; it defaults
+/// to empty (fail-closed: nobody can switch the permission mode) and is
+/// independent of `allow_users`, which only governs who may chat.
+/// `Default` keeps every platform disabled with `permission_mode: None` and an
+/// empty `admin_users`.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct FeishuConnectorConfig {
     #[serde(default)]
@@ -125,6 +129,12 @@ pub struct FeishuConnectorConfig {
     pub allow_users: Vec<String>,
     #[serde(default)]
     pub allow_chats: Vec<String>,
+    /// 管理员 open_id 白名单：只有这些发送者可以执行 `/mode`（查看/切换权限
+    /// 模式）。缺省空数组 = 无人可切（fail-closed）。与 `allow_users` 相互
+    /// 独立：`allow_users` 只决定谁可以对话，不会自动授予管理员权限。
+    /// 精确匹配（区分大小写），`*` 在这里不作通配符。
+    #[serde(default)]
+    pub admin_users: Vec<String>,
     #[serde(default)]
     pub display_names: std::collections::HashMap<String, String>,
     /// `None` → `Propose` at runtime (never `Normal`: connector input is
@@ -362,5 +372,24 @@ mod tests {
             serde_json::from_value(serde_json::json!({"enabled": false, "future_field": 1}))
                 .unwrap();
         assert!(!tolerant.enabled);
+    }
+
+    /// `admin_users` 缺省为空（fail-closed：没人能切 `/mode`），且能往返。
+    #[test]
+    fn admin_users_defaults_to_empty_and_roundtrips() {
+        let settings: crate::config::Settings =
+            serde_json::from_value(serde_json::json!({})).unwrap();
+        let feishu = &settings.integrations.connectors.feishu;
+        assert!(!feishu.enabled);
+        assert!(
+            feishu.admin_users.is_empty(),
+            "缺省 admin_users 必须是空数组（fail-closed）"
+        );
+
+        let parsed: crate::config::services::FeishuConnectorConfig =
+            serde_json::from_value(serde_json::json!({"admin_users": ["ou_admin"]})).unwrap();
+        assert_eq!(parsed.admin_users, vec!["ou_admin".to_string()]);
+        let back = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(back["admin_users"], serde_json::json!(["ou_admin"]));
     }
 }
