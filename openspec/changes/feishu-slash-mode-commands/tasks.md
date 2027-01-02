@@ -24,7 +24,7 @@
   - 默认/`--all` 调用 `set_session_mode_internal`；批量逐条成功/失败计数回报。
   - `--all` 且无绑定会话时仍需工作（从 `entries_for_user` 取）。
   验证：单测（复用 `context.rs` 测试 harness）——非 admin 拒绝；admin `/mode` 显示；admin `/mode accept_edits` 生效；`/mode yolo` 拒绝、`/mode yolo --confirm` 生效；`/mode --all accept_edits` 改多个会话且不改他人/其他平台；无映射提示不建会话；非法模式提示。
-- [ ] 3.4 `/status` 回复追加当前 permission mode（复用 2.2 helper）。验证：单测——会话有 override/默认时 `/status` 文本含对应 mode。
+- [x] 3.4 `/status` 回复追加当前 permission mode（复用 2.2 helper）。验证：单测——会话有 override/默认时 `/status` 文本含对应 mode。
 
 ## 4. 文档与集成验证
 

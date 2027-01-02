@@ -1649,7 +1649,7 @@ git commit -m "feat(connectors): implement the admin-gated /mode reserved comman
 - Consumes: Task 5 的 `current_mode_snapshot(state, sid)`；Task 6 的 `mode_label`。
 - Produces: `/status` 有绑定时回复 `会话 <id8> 空闲（权限模式：<mode>）` / `会话 <id8> 运行中（run <rid8>）（权限模式：<mode>）`；无绑定时仍是 `当前没有绑定会话`（**不变**）。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```rust
     /// `/status` 在有绑定时追加权限模式；无绑定时文案保持原样。
@@ -1693,12 +1693,12 @@ git commit -m "feat(connectors): implement the admin-gated /mode reserved comman
     }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test --lib connectors::context::tests::status_command_reports_the_current_permission_mode`
 Expected: FAIL — 实际回复是 `会话 … 空闲`（没有 `（权限模式：…）` 后缀）。
 
-- [ ] **Step 3: 改 `Status` 分支**
+- [x] **Step 3: 改 `Status` 分支**
 
 把 `handle_command` 的 `ReservedCommand::Status` 分支整段替换为（`Some(sid)` 时先取一次快照再分「运行中 / 空闲」两支；`None` 分支**不动**）：
 
@@ -1751,12 +1751,12 @@ Expected: FAIL — 实际回复是 `会话 … 空闲`（没有 `（权限模式
 
 （该用例里 session 是 `create_session_internal` 直接建的、没有 override，所以模式是 `normal`。若实现里发现实际值不同，以 `h.state.effective_permission(&session.id).await.root_mode` 的真实值为准并在 PR 说明。）
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cargo test --lib connectors`
 Expected: PASS（`/status` 相关全部用例）。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/daemon/connectors/context.rs
