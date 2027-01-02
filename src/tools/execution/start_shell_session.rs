@@ -12,6 +12,7 @@ struct ShellSessionContext<'a> {
     invocation_id: Option<&'a str>,
 }
 
+/// Combine denoised stdout/stderr back into the chunk's `combined` field.
 pub struct StartShellSessionTool {
     sessions: Arc<CommandSessionManager>,
     rtk: crate::config::RtkSettings,
@@ -49,7 +50,24 @@ impl StartShellSessionTool {
         session_id: Option<&str>,
         invocation_id: Option<&str>,
     ) {
-        if !self.rtk.enabled || !chunk.finished {
+        if !self.rtk.enabled {
+            return;
+        }
+        if !chunk.finished {
+            // Running session: only stateless per-line denoising for known
+            // command kinds. Full filtering waits for the completed chunk.
+            let kind = crate::rtk::plan::plan(command).map(|p| p.segments[0].kind);
+            if let Some(kind) = kind {
+                let stdout = crate::rtk::stream::denoise_for_stream(Some(kind), &chunk.stdout);
+                let stderr = crate::rtk::stream::denoise_for_stream(Some(kind), &chunk.stderr);
+                if stdout != chunk.stdout || stderr != chunk.stderr {
+                    chunk.combined = crate::tools::execution::session_manager::combine_stream_parts(
+                        &stdout, &stderr,
+                    );
+                    chunk.stdout = stdout;
+                    chunk.stderr = stderr;
+                }
+            }
             return;
         }
         let Some(plan) = crate::rtk::plan::plan(command) else {
@@ -288,5 +306,57 @@ mod rtk_tests {
         assert!(output.content.contains("Pytest: 5 passed in 0.50s"));
         assert!(output.content.contains("[session_id="));
         assert!(output.content.contains("finished=true"));
+    }
+
+    #[tokio::test]
+    async fn running_chunk_drops_known_progress_noise_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let sessions = Arc::new(CommandSessionManager::new());
+        let settings = crate::config::RtkSettings {
+            enabled: true,
+            ..Default::default()
+        };
+        let tool = StartShellSessionTool::new(sessions)
+            .with_rtk(settings)
+            .with_rtk_recall(temp.path());
+        let root = AgentExecutionContext::root(SessionId::new("session-stream"));
+        let invocation = ToolInvocationId::new("inv-stream");
+        let ctx = ToolContext {
+            agent: &root,
+            invocation_id: invocation,
+            origin_turn_id: None,
+            workdir: None,
+            effective_mode: EffectiveMode::Yolo,
+            checkpoint: None,
+        };
+        // Pretend a `cargo build` session emits a progress line and then keeps
+        // running; the running chunk must drop the progress line but keep the
+        // diagnostic.
+        let script = temp.path().join("cargo");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nprintf '   Compiling foo v1.0.0\\nerror[E0308]: mismatched types\\n'\nsleep 5\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = std::fs::metadata(&script).unwrap().permissions();
+            permissions.set_mode(0o755);
+            std::fs::set_permissions(&script, permissions).unwrap();
+        }
+        let output = tool
+            .execute_with_context(
+                &ctx,
+                json!({
+                    "command": format!("{} build", script.display()),
+                    "yield_time_ms": 1200
+                }),
+            )
+            .await
+            .expect("session command");
+        assert!(output.content.contains("finished=false"));
+        assert!(output.content.contains("error[E0308]"));
+        assert!(!output.content.contains("Compiling foo"));
     }
 }

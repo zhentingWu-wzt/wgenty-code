@@ -101,6 +101,12 @@ BUSL-1.1 engine is used.
   `dotnet test` intentionally gets no `--logger trx` injection because that
   writes result files (a new side effect), and `dotnet format` gets no
   `--verify-no-changes` injection because it changes write semantics.
+- Streaming denoise (batch 21): `src/rtk/stream.rs` drops only ANSI escapes,
+  carriage-return redraws, and provably noise-only progress lines for known
+  command kinds (Cargo build/check/test/clippy/install/nextest, Docker/
+  Compose BuildKit progress, npm/pnpm fetch/progress). Running
+  `start_shell_session`/`write_stdin` chunks use it; completed chunks still use
+  the full lossless/lossy filters with recall.
 - Integration: `run_shell_command`, completed `background` results,
   detailed `grep`/search results, completed `start_shell_session` reads,
   project-scoped recall store, and `recall_output`.
@@ -115,9 +121,7 @@ BUSL-1.1 engine is used.
   and remaining Python tools.
 - Cloud/container argument-injection plans (JSON flags) for richer `aws`
   subcommands and remaining `docker`/`kubectl` verbs.
-- Stateful streaming filters for live `start_shell_session` chunks (currently
-  only ANSI/progress denoising runs mid-stream); completed chunks are fully
-  filtered.
+
 - Additional native file/search tool adapters and broader coverage
   fixtures for the remaining `src/cmds` catalog.
 - Full catalog differential fixtures and generated coverage checks

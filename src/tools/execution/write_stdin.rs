@@ -41,7 +41,22 @@ impl WriteStdinTool {
         session_id: Option<&str>,
         invocation_id: Option<&str>,
     ) {
-        if !self.rtk.enabled || !chunk.finished {
+        if !self.rtk.enabled {
+            return;
+        }
+        if !chunk.finished {
+            let kind = crate::rtk::plan::plan(command).map(|p| p.segments[0].kind);
+            if let Some(kind) = kind {
+                let stdout = crate::rtk::stream::denoise_for_stream(Some(kind), &chunk.stdout);
+                let stderr = crate::rtk::stream::denoise_for_stream(Some(kind), &chunk.stderr);
+                if stdout != chunk.stdout || stderr != chunk.stderr {
+                    chunk.combined = crate::tools::execution::session_manager::combine_stream_parts(
+                        &stdout, &stderr,
+                    );
+                    chunk.stdout = stdout;
+                    chunk.stderr = stderr;
+                }
+            }
             return;
         }
         let Some(plan) = crate::rtk::plan::plan(command) else {

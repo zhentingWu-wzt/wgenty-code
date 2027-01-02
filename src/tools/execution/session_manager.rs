@@ -74,6 +74,21 @@ pub struct SessionChunk {
 /// (`ChatMessage::tool`), not `metadata` — so without this line a model that
 /// hits the yield window has no way to learn the session id and cannot
 /// continue reading via `write_stdin`.
+/// Combine denoised stdout/stderr back into the chunk's `combined` field.
+pub fn combine_stream_parts(stdout: &str, stderr: &str) -> String {
+    let mut combined = String::new();
+    if !stdout.is_empty() {
+        combined.push_str(stdout);
+    }
+    if !stderr.is_empty() {
+        if !combined.is_empty() {
+            combined.push('\n');
+        }
+        combined.push_str(stderr);
+    }
+    combined
+}
+
 pub fn with_session_status(chunk: &SessionChunk) -> String {
     let exit = chunk
         .exit_code

@@ -17,6 +17,7 @@ pub mod plan;
 pub mod recall;
 pub mod result;
 pub mod rewrite;
+pub mod stream;
 pub mod toml;
 
 pub(crate) mod filters;
