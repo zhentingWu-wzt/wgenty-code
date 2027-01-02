@@ -2,6 +2,8 @@
 comet_change: feishu-slash-mode-commands
 role: technical-design
 canonical_spec: openspec
+archived-with: 2027-01-02-feishu-slash-mode-commands
+status: final
 ---
 
 # 飞书 connector 的 `/mode` 与 `/help` 保留命令 技术设计

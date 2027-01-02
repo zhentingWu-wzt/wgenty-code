@@ -2,6 +2,7 @@
 change: feishu-slash-mode-commands
 design-doc: docs/superpowers/specs/2027-01-02-feishu-slash-mode-commands-design.md
 base-ref: 43f17ed9c3a66b3b8166ebdee11926e211873554
+archived-with: 2027-01-02-feishu-slash-mode-commands
 ---
 
 # 飞书 connector `/mode` 与 `/help` 保留命令 Implementation Plan
