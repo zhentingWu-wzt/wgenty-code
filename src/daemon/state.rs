@@ -1958,7 +1958,7 @@ impl DaemonState {
     /// 连接器配置指纹：`integrations.connectors.feishu` 的规范化 JSON。
     ///
     /// 规范化规则（避免无意义的重连）：字段顺序固定、`allow_users` /
-    /// `allow_chats` 排序、`display_names` 走有序 map、
+    /// `allow_chats` / `admin_users` 排序、`display_names` 走有序 map、
     /// `permission_mode: None` 归一为 `propose`（两者运行时语义相同）。
     /// `api_base` 参与指纹——改了它必须重连。
     pub(crate) fn connector_config_fingerprint(settings: &crate::config::Settings) -> String {
@@ -3425,6 +3425,8 @@ fn connector_config_fingerprint_of(cfg: &crate::config::services::FeishuConnecto
     allow_users.sort();
     let mut allow_chats = cfg.allow_chats.clone();
     allow_chats.sort();
+    let mut admin_users = cfg.admin_users.clone();
+    admin_users.sort();
     let display_names: std::collections::BTreeMap<&str, &str> = cfg
         .display_names
         .iter()
@@ -3440,6 +3442,7 @@ fn connector_config_fingerprint_of(cfg: &crate::config::services::FeishuConnecto
         "app_secret_ref": cfg.app_secret_ref,
         "allow_users": allow_users,
         "allow_chats": allow_chats,
+        "admin_users": admin_users,
         "display_names": display_names,
         "permission_mode": permission_mode,
         "api_base": cfg.api_base,
@@ -3939,6 +3942,45 @@ mod tests {
         assert_ne!(
             DaemonState::connector_config_fingerprint(&a),
             DaemonState::connector_config_fingerprint(&b)
+        );
+    }
+
+    /// 改动 `admin_users` 必须让指纹变化（→ settings watcher 触发
+    /// `reconcile_connectors` 热重启 → 新 `IdentityMap` 生效）；仅顺序变化
+    /// 不重连（与 `allow_users` 同样的规范化规则）。
+    #[test]
+    fn connector_fingerprint_detects_admin_users_change_and_is_order_stable() {
+        let mut base = crate::config::Settings::default();
+        base.integrations.connectors.feishu.admin_users = vec!["ou_a".into(), "ou_b".into()];
+
+        let mut reversed = base.clone();
+        reversed
+            .integrations
+            .connectors
+            .feishu
+            .admin_users
+            .reverse();
+        assert_eq!(
+            DaemonState::connector_config_fingerprint(&base),
+            DaemonState::connector_config_fingerprint(&reversed),
+            "admin_users 排序后参与指纹 → 仅顺序变化不得触发重连"
+        );
+
+        let mut extended = base.clone();
+        extended.integrations.connectors.feishu.admin_users =
+            vec!["ou_a".into(), "ou_b".into(), "ou_c".into()];
+        assert_ne!(
+            DaemonState::connector_config_fingerprint(&base),
+            DaemonState::connector_config_fingerprint(&extended),
+            "admin_users 变化必须让指纹变化（否则改名单不会热重启）"
+        );
+
+        let mut emptied = base.clone();
+        emptied.integrations.connectors.feishu.admin_users.clear();
+        assert_ne!(
+            DaemonState::connector_config_fingerprint(&base),
+            DaemonState::connector_config_fingerprint(&emptied),
+            "清空 admin_users 同样是名单变化"
         );
     }
 
