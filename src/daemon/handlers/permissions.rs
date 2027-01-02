@@ -509,11 +509,7 @@ pub async fn get_permission_mode(
             Json(serde_json::json!({"error": "session_id required"})),
         ));
     };
-    let session = state
-        .resolve_session(session_id)
-        .await
-        .map(|(_, session)| session);
-    let (entry, is_override) = permission_mode_snapshot(&state, session_id, session);
+    let (entry, is_override) = permission_mode_snapshot_for(&state, session_id).await;
     Ok(Json(serde_json::json!({
         "mode": entry.root_mode,
         "effective_mode": entry.effective_mode,
@@ -540,6 +536,21 @@ fn permission_mode_snapshot(
             .unwrap_or_else(|| state.projects.main_root()),
     };
     (state.permission_modes.get(&root), false)
+}
+
+/// Session-scoped snapshot for callers that only have a session id (the IM
+/// connector's `/mode` and `/status` replies). Same semantics as the
+/// `permission_mode_snapshot` used by `GET /api/v1/permission-mode` — the
+/// workdir/project-root resolution lives in ONE place so the two can't drift.
+pub(crate) async fn permission_mode_snapshot_for(
+    state: &DaemonState,
+    session_id: &str,
+) -> (crate::permissions::PermissionModeEntry, bool) {
+    let session = state
+        .resolve_session(session_id)
+        .await
+        .map(|(_, session)| session);
+    permission_mode_snapshot(state, session_id, session)
 }
 
 // ── Tasks ────────────────────────────────────────────────────────────────────
