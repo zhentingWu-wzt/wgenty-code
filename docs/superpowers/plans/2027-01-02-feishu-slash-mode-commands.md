@@ -1774,7 +1774,7 @@ git commit -m "feat(connectors): show the permission mode in the /status reply"
 - Consumes: Task 8 的最终行为与文案、Task 1 的 `admin_users`、Task 9 的 `/status` 变化、Task 2 的指纹字段清单。
 - Produces: 文档与实现一致（任务边界 4.1 要求「人工检查」）。
 
-- [ ] **Step 1: 数据流行加 `/mode` `/help`**
+- [x] **Step 1: 数据流行加 `/mode` `/help`**
 
 `docs/CONNECTORS.md:42`：
 
@@ -1782,7 +1782,7 @@ git commit -m "feat(connectors): show the permission mode in the /status reply"
   audit → allowlist → reserved command (/new /status /stop /needs /model /mode /help)
 ```
 
-- [ ] **Step 2: 配置示例加 `admin_users`**
+- [x] **Step 2: 配置示例加 `admin_users`**
 
 在 `docs/CONNECTORS.md:60-80` 的 JSON 示例里，`allow_chats` 之后（`display_names` 之前）插入：
 
@@ -1790,7 +1790,7 @@ git commit -m "feat(connectors): show the permission mode in the /status reply"
       "admin_users": ["ou_xxxxxxxx"],
 ```
 
-- [ ] **Step 3: 配置表加一行**
+- [x] **Step 3: 配置表加一行**
 
 在配置表里 `allow_users` 那行之后插入：
 
@@ -1798,7 +1798,7 @@ git commit -m "feat(connectors): show the permission mode in the /status reply"
 | `admin_users` | **Required for `/mode`** — list of `open_id`s allowed to view or switch a session's permission mode from the chat. Empty (the default) means nobody can: `/mode` replies 「无权限」 to everyone, **including** users in `allow_users`. Exact match, case-sensitive, no `"*"` wildcard. Being in `allow_users` never implies admin. |
 ```
 
-- [ ] **Step 4: 热更新段落补 `admin_users`**
+- [x] **Step 4: 热更新段落补 `admin_users`**
 
 把 92-96 行那段开头改为把 `admin_users` 纳入清单，并在末句说明它同样触发重连：
 
@@ -1816,7 +1816,7 @@ daemon). A change that only reorders `allow_users` / `allow_chats` /
 `propose`, does **not** restart anything (identical runtime semantics).
 ```
 
-- [ ] **Step 5: 新增「Chat commands」小节**
+- [x] **Step 5: 新增「Chat commands」小节**
 
 在 `## Security model`（126 行）**之前**插入：
 

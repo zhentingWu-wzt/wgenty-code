@@ -28,7 +28,7 @@
 
 ## 4. 文档与集成验证
 
-- [ ] 4.1 更新 `docs/CONNECTORS.md`：新增 `/mode`（含 `admin_users` 门禁、`yolo --confirm`、`--all`）与 `/help` 说明，以及 `admin_users` 配置示例与安全说明。验证：文档内容与实现一致（人工检查）。
+- [x] 4.1 更新 `docs/CONNECTORS.md`：新增 `/mode`（含 `admin_users` 门禁、`yolo --confirm`、`--all`）与 `/help` 说明，以及 `admin_users` 配置示例与安全说明。验证：文档内容与实现一致（人工检查）。
 - [ ] 4.2 `cargo fmt` + `cargo clippy --all-targets -- -D warnings` 零 warning；`cargo test --lib connectors` 全绿。验证：命令输出无 error/warning。
 - [ ] 4.3 集成行为验证：daemon 启 connector（测试 harness）——admin 在飞书（fake sink）/`handle_inbound` 路径发送 `/mode accept_edits` 后，`state.effective_permission(session_id)` 反映新 mode；`/mode yolo --confirm` 同理；非 admin 不改变。验证：新增 `tests/integration/connectors.rs` 或 `context.rs` harness 用例通过。
 - [ ] 4.4 `openspec validate feishu-slash-mode-commands --strict` 通过。验证：命令输出 valid。
