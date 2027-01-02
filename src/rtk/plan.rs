@@ -163,6 +163,34 @@ pub enum CommandKind {
     KubectlPods,
     /// `kubectl get services` output.
     KubectlServices,
+    /// `find` output grouped by directory.
+    Find,
+    /// `diff` output.
+    Diff,
+    /// `env` output grouped by variable category.
+    Env,
+    /// `log` file/stdin summary.
+    Log,
+    /// `ast-grep run` plain output.
+    AstGrep,
+    /// `nix search` output.
+    NixSearch,
+    /// `ctest` output.
+    Ctest,
+    /// `pest` output.
+    Pest,
+    /// `paratest` output.
+    Paratest,
+    /// `ecs` (EasyCodingStandard) output.
+    Ecs,
+    /// `php -l` / `php --syntax-check` output.
+    PhpLint,
+    /// `rake test` / `rails test` Minitest output.
+    Rake,
+    /// `gt log` output.
+    GtLog,
+    /// `oc` (OpenShift CLI) output, sharing the kubectl formatter.
+    Oc,
 }
 
 impl CommandKind {
@@ -245,6 +273,20 @@ impl CommandKind {
             CommandKind::ComposeBuild => "docker compose build",
             CommandKind::KubectlPods => "kubectl pods",
             CommandKind::KubectlServices => "kubectl services",
+            CommandKind::Find => "find",
+            CommandKind::Diff => "diff",
+            CommandKind::Env => "env",
+            CommandKind::Log => "log",
+            CommandKind::AstGrep => "ast-grep",
+            CommandKind::NixSearch => "nix search",
+            CommandKind::Ctest => "ctest",
+            CommandKind::Pest => "pest",
+            CommandKind::Paratest => "paratest",
+            CommandKind::Ecs => "ecs",
+            CommandKind::PhpLint => "php -l",
+            CommandKind::Rake => "rake",
+            CommandKind::GtLog => "gt log",
+            CommandKind::Oc => "oc",
         }
     }
 }

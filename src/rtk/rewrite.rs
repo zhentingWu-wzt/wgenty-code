@@ -252,7 +252,7 @@ fn classify(tokens: &[Token]) -> Option<CommandKind> {
             Some((TokenKind::Arg, "check")) => CommandKind::RuffCheck,
             _ => CommandKind::RuffCheck,
         },
-        "pip" | "uv" => {
+        "pip" | "pip3" | "uv" => {
             let program_for_pip_uv = program;
             let sub = args.next().map(|t| t.value.as_str()).unwrap_or("");
             match sub {
@@ -306,16 +306,32 @@ fn classify(tokens: &[Token]) -> Option<CommandKind> {
             _ => return None,
         },
         "mvn" => CommandKind::Mvn,
+        "mvnw" | "mvnd" => CommandKind::Mvn,
         "gradle" | "gradlew" => CommandKind::Gradle,
         "phpunit" => CommandKind::Phpunit,
+        "pest" => CommandKind::Pest,
+        "paratest" => CommandKind::Paratest,
+        "ecs" => CommandKind::Ecs,
+        "rake" => CommandKind::Rake,
         "phpstan" => CommandKind::Phpstan,
         "pint" => CommandKind::Pint,
         "artisan" => CommandKind::Artisan,
-        "php" => match args.next().map(|t| t.value.as_str()) {
-            Some("artisan") => CommandKind::Artisan,
-            None => CommandKind::Phpstan,
-            _ => return None,
-        },
+        "php" => {
+            let rest: Vec<&str> = args.clone().map(|t| t.value.as_str()).collect();
+            let first = rest.first().copied();
+            if first == Some("artisan") {
+                CommandKind::Artisan
+            } else if first.is_none() {
+                CommandKind::Phpstan
+            } else if rest
+                .iter()
+                .any(|arg| *arg == "-l" || *arg == "--syntax-check")
+            {
+                CommandKind::PhpLint
+            } else {
+                return None;
+            }
+        }
         "psql" => CommandKind::Psql,
         "aws" => CommandKind::Aws,
         "docker" => match args.next().map(|t| t.value.as_str()) {
@@ -330,13 +346,49 @@ fn classify(tokens: &[Token]) -> Option<CommandKind> {
             None => return None,
             _ => return None,
         },
-        "kubectl" => match args.next().map(|t| t.value.as_str()) {
+        "kubectl" | "oc" => match args.next().map(|t| t.value.as_str()) {
             Some("get") => match args.next().map(|t| t.value.as_str()) {
                 Some("pods" | "pod" | "po") => CommandKind::KubectlPods,
                 Some("services" | "service" | "svc") => CommandKind::KubectlServices,
+                _ if program == "oc" => CommandKind::Oc,
                 _ => CommandKind::Kubectl,
             },
+            _ if program == "oc" => CommandKind::Oc,
             _ => CommandKind::Kubectl,
+        },
+        "find" => CommandKind::Find,
+        "env" => CommandKind::Env,
+        "diff" => CommandKind::Diff,
+        "ast-grep" => match args.next().map(|t| t.value.as_str()) {
+            Some("run") => CommandKind::AstGrep,
+            _ => return None,
+        },
+        "nix" => match args.next().map(|t| t.value.as_str()) {
+            Some("search") => CommandKind::NixSearch,
+            _ => return None,
+        },
+        "ctest" => CommandKind::Ctest,
+        "gt" => match args.next().map(|t| t.value.as_str()) {
+            Some("log") => CommandKind::GtLog,
+            _ => return None,
+        },
+        "rails" => CommandKind::Rake,
+        "bundle" => match args.next().map(|t| t.value.as_str()) {
+            Some("exec") => match args.next().map(|t| t.value.as_str()) {
+                Some("rspec") => CommandKind::Rspec,
+                Some("rubocop") => CommandKind::Rubocop,
+                Some("rake" | "rails") => CommandKind::Rake,
+                _ => return None,
+            },
+            _ => return None,
+        },
+        "python" | "python3" => match args.next().map(|t| t.value.as_str()) {
+            Some("-m") => match args.next().map(|t| t.value.as_str()) {
+                Some("pytest") => CommandKind::Pytest,
+                Some("mypy") => CommandKind::Mypy,
+                _ => return None,
+            },
+            _ => return None,
         },
         "sbt" => match args.next().map(|t| t.value.as_str()) {
             None => CommandKind::SbtTest,
@@ -1104,5 +1156,59 @@ pub(crate) mod tests {
     fn rejects_git_global_options() {
         // `git -C path status` changes semantics; defer in this slice.
         assert!(plan("git -C /tmp status").is_none());
+    }
+
+    #[test]
+    fn plans_new_system_and_ecosystem_filters() {
+        assert_eq!(kinds(&plan_of("find . -name '*.rs'")), [CommandKind::Find]);
+        assert_eq!(kinds(&plan_of("env")), [CommandKind::Env]);
+        assert_eq!(kinds(&plan_of("diff a b")), [CommandKind::Diff]);
+        assert_eq!(
+            kinds(&plan_of("ast-grep run -p foo src")),
+            [CommandKind::AstGrep]
+        );
+        assert!(plan("ast-grep scan").is_none());
+        assert_eq!(
+            kinds(&plan_of("nix search nixpkgs hello")),
+            [CommandKind::NixSearch]
+        );
+        assert_eq!(
+            kinds(&plan_of("ctest --output-on-failure")),
+            [CommandKind::Ctest]
+        );
+        assert_eq!(kinds(&plan_of("pest")), [CommandKind::Pest]);
+        assert_eq!(kinds(&plan_of("paratest")), [CommandKind::Paratest]);
+        assert_eq!(kinds(&plan_of("ecs check src")), [CommandKind::Ecs]);
+        assert_eq!(
+            kinds(&plan_of("php -l app/Foo.php")),
+            [CommandKind::PhpLint]
+        );
+        assert_eq!(kinds(&plan_of("rake test")), [CommandKind::Rake]);
+        assert_eq!(kinds(&plan_of("rails test")), [CommandKind::Rake]);
+        assert_eq!(
+            kinds(&plan_of("bundle exec rspec spec/")),
+            [CommandKind::Rspec]
+        );
+        assert_eq!(
+            kinds(&plan_of("bundle exec rubocop app/")),
+            [CommandKind::Rubocop]
+        );
+        assert_eq!(kinds(&plan_of("gt log")), [CommandKind::GtLog]);
+        assert!(plan("gt submit").is_none());
+    }
+
+    #[test]
+    fn plans_prefixed_and_path_qualified_variants() {
+        assert_eq!(kinds(&plan_of("./gradlew build")), [CommandKind::Gradle]);
+        assert_eq!(kinds(&plan_of("./mvnw package")), [CommandKind::Mvn]);
+        assert_eq!(kinds(&plan_of("mvnd test")), [CommandKind::Mvn]);
+        assert_eq!(
+            kinds(&plan_of("python3 -m pytest tests/")),
+            [CommandKind::Pytest]
+        );
+        assert_eq!(kinds(&plan_of("python -m mypy pkg")), [CommandKind::Mypy]);
+        assert_eq!(kinds(&plan_of("pip3 list")), [CommandKind::PipList]);
+        assert_eq!(kinds(&plan_of("oc get pods")), [CommandKind::KubectlPods]);
+        assert_eq!(kinds(&plan_of("oc logs pod/api")), [CommandKind::Oc]);
     }
 }

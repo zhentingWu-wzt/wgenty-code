@@ -642,6 +642,562 @@ pub(crate) fn filter_search_output(raw: &str, max_results: usize, max_per_file: 
     lines.join("\n")
 }
 
+// ── find ────────────────────────────────────────────────────────────────
+
+const FIND_MAX_RESULTS: usize = 50;
+
+/// Group `find` output by directory with a count header and extension stats.
+pub(crate) fn filter_find_output(raw: &str, max_results: usize) -> String {
+    let files: Vec<String> = raw
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect();
+    if files.is_empty() {
+        return String::new();
+    }
+    let max_results = if max_results == 0 {
+        FIND_MAX_RESULTS
+    } else {
+        max_results
+    };
+
+    let mut by_dir: HashMap<String, Vec<String>> = HashMap::new();
+    for file in &files {
+        let (dir, name) = match file.rsplit_once('/') {
+            Some((dir, name)) if !dir.is_empty() => (dir.to_string(), name.to_string()),
+            Some((_, name)) => (".".to_string(), name.to_string()),
+            None => (".".to_string(), file.clone()),
+        };
+        by_dir.entry(dir).or_default().push(name);
+    }
+    let mut dirs: Vec<String> = by_dir.keys().cloned().collect();
+    dirs.sort();
+
+    let total_files = files.len();
+    let mut body = format!("{}F {}D:\n\n", total_files, dirs.len());
+    let mut displayed = 0usize;
+    for dir in &dirs {
+        if displayed >= max_results {
+            break;
+        }
+        let entries = &by_dir[dir];
+        let dir_display = if dir.chars().count() > 50 {
+            let tail: String = dir
+                .chars()
+                .rev()
+                .take(47)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            format!("...{tail}")
+        } else {
+            dir.clone()
+        };
+        let remaining = max_results - displayed;
+        if entries.len() <= remaining {
+            body.push_str(&format!("{dir_display}/ {}\n", entries.join(" ")));
+            displayed += entries.len();
+        } else {
+            let partial: Vec<&String> = entries.iter().take(remaining).collect();
+            body.push_str(&format!(
+                "{dir_display}/ {}\n",
+                partial
+                    .iter()
+                    .map(|s| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ));
+            displayed += partial.len();
+            break;
+        }
+    }
+    if displayed < total_files {
+        body.push_str(&format!("+{} more\n", total_files - displayed));
+    }
+
+    let mut by_ext: HashMap<String, usize> = HashMap::new();
+    for file in &files {
+        let ext = file
+            .rsplit_once('.')
+            .map(|(_, e)| e.to_string())
+            .unwrap_or_else(|| "none".to_string());
+        *by_ext.entry(ext).or_default() += 1;
+    }
+    if by_ext.len() > 1 {
+        let mut exts: Vec<(&String, &usize)> = by_ext.iter().collect();
+        exts.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+        body.push('\n');
+        body.push_str("ext: ");
+        body.push_str(
+            &exts
+                .iter()
+                .take(5)
+                .map(|(e, c)| format!(".{e}({c})"))
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+        body.push('\n');
+    }
+    body.trim_end().to_string()
+}
+
+// ── env ─────────────────────────────────────────────────────────────────
+
+fn env_key_is(key: &str, patterns: &[&str]) -> bool {
+    let upper = key.to_uppercase();
+    patterns.iter().any(|p| upper.contains(p))
+}
+
+/// Group `env` output into PATH, language, cloud, tool, and other buckets.
+pub(crate) fn filter_env_output(raw: &str) -> String {
+    let mut vars: Vec<(String, String)> = Vec::new();
+    for line in raw.lines() {
+        if let Some((key, value)) = line.split_once('=') {
+            if !key.is_empty() {
+                vars.push((key.to_string(), value.to_string()));
+            }
+        }
+    }
+    if vars.is_empty() {
+        return String::new();
+    }
+    vars.sort_by(|a, b| a.0.cmp(&b.0));
+
+    const LANG: &[&str] = &[
+        "RUST", "CARGO", "PYTHON", "PIP", "NODE", "NPM", "YARN", "DENO", "BUN", "JAVA", "MAVEN",
+        "GRADLE", "GO", "GOPATH", "GOROOT", "RUBY", "GEM", "PERL", "PHP", "DOTNET", "NUGET",
+    ];
+    const CLOUD: &[&str] = &[
+        "AWS",
+        "AZURE",
+        "GCP",
+        "GOOGLE_CLOUD",
+        "DOCKER",
+        "KUBERNETES",
+        "K8S",
+        "HELM",
+        "TERRAFORM",
+        "VAULT",
+        "CONSUL",
+        "NOMAD",
+    ];
+    const TOOL: &[&str] = &[
+        "EDITOR",
+        "VISUAL",
+        "SHELL",
+        "TERM",
+        "GIT",
+        "SSH",
+        "GPG",
+        "BREW",
+        "HOMEBREW",
+        "XDG",
+        "CLAUDE",
+        "ANTHROPIC",
+    ];
+    const INTERESTING_PREFIX: &[&str] = &["HOME", "USER", "LANG", "LC_", "TZ", "PWD", "OLDPWD"];
+
+    let mut path_vars = Vec::new();
+    let mut lang_vars = Vec::new();
+    let mut cloud_vars = Vec::new();
+    let mut tool_vars = Vec::new();
+    let mut other_vars = Vec::new();
+    for (key, value) in vars {
+        if key == "PATH" || key.ends_with("_PATH") {
+            path_vars.push((key, value));
+        } else if env_key_is(&key, LANG) {
+            lang_vars.push((key, value));
+        } else if env_key_is(&key, CLOUD) {
+            cloud_vars.push((key, value));
+        } else if env_key_is(&key, TOOL) {
+            tool_vars.push((key, value));
+        } else if INTERESTING_PREFIX.iter().any(|p| key.starts_with(p)) {
+            other_vars.push((key, value));
+        }
+    }
+
+    let mut body = String::new();
+    if !path_vars.is_empty() {
+        body.push_str("PATH Variables:\n");
+        for (key, value) in &path_vars {
+            if key == "PATH" {
+                let paths: Vec<&str> = value.split(':').collect();
+                body.push_str(&format!("  PATH ({} entries):\n", paths.len()));
+                for p in paths.iter().take(10) {
+                    body.push_str(&format!("    {p}\n"));
+                }
+                if paths.len() > 10 {
+                    body.push_str(&format!("    ... +{} more\n", paths.len() - 10));
+                }
+            } else {
+                body.push_str(&format!("  {key}={value}\n"));
+            }
+        }
+    }
+    if !lang_vars.is_empty() {
+        body.push_str("\nLanguage/Runtime:\n");
+        for (key, value) in &lang_vars {
+            body.push_str(&format!("  {key}={value}\n"));
+        }
+    }
+    if !cloud_vars.is_empty() {
+        body.push_str("\nCloud/Services:\n");
+        for (key, value) in &cloud_vars {
+            body.push_str(&format!("  {key}={value}\n"));
+        }
+    }
+    if !tool_vars.is_empty() {
+        body.push_str("\nTools:\n");
+        for (key, value) in &tool_vars {
+            body.push_str(&format!("  {key}={value}\n"));
+        }
+    }
+    if !other_vars.is_empty() {
+        body.push_str("\nOther:\n");
+        for (key, value) in other_vars.iter().take(20) {
+            body.push_str(&format!("  {key}={value}\n"));
+        }
+        if other_vars.len() > 20 {
+            body.push_str(&format!("  ... +{} more\n", other_vars.len() - 20));
+        }
+    }
+    body.trim_end().to_string()
+}
+
+// ── diff ────────────────────────────────────────────────────────────────
+
+/// Compact unified diff: keep hunk headers and changed lines, drop context.
+pub(crate) fn filter_diff_output(raw: &str) -> String {
+    let clean = strip_ansi(raw);
+    let mut out: Vec<String> = Vec::new();
+    let mut changes = 0usize;
+    let mut hunks = 0usize;
+    for line in clean.lines() {
+        if line.starts_with("diff --git ")
+            || line.starts_with("index ")
+            || line.starts_with("--- ")
+            || line.starts_with("+++ ")
+        {
+            out.push(line.to_string());
+            continue;
+        }
+        if line.starts_with("@@") {
+            hunks += 1;
+            out.push(line.to_string());
+            continue;
+        }
+        let is_change = (line.starts_with('+') && !line.starts_with("+++"))
+            || (line.starts_with('-') && !line.starts_with("---"));
+        if is_change {
+            changes += 1;
+            out.push(line.to_string());
+        } else if line.starts_with("Binary files ")
+            || line.starts_with("Only in ")
+            || line.starts_with("new file mode")
+            || line.starts_with("deleted file mode")
+        {
+            out.push(line.to_string());
+        }
+    }
+    if out.is_empty() {
+        return raw.trim().to_string();
+    }
+    if changes == 0 && hunks == 0 {
+        // Identical or metadata-only diff: keep as-is.
+        return raw.trim().to_string();
+    }
+    out.join("\n")
+}
+
+// ── log ─────────────────────────────────────────────────────────────────
+
+static LOG_TIMESTAMP_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}:\d{2}[.,]?\d*\s*").expect("valid regex")
+});
+static LOG_UUID_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+        .expect("valid regex")
+});
+static LOG_HEX_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"0x[0-9a-fA-F]+").expect("valid regex"));
+static LOG_NUM_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b\d{4,}\b").expect("valid regex"));
+static LOG_PATH_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"/[\w./\-]+").expect("valid regex"));
+
+fn normalize_log_line(line: &str) -> String {
+    let mut normalized = LOG_TIMESTAMP_RE.replace_all(line, "").to_string();
+    normalized = LOG_UUID_RE.replace_all(&normalized, "<UUID>").to_string();
+    normalized = LOG_HEX_RE.replace_all(&normalized, "<HEX>").to_string();
+    normalized = LOG_NUM_RE.replace_all(&normalized, "<NUM>").to_string();
+    normalized = LOG_PATH_RE.replace_all(&normalized, "<PATH>").to_string();
+    normalized.trim().to_string()
+}
+
+fn is_error_log_line(lower: &str) -> bool {
+    lower.contains("error")
+        || lower.contains("fatal")
+        || lower.contains("panic")
+        || lower.contains("critical")
+        || lower.contains("alert")
+        || lower.contains("emerg")
+        || lower.contains("severe")
+}
+
+/// Deduplicate repeated log lines and summarize by severity.
+pub(crate) fn filter_log_output(raw: &str) -> String {
+    let mut error_counts: HashMap<String, usize> = HashMap::new();
+    let mut warn_counts: HashMap<String, usize> = HashMap::new();
+    let mut info_count = 0usize;
+    let mut unique_errors: Vec<String> = Vec::new();
+    let mut unique_warnings: Vec<String> = Vec::new();
+    let mut unclassified_count = 0usize;
+    let mut examples: Vec<String> = Vec::new();
+
+    for line in raw.lines() {
+        let lower = line.to_lowercase();
+        let normalized = normalize_log_line(line);
+        if is_error_log_line(&lower) {
+            let count = error_counts.entry(normalized).or_insert(0);
+            if *count == 0 {
+                unique_errors.push(line.to_string());
+            }
+            *count += 1;
+        } else if lower.contains("warn") || lower.contains("notice") {
+            let count = warn_counts.entry(normalized).or_insert(0);
+            if *count == 0 {
+                unique_warnings.push(line.to_string());
+            }
+            *count += 1;
+        } else if lower.contains("info") {
+            info_count += 1;
+        } else if !line.trim().is_empty() {
+            unclassified_count += 1;
+            if examples.len() < 7 && !examples.contains(&line.to_string()) {
+                examples.push(line.to_string());
+            }
+        }
+    }
+
+    let total_errors: usize = error_counts.values().sum();
+    let total_warnings: usize = warn_counts.values().sum();
+    let mut result = vec![
+        "Log Summary".to_string(),
+        format!(
+            "   [error] {} errors ({} unique)",
+            total_errors,
+            error_counts.len()
+        ),
+        format!(
+            "   [warn] {} warnings ({} unique)",
+            total_warnings,
+            warn_counts.len()
+        ),
+        format!("   [info] {info_count} info messages"),
+    ];
+    if unclassified_count > 0 {
+        let unit = if unclassified_count == 1 {
+            "line"
+        } else {
+            "lines"
+        };
+        result.push(format!(
+            "   [other] {unclassified_count} unclassified {unit}"
+        ));
+        for line in examples {
+            result.push(format!("      {}", truncate(&line, 100)));
+        }
+    }
+    result.push(String::new());
+
+    if !error_counts.is_empty() {
+        result.push("[ERRORS]".to_string());
+        let mut list: Vec<(&String, &usize)> = error_counts.iter().collect();
+        list.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+        for (normalized, count) in list.iter().take(10) {
+            let original = unique_errors
+                .iter()
+                .find(|e| &normalize_log_line(e) == *normalized)
+                .map(String::as_str)
+                .unwrap_or(normalized.as_str());
+            let text = truncate(original, 100);
+            if **count > 1 {
+                result.push(format!("   [×{count}] {text}"));
+            } else {
+                result.push(format!("   {text}"));
+            }
+        }
+        if list.len() > 10 {
+            result.push(format!("   ... +{} more unique errors", list.len() - 10));
+        }
+        result.push(String::new());
+    }
+
+    if !warn_counts.is_empty() {
+        result.push("[WARNINGS]".to_string());
+        let mut list: Vec<(&String, &usize)> = warn_counts.iter().collect();
+        list.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+        for (normalized, count) in list.iter().take(5) {
+            let original = unique_warnings
+                .iter()
+                .find(|w| &normalize_log_line(w) == *normalized)
+                .map(String::as_str)
+                .unwrap_or(normalized.as_str());
+            let text = truncate(original, 100);
+            if **count > 1 {
+                result.push(format!("   [×{count}] {text}"));
+            } else {
+                result.push(format!("   {text}"));
+            }
+        }
+        if list.len() > 5 {
+            result.push(format!("   ... +{} more unique warnings", list.len() - 5));
+        }
+    }
+    result.join("\n").trim_end().to_string()
+}
+
+// ── ast-grep ────────────────────────────────────────────────────────────
+
+static AST_GREP_MATCH_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?P<file>(?:[A-Za-z]:[\\/])?[^:]+):(?P<line>\d+):(?P<content>.*)$")
+        .expect("valid regex")
+});
+
+fn ast_grep_unparsed_signal(raw: &str) -> usize {
+    raw.lines()
+        .filter(|line| !line.trim().is_empty() && !AST_GREP_MATCH_RE.is_match(line))
+        .count()
+}
+
+/// Group plain `ast-grep run` output by file, capping lines per file and in total.
+pub(crate) fn filter_ast_grep_output(raw: &str, max_per_file: usize, max_total: usize) -> String {
+    if ast_grep_unparsed_signal(raw) > 0 {
+        return raw.to_string();
+    }
+    let mut by_file: HashMap<&str, Vec<(usize, &str)>> = HashMap::new();
+    let mut order: Vec<&str> = Vec::new();
+    for line in raw.lines() {
+        let Some(caps) = AST_GREP_MATCH_RE.captures(line) else {
+            continue;
+        };
+        let file = caps.name("file").map(|m| m.as_str()).unwrap_or("");
+        let line_num = caps
+            .name("line")
+            .and_then(|m| m.as_str().parse::<usize>().ok())
+            .unwrap_or(0);
+        let content = caps.name("content").map(|m| m.as_str()).unwrap_or("");
+        if !by_file.contains_key(file) {
+            order.push(file);
+        }
+        by_file.entry(file).or_default().push((line_num, content));
+    }
+    if order.is_empty() {
+        return raw.to_string();
+    }
+
+    let mut out = String::new();
+    let mut shown_total = 0usize;
+    let mut skipped_files = 0usize;
+    let mut skipped_lines = 0usize;
+    for file in &order {
+        let entries = &by_file[file];
+        if shown_total >= max_total {
+            skipped_files += 1;
+            skipped_lines += entries.len();
+            continue;
+        }
+        let mut shown_here = 0usize;
+        for (line_num, content) in entries.iter().take(max_per_file) {
+            if shown_total >= max_total {
+                break;
+            }
+            out.push_str(file);
+            out.push(':');
+            out.push_str(&line_num.to_string());
+            out.push(':');
+            out.push_str(content);
+            out.push('\n');
+            shown_total += 1;
+            shown_here += 1;
+        }
+        if entries.len() > shown_here {
+            out.push_str(&format!(
+                "  … {} more match line(s) in {}\n",
+                entries.len() - shown_here,
+                file
+            ));
+        }
+    }
+    if skipped_files > 0 {
+        out.push_str(&format!(
+            "… {skipped_lines} more match line(s) in {skipped_files} more file(s) not shown\n"
+        ));
+    }
+    out.trim_end().to_string()
+}
+
+// ── nix search ──────────────────────────────────────────────────────────
+
+fn normalize_nix_entry(entry: &str) -> String {
+    let entry = entry.replace('\r', " ");
+    if let Some(rest) = entry.strip_prefix("legacyPackages.") {
+        if let Some(dot) = rest.find('.') {
+            return rest[dot + 1..].to_string();
+        }
+    }
+    entry
+}
+
+/// Compact `nix search` output: one line per result plus a count header.
+pub(crate) fn filter_nix_search_output(stdout: &str, max_results: usize) -> String {
+    let max_results = if max_results == 0 { 20 } else { max_results };
+    let mut entries: Vec<String> = Vec::new();
+    let mut pending: Option<String> = None;
+    let mut leading_space_continuation = false;
+    for raw_line in stdout.lines() {
+        let line = strip_ansi(raw_line);
+        let trimmed = line.trim();
+        if let Some(name) = line.strip_prefix("* ") {
+            if let Some(entry) = pending.replace(normalize_nix_entry(name)) {
+                entries.push(entry);
+            }
+            leading_space_continuation = false;
+        } else if let Some(entry) = pending.take() {
+            if line.starts_with(' ') && !trimmed.is_empty() && !leading_space_continuation {
+                entries.push(format!("{entry} - {}", trimmed.replace('\r', " ")));
+                leading_space_continuation = false;
+            } else if trimmed.is_empty() {
+                entries.push(entry);
+                leading_space_continuation = false;
+            } else if line.starts_with(' ') {
+                pending = Some(entry);
+                leading_space_continuation = true;
+            } else {
+                pending = Some(format!("{entry} {}", trimmed.replace('\r', " ")));
+            }
+        }
+    }
+    if let Some(entry) = pending {
+        entries.push(entry);
+    }
+    if entries.is_empty() {
+        return stdout.to_string();
+    }
+    let total = entries.len();
+    let shown = total.min(max_results);
+    let noun = if total == 1 { "result" } else { "results" };
+    let mut out = vec![format!("Nix: {total} {noun} (showing {shown})")];
+    out.extend(entries.iter().take(shown).cloned());
+    if total > shown {
+        out.push(format!("… +{} more, refine the query", total - shown));
+    }
+    out.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -698,5 +1254,97 @@ mod tests {
     #[test]
     fn search_without_matches() {
         assert_eq!(filter_search_output("", 20, 5), "No matches found");
+    }
+
+    #[test]
+    fn find_groups_by_directory_and_extensions() {
+        let raw = "src/a.rs\nsrc/b.rs\nsrc/util/c.rs\ntests/d.rs\nCargo.toml\n";
+        let filtered = filter_find_output(raw, 50);
+        assert!(filtered.contains("5F 4D:"));
+        assert!(filtered.contains("src/ a.rs b.rs"));
+        assert!(filtered.contains("src/util/ c.rs"));
+        assert!(filtered.contains("ext: .rs(4)"));
+    }
+
+    #[test]
+    fn find_caps_displayed_files() {
+        let raw: String = (0..10).map(|i| format!("src/f{i}.rs\n")).collect();
+        let filtered = filter_find_output(&raw, 3);
+        assert!(filtered.contains("+7 more"));
+    }
+
+    #[test]
+    fn env_groups_relevant_variables() {
+        let raw = "PATH=/usr/bin:/bin\nCARGO_HOME=/x\nAWS_REGION=us-east-1\nEDITOR=vim\nHOME=/root\nSECRET_TOKEN=abc\n";
+        let filtered = filter_env_output(raw);
+        assert!(filtered.contains("PATH Variables:"));
+        assert!(filtered.contains("Language/Runtime:"));
+        assert!(filtered.contains("CARGO_HOME=/x"));
+        assert!(filtered.contains("Cloud/Services:"));
+        assert!(filtered.contains("AWS_REGION=us-east-1"));
+        assert!(filtered.contains("Tools:"));
+        assert!(filtered.contains("Other:"));
+        assert!(filtered.contains("HOME=/root"));
+        assert!(!filtered.contains("SECRET_TOKEN"));
+    }
+
+    #[test]
+    fn log_deduplicates_and_summarizes() {
+        let raw = "2024-01-01 10:00:00 ERROR: Connection failed to /api/server\n\
+2024-01-01 10:00:01 ERROR: Connection failed to /api/server\n\
+2024-01-01 10:00:02 WARN: Retrying connection\n\
+2024-01-01 10:00:03 INFO: Connected\n";
+        let filtered = filter_log_output(raw);
+        assert!(filtered.contains("Log Summary"));
+        assert!(filtered.contains("2 errors (1 unique)"));
+        assert!(filtered.contains("[×2]"));
+        assert!(filtered.contains("Connection failed"));
+    }
+
+    #[test]
+    fn log_keeps_unclassified_examples() {
+        let mut raw = String::new();
+        for i in 1..=30 {
+            raw.push_str(&format!("api-log-line\nrequest served id={i}\n"));
+        }
+        let filtered = filter_log_output(&raw);
+        assert!(filtered.contains("60 unclassified lines"));
+        assert!(filtered.contains("api-log-line"));
+        assert!(filtered.len() < raw.len());
+    }
+
+    #[test]
+    fn ast_grep_groups_and_caps() {
+        let raw = "src/a.rs:1:fn main() {\nsrc/a.rs:2:let x = 1;\nsrc/b.rs:3:fn helper()\n";
+        let filtered = filter_ast_grep_output(raw, 1, 10);
+        assert!(filtered.contains("src/a.rs:1:fn main() {"));
+        assert!(!filtered.contains("src/a.rs:2:let x = 1;"));
+        assert!(filtered.contains("1 more match line(s) in src/a.rs"));
+        assert!(filtered.contains("src/b.rs:3:fn helper()"));
+    }
+
+    #[test]
+    fn ast_grep_leaves_unparsed_output_alone() {
+        let raw = "error: unexpected token\n";
+        assert_eq!(filter_ast_grep_output(raw, 5, 20), raw);
+    }
+
+    #[test]
+    fn nix_search_lists_results() {
+        let raw = "* nixpkgs.hello (2.12)\n  A program that produces a familiar, friendly greeting\n\n* nixpkgs.jq (1.7)\n  JSON processor\n";
+        let filtered = filter_nix_search_output(raw, 1);
+        assert!(filtered.contains("Nix: 2 results (showing 1)"));
+        assert!(filtered.contains("nixpkgs.hello (2.12) - A program"));
+        assert!(filtered.contains("+1 more, refine the query"));
+    }
+
+    #[test]
+    fn diff_keeps_changed_lines_only() {
+        let raw = "--- a/f.txt\n+++ b/f.txt\n@@ -1,3 +1,3 @@\n same\n-old\n+new\n same2\n";
+        let filtered = filter_diff_output(raw);
+        assert!(filtered.contains("@@ -1,3 +1,3 @@"));
+        assert!(filtered.contains("-old"));
+        assert!(filtered.contains("+new"));
+        assert!(!filtered.contains(" same2"));
     }
 }

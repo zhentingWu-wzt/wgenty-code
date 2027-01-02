@@ -65,6 +65,18 @@ BUSL-1.1 engine is used.
   JSON/table compaction.
 - System/JSON/search: `jq`, `tree`, `wc`, `ls`, `grep`/`rg`/`ag`, compact
   and schema JSON rendering, and `file_read` compact full-file JSON.
+- System tools (batch 16): `find` (directory grouping, extension stats,
+  caps), standalone `diff` (changed lines only), `env` (category buckets),
+  `log` (dedup + severity summary), `ast-grep run` (grouped matches, capped),
+  and `nix search` (one line per result).
+- Test/tool runners (batch 16): `ctest` (pass summary, slowest tests,
+  failure blocks), `pest`/`paratest` (PHP runner banner/progress stripping),
+  `ecs` (EasyCodingStandard), `php -l` syntax check, `rake test`/`rails test`
+  Minitest summary, and `gt log` entry capping.
+- Command variants (batch 16): `./gradlew`, `./mvnw`, `mvnd`, `python -m
+  pytest/mypy`, `pip3`, `bundle exec rspec/rubocop/rake/rails`, and `oc`
+  (OpenShift CLI, sharing the kubectl formatters) are classified by the
+  native planner.
 - Integration: `run_shell_command`, completed `background` results,
   detailed `grep`/search results, completed `start_shell_session` reads,
   project-scoped recall store, and `recall_output`.
@@ -72,13 +84,13 @@ BUSL-1.1 engine is used.
 ## Remaining
 
 - Remaining Git/Cargo advanced subcommands and argument-injection plans
-  (for example `cargo nextest`, `cargo install`, broader Cargo diagnostic
-  flags).
+  (broader Cargo diagnostic flags beyond the current attested
+  `--message-format=json`).
 - Remaining language ecosystems: broader .NET/JVM/Gradle/phpstan
   argument-injection plans, remaining JavaScript package-manager commands,
   and remaining Python tools.
-- Cloud/container argument-injection plans (JSON flags) for `glab`,
-  `docker`, `kubectl`, and richer `aws` subcommands.
+- Cloud/container argument-injection plans (JSON flags) for richer `aws`
+  subcommands and remaining `docker`/`kubectl` verbs.
 - Stateful streaming filters for live `start_shell_session` chunks (currently
   only ANSI/progress denoising runs mid-stream); completed chunks are fully
   filtered.

@@ -89,6 +89,20 @@ pub fn filter(
     {
         return None;
     }
+    // Stdout-only parsers must not drop stderr diagnostics; fall back to the
+    // original combined output when stderr carries anything.
+    if matches!(
+        kind,
+        CommandKind::Find
+            | CommandKind::Diff
+            | CommandKind::Env
+            | CommandKind::Log
+            | CommandKind::AstGrep
+            | CommandKind::NixSearch
+    ) && !raw.stderr.trim().is_empty()
+    {
+        return None;
+    }
     let filtered = match kind {
         CommandKind::GitStatus => {
             if raw.stdout.contains("##") || raw.stdout.contains("Changes to be committed") {
@@ -196,6 +210,21 @@ pub fn filter(
         CommandKind::Wget => ecosystem_filter::filter_wget_output(&input),
         CommandKind::GolangciLint => ecosystem_filter::filter_golangci_json(&input),
         CommandKind::PlaywrightTest => ecosystem_filter::filter_playwright_json(&raw.stdout),
+        CommandKind::Find => system_filter::filter_find_output(&raw.stdout, 50),
+        CommandKind::Diff => system_filter::filter_diff_output(&input),
+        CommandKind::Env => system_filter::filter_env_output(&raw.stdout),
+        CommandKind::Log => system_filter::filter_log_output(&input),
+        CommandKind::AstGrep => system_filter::filter_ast_grep_output(&raw.stdout, 5, 50),
+        CommandKind::NixSearch => system_filter::filter_nix_search_output(&raw.stdout, 20),
+        CommandKind::Ctest => ecosystem_filter::filter_ctest_output(&input),
+        CommandKind::Pest | CommandKind::Paratest => {
+            ecosystem_filter::filter_php_test_runner_output(&input)
+        }
+        CommandKind::Ecs => ecosystem_filter::filter_ecs_output(&input),
+        CommandKind::PhpLint => ecosystem_filter::filter_php_lint_output(&input),
+        CommandKind::Rake => ecosystem_filter::filter_rake_minitest_output(&input),
+        CommandKind::GtLog => ecosystem_filter::filter_gt_log_output(&input),
+        CommandKind::Oc => ecosystem_filter::filter_kubectl_output(&input),
     };
     if filtered.trim().is_empty() {
         return None;

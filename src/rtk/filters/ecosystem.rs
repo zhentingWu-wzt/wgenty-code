@@ -2377,6 +2377,868 @@ pub(crate) fn filter_kubectl_services(output: &str) -> String {
     result
 }
 
+// ── PHP test runners / lint / ECS ───────────────────────────────────────
+
+/// Filter `php -l`/`php --syntax-check` output.
+pub(crate) fn filter_php_lint_output(output: &str) -> String {
+    let clean = strip_ansi(output);
+    let mut lines = Vec::new();
+    for line in clean.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(file) = trimmed.strip_prefix("No syntax errors detected in ") {
+            lines.push(format!("ok {}", file.trim()));
+            continue;
+        }
+        if trimmed.starts_with("Errors parsing ")
+            || trimmed.contains("Parse error")
+            || trimmed.contains("Fatal error")
+            || trimmed.contains("syntax error")
+        {
+            lines.push(trimmed.to_string());
+        }
+    }
+    if lines.is_empty() {
+        let fallback = clean.trim();
+        if fallback.is_empty() {
+            "ok".to_string()
+        } else {
+            fallback.to_string()
+        }
+    } else {
+        lines.join("\n")
+    }
+}
+
+fn is_php_test_progress_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if !trimmed.contains('.') {
+        return false;
+    }
+    trimmed.chars().all(|c| {
+        matches!(
+            c,
+            '.' | 'F' | 'E' | 'W' | 'R' | 'S' | 'I' | 'D' | 'N' | 'O' | 'K' | '0'
+                ..='9' | ' ' | '/' | '%' | '(' | ')' | '-'
+        )
+    })
+}
+
+/// Compact PHPUnit-style runner output shared by Pest and ParaTest.
+pub(crate) fn filter_php_test_runner_output(output: &str) -> String {
+    let clean = strip_ansi(output);
+    let mut lines = Vec::new();
+    for line in clean.lines() {
+        let trimmed = line.trim_end();
+        if trimmed.trim().is_empty() {
+            continue;
+        }
+        if trimmed.starts_with("PHPUnit ")
+            || trimmed.starts_with("Pest ")
+            || trimmed.starts_with("ParaTest ")
+            || trimmed.starts_with("Runtime:")
+            || trimmed.starts_with("Configuration:")
+            || trimmed.starts_with("Random Seed:")
+        {
+            continue;
+        }
+        if is_php_test_progress_line(trimmed) {
+            continue;
+        }
+        lines.push(trimmed.to_string());
+    }
+    if lines.is_empty() {
+        return "ok".to_string();
+    }
+    if lines.len() > 120 {
+        let mut reduced = Vec::new();
+        reduced.extend(lines.iter().take(80).cloned());
+        reduced.push(format!("... +{} more lines", lines.len() - 120));
+        reduced.extend(lines.iter().skip(lines.len() - 40).cloned());
+        return reduced.join("\n");
+    }
+    lines.join("\n")
+}
+
+/// Filter EasyCodingStandard output.
+pub(crate) fn filter_ecs_output(output: &str) -> String {
+    let clean = strip_ansi(output);
+    if clean.contains("No errors found") {
+        return "✓ ecs: no issues".to_string();
+    }
+    let mut lines = Vec::new();
+    for line in clean.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.contains(".php")
+            || trimmed.contains("ERROR")
+            || trimmed.contains("FAIL")
+            || trimmed.contains("Fixed")
+            || trimmed.contains("checked")
+            || trimmed.contains("files")
+        {
+            lines.push(trimmed.to_string());
+        }
+    }
+    if lines.is_empty() {
+        let fallback = clean.trim();
+        if fallback.is_empty() {
+            "ok".to_string()
+        } else {
+            fallback.to_string()
+        }
+    } else {
+        lines.join("\n")
+    }
+}
+
+// ── Ruby / Minitest ─────────────────────────────────────────────────────
+
+const MAX_RAKE_FAILURES: usize = CAP_WARNINGS;
+
+#[derive(Debug, PartialEq)]
+enum MinitestState {
+    Header,
+    Running,
+    Failures,
+}
+
+fn parse_minitest_summary(summary: &str) -> (usize, usize, usize, usize, usize) {
+    let mut runs = 0;
+    let mut assertions = 0;
+    let mut failures = 0;
+    let mut errors = 0;
+    let mut skips = 0;
+    for part in summary.split(',') {
+        let part = part.trim();
+        let words: Vec<&str> = part.split_whitespace().collect();
+        if words.len() >= 2 {
+            if let Ok(n) = words[0].parse::<usize>() {
+                match words[1].trim_end_matches(',') {
+                    "runs" | "run" | "tests" | "test" => runs = n,
+                    "assertions" | "assertion" => assertions = n,
+                    "failures" | "failure" => failures = n,
+                    "errors" | "error" => errors = n,
+                    "skips" | "skip" => skips = n,
+                    _ => {}
+                }
+            }
+        }
+    }
+    (runs, assertions, failures, errors, skips)
+}
+
+fn is_minitest_failure_header(line: &str) -> bool {
+    static FAILURE_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^\d+\)\s+(Failure|Error):$").expect("valid minitest failure regex")
+    });
+    FAILURE_RE.is_match(line)
+}
+
+fn build_minitest_summary(summary: &str, failures: &[String]) -> String {
+    let (runs, _assertions, fail_count, error_count, skips) = parse_minitest_summary(summary);
+    if runs == 0 && summary.is_empty() {
+        return "rake test: no tests ran".to_string();
+    }
+    if fail_count == 0 && error_count == 0 {
+        let mut msg = format!("ok rake test: {runs} runs, 0 failures");
+        if skips > 0 {
+            msg.push_str(&format!(", {skips} skips"));
+        }
+        return msg;
+    }
+    let mut result = format!("rake test: {runs} runs, {fail_count} failures, {error_count} errors");
+    if skips > 0 {
+        result.push_str(&format!(", {skips} skips"));
+    }
+    result.push('\n');
+    if failures.is_empty() {
+        return result.trim().to_string();
+    }
+    result.push('\n');
+    for (i, failure) in failures.iter().take(MAX_RAKE_FAILURES).enumerate() {
+        let lines: Vec<&str> = failure.lines().collect();
+        if let Some(header) = lines.first() {
+            result.push_str(&format!("{}. {}\n", i + 1, header.trim()));
+        }
+        for line in lines.iter().skip(1).take(4) {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() {
+                result.push_str(&format!("   {}\n", truncate(trimmed, 120)));
+            }
+        }
+        if i < failures.len().min(MAX_RAKE_FAILURES) - 1 {
+            result.push('\n');
+        }
+    }
+    if failures.len() > MAX_RAKE_FAILURES {
+        result.push_str(&format!(
+            "\n... +{} more failures\n",
+            failures.len() - MAX_RAKE_FAILURES
+        ));
+    }
+    result.trim().to_string()
+}
+
+/// Filter `rake test` / `rails test` Minitest output.
+pub(crate) fn filter_rake_minitest_output(output: &str) -> String {
+    let clean = strip_ansi(output);
+    let mut state = MinitestState::Header;
+    let mut failures: Vec<String> = Vec::new();
+    let mut current_failure: Vec<String> = Vec::new();
+    let mut summary_line = String::new();
+
+    for line in clean.lines() {
+        let trimmed = line.trim();
+        if (trimmed.contains(" runs,") || trimmed.contains(" tests,"))
+            && trimmed.contains(" assertions,")
+        {
+            summary_line = trimmed.to_string();
+            continue;
+        }
+        if trimmed == "# Running:" || trimmed.starts_with("Started with run options") {
+            state = MinitestState::Running;
+            continue;
+        }
+        if trimmed.starts_with("Finished in ") {
+            state = MinitestState::Failures;
+            continue;
+        }
+        if state != MinitestState::Failures {
+            continue;
+        }
+        if is_minitest_failure_header(trimmed) {
+            if !current_failure.is_empty() {
+                failures.push(current_failure.join("\n"));
+                current_failure.clear();
+            }
+            current_failure.push(trimmed.to_string());
+        } else if trimmed.is_empty() && !current_failure.is_empty() {
+            failures.push(current_failure.join("\n"));
+            current_failure.clear();
+        } else if !trimmed.is_empty() {
+            current_failure.push(line.to_string());
+        }
+    }
+    if !current_failure.is_empty() {
+        failures.push(current_failure.join("\n"));
+    }
+    build_minitest_summary(&summary_line, &failures)
+}
+
+// ── Graphite (gt) ───────────────────────────────────────────────────────
+
+static GT_EMAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b").expect("valid email regex")
+});
+
+fn gt_is_graph_node(line: &str) -> bool {
+    let stripped = line
+        .trim_start_matches('│')
+        .trim_start_matches('|')
+        .trim_start();
+    stripped.starts_with('◉')
+        || stripped.starts_with('○')
+        || stripped.starts_with('◯')
+        || stripped.starts_with('◆')
+        || stripped.starts_with('●')
+        || stripped.starts_with('@')
+        || stripped.starts_with('*')
+}
+
+/// Filter Graphite `gt log` output: strip emails, cap entries, truncate lines.
+pub(crate) fn filter_gt_log_output(output: &str) -> String {
+    const MAX_GT_LOG_ENTRIES: usize = 15;
+    let trimmed = output.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let lines: Vec<&str> = trimmed.lines().collect();
+    let mut result = Vec::new();
+    let mut entry_count = 0usize;
+    for (i, line) in lines.iter().enumerate() {
+        if gt_is_graph_node(line) {
+            entry_count += 1;
+        }
+        let replaced = GT_EMAIL_RE.replace_all(line, "");
+        result.push(truncate(replaced.trim_end(), 120));
+        if entry_count >= MAX_GT_LOG_ENTRIES {
+            let remaining = lines[i + 1..]
+                .iter()
+                .filter(|l| gt_is_graph_node(l))
+                .count();
+            if remaining > 0 {
+                result.push(format!("... +{remaining} more entries"));
+            }
+            break;
+        }
+    }
+    result.join("\n")
+}
+
+// ── ctest ───────────────────────────────────────────────────────────────
+
+const CTEST_MAX_SLOWEST: usize = 3;
+const CTEST_MAX_FAILURE_LINES: usize = CAP_WARNINGS;
+const CTEST_MAX_FAILURE_HEAD_LINES: usize = 2;
+const CTEST_MAX_FAILED_LIST_LINES: usize = 20;
+const CTEST_MAX_FAILED_BLOCK_ENTRIES: usize = 15;
+
+static CTEST_TEST_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?s)^\s*(?:\d+/(\d+)\s+)?Test\s+#(\d+):\s+(.+?)\s+\.{2,}\s*(?:\*{3})?\s*(.+?)\s+([\d.]+)\s+sec\s*$",
+    )
+    .expect("invalid ctest result regex")
+});
+static CTEST_RESULT_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*(?:\d+/\d+\s+)?Test\s+#\d+:").expect("invalid ctest result prefix regex")
+});
+static CTEST_RESULT_TERMINATOR_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"[\d.]+\s+sec\s*$").expect("invalid ctest result terminator regex")
+});
+static CTEST_START_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*Start\s+(\d+):\s*(.*?)\s*$").expect("invalid ctest start regex")
+});
+static CTEST_SUMMARY_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*\d+%\s+tests passed,\s+(\d+)\s+tests failed out of\s+(\d+)")
+        .expect("invalid ctest summary regex")
+});
+static CTEST_TIME_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*Total Test time \(real\)\s+=\s+([\d.]+)\s+sec")
+        .expect("invalid ctest time regex")
+});
+
+#[derive(Debug, Clone)]
+struct CtestCase {
+    number: u32,
+    name: String,
+    status: String,
+    reason: Option<String>,
+    duration: f64,
+    line_index: usize,
+    counter_total: Option<u32>,
+}
+
+impl CtestCase {
+    fn is_passed(&self) -> bool {
+        self.status.eq_ignore_ascii_case("passed")
+    }
+    fn is_disabled(&self) -> bool {
+        self.status.eq_ignore_ascii_case("not run (disabled)")
+    }
+    fn is_skipped(&self) -> bool {
+        self.status.eq_ignore_ascii_case("skipped")
+    }
+    fn is_failure(&self) -> bool {
+        !self.is_passed() && !self.is_disabled() && !self.is_skipped()
+    }
+}
+
+#[derive(Debug)]
+struct CtestParsed {
+    tests: Vec<CtestCase>,
+    result_lines: Vec<usize>,
+    run_total: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CtestSummary {
+    failed: usize,
+    total: usize,
+}
+
+fn ctest_build_logical_lines(output: &str) -> Vec<String> {
+    let physical: Vec<&str> = output.lines().collect();
+    let mut logical = Vec::with_capacity(physical.len());
+    let mut i = 0usize;
+    while i < physical.len() {
+        let line = physical[i];
+        if !CTEST_RESULT_PREFIX_RE.is_match(line) || CTEST_RESULT_TERMINATOR_RE.is_match(line) {
+            logical.push(line.to_string());
+            i += 1;
+            continue;
+        }
+        let mut result_end = None;
+        let mut j = i + 1;
+        while let Some(cont) = physical.get(j) {
+            if CTEST_START_RE.is_match(cont)
+                || CTEST_RESULT_PREFIX_RE.is_match(cont)
+                || ctest_parse_summary(cont).is_some()
+            {
+                break;
+            }
+            if CTEST_RESULT_TERMINATOR_RE.is_match(cont) {
+                result_end = Some(j);
+                break;
+            }
+            j += 1;
+        }
+        if let Some(end) = result_end {
+            logical.push(physical[i..=end].join("\n"));
+            i = end + 1;
+        } else {
+            logical.push(line.to_string());
+            i += 1;
+        }
+    }
+    logical
+}
+
+fn ctest_split_status_reason(raw: &str) -> (String, Option<String>) {
+    let raw = raw.trim();
+    let Some((status, reason)) = raw.split_once("  ") else {
+        return (raw.to_string(), None);
+    };
+    let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+    let reason = match reason.strip_suffix(" ]") {
+        Some(head) => format!("{head}]"),
+        None => reason,
+    };
+    (
+        status.trim().to_string(),
+        (!reason.is_empty()).then_some(reason),
+    )
+}
+
+fn ctest_parse_test_line(line: &str, line_index: usize) -> Option<CtestCase> {
+    let caps = CTEST_TEST_RE.captures(line.trim_end())?;
+    let (status, reason) = ctest_split_status_reason(caps.get(4)?.as_str());
+    Some(CtestCase {
+        counter_total: caps.get(1).and_then(|v| v.as_str().parse().ok()),
+        number: caps.get(2)?.as_str().parse().ok()?,
+        name: caps.get(3)?.as_str().trim().to_string(),
+        status,
+        reason,
+        duration: caps.get(5)?.as_str().parse().ok()?,
+        line_index,
+    })
+}
+
+fn ctest_parse_tests(lines: &[String]) -> CtestParsed {
+    let candidates: Vec<CtestCase> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(i, line)| ctest_parse_test_line(line, i))
+        .collect();
+    let run_total = candidates.iter().find_map(|t| t.counter_total);
+    let mut tests: Vec<CtestCase> = Vec::new();
+    let mut result_lines = Vec::new();
+    for test in candidates.into_iter().filter(|test| {
+        run_total.is_none_or(|total| test.counter_total.is_none_or(|counter| counter == total))
+    }) {
+        result_lines.push(test.line_index);
+        if let Some(existing) = tests
+            .iter_mut()
+            .find(|existing| existing.number == test.number && existing.name == test.name)
+        {
+            *existing = test;
+        } else {
+            tests.push(test);
+        }
+    }
+    CtestParsed {
+        tests,
+        result_lines,
+        run_total,
+    }
+}
+
+fn ctest_parse_summary(line: &str) -> Option<CtestSummary> {
+    let caps = CTEST_SUMMARY_RE.captures(line)?;
+    Some(CtestSummary {
+        failed: caps.get(1)?.as_str().parse().ok()?,
+        total: caps.get(2)?.as_str().parse().ok()?,
+    })
+}
+
+fn ctest_parse_total_time(line: &str) -> Option<f64> {
+    CTEST_TIME_RE.captures(line)?.get(1)?.as_str().parse().ok()
+}
+
+fn ctest_framing_lines(
+    lines: &[String],
+    tests: &[CtestCase],
+    result_lines: &[usize],
+) -> std::collections::HashSet<usize> {
+    let mut framing: std::collections::HashSet<usize> = result_lines.iter().copied().collect();
+    framing.extend(lines.iter().enumerate().filter_map(|(index, line)| {
+        let caps = CTEST_START_RE.captures(line)?;
+        let number = caps.get(1)?.as_str().parse::<u32>().ok()?;
+        let name = caps.get(2)?.as_str().trim();
+        tests
+            .iter()
+            .any(|test| test.number == number && test.name == name)
+            .then_some(index)
+    }));
+    for pattern in [&*CTEST_SUMMARY_RE, &*CTEST_TIME_RE] {
+        if let Some(index) = lines.iter().rposition(|line| pattern.is_match(line)) {
+            framing.insert(index);
+        }
+    }
+    if let Some(index) = lines
+        .iter()
+        .rposition(|line| line.trim() == "The following tests FAILED:")
+    {
+        framing.insert(index);
+    }
+    framing
+}
+
+fn ctest_find_summary(
+    lines: &[String],
+    tests: &[CtestCase],
+    framing: &std::collections::HashSet<usize>,
+    run_total: Option<u32>,
+) -> Option<CtestSummary> {
+    let last_start = lines
+        .iter()
+        .enumerate()
+        .filter(|(i, line)| framing.contains(i) && CTEST_START_RE.is_match(line))
+        .map(|(i, _)| i)
+        .next_back();
+    let parsed_failures = tests.iter().filter(|t| t.is_failure()).count();
+    lines
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(i, line)| ctest_parse_summary(line).map(|s| (i, s)))
+        .filter(|(i, _)| last_start.is_none_or(|last| last < *i))
+        .filter(|(_, s)| {
+            run_total.is_none_or(|total| u32::try_from(s.total).is_ok_and(|t| t <= total))
+        })
+        .filter(|(_, s)| s.failed >= parsed_failures)
+        .map(|(_, s)| s)
+}
+
+fn ctest_format_seconds(seconds: f64) -> String {
+    format!("{seconds:.2} sec")
+}
+
+fn ctest_format_meta(total_time: Option<f64>) -> String {
+    total_time
+        .map(|s| format!(" ({})", ctest_format_seconds(s)))
+        .unwrap_or_default()
+}
+
+fn ctest_slowest(tests: &[CtestCase]) -> Vec<&CtestCase> {
+    let mut slowest: Vec<&CtestCase> = tests.iter().filter(|t| t.is_passed()).collect();
+    slowest.sort_by(|a, b| {
+        b.duration
+            .partial_cmp(&a.duration)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    slowest.truncate(CTEST_MAX_SLOWEST);
+    slowest
+}
+
+fn ctest_trim_blank_edges(lines: &mut Vec<String>) {
+    while lines.first().is_some_and(|line| line.trim().is_empty()) {
+        lines.remove(0);
+    }
+    while lines.last().is_some_and(|line| line.trim().is_empty()) {
+        lines.pop();
+    }
+}
+
+fn ctest_append_skipped(out: &mut String, tests: &[CtestCase]) {
+    let names: Vec<&str> = tests
+        .iter()
+        .filter(|t| t.is_skipped())
+        .map(|t| t.name.as_str())
+        .collect();
+    if names.is_empty() {
+        return;
+    }
+    out.push_str("\nskipped:");
+    for name in names.iter().take(CTEST_MAX_FAILED_LIST_LINES) {
+        out.push_str(&format!("\n  {name}"));
+    }
+    if names.len() > CTEST_MAX_FAILED_LIST_LINES {
+        out.push_str(&format!(
+            "\n  ... +{} more skipped",
+            names.len() - CTEST_MAX_FAILED_LIST_LINES
+        ));
+    }
+}
+
+fn ctest_format_success(
+    tests: &[CtestCase],
+    summary: Option<CtestSummary>,
+    total_time: Option<f64>,
+) -> String {
+    let total = summary.map_or(tests.len(), |s| s.total);
+    let skipped = tests.iter().filter(|t| t.is_skipped()).count();
+    let passed = summary.map_or_else(
+        || tests.iter().filter(|t| t.is_passed()).count(),
+        |s| s.total.saturating_sub(s.failed).saturating_sub(skipped),
+    );
+    let disabled = tests.iter().filter(|t| t.is_disabled()).count();
+    let mut out = format!("ctest: {passed}/{total} passed");
+    if skipped > 0 {
+        out.push_str(&format!(", {skipped} skipped"));
+    }
+    if disabled > 0 {
+        out.push_str(&format!(", {disabled} disabled"));
+    }
+    out.push_str(&ctest_format_meta(total_time));
+    ctest_append_skipped(&mut out, tests);
+    let slowest = ctest_slowest(tests);
+    if !slowest.is_empty() {
+        out.push_str("\nslowest:");
+        for test in slowest {
+            out.push_str(&format!(
+                "\n  {} {}",
+                test.name,
+                ctest_format_seconds(test.duration)
+            ));
+        }
+    }
+    out
+}
+
+fn ctest_collect_failure_block(
+    lines: &[String],
+    test: &CtestCase,
+    framing: &std::collections::HashSet<usize>,
+) -> Vec<String> {
+    let mut block = Vec::new();
+    let result_index = test.line_index;
+    let boundary = (0..result_index)
+        .rev()
+        .find(|index| framing.contains(index));
+    if let Some(start) = boundary.filter(|index| CTEST_START_RE.is_match(&lines[*index])) {
+        block.extend(
+            lines[start + 1..result_index]
+                .iter()
+                .flat_map(|line| line.split('\n'))
+                .map(|line| line.trim_end().to_string()),
+        );
+    }
+    let mut index = result_index + 1;
+    while index < lines.len() {
+        if framing.contains(&index) {
+            break;
+        }
+        block.extend(
+            lines[index]
+                .split('\n')
+                .map(|line| line.trim_end().to_string()),
+        );
+        index += 1;
+    }
+    ctest_trim_blank_edges(&mut block);
+    block
+}
+
+fn ctest_render_failure_block(block: &[String]) -> Vec<String> {
+    if block.len() <= CTEST_MAX_FAILURE_LINES {
+        return block.to_vec();
+    }
+    let hidden = block.len() - CTEST_MAX_FAILURE_LINES;
+    let tail_lines = CTEST_MAX_FAILURE_LINES - CTEST_MAX_FAILURE_HEAD_LINES;
+    let mut rendered = Vec::with_capacity(CTEST_MAX_FAILURE_LINES + 1);
+    rendered.extend(block.iter().take(CTEST_MAX_FAILURE_HEAD_LINES).cloned());
+    rendered.push(format!("... +{hidden} more lines"));
+    rendered.extend(block[block.len() - tail_lines..].iter().cloned());
+    rendered
+}
+
+fn ctest_failed_entry(test: &CtestCase, details: &[String]) -> String {
+    let mut entry = format!(
+        "  #{} {} ({}, {})",
+        test.number,
+        test.name,
+        test.status,
+        ctest_format_seconds(test.duration)
+    );
+    if let Some(reason) = &test.reason {
+        entry.push_str("\n    ");
+        entry.push_str(reason);
+    }
+    for detail in details {
+        entry.push_str("\n    ");
+        entry.push_str(detail);
+    }
+    entry
+}
+
+fn ctest_failed_trailer_start(
+    lines: &[String],
+    framing: &std::collections::HashSet<usize>,
+) -> Option<usize> {
+    (0..lines.len()).rev().find(|index| {
+        framing.contains(index) && lines[*index].trim() == "The following tests FAILED:"
+    })
+}
+
+fn ctest_collect_unparsed_failed(
+    lines: &[String],
+    framing: &std::collections::HashSet<usize>,
+    parsed_failed: &[&CtestCase],
+) -> Vec<String> {
+    let Some(start) = ctest_failed_trailer_start(lines, framing) else {
+        return Vec::new();
+    };
+    let parsed_numbers: std::collections::HashSet<u32> =
+        parsed_failed.iter().map(|t| t.number).collect();
+    lines[start + 1..]
+        .iter()
+        .filter(|line| line.starts_with('\t'))
+        .map(|line| line.trim().to_string())
+        .filter(|entry| {
+            entry
+                .split_whitespace()
+                .next()
+                .and_then(|n| n.parse::<u32>().ok())
+                .is_none_or(|n| !parsed_numbers.contains(&n))
+        })
+        .collect()
+}
+
+fn ctest_format_unparsed_failed(entries: &[String]) -> String {
+    let formatted: Vec<String> = entries.iter().map(|e| format!("    {e}")).collect();
+    let mut section = String::from("failed (unparsed, raw):");
+    for entry in formatted.iter().take(CTEST_MAX_FAILED_LIST_LINES) {
+        section.push('\n');
+        section.push_str(entry);
+    }
+    if formatted.len() > CTEST_MAX_FAILED_LIST_LINES {
+        section.push_str(&format!(
+            "\n    ... +{} more failed",
+            formatted.len() - CTEST_MAX_FAILED_LIST_LINES
+        ));
+    }
+    section
+}
+
+fn ctest_collect_failed_trailer(
+    lines: &[String],
+    framing: &std::collections::HashSet<usize>,
+) -> Vec<String> {
+    let Some(start) = ctest_failed_trailer_start(lines, framing) else {
+        return Vec::new();
+    };
+    let mut trailer: Vec<String> = lines[start + 1..]
+        .iter()
+        .filter(|line| !line.starts_with('\t'))
+        .map(|line| line.trim_end().to_string())
+        .collect();
+    ctest_trim_blank_edges(&mut trailer);
+    trailer
+}
+
+fn ctest_format_failure(
+    lines: &[String],
+    tests: &[CtestCase],
+    framing: &std::collections::HashSet<usize>,
+    summary: Option<CtestSummary>,
+    total_time: Option<f64>,
+) -> String {
+    let failed_tests: Vec<&CtestCase> = tests.iter().filter(|t| t.is_failure()).collect();
+    let unparsed = summary
+        .filter(|s| s.failed > failed_tests.len())
+        .map_or_else(Vec::new, |_| {
+            ctest_collect_unparsed_failed(lines, framing, &failed_tests)
+        });
+    let failed = summary.map_or(failed_tests.len(), |s| s.failed);
+    let total = summary.map_or(tests.len(), |s| s.total);
+    let skipped = tests.iter().filter(|t| t.is_skipped()).count();
+    let disabled = tests.iter().filter(|t| t.is_disabled()).count();
+    let passed = summary.map_or_else(
+        || tests.iter().filter(|t| t.is_passed()).count(),
+        |s| s.total.saturating_sub(s.failed).saturating_sub(skipped),
+    );
+    let mut out = format!("ctest: {passed}/{total} passed, {failed} failed");
+    if skipped > 0 {
+        out.push_str(&format!(", {skipped} skipped"));
+    }
+    if disabled > 0 {
+        out.push_str(&format!(", {disabled} disabled"));
+    }
+    out.push_str(&ctest_format_meta(total_time));
+    if !failed_tests.is_empty() {
+        out.push('\n');
+        out.push_str("failed:");
+        for test in failed_tests.iter().take(CTEST_MAX_FAILED_BLOCK_ENTRIES) {
+            let block = ctest_collect_failure_block(lines, test, framing);
+            out.push('\n');
+            out.push_str(&ctest_failed_entry(
+                test,
+                &ctest_render_failure_block(&block),
+            ));
+        }
+        if failed_tests.len() > CTEST_MAX_FAILED_BLOCK_ENTRIES {
+            out.push_str(&format!(
+                "\n  ... +{} more failed",
+                failed_tests.len() - CTEST_MAX_FAILED_BLOCK_ENTRIES
+            ));
+        }
+    }
+    if !unparsed.is_empty() {
+        out.push('\n');
+        out.push_str(&ctest_format_unparsed_failed(&unparsed));
+    }
+    ctest_append_skipped(&mut out, tests);
+    let trailer = ctest_collect_failed_trailer(lines, framing);
+    if !trailer.is_empty() {
+        out.push_str("\n\n");
+        out.push_str(&trailer.join("\n"));
+    }
+    out
+}
+
+/// Compact CTest output while preserving failing-test details.
+pub(crate) fn filter_ctest_output(output: &str) -> String {
+    let clean = strip_ansi(output);
+    let trimmed = clean.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let lines = ctest_build_logical_lines(&clean);
+    let parsed = ctest_parse_tests(&lines);
+    let framing = ctest_framing_lines(&lines, &parsed.tests, &parsed.result_lines);
+    let summary = ctest_find_summary(&lines, &parsed.tests, &framing, parsed.run_total);
+    let total_time = lines
+        .iter()
+        .rev()
+        .find_map(|line| ctest_parse_total_time(line));
+    if parsed.tests.is_empty() && summary.is_none() {
+        if let Some(index) = lines
+            .iter()
+            .rposition(|line| line.trim() == "No tests were found!!!")
+        {
+            let mut trailer: Vec<String> = lines[index + 1..]
+                .iter()
+                .map(|line| line.trim_end().to_string())
+                .collect();
+            ctest_trim_blank_edges(&mut trailer);
+            let mut out = String::from("ctest: no tests found");
+            for line in trailer {
+                out.push('\n');
+                out.push_str(&line);
+            }
+            return out;
+        }
+        return trimmed.to_string();
+    }
+    let has_failures = summary.map_or_else(
+        || parsed.tests.iter().any(|t| t.is_failure()),
+        |s| s.failed > 0,
+    );
+    if has_failures {
+        return ctest_format_failure(&lines, &parsed.tests, &framing, summary, total_time);
+    }
+    ctest_format_success(&parsed.tests, summary, total_time)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2696,5 +3558,112 @@ Run completed in 3 seconds.
         let filtered = filter_kubectl_services(services);
         assert!(filtered.contains("1 services"));
         assert!(filtered.contains("default/api ClusterIP [80→8080]"));
+    }
+
+    #[test]
+    fn php_lint_summary_and_errors() {
+        assert_eq!(
+            filter_php_lint_output("No syntax errors detected in app/Http/Controller.php\n"),
+            "ok app/Http/Controller.php"
+        );
+        let out = "Errors parsing app/Foo.php\nParse error: syntax error, unexpected ')' in app/Foo.php on line 10\n";
+        let filtered = filter_php_lint_output(out);
+        assert!(filtered.contains("Errors parsing app/Foo.php"));
+        assert!(filtered.contains("Parse error"));
+    }
+
+    #[test]
+    fn php_test_runners_strip_banner_and_progress() {
+        let pest = "Pest 5.0.0\n.....\nPASS  Tests\\Unit\\ExampleTest\n";
+        let filtered = filter_php_test_runner_output(pest);
+        assert!(!filtered.contains("Pest 5.0.0"));
+        assert!(!filtered.contains("....."));
+        assert!(filtered.contains("PASS  Tests\\Unit\\ExampleTest"));
+
+        let paratest = "ParaTest v7.3.0 upon PHPUnit 10.5.0\n\
+                        Random Seed:   1234567890\n\
+                        ..........                                        10 / 10 (100%)\n\n\
+                        OK (10 tests, 25 assertions)\n";
+        let filtered = filter_php_test_runner_output(paratest);
+        assert!(filtered.contains("OK (10 tests, 25 assertions)"));
+        assert!(!filtered.contains("ParaTest"));
+        assert!(!filtered.contains("Random Seed"));
+    }
+
+    #[test]
+    fn ecs_reports_clean_and_errors() {
+        assert_eq!(
+            filter_ecs_output("[OK] No errors found. Great job!"),
+            "✓ ecs: no issues"
+        );
+        let filtered = filter_ecs_output("src/Foo.php\n 10 | ERROR | Something bad\n");
+        assert!(filtered.contains("src/Foo.php"));
+        assert!(filtered.contains("ERROR"));
+    }
+
+    #[test]
+    fn rake_minitest_summary() {
+        let pass = "Run options: --seed 12345\n\n# Running:\n\n........\n\nFinished in 0.12s\n\n8 runs, 9 assertions, 0 failures, 0 errors, 0 skips\n";
+        let filtered = filter_rake_minitest_output(pass);
+        assert!(filtered.contains("ok rake test: 8 runs, 0 failures"));
+
+        let fail = "Run options: --seed 54321\n\n# Running:\n\n..F....\n\nFinished in 0.23s\n\n  1) Failure:\nTestSomething#test_that_fails [/path/to/test.rb:15]:\nExpected: true\n  Actual: false\n\n8 runs, 7 assertions, 1 failures, 0 errors, 0 skips\n";
+        let filtered = filter_rake_minitest_output(fail);
+        assert!(filtered.contains("rake test: 8 runs, 1 failures, 0 errors"));
+        assert!(filtered.contains("TestSomething#test_that_fails"));
+    }
+
+    #[test]
+    fn gt_log_truncates_and_caps_entries() {
+        let mut raw = String::new();
+        for i in 0..20 {
+            raw.push_str(&format!(
+                "◉ commit {i} by user{i}@example.com\n│ message line\n│\n"
+            ));
+        }
+        let filtered = filter_gt_log_output(&raw);
+        assert!(!filtered.contains("@example.com"));
+        assert!(filtered.contains("... +5 more entries"));
+    }
+
+    #[test]
+    fn ctest_all_pass_output_summarizes() {
+        let output = r#"Test project /tmp/build
+    Start 1: fast_case
+1/3 Test #1: fast_case ........................   Passed    0.01 sec
+    Start 2: slow_case
+2/3 Test #2: slow_case ........................   Passed    1.20 sec
+    Start 3: medium_case
+3/3 Test #3: medium_case ......................   Passed    0.30 sec
+
+100% tests passed, 0 tests failed out of 3
+
+Total Test time (real) =   1.51 sec
+"#;
+        let filtered = filter_ctest_output(output);
+        assert!(filtered.contains("ctest: 3/3 passed (1.51 sec)"));
+        assert!(filtered.contains("slow_case 1.20 sec"));
+        assert!(!filtered.contains("Start 1"));
+    }
+
+    #[test]
+    fn ctest_failure_output_keeps_details() {
+        let output = r#"Test project /tmp/build
+    Start 1: passing_case
+1/2 Test #1: passing_case .....................   Passed    0.01 sec
+    Start 2: failing_case
+2/2 Test #2: failing_case .....................***Failed    0.02 sec
+expected: 42
+actual:   41
+
+50% tests passed, 1 tests failed out of 2
+
+Total Test time (real) =   0.03 sec
+"#;
+        let filtered = filter_ctest_output(output);
+        assert!(filtered.contains("ctest: 1/2 passed, 1 failed"));
+        assert!(filtered.contains("failing_case"));
+        assert!(filtered.contains("expected: 42"));
+        assert!(filtered.contains("actual:   41"));
     }
 }
