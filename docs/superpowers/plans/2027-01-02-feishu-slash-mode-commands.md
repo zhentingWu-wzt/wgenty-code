@@ -2036,7 +2036,7 @@ git commit -m "test(connectors): cover /mode end-to-end through build_context"
 - Consumes: Task 1-11 的全部改动。
 - Produces: CI 等效的全绿结果 + `openspec validate` 通过。
 
-- [ ] **Step 1: 格式化与 lint**
+- [x] **Step 1: 格式化与 lint**
 
 ```bash
 cargo fmt
@@ -2045,7 +2045,7 @@ cargo clippy --all-targets -- -D warnings
 
 Expected: clippy 输出零 warning（`-D warnings` 下任何 warning 即 exit≠0）。常见点：`redundant_clone`（`args.mode` / `msg.user_id` 的克隆）、未使用的 `pub` 常量（`COMMAND_USAGE` / `MODE_USAGE` 若只在测试里用，需确保生产路径也在用——`command_usage_text()` 与用法回复已消费它们）、`needless_return`、`if let` 嵌套可合并。若 `handle_command` 变得过长影响可读性，可把 `Mode` 分支抽成私有 `async fn handle_mode_command(&self, state, args, key, channel, msg) -> InboundOutcome`——但**必须**保持本计划给出的回复文案与分支顺序不变。
 
-- [ ] **Step 2: connector 单测与集成测试**
+- [x] **Step 2: connector 单测与集成测试**
 
 ```bash
 cargo test --lib connectors
@@ -2054,7 +2054,7 @@ cargo test --test integration connectors::
 
 Expected: 全绿。
 
-- [ ] **Step 3: 全量测试（CI 等效）**
+- [x] **Step 3: 全量测试（CI 等效）**
 
 ```bash
 cargo test --all
@@ -2062,7 +2062,7 @@ cargo test --all
 
 Expected: 全绿（重点确认 `daemon::state::tests::*fingerprint*`、`daemon::handlers::tests::*permission_mode*`、`config::services::tests::*` 无回归）。
 
-- [ ] **Step 4: OpenSpec 校验**
+- [x] **Step 4: OpenSpec 校验**
 
 ```bash
 openspec validate feishu-slash-mode-commands --strict
@@ -2077,11 +2077,11 @@ Expected: `valid`。
 3. `tasks.md` 的 13 项全部有对应实现在本 PR 中（对照下「Canonical Spec 场景覆盖表」）。
 4. 每个 scenario 都能在 `cargo test --lib connectors` / `cargo test --test integration connectors::` 里指到一个用例（见覆盖表）。
 
-- [ ] **Step 5: 勾选 tasks.md**
+- [x] **Step 5: 勾选 tasks.md**
 
 把 `openspec/changes/feishu-slash-mode-commands/tasks.md` 的 13 个 `- [ ]` 改为 `- [x]`（`sed -i '' 's/^- \[ \]/- [x]/'` 或手工），**每个已完成项逐一核对**——不要批量勾选未实现项。
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add openspec/changes/feishu-slash-mode-commands/tasks.md
