@@ -2,6 +2,7 @@
 change: im-connector-framework-feishu
 design-doc: docs/superpowers/specs/2026-12-31-im-connector-framework-feishu-design.md
 base-ref: 486f0011495e19998808b7a07080a47f31ce8d94
+archived-with: 2027-01-02-im-connector-framework-feishu
 ---
 # IM Connector Framework + Feishu Connector Implementation Plan
 
@@ -47,6 +48,7 @@ base-ref: 486f0011495e19998808b7a07080a47f31ce8d94
 - **最终质量门**：`cargo fmt --all -- --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --all`、`cargo check --no-default-features --features daemon`、`cd web && npm test -- --run`、`cd web && npm run typecheck`、`openspec validate im-connector-framework-feishu --strict` 全通过。
 - **commit 用英文 Conventional Commits**；用户可见 CLI 文案简洁英文（与 `automation_admin`/`daemon_admin` 一致）。
 
+archived-with: 2027-01-02-im-connector-framework-feishu
 ---
 
 ## File Map
@@ -281,6 +283,7 @@ impl Frame {
 
 `ConnectorSpec.factory` 由 Task 2.3 的配置装配提供；Task 1.3 的 Manager 单测用内存假 connector，不依赖飞书。
 
+archived-with: 2027-01-02-im-connector-framework-feishu
 ---
 
 ### Task 1.1: `Cargo.toml` feature/dependency 与 release 增量基线
@@ -353,6 +356,7 @@ git add Cargo.toml Cargo.lock
 git commit -m "feat(connectors): add optional tokio-tungstenite behind connector-feishu feature"
 ```
 
+archived-with: 2027-01-02-im-connector-framework-feishu
 ---
 
 ### Task 1.2: 准入/持久化三件套 —— `identity`、`session_map`、`audit`
@@ -635,6 +639,7 @@ git add src/daemon/mod.rs src/daemon/connectors/mod.rs src/daemon/connectors/ide
 git commit -m "feat(connectors): add identity allowlist, session map and inbound audit"
 ```
 
+archived-with: 2027-01-02-im-connector-framework-feishu
 ---
 
 ### Task 1.3: 入站流水线 —— `handle_inbound`、保留命令、run watcher 与 `ConnectorManager`
@@ -1117,6 +1122,7 @@ git add src/daemon/connectors/mod.rs src/daemon/connectors/context.rs src/daemon
 git commit -m "feat(connectors): add inbound pipeline, reserved commands, run watcher and connector manager"
 ```
 
+archived-with: 2027-01-02-im-connector-framework-feishu
 ---
 ### Task 1.4: 回答路径 —— 抽出 `resolve_interaction_internal` / `resolve_permission_internal`
 
@@ -1345,6 +1351,7 @@ git add src/daemon/handlers/permissions.rs src/daemon/connectors/context.rs
 git commit -m "refactor(daemon): extract in-process interaction and permission resolution"
 ```
 
+archived-with: 2027-01-02-im-connector-framework-feishu
 ---
 
 ### Task 1.5: 卡片泵 —— `spawn_card_pump` 与 pending 补发
@@ -1670,6 +1677,7 @@ git add src/daemon/connectors/cards.rs src/daemon/connectors/mod.rs
 git commit -m "feat(connectors): pump question and permission trace events into IM cards"
 ```
 
+archived-with: 2027-01-02-im-connector-framework-feishu
 ---
 
 ### Task 2.1: 飞书协议栈 —— `proto`、`endpoint`、`protocol`、`client`
@@ -2053,6 +2061,7 @@ git add src/daemon/connectors/mod.rs src/daemon/connectors/feishu/
 git commit -m "feat(connectors): add Feishu long-connection protocol stack"
 ```
 
+archived-with: 2027-01-02-im-connector-framework-feishu
 ---
 
 ### Task 2.2: `FeishuConnector` —— 回复分块、交互卡片、按钮回调
@@ -2312,6 +2321,7 @@ git add src/daemon/connectors/chunk.rs src/daemon/connectors/mod.rs src/daemon/c
 git commit -m "feat(connectors): implement Feishu connector reply chunking and card actions"
 ```
 
+archived-with: 2027-01-02-im-connector-framework-feishu
 ---
 
 ### Task 2.3: 配置、启动点、settings watcher 双指纹与热重载
@@ -2680,6 +2690,7 @@ git add src/config/services.rs settings.json.example src/daemon/state.rs src/dae
 git commit -m "feat(connectors): wire Feishu connector config, startup and settings hot reload"
 ```
 
+archived-with: 2027-01-02-im-connector-framework-feishu
 ---
 ### Task 3.1: 受保护 HTTP 端点与 CLI `connector` 子命令
 
@@ -2961,6 +2972,7 @@ git add src/daemon/connectors/handlers.rs src/daemon/connectors/mod.rs src/daemo
 git commit -m "feat(connectors): expose connector status API and CLI admin commands"
 ```
 
+archived-with: 2027-01-02-im-connector-framework-feishu
 ---
 
 ### Task 3.2: Web —— API 客户端、`ConnectorPanel`、顶栏入口与 `#/connectors`
@@ -3169,6 +3181,7 @@ git add web/src/api/types.ts web/src/api/client.ts web/src/api/client.test.ts \
 git commit -m "feat(web): add connector status panel and global page navigation"
 ```
 
+archived-with: 2027-01-02-im-connector-framework-feishu
 ---
 
 ### Task 3.3（补充件：design 强制、tasks.md 未单独编号）：Session origin 展示（Web + TUI）与集成回归
@@ -3310,6 +3323,7 @@ git add web/src/features/sessions/openSession.ts web/src/features/sessions/openS
 git commit -m "feat(sessions): display connector origin in web and tui"
 ```
 
+archived-with: 2027-01-02-im-connector-framework-feishu
 ---
 
 ### Task 4.1: 手动联调（飞书真实应用）
@@ -3375,6 +3389,7 @@ Expected: `feishu disabled`（若 build 缺 feature 则记录 `docs/CONNECTORS.m
 
 贴每步结果（截图或日志片段），并附 Step 2 的 release 二进制增量数字（Task 1.1）。
 
+archived-with: 2027-01-02-im-connector-framework-feishu
 ---
 
 ### Task 4.2: 质量门（fmt / clippy / 全量测试 / 无 feature 构建 / Web）
@@ -3423,6 +3438,7 @@ git add -A ':!docs/superpowers/plans'
 git commit -m "chore(connectors): satisfy fmt, clippy and full test suite"
 ```
 
+archived-with: 2027-01-02-im-connector-framework-feishu
 ---
 
 ### Task 4.3: 文档与 OpenSpec 校验
@@ -3501,6 +3517,7 @@ git add docs/CONNECTORS.md docs/API.md settings.json.example CHANGELOG.md \
 git commit -m "docs(connectors): document IM connector setup, security model and API"
 ```
 
+archived-with: 2027-01-02-im-connector-framework-feishu
 ---
 
 ## Canonical Spec 场景覆盖表

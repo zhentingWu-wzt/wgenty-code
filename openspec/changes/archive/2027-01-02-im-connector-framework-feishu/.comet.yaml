@@ -16,6 +16,6 @@ verification_report: docs/superpowers/reports/2026-12-31-im-connector-framework-
 branch_status: handled
 created_at: 2026-12-27
 verified_at: 2027-01-01
-archived: false
+archived: true
 handoff_context: openspec/changes/im-connector-framework-feishu/.comet/handoff/design-context.json
 handoff_hash: 423defa618e7c0777df27bb90074d4d8498a5107ddef14699d6cb3f6497c66f2
