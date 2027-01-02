@@ -4,7 +4,7 @@
 
 - [x] 1.1 `src/config/services.rs`：`FeishuConnectorConfig` 新增 `#[serde(default)] pub admin_users: Vec<String>`；`Default` 保持空。验证：配置单测（默认解析 `admin_users == []`；JSON 解析含 `admin_users: ["ou_admin"]` 往返一致）。
 - [x] 1.2 `src/daemon/state.rs`：`connector_config_fingerprint_of` 的规范化 JSON 加入排序后的 `admin_users`；`connector_specs` 传入 `admin_users`（如有需要）。验证：指纹单测——仅 `admin_users` 变化时 fingerprint 不同；`allow_users` 排序同样稳定。
-- [ ] 1.3 `src/daemon/connectors/identity.rs`：`IdentityMap` 增加 `admin_users: HashSet<String>`（`new` 增参数或新构造函数，更新所有调用点）与 `pub fn is_admin(&self, user_id: &str) -> bool`；`build_context`（`connectors/mod.rs`）传 `cfg.admin_users`。验证：单测——admin 列表含 user → true；空 admin_users → false；`allow_users` 中但不在 `admin_users` → false；`*` 不通配。
+- [x] 1.3 `src/daemon/connectors/identity.rs`：`IdentityMap` 增加 `admin_users: HashSet<String>`（`new` 增参数或新构造函数，更新所有调用点）与 `pub fn is_admin(&self, user_id: &str) -> bool`；`build_context`（`connectors/mod.rs`）传 `cfg.admin_users`。验证：单测——admin 列表含 user → true；空 admin_users → false；`allow_users` 中但不在 `admin_users` → false；`*` 不通配。
 
 ## 2. 会话映射与模式写入
 

@@ -314,7 +314,7 @@ git commit -m "feat(daemon): include admin_users in the connector config fingerp
   - `IdentityMap::is_admin(&self, user_id: &str) -> bool`
   - `context.rs` 测试夹具：`async fn harness_admin() -> Harness`（`allow_users = ["ou_alice", "ou_bob"]`、`admin_users = ["ou_alice"]`），Task 8 的测试全部用它。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `src/daemon/connectors/identity.rs` 的 `mod tests` 末尾加入：
 
@@ -346,12 +346,12 @@ git commit -m "feat(daemon): include admin_users in the connector config fingerp
     }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test --lib connectors::identity`
 Expected: FAIL — `IdentityMap::new` 参数个数不符 / `no method named is_admin`。
 
-- [ ] **Step 3: 实现 `admin_users` 与 `is_admin`**
+- [x] **Step 3: 实现 `admin_users` 与 `is_admin`**
 
 `src/daemon/connectors/identity.rs`：
 
@@ -400,7 +400,7 @@ pub struct IdentityMap {
     }
 ```
 
-- [ ] **Step 4: 更新所有调用点**
+- [x] **Step 4: 更新所有调用点**
 
 逐处把 `IdentityMap::new(a, b, c)` 改成 `IdentityMap::new(a, b, c, admin_users)`：
 
@@ -452,12 +452,12 @@ pub struct IdentityMap {
     }
 ```
 
-- [ ] **Step 5: 运行测试确认通过**
+- [x] **Step 5: 运行测试确认通过**
 
 Run: `cargo test --lib connectors`
 Expected: PASS（`identity` 新用例 + 既有 connector 用例全绿；若编译报其他 `IdentityMap::new` 调用点参数不足，说明有调用点漏改，补齐到上表覆盖为止）。
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add src/daemon/connectors/identity.rs src/daemon/connectors/mod.rs \
