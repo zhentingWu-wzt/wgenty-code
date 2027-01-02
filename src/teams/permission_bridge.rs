@@ -11,7 +11,8 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 
 use crate::teams::needs_you_sink::{
-    command_summary, NeedsYouEntry, NeedsYouKind, NeedsYouStatus, SharedNeedsYouSink,
+    command_summary, truncate_chars, NeedsYouEntry, NeedsYouKind, NeedsYouStatus,
+    SharedNeedsYouSink,
 };
 
 /// Structured approval payload for policy Ask escalations.
@@ -55,6 +56,78 @@ impl StructuredApproval {
             command: None,
             risk: None,
             human_summary,
+        }
+    }
+}
+
+impl StructuredApproval {
+    /// Fill the display fields (`command` / `paths`) from the raw tool-arguments
+    /// JSON, so approval consumers that have no live prompt (Needs you inbox, IM
+    /// cards) can show *what* is being approved.
+    ///
+    /// Adapters avoid guessing from `session_rule` prefixes: Propose rules are
+    /// `propose:{tool}:{digest}` and carry no argument text at all.
+    pub fn describe_args(&mut self, tool: &str, args: &serde_json::Value) {
+        let arg = |key: &str| -> Option<String> {
+            args.get(key)
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        match tool {
+            "run_shell_command" | "start_shell_session" | "background" => {
+                self.command = self.command.take().or_else(|| arg("command"));
+            }
+            "write_stdin" => {
+                self.command = self.command.take().or_else(|| arg("chars"));
+            }
+            "file_write" | "file_edit" | "apply_patch" if self.paths.is_empty() => {
+                for key in ["path", "file_path"] {
+                    if let Some(path) = arg(key) {
+                        if !self.paths.contains(&path) {
+                            self.paths.push(path);
+                        }
+                    }
+                }
+                if let Some(targets) = args.get("targets").and_then(|v| v.as_array()) {
+                    for target in targets {
+                        if let Some(path) = target
+                            .get("path")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string)
+                        {
+                            if !self.paths.contains(&path) {
+                                self.paths.push(path);
+                            }
+                        }
+                    }
+                }
+            }
+            "git_operations" if self.command.is_none() => {
+                let op = arg("operation");
+                let rest = args
+                    .get("args")
+                    .and_then(|v| v.as_array())
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|v| v.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                    .unwrap_or_default();
+                let summary = match (op, rest.is_empty()) {
+                    (Some(op), true) => Some(format!("git {op}")),
+                    (Some(op), false) => Some(format!("git {op} {rest}")),
+                    (None, false) => Some(format!("git {rest}")),
+                    (None, true) => None,
+                };
+                if let Some(summary) = summary {
+                    self.command = Some(summary);
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -341,6 +414,25 @@ impl Drop for WaiterGuard<'_> {
 
 /// Shared handle type used across root + children.
 pub type SharedPermissionBridge = Arc<PermissionBridge>;
+
+/// One-line human summary for an approval: `tool: reason` plus the concrete
+/// command / paths when known, so a consumer without a live prompt shows what
+/// is actually being approved.
+pub fn summarize_approval(approval: &StructuredApproval) -> String {
+    let mut out = format!("{}: {}", approval.tool, approval.policy_reason);
+    if let Some(command) = approval
+        .command
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        out.push_str(&format!(" [{}]", truncate_chars(command, 120)));
+    } else if !approval.paths.is_empty() {
+        let joined = approval.paths.join(", ");
+        out.push_str(&format!(" [{}]", truncate_chars(&joined, 120)));
+    }
+    out
+}
 
 /// Build the Needs you inbox entry for a policy `Ask` approval.
 ///
@@ -648,6 +740,56 @@ mod tests {
         assert_eq!(sink.resolved.lock().unwrap().len(), 1);
         // And no second pending entry either.
         assert_eq!(sink.pending.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn describe_args_extracts_command_and_paths_for_display() {
+        let mut approval = StructuredApproval::policy_ask(
+            "r1",
+            "s1",
+            "run_shell_command",
+            "propose mode: run_shell_command is not read-only and needs approval",
+            "propose:run_shell_command:abcdef0123456789",
+        );
+        assert!(approval.command.is_none());
+        approval.describe_args(
+            "run_shell_command",
+            &serde_json::json!({ "command": "ls -la" }),
+        );
+        assert_eq!(approval.command.as_deref(), Some("ls -la"));
+        let summary = summarize_approval(&approval);
+        assert!(summary.contains("ls -la"), "summary: {summary}");
+
+        let mut write = StructuredApproval::policy_ask(
+            "r2",
+            "s1",
+            "file_write",
+            "propose mode: file_write is not read-only and needs approval",
+            "propose:file_write:abcdef0123456789",
+        );
+        write.describe_args("file_write", &serde_json::json!({ "path": "src/a.rs" }));
+        assert_eq!(write.paths, vec!["src/a.rs".to_string()]);
+        assert!(summarize_approval(&write).contains("src/a.rs"));
+
+        let mut git = StructuredApproval::policy_ask(
+            "r3",
+            "s1",
+            "git_operations",
+            "propose mode: git_operations is not read-only and needs approval",
+            "propose:git_operations:abcdef0123456789",
+        );
+        git.describe_args(
+            "git_operations",
+            &serde_json::json!({ "operation": "commit", "args": ["-m", "hi"] }),
+        );
+        assert_eq!(git.command.as_deref(), Some("git commit -m hi"));
+
+        // known field set does not overwrite an existing command
+        let mut prefilled =
+            StructuredApproval::policy_ask("r4", "s1", "run_shell_command", "r", "x");
+        prefilled.command = Some("from-rule".into());
+        prefilled.describe_args("run_shell_command", &serde_json::json!({ "command": "ls" }));
+        assert_eq!(prefilled.command.as_deref(), Some("from-rule"));
     }
 
     #[tokio::test]

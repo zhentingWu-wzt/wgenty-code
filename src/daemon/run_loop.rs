@@ -868,6 +868,12 @@ impl RootToolPort {
         } else if let Some(cmd) = perm.session_rule.strip_prefix("command:") {
             approval.command = Some(cmd.to_string());
         }
+        // Propose rules (`propose:{tool}:{digest}`) carry no argument text, and
+        // other modes may have filled nothing: fill command/paths from the
+        // actual tool arguments so IM cards and the Needs you inbox show what
+        // is being approved instead of a blind "needs approval".
+        approval.describe_args(&perm.tool_name, args);
+        approval.human_summary = crate::teams::permission_bridge::summarize_approval(&approval);
 
         // Propose (design D2/D6): remember which cache key this pending ask
         // corresponds to, so the resolve handler (Task 5) can learn the key
@@ -8709,6 +8715,46 @@ body text\n\
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         panic!("approval request never appeared on the bridge");
+    }
+
+    #[tokio::test]
+    async fn propose_shell_approval_carries_the_command_for_display() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (port, bridge, _rules, _cache) = propose_gate_setup(&temp, propose_entry()).await;
+        let executing = {
+            let port = Arc::clone(&port);
+            tokio::spawn(async move {
+                port.execute(ToolRequest {
+                    name: "run_shell_command".into(),
+                    arguments: serde_json::json!({"command": "ls -la"}),
+                    session_id: "test".into(),
+                    turn_id: None,
+                    invocation_id: None,
+                    parallel: false,
+                })
+                .await
+            })
+        };
+
+        let pending = wait_for_pending(&bridge).await;
+        assert_eq!(pending.len(), 1);
+        assert_eq!(
+            pending[0].command.as_deref(),
+            Some("ls -la"),
+            "Propose shell approval must carry the command text for the card/inbox"
+        );
+        assert!(
+            pending[0].human_summary.contains("ls -la"),
+            "human summary should show the command: {}",
+            pending[0].human_summary
+        );
+        assert!(
+            pending[0].policy_reason.contains("ls -la"),
+            "propose reason should carry the argument digest: {}",
+            pending[0].policy_reason
+        );
+        bridge.resolve(&pending[0].request_id, false).await;
+        let _ = executing.await;
     }
 
     #[tokio::test]

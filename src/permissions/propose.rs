@@ -121,11 +121,61 @@ pub fn propose_permission_request(
     let key = cache_key_scoped(scope, tool_name, args);
     let digest_hex = key.rsplit(':').next().unwrap_or("");
     let short = &digest_hex[..digest_hex.len().min(16)];
+    // Reason carries an argument digest too: Needs you inbox and IM cards show
+    // `body` even when the structured `command`/`paths` fields are empty, and a
+    // blind "needs approval" gives the user nothing to decide on.
+    let digest = args_digest(tool_name, args);
+    let reason = match digest {
+        Some(digest) => format!("propose mode: {tool_name}: {digest} needs approval"),
+        None => format!("propose mode: {tool_name} is not read-only and needs approval"),
+    };
     PermissionRequest {
         tool_name: tool_name.to_string(),
-        reason: format!("propose mode: {tool_name} is not read-only and needs approval"),
+        reason,
         session_rule: format!("{PROPOSE_RULE_PREFIX}{tool_name}:{short}"),
     }
+}
+
+/// One-line digest of the arguments that matter for a Proposal approval
+/// (command text / path / git operation). Kept conservative: no digest when
+/// there is nothing meaningful to show, so the reason falls back to the plain
+/// `is not read-only` wording.
+fn args_digest(tool_name: &str, args: &serde_json::Value) -> Option<String> {
+    let text = |key: &str| {
+        args.get(key)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let digest = match tool_name {
+        "run_shell_command" | "start_shell_session" | "background" => text("command"),
+        "write_stdin" => text("chars"),
+        "file_write" | "file_edit" | "apply_patch" => text("path").or_else(|| text("file_path")),
+        "git_operations" => match text("operation") {
+            Some(op) => {
+                let rest = args
+                    .get("args")
+                    .and_then(|v| v.as_array())
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|v| v.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                    .unwrap_or_default();
+                Some(if rest.is_empty() {
+                    format!("git {op}")
+                } else {
+                    format!("git {op} {rest}")
+                })
+            }
+            None => None,
+        },
+        _ => None,
+    }?;
+    Some(crate::teams::needs_you_sink::truncate_chars(&digest, 120))
 }
 
 /// Verify that a `propose:{tool}:{short digest}` rule authorises exactly the
@@ -463,6 +513,39 @@ mod tests {
         assert!(is_propose_rule(&req.session_rule));
         assert!(!is_propose_rule("tool:file_write"));
         assert!(!is_propose_rule("path:/x"));
+    }
+
+    #[test]
+    fn reason_carries_argument_digest_and_truncates() {
+        let scope = ProposeScope::new("session-a", "/project-a");
+        let shell = propose_permission_request(
+            &scope,
+            "run_shell_command",
+            &serde_json::json!({ "command": "git push --force" }),
+        );
+        assert!(
+            shell.reason.contains("git push --force"),
+            "reason: {}",
+            shell.reason
+        );
+        assert!(shell.reason.contains("propose mode"));
+        assert!(shell.reason.contains("run_shell_command"));
+
+        let long = "x".repeat(500);
+        let truncated = propose_permission_request(
+            &scope,
+            "run_shell_command",
+            &serde_json::json!({ "command": long }),
+        );
+        assert!(
+            truncated.reason.chars().count() <= 200,
+            "reason must stay short: {}",
+            truncated.reason.chars().count()
+        );
+
+        // No arguments to digest → original wording preserved.
+        let bare = propose_permission_request(&scope, "unknown_tool", &serde_json::json!({}));
+        assert!(bare.reason.contains("is not read-only and needs approval"));
     }
 
     #[test]
