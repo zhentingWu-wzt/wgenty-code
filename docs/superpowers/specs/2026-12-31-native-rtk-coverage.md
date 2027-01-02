@@ -96,6 +96,11 @@ BUSL-1.1 engine is used.
   present. `phpt` output is summarized (pass/fail/skip counts, env header,
   bounded failure diffs) and passed through untouched when it does not look
   like a run-tests.php run.
+- Argument plans (batch 20): `dotnet build` gets `-v:minimal` and `-nologo`
+  unless already supplied (output-only flags; no build-result change).
+  `dotnet test` intentionally gets no `--logger trx` injection because that
+  writes result files (a new side effect), and `dotnet format` gets no
+  `--verify-no-changes` injection because it changes write semantics.
 - Integration: `run_shell_command`, completed `background` results,
   detailed `grep`/search results, completed `start_shell_session` reads,
   project-scoped recall store, and `recall_output`.

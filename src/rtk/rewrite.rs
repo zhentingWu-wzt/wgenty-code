@@ -893,6 +893,32 @@ fn build_execution_args(
         }
     }
 
+    // `dotnet build`: quiet MSBuild banner noise unless the user chose
+    // verbosity/nologo.
+    if kind == CommandKind::DotnetBuild {
+        let has_verbosity = argv.iter().any(|arg| {
+            arg == "-v"
+                || arg == "--verbosity"
+                || arg.starts_with("-v:")
+                || arg.starts_with("-v=")
+                || arg.starts_with("--verbosity")
+                || arg.starts_with("/v:")
+        });
+        let has_nologo = argv
+            .iter()
+            .any(|arg| arg == "-nologo" || arg == "--nologo" || arg == "/nologo");
+        if !has_verbosity {
+            argv.push("-v:minimal".to_string());
+        }
+        if !has_nologo {
+            argv.push("-nologo".to_string());
+        }
+        if !has_verbosity || !has_nologo {
+            adjusted = true;
+            adjustment_reason = Some("compact dotnet build output".to_string());
+        }
+    }
+
     Some(crate::rtk::plan::ExecutionArgs {
         program,
         argv,
@@ -1474,5 +1500,26 @@ pub(crate) mod tests {
         assert!(!p.adjusted);
         let p = plan_of("php run-tests.php --show-all");
         assert!(!p.adjusted);
+    }
+
+    #[test]
+    fn injects_dotnet_build_quiet_flags() {
+        let p = plan_of("dotnet build MyApp.sln");
+        assert!(p.adjusted);
+        assert_eq!(p.final_command, "dotnet build MyApp.sln -v:minimal -nologo");
+        assert!(crate::rtk::plan::validate_plan(&p).is_some());
+
+        // Existing verbosity / nologo flags veto the corresponding injection.
+        let p = plan_of("dotnet build -v:detailed");
+        assert!(p.adjusted);
+        assert!(p.segments[0].args.argv.contains(&"-nologo".to_string()));
+        assert!(!p.segments[0].args.argv.contains(&"-v:minimal".to_string()));
+        let p = plan_of("dotnet build -v:detailed -nologo");
+        assert!(!p.adjusted);
+
+        // `dotnet test` plans are unchanged (no output-flag injection).
+        let p = plan_of("dotnet test");
+        assert!(!p.adjusted);
+        assert_eq!(p.final_command, "dotnet test");
     }
 }

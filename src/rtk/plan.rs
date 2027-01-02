@@ -387,6 +387,7 @@ pub fn validate_plan(plan: &ExecutionPlan) -> Option<ExecutionPlan> {
                     | CommandKind::PnpmList
                     | CommandKind::GoTest
                     | CommandKind::Phpt
+                    | CommandKind::DotnetBuild
             )
         {
             return None;
@@ -492,6 +493,10 @@ pub fn validate_plan(plan: &ExecutionPlan) -> Option<ExecutionPlan> {
                     .argv
                     .iter()
                     .any(|arg| arg == "--show-diff" || arg == "--show-all")
+            } else if segment.kind == CommandKind::DotnetBuild {
+                let argv = &segment.args.argv;
+                argv.iter()
+                    .any(|arg| arg == "-v:minimal" || arg == "-nologo")
             } else {
                 if segment.kind == CommandKind::Aws {
                     segment
