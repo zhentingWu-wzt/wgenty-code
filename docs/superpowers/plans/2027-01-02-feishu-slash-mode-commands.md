@@ -1093,7 +1093,7 @@ git commit -m "feat(connectors): parse /mode and /help reserved commands"
 - Consumes: Task 6 的 `command_usage_text()` / `COMMAND_USAGE`；`context.rs` 既有 `Harness`（`h.replies()` / `h.ctx.handle_inbound`）、`inbound(user, text, is_group, mentions_bot)`。
 - Produces: `/help` 在聊天里回出 7 条命令及用法；`InboundOutcome::CommandHandled`；审计状态 `Command`（`handle_inbound` 的命令分支已统一写）。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```rust
     #[tokio::test]
@@ -1145,12 +1145,12 @@ git commit -m "feat(connectors): parse /mode and /help reserved commands"
     }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test --lib connectors::context::tests::help_command`
 Expected: FAIL —— Task 6 的占位只回 `帮助`，而断言要求等于 `command_usage_text()`。
 
-- [ ] **Step 3: 把占位换成命令表**
+- [x] **Step 3: 把占位换成命令表**
 
 把 `handle_command` 的 `ReservedCommand::Help` 分支改成：
 
@@ -1161,12 +1161,12 @@ Expected: FAIL —— Task 6 的占位只回 `帮助`，而断言要求等于 `c
             }
 ```
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cargo test --lib connectors::context::tests`
 Expected: PASS。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/daemon/connectors/context.rs
