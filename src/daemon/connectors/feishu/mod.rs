@@ -1192,6 +1192,7 @@ mod tests {
                 allow_users.into_iter().map(String::from).collect(),
                 vec![],
                 Default::default(),
+                vec![],
             )),
             sessions: Arc::new(SessionMap::new(
                 config_dir.join("connectors").join("sessions.json"),

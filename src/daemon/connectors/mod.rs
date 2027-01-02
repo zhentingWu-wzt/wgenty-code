@@ -142,6 +142,7 @@ pub fn build_context(platform: &str, state: &Arc<DaemonState>) -> Option<Arc<Con
             cfg.allow_users.clone(),
             cfg.allow_chats.clone(),
             cfg.display_names.clone(),
+            cfg.admin_users.clone(),
         )),
         sessions: Arc::new(session_map::SessionMap::new(
             config_dir.join("connectors").join("sessions.json"),
@@ -463,6 +464,7 @@ mod tests {
                 vec![],
                 vec![],
                 Default::default(),
+                vec![],
             )),
             sessions: Arc::new(crate::daemon::connectors::session_map::SessionMap::new(
                 config_dir.join("connectors").join("sessions.json"),

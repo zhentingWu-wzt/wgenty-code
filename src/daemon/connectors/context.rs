@@ -820,6 +820,7 @@ mod tests {
                 allow_users,
                 vec![],
                 Default::default(),
+                vec![],
             )),
             sessions: std::sync::Arc::new(SessionMap::new(
                 config_dir.join("connectors").join("sessions.json"),
@@ -954,12 +955,34 @@ mod tests {
     }
 
     async fn harness(allow_users: Vec<String>) -> Harness {
-        harness_with(allow_users, |_settings| {}).await
+        harness_full(allow_users, vec![], |_settings| {}).await
     }
 
     /// `harness` with a hook to seed model providers before the state is built.
     async fn harness_with(
         allow_users: Vec<String>,
+        seed: impl FnOnce(&mut crate::config::Settings),
+    ) -> Harness {
+        harness_full(allow_users, vec![], seed).await
+    }
+
+    /// allowlist = [ou_alice, ou_bob]，其中**只有 ou_alice 是管理员**。
+    /// `/mode` 的门禁与切换用例都基于它：ou_bob 用来证明「在白名单内但不是
+    /// 管理员」，`/new` 用 ou_alice 发（两者共用同一个 chat 映射）。
+    // 调用点随 Task 8（`/mode` 门禁与切换用例）落地，本任务先备好夹具。
+    #[allow(dead_code)]
+    async fn harness_admin() -> Harness {
+        harness_full(
+            vec!["ou_alice".into(), "ou_bob".into()],
+            vec!["ou_alice".into()],
+            |_settings| {},
+        )
+        .await
+    }
+
+    async fn harness_full(
+        allow_users: Vec<String>,
+        admin_users: Vec<String>,
         seed: impl FnOnce(&mut crate::config::Settings),
     ) -> Harness {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -993,6 +1016,7 @@ mod tests {
                 allow_users,
                 vec![],
                 Default::default(),
+                admin_users,
             )),
             sessions: std::sync::Arc::new(SessionMap::new(
                 config_dir.join("connectors").join("sessions.json"),

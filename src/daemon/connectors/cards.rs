@@ -634,6 +634,7 @@ mod tests {
                 vec!["ou_alice".into()],
                 vec![],
                 Default::default(),
+                vec![],
             )),
             sessions: Arc::new(crate::daemon::connectors::session_map::SessionMap::new(
                 config_dir.join("connectors").join("sessions.json"),
