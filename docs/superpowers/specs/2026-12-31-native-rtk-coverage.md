@@ -136,6 +136,15 @@ BUSL-1.1 engine is used.
 - Integration: `run_shell_command`, completed `background` results,
   detailed `grep`/search results, completed `start_shell_session` reads,
   project-scoped recall store, and `recall_output`.
+- Generated coverage audit (batch 26): `tests/rtk_coverage_audit.rs` reads the
+  vendored upstream module list (`tests/fixtures/rtk/UPSTREAM_MODULES.txt`,
+  83 modules) and fails if any module is neither implemented nor explicitly
+  excluded with a recorded reason; it also validates `FIXTURES.txt` kinds.
+  Low-cost classification gaps closed in the same batch: `bunx`/`pnpx`
+  dispatch to the launched tool, `biome check`/`biome lint` and `lint
+  <linter>` map to the ESLint JSON filter, `pnpm exec`/`dlx <tool>` and
+  `npx eslint|biome|lint` are recognized, and `golangci` (1.x alias) is
+  classified with `golangci-lint`.
 
 ## Remaining
 
@@ -150,8 +159,7 @@ BUSL-1.1 engine is used.
 - Upstream `dotnet` MSBuild `binlog` reader and `dotnet format` JSON report
   path remain unimplemented because they require a binary-log dependency or a
   report-file side effect.
-- Additional native file/search tool adapters and broader coverage
-  fixtures for the remaining unimplemented `src/cmds` catalog (the
-  implemented modules are now fixture-covered by `tests/rtk_fixture_diff.rs`).
-- Generated coverage checks against upstream modules that have no fixture or
-  are deliberately excluded (e.g. `pipe`, `summary`, `format`, `local_llm`).
+- Additional native file/search tool adapters and broader coverage fixtures
+  for the remaining unimplemented `src/cmds` catalog (the implemented modules
+  are now fixture-covered by `tests/rtk_fixture_diff.rs` and every upstream
+  module is classified by `tests/rtk_coverage_audit.rs`).

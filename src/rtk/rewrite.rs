@@ -235,7 +235,29 @@ fn classify(tokens: &[Token]) -> Option<CommandKind> {
             Some((TokenKind::Arg, "pytest")) => CommandKind::Pytest,
             Some((TokenKind::Arg, "mypy")) => CommandKind::Mypy,
             Some((TokenKind::Arg, "prettier")) => CommandKind::Prettier,
+            Some((TokenKind::Arg, "eslint" | "biome" | "lint")) => CommandKind::Eslint,
             _ => CommandKind::Npm,
+        },
+        // `npx`-style runners: classify by the tool they launch, else treat as
+        // the package manager they belong to.
+        "bunx" | "pnpx" => match args.next().map(|t| t.value.as_str()) {
+            Some("tsc") => CommandKind::Tsc,
+            Some("prettier") => CommandKind::Prettier,
+            Some("pytest") => CommandKind::Pytest,
+            Some("mypy") => CommandKind::Mypy,
+            Some("eslint" | "biome" | "lint") => CommandKind::Eslint,
+            _ => CommandKind::Npm,
+        },
+        // `biome check` / `biome lint` emit the linter JSON shape; `biome format`
+        // and other subcommands do not, so only the check family is classified.
+        "biome" => match args.next().map(|t| t.value.as_str()) {
+            Some("check" | "lint") => CommandKind::Eslint,
+            _ => return None,
+        },
+        // `lint <linter> ...` is RTK's generic linter entry point.
+        "lint" => match args.next().map(|t| t.value.as_str()) {
+            Some("eslint" | "biome" | "lint") => CommandKind::Eslint,
+            _ => return None,
         },
         "tsc" => CommandKind::Tsc,
         "pytest" => CommandKind::Pytest,
@@ -283,6 +305,14 @@ fn classify(tokens: &[Token]) -> Option<CommandKind> {
         "pnpm" => match args.next().map(|t| t.value.as_str()) {
             Some("install") | Some("i") | None => CommandKind::PnpmInstall,
             Some("list" | "ls" | "outdated") => CommandKind::PnpmList,
+            Some("exec" | "dlx") => match args.next().map(|t| t.value.as_str()) {
+                Some("eslint" | "biome" | "lint") => CommandKind::Eslint,
+                Some("tsc") => CommandKind::Tsc,
+                Some("prettier") => CommandKind::Prettier,
+                Some("pytest") => CommandKind::Pytest,
+                Some("mypy") => CommandKind::Mypy,
+                _ => return None,
+            },
             _ => return None,
         },
         "jq" => CommandKind::Jq,
@@ -428,7 +458,7 @@ fn classify(tokens: &[Token]) -> Option<CommandKind> {
         },
         "curl" => CommandKind::Curl,
         "wget" => CommandKind::Wget,
-        "golangci-lint" => CommandKind::GolangciLint,
+        "golangci-lint" | "golangci" => CommandKind::GolangciLint,
         "playwright" => match args.next().map(|t| t.value.as_str()) {
             None => CommandKind::PlaywrightTest,
             Some("test") => CommandKind::PlaywrightTest,
@@ -1422,6 +1452,19 @@ pub(crate) mod tests {
         assert_eq!(kinds(&plan_of("pip3 list")), [CommandKind::PipList]);
         assert_eq!(kinds(&plan_of("oc get pods")), [CommandKind::KubectlPods]);
         assert_eq!(kinds(&plan_of("oc logs pod/api")), [CommandKind::Oc]);
+        assert_eq!(kinds(&plan_of("bunx eslint src")), [CommandKind::Eslint]);
+        assert_eq!(kinds(&plan_of("pnpx tsc --noEmit")), [CommandKind::Tsc]);
+        assert_eq!(kinds(&plan_of("biome check .")), [CommandKind::Eslint]);
+        assert_eq!(kinds(&plan_of("lint eslint src")), [CommandKind::Eslint]);
+        assert_eq!(
+            kinds(&plan_of("pnpm exec eslint src")),
+            [CommandKind::Eslint]
+        );
+        assert_eq!(kinds(&plan_of("npx biome check")), [CommandKind::Eslint]);
+        assert_eq!(
+            kinds(&plan_of("golangci run ./...")),
+            [CommandKind::GolangciLint]
+        );
     }
 
     #[test]

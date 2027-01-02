@@ -109,7 +109,10 @@ fn implemented_modules() -> BTreeSet<&'static str> {
 fn excluded_modules() -> BTreeSet<(&'static str, &'static str)> {
     [
         ("cloud/mod", "module declaration only"),
-        ("dotnet/binlog", "MSBuild binary log needs a binary-log dependency"),
+        (
+            "dotnet/binlog",
+            "MSBuild binary log needs a binary-log dependency",
+        ),
         (
             "dotnet/dotnet_format_report",
             "JSON report path needs a report-file side effect",
@@ -128,12 +131,27 @@ fn excluded_modules() -> BTreeSet<(&'static str, &'static str)> {
         ("scala/mod", "module declaration only"),
         ("system/constants", "shared constants, not a filter"),
         ("system/deps", "RTK CLI subcommand, no matching Wgenty tool"),
-        ("system/format_cmd", "RTK CLI subcommand (runs formatters), no Wgenty tool"),
-        ("system/local_llm", "RTK CLI subcommand (LLM summarizer), excluded by design"),
+        (
+            "system/format_cmd",
+            "RTK CLI subcommand (runs formatters), no Wgenty tool",
+        ),
+        (
+            "system/local_llm",
+            "RTK CLI subcommand (LLM summarizer), excluded by design",
+        ),
         ("system/mod", "module declaration only"),
-        ("system/pipe_cmd", "RTK CLI subcommand, no matching Wgenty tool"),
-        ("system/read", "maps to Wgenty file_read; native read tool keeps its own bounds"),
-        ("system/summary", "RTK CLI subcommand, no matching Wgenty tool"),
+        (
+            "system/pipe_cmd",
+            "RTK CLI subcommand, no matching Wgenty tool",
+        ),
+        (
+            "system/read",
+            "maps to Wgenty file_read; native read tool keeps its own bounds",
+        ),
+        (
+            "system/summary",
+            "RTK CLI subcommand, no matching Wgenty tool",
+        ),
     ]
     .into_iter()
     .collect()
@@ -167,7 +185,9 @@ fn every_upstream_module_is_implemented_or_explicitly_excluded() {
     let unexplained: Vec<&str> = upstream
         .iter()
         .copied()
-        .filter(|module| !implemented.contains(module) && !excluded.iter().any(|(m, _)| m == module))
+        .filter(|module| {
+            !implemented.contains(module) && !excluded.iter().any(|(m, _)| m == module)
+        })
         .collect();
     assert!(
         unexplained.is_empty(),
