@@ -13,7 +13,7 @@
 
 ## 3. `/mode` 与 `/help` 命令
 
-- [ ] 3.1 `src/daemon/connectors/context.rs`：`ReservedCommand` 增加 `Mode(ModeArgs)` 与 `Help`；`parse_reserved_command` 支持 `/mode`（无参）、`/mode <mode>`、`/mode --all <mode>`、`/mode <mode> --confirm`、`/mode --all <mode> --confirm`（flag 顺序不敏感，未知 flag/多余 token 容忍或回用法）；`/help`。验证：单测覆盖所有形式、大小写、前缀不匹配（`/modes`、`/modex` 不命中）、未知命令仍透传（`/comet build` → None）。
+- [x] 3.1 `src/daemon/connectors/context.rs`：`ReservedCommand` 增加 `Mode(ModeArgs)` 与 `Help`；`parse_reserved_command` 支持 `/mode`（无参）、`/mode <mode>`、`/mode --all <mode>`、`/mode <mode> --confirm`、`/mode --all <mode> --confirm`（flag 顺序不敏感，未知 flag/多余 token 容忍或回用法）；`/help`。验证：单测覆盖所有形式、大小写、前缀不匹配（`/modes`、`/modex` 不命中）、未知命令仍透传（`/comet build` → None）。
 - [ ] 3.2 `handle_command` 实现 `Help`：回复列出 `/new` `/status` `/stop` `/needs` `/model` `/mode` `/help` 及用法（命令表单一来源）。验证：单测——`/help` 回复包含全部命令字样与 `/mode yolo --confirm` 提示。
 - [ ] 3.3 `handle_command` 实现 `Mode`：
   - 门禁：`!self.identity.is_admin(&msg.user_id)` → 回复无权限，不改变模式。

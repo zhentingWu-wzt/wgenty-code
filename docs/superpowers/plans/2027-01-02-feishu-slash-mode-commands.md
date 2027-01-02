@@ -807,7 +807,7 @@ git commit -m "refactor(daemon): expose a session-id permission mode snapshot"
   - `fn parse_mode_arg(raw: &str) -> Option<RootPermissionMode>`（大小写不敏感）
   - `fn mode_label(mode: RootPermissionMode) -> &'static str`（`normal` / `accept_edits` / `yolo` / `propose`）
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `src/daemon/connectors/context.rs` 的 `mod tests` 里、`reserved_commands_are_exact_and_case_insensitive` 之后加入：
 
@@ -935,12 +935,12 @@ git commit -m "refactor(daemon): expose a session-id permission mode snapshot"
     }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test --lib connectors::context::tests::mode_command`
 Expected: FAIL — `no variant named Mode` / `cannot find struct ModeArgs`。
 
-- [ ] **Step 3: 扩展枚举与解析**
+- [x] **Step 3: 扩展枚举与解析**
 
 `src/daemon/connectors/context.rs`：
 
@@ -1055,7 +1055,7 @@ pub fn command_usage_text() -> String {
 }
 ```
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cargo test --lib connectors::context::tests`
 Expected: PASS（含既有 `reserved_commands_are_exact_and_case_insensitive` 与 `/model` 解析用例）。注意 `parse_reserved_command` 现在对 `/mode`/`/help` 返回 `Some(...)`，但 `handle_command` 还没有对应分支 → `match cmd` 会编译失败。**因此本 Step 需同时给 `handle_command` 加两个占位分支**，否则无法编译（Task 7 / Task 8 会把占位替换成真实实现）：
@@ -1074,7 +1074,7 @@ Expected: PASS（含既有 `reserved_commands_are_exact_and_case_insensitive` �
 
 （两个占位都**不是**最终实现：`Help` 在 Task 7 换成 `command_usage_text()`，`Mode` 在 Task 8 换成完整分支。这样 Task 7 / Task 8 的「先看到 FAIL」步骤才是真的。）
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/daemon/connectors/context.rs
