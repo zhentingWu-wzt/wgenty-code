@@ -154,7 +154,7 @@ async fn current_mode_snapshot(
 - Consumes: 既有 `FeishuConnectorConfig`（`#[derive(Debug, Clone, Serialize, Deserialize, Default)]`，逐字段 `#[serde(default)]`）。
 - Produces: `FeishuConnectorConfig::admin_users: Vec<String>`（缺省空数组；`Default` 派生已给出空 `Vec`，**不要**手写 `Default`）。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `src/config/services.rs` 的 `mod tests` 里（`connectors_config_defaults_are_disabled_and_propose` 之后）加入：
 
@@ -179,12 +179,12 @@ async fn current_mode_snapshot(
     }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test --lib config::services::tests::admin_users_defaults_to_empty_and_roundtrips`
 Expected: FAIL — `no field \`admin_users\` on type \`FeishuConnectorConfig\``（编译错误）。
 
-- [ ] **Step 3: 加字段**
+- [x] **Step 3: 加字段**
 
 在 `src/config/services.rs` 的 `FeishuConnectorConfig` 中、`allow_chats` 字段之后加入：
 
@@ -199,12 +199,12 @@ Expected: FAIL — `no field \`admin_users\` on type \`FeishuConnectorConfig\``�
 
 同时更新结构体上方的文档注释（把 `admin_users` 的语义写进去，例如把「`Default` keeps every platform disabled with `permission_mode: None`」改成把 `admin_users` 一起说清）。
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cargo test --lib config::services::tests`
 Expected: PASS（既有 `connectors_config_defaults_are_disabled_and_propose` 不回归）。
 
-- [ ] **Step 5: Commit（只加本 Task 的文件）**
+- [x] **Step 5: Commit（只加本 Task 的文件）**
 
 ```bash
 git add src/config/services.rs
