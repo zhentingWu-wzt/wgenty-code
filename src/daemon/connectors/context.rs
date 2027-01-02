@@ -660,16 +660,21 @@ impl ConnectorContext {
             ReservedCommand::Status => {
                 match self.sessions.get(key).await.map(|e| e.session_id) {
                     None => reply("当前没有绑定会话".to_string()).await,
-                    Some(sid) if state.session_runs.is_active(&sid) => {
-                        let rid = state.session_runs.active_run_id(&sid).unwrap_or_default();
-                        reply(format!(
-                            "会话 {} 运行中（run {}）",
-                            short_id(&sid),
-                            short_id(&rid)
-                        ))
-                        .await
+                    Some(sid) => {
+                        let (entry, _) = current_mode_snapshot(state, &sid).await;
+                        let mode_note = format!("（权限模式：{}）", mode_label(entry.root_mode));
+                        if state.session_runs.is_active(&sid) {
+                            let rid = state.session_runs.active_run_id(&sid).unwrap_or_default();
+                            reply(format!(
+                                "会话 {} 运行中（run {}）{mode_note}",
+                                short_id(&sid),
+                                short_id(&rid)
+                            ))
+                            .await
+                        } else {
+                            reply(format!("会话 {} 空闲{mode_note}", short_id(&sid))).await
+                        }
                     }
-                    Some(sid) => reply(format!("会话 {} 空闲", short_id(&sid))).await,
                 }
                 InboundOutcome::CommandHandled
             }
@@ -2251,7 +2256,10 @@ mod tests {
             .await;
         assert_eq!(
             h.replies(),
-            vec![format!("会话 {} 空闲", sid8(&session.id))]
+            vec![format!(
+                "会话 {} 空闲（权限模式：normal）",
+                sid8(&session.id)
+            )]
         );
 
         // active run
@@ -2274,7 +2282,7 @@ mod tests {
         assert_eq!(
             h.replies().last().cloned().unwrap(),
             format!(
-                "会话 {} 运行中（run {}）",
+                "会话 {} 运行中（run {}）（权限模式：normal）",
                 sid8(&session.id),
                 sid8("run-abcdefgh")
             )
@@ -2990,5 +2998,45 @@ mod tests {
             h.state.effective_permission(&sid).await.root_mode,
             M::AcceptEdits
         );
+    }
+
+    /// `/status` 在有绑定时追加权限模式；无绑定时文案保持原样。
+    #[tokio::test]
+    async fn status_command_reports_the_current_permission_mode() {
+        use crate::config::RootPermissionMode as M;
+        let h = harness_admin().await;
+        let sid = bind_session(&h).await; // /new → Propose override
+        h.sent.sent.lock().expect("sent lock").clear();
+
+        h.ctx
+            .handle_inbound(inbound("ou_alice", "/status", false, false))
+            .await;
+        assert_eq!(
+            h.replies(),
+            vec![format!("会话 {} 空闲（权限模式：propose）", short_id(&sid))]
+        );
+
+        // 切换后再看 /status：模式跟着变
+        crate::daemon::handlers::set_session_mode_internal(&h.state, &sid, M::AcceptEdits)
+            .await
+            .expect("set_session_mode_internal");
+        h.sent.sent.lock().expect("sent lock").clear();
+        h.ctx
+            .handle_inbound(inbound("ou_alice", "/status", false, false))
+            .await;
+        assert_eq!(
+            h.replies(),
+            vec![format!(
+                "会话 {} 空闲（权限模式：accept_edits）",
+                short_id(&sid)
+            )]
+        );
+
+        // 无绑定：文案不变（不带权限模式后缀）
+        let h2 = harness_admin().await;
+        h2.ctx
+            .handle_inbound(inbound("ou_alice", "/status", false, false))
+            .await;
+        assert_eq!(h2.replies(), vec!["当前没有绑定会话".to_string()]);
     }
 }
