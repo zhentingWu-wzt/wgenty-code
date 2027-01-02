@@ -222,7 +222,7 @@ git commit -m "feat(config): add admin_users to the Feishu connector config"
 - Consumes: Task 1 的 `FeishuConnectorConfig::admin_users`；既有 `DaemonState::connector_config_fingerprint(settings) -> String`（`pub(crate)`，`state.rs:1964`）与 `settings_change_decision(previous, next)`（`state.rs:3458`）。
 - Produces: 指纹对 `admin_users` 的增删敏感、对顺序不敏感。`connector_specs` **不需要**改动（它已经用 `connector_config_fingerprint_of(cfg)` 现算 Fingerprint，`state.rs:2020`）——tasks.md 1.2 的「如有需要」结论是**不需要**。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `src/daemon/state.rs` 的 `mod tests` 里（`connector_fingerprint_ignores_allowlist_and_display_name_order` 之后）加入：
 
@@ -262,12 +262,12 @@ git commit -m "feat(config): add admin_users to the Feishu connector config"
     }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test --lib daemon::state::tests::connector_fingerprint_detects_admin_users_change_and_is_order_stable`
 Expected: FAIL — 断言失败（指纹对 `admin_users` 无感，`assert_ne!` 失败）。
 
-- [ ] **Step 3: 把 `admin_users` 加进规范化 JSON**
+- [x] **Step 3: 把 `admin_users` 加进规范化 JSON**
 
 在 `src/daemon/state.rs` 的 `connector_config_fingerprint_of` 里，`let mut allow_chats = ...; allow_chats.sort();` 之后加入：
 
@@ -284,12 +284,12 @@ Expected: FAIL — 断言失败（指纹对 `admin_users` 无感，`assert_ne!` 
 
 同时更新 `connector_config_fingerprint`（1957 行附近）的文档注释，把 `admin_users` 排序纳入规范化规则列表。
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cargo test --lib daemon::state::tests::connector_fingerprint`
 Expected: PASS（含既有的 `connector_fingerprint_ignores_irrelevant_settings_and_detects_enable_flip`、`connector_fingerprint_normalizes_none_permission_mode_to_propose`、`connector_fingerprint_ignores_allowlist_and_display_name_order`）。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/daemon/state.rs
