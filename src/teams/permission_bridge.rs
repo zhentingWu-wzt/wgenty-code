@@ -20,6 +20,11 @@ use crate::teams::needs_you_sink::{
 pub struct StructuredApproval {
     pub request_id: String,
     pub from: String,
+    /// Owning root session id. Root-tool asks leave this `None` (`from` IS the
+    /// session id); subagent asks set it because `from` is the child agent id
+    /// and UIs must route the prompt to the root conversation.
+    #[serde(default)]
+    pub root_session_id: Option<String>,
     pub kind: String,
     pub tool: String,
     pub policy_reason: String,
@@ -48,6 +53,7 @@ impl StructuredApproval {
         Self {
             request_id: request_id.into(),
             from: from.into(),
+            root_session_id: None,
             kind: "policy_ask".to_string(),
             tool,
             policy_reason,
@@ -57,6 +63,13 @@ impl StructuredApproval {
             risk: None,
             human_summary,
         }
+    }
+
+    /// Session a UI should attribute this approval to: the owning root
+    /// session when known (subagent asks), else `from` (root-tool asks use the
+    /// session id directly).
+    pub fn session_id(&self) -> &str {
+        self.root_session_id.as_deref().unwrap_or(&self.from)
     }
 }
 
@@ -270,7 +283,7 @@ impl PermissionBridge {
         // the session hint; the live stream is global anyway.
         let pending_ev = crate::teams::trace_sink::TraceEvent::permission(
             &approval_for_events,
-            &approval_for_events.from,
+            approval_for_events.session_id(),
             false,
         );
         let _ = crate::teams::trace_sink::trace_hub().send(pending_ev);
@@ -294,7 +307,7 @@ impl PermissionBridge {
             .remove(request_id);
 
         let resolved_ev =
-            crate::teams::trace_sink::TraceEvent::permission(approval, &approval.from, true);
+            crate::teams::trace_sink::TraceEvent::permission(approval, approval.session_id(), true);
         let _ = crate::teams::trace_sink::trace_hub().send(resolved_ev);
 
         approved
@@ -404,7 +417,7 @@ impl Drop for WaiterGuard<'_> {
             // no distinct "cancelled" outcome, and clients parse this shape.
             let resolved_ev = crate::teams::trace_sink::TraceEvent::permission(
                 &self.approval,
-                &self.approval.from,
+                self.approval.session_id(),
                 true,
             );
             let _ = crate::teams::trace_sink::trace_hub().send(resolved_ev);
@@ -449,7 +462,7 @@ pub(crate) fn permission_entry(approval: &StructuredApproval) -> NeedsYouEntry {
     NeedsYouEntry {
         id: approval.request_id.clone(),
         kind: NeedsYouKind::Permission,
-        session_id: approval.from.clone(),
+        session_id: approval.session_id().to_string(),
         project: String::new(),
         summary: approval.human_summary.clone(),
         payload,

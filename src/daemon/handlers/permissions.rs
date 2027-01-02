@@ -7,21 +7,42 @@ use crate::config::agent::RootPermissionMode;
 pub async fn list_pending_permissions(
     State(state): State<Arc<DaemonState>>,
 ) -> Json<crate::daemon::models::ListPendingPermissionsResponse> {
+    // Pending approvals carry their owning root session: subagent asks set
+    // `root_session_id` (their `from` is a child agent id); root-tool asks use
+    // the session id as `from`. For asks that never set `root_session_id`,
+    // reverse-resolve the agent id through the live subagent progress map
+    // (session → nodes keyed by agent id) and finally fall back to `from`
+    // itself (the root-tool convention).
+    let progress = state.subagent_progress.read().await;
     let pending = state
         .permission_bridge
         .pending()
         .await
         .into_iter()
-        .map(|a| crate::daemon::models::PendingSubagentPermission {
-            request_id: a.request_id,
-            from: a.from,
-            kind: a.kind,
-            tool: a.tool,
-            policy_reason: a.policy_reason,
-            session_rule: a.session_rule,
-            human_summary: a.human_summary,
+        .map(|a| {
+            let session_id = a
+                .root_session_id
+                .clone()
+                .or_else(|| {
+                    progress.iter().find_map(|(session_id, nodes)| {
+                        (nodes.contains_key(&a.from) || nodes.values().any(|p| p.node_id == a.from))
+                            .then(|| session_id.clone())
+                    })
+                })
+                .or_else(|| Some(a.from.clone()));
+            crate::daemon::models::PendingSubagentPermission {
+                request_id: a.request_id,
+                from: a.from,
+                kind: a.kind,
+                tool: a.tool,
+                policy_reason: a.policy_reason,
+                session_rule: a.session_rule,
+                human_summary: a.human_summary,
+                session_id,
+            }
         })
         .collect();
+    drop(progress);
     Json(crate::daemon::models::ListPendingPermissionsResponse { pending })
 }
 

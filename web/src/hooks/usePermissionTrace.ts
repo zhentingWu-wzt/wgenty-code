@@ -5,6 +5,7 @@ import type { TraceEvent } from "../api/types";
 import { useSessionManager } from "../state/sessionManager";
 import { useSubagentTraceStore } from "../state/subagentTraceStore";
 import { useRateLimitStore } from "../state/rateLimitStore";
+import { useUnmatchedPromptStore } from "../state/unmatchedPromptStore";
 
 /**
  * Subscribe to the daemon's trace stream and surface subagent permission
@@ -43,16 +44,81 @@ export function usePermissionTrace(client: DaemonClient | null): void {
   // Route a trace event (or a recovered pending permission) to the session
   // store it belongs to: direct local-id hit (bound sessions), then a
   // reverse lookup by daemonId (unbound local sessions get their daemonId
-  // only after the first turn — without this, prompts landed on the ACTIVE
-  // session or vanished entirely in multi-session setups), then the active
-  // session as a last resort.
+  // only after the first turn).
+  //
+  // Deliberately NO fallback to the active session: a prompt for another
+  // session (another browser tab, a connector/IM session, a subagent run)
+  // must not appear on whatever conversation happens to be open — clicking
+  // Approve would act on the wrong session. Unmatched prompts are recorded
+  // in `useUnmatchedPromptStore` so the status bar shows a badge and opening
+  // the right session replays its trace.
   const routeTarget = (sessionId: string) => {
     const m = useSessionManager.getState();
     return (
-      m.entries[sessionId] ??
-      Object.values(m.entries).find((e) => e.daemonId === sessionId) ??
-      (m.activeId ? m.entries[m.activeId] : null)
+      m.entries[sessionId] ?? Object.values(m.entries).find((e) => e.daemonId === sessionId)
     );
+  };
+
+  // Session a prompt belongs to. Trace events now carry the root session in
+  // `session_id`; the pending-permissions snapshot additionally exposes
+  // `session_id` because `from` is the child agent id for subagent asks.
+  const promptSessionId = (approval: { from: string; session_id?: string | null }) =>
+    approval.session_id ?? approval.from;
+
+  // Re-surface still-blocked prompts after a (re)connect or when a session is
+  // opened: pending state lives only in memory, so a page refresh, reconnect
+  // gap, or opening a session whose prompt arrived while it was not loaded
+  // would otherwise leave the daemon's bridges waiting with no modal to answer.
+  // Prompts whose session is not loaded are kept in `useUnmatchedPromptStore`
+  // (badge) — and are promoted to the session store the moment that session
+  // opens, because this runs again on every session switch.
+  const recoverPendingPrompts = async () => {
+    const m = useSessionManager.getState();
+    try {
+      const { pending } = await client!.listPendingPermissions();
+      const unmatched = useUnmatchedPromptStore.getState();
+      for (const p of pending) {
+        const sessionId = promptSessionId(p);
+        const target = routeTarget(sessionId);
+        if (!target) {
+          unmatched.push({
+            kind: "permission",
+            sessionId,
+            requestId: p.request_id,
+            approval: p,
+          });
+          continue;
+        }
+        unmatched.resolve(sessionId, p.request_id);
+        target.store.getState().pushSubagentPermission(p);
+        m.setStatus(target.id, "awaiting_approval");
+      }
+    } catch {
+      // Best-effort; the next reconnect retries.
+    }
+    try {
+      const { pending } = await client!.listPendingInteractions();
+      const unmatched = useUnmatchedPromptStore.getState();
+      for (const q of pending) {
+        const target = routeTarget(q.session_id);
+        if (!target) {
+          unmatched.push({
+            kind: "question",
+            sessionId: q.session_id,
+            requestId: q.request_id,
+            question: q,
+          });
+          continue;
+        }
+        unmatched.resolve(q.session_id, q.request_id);
+        // Don't clobber a prompt already surfaced by a live race with the
+        // trace stream (pushQuestion dedupes by request_id).
+        target.store.getState().pushQuestion(q);
+        m.setStatus(target.id, "awaiting_approval");
+      }
+    } catch {
+      // Best-effort; the next reconnect retries.
+    }
   };
 
   const handleEvent = (ev: TraceEvent) => {
@@ -70,9 +136,39 @@ export function usePermissionTrace(client: DaemonClient | null): void {
     }
 
     const target = routeTarget(ev.session_id);
-    if (!target) return;
+    const unmatched = useUnmatchedPromptStore.getState();
+    if (ev.kind === "permission_resolved") {
+      if (ev.permission?.request_id) {
+        unmatched.resolve(ev.session_id, ev.permission.request_id);
+      }
+    } else if (ev.kind === "question_resolved") {
+      if (ev.question?.request_id) {
+        unmatched.resolve(ev.session_id, ev.question.request_id);
+      }
+    }
+    if (!target) {
+      // No loaded session owns this event — keep the prompt visible (badge)
+      // instead of dropping it or misrouting it to the active session.
+      if (ev.kind === "permission_pending" && ev.permission) {
+        unmatched.push({
+          kind: "permission",
+          sessionId: ev.session_id,
+          requestId: ev.permission.request_id,
+          approval: ev.permission,
+        });
+      } else if (ev.kind === "question_pending" && ev.question) {
+        unmatched.push({
+          kind: "question",
+          sessionId: ev.session_id,
+          requestId: ev.question.request_id,
+          question: ev.question,
+        });
+      }
+      return;
+    }
     const m = useSessionManager.getState();
     if (ev.kind === "permission_pending" && ev.permission) {
+      unmatched.resolve(ev.session_id, ev.permission.request_id);
       target.store.getState().pushSubagentPermission(ev.permission);
       m.setStatus(target.id, "awaiting_approval");
     } else if (ev.kind === "permission_resolved") {
@@ -84,6 +180,7 @@ export function usePermissionTrace(client: DaemonClient | null): void {
         m.setStatus(target.id, target.store.getState().isRunning ? "running" : "idle");
       }
     } else if (ev.kind === "question_pending" && ev.question) {
+      unmatched.resolve(ev.session_id, ev.question.request_id);
       target.store.getState().pushQuestion(ev.question);
       m.setStatus(target.id, "awaiting_approval");
     } else if (ev.kind === "question_resolved") {
@@ -115,48 +212,12 @@ export function usePermissionTrace(client: DaemonClient | null): void {
   useEffect(() => {
     if (!client) return;
     replayActiveSession();
+    void recoverPendingPrompts();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, activeId]);
 
   useEffect(() => {
     if (!client) return;
-
-    // Re-surface still-blocked prompts after a (re)connect: pending state
-    // lives only in memory, so a page refresh or a reconnect gap would
-    // otherwise leave the daemon's bridges waiting forever with no modal to
-    // answer (the prompt simply never reappears). Permissions come from
-    // /tools/pending-permissions; ask_user_question prompts come from
-    // /interactions/pending — question_pending trace events are push-only
-    // (never persisted, never in transcript replay), so without this fetch a
-    // refresh permanently hides the question and the blocked run wedges the
-    // session's queue (every later message sits "thinking" forever).
-    const recoverPendingPrompts = async () => {
-      const m = useSessionManager.getState();
-      try {
-        const { pending } = await client.listPendingPermissions();
-        for (const p of pending) {
-          const target = routeTarget(p.from);
-          if (!target) continue;
-          target.store.getState().pushSubagentPermission(p);
-          m.setStatus(target.id, "awaiting_approval");
-        }
-      } catch {
-        // Best-effort; the next reconnect retries.
-      }
-      try {
-        const { pending } = await client.listPendingInteractions();
-        for (const q of pending) {
-          const target = routeTarget(q.session_id);
-          if (!target) continue;
-          // Don't clobber a prompt already surfaced by a live race with the
-          // trace stream (pushQuestion dedupes by request_id).
-          target.store.getState().pushQuestion(q);
-          m.setStatus(target.id, "awaiting_approval");
-        }
-      } catch {
-        // Best-effort; the next reconnect retries.
-      }
-    };
 
     const unsubTrace = wsChannel.subscribeTrace(handleEvent);
     const unsubReconnect = wsChannel.onReconnected(() => {

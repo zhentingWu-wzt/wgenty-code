@@ -137,6 +137,15 @@ static LLM_INFLIGHT_SEMAPHORE: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock:
 /// falling back to `{}`). The `tool_call.id` is preserved so paired `tool`
 /// response messages stay linked - dropping the tool_call would orphan its
 /// tool response and trigger a *different* `InvalidParameter`.
+///
+/// It also fills an **empty `content`** on assistant messages that carry
+/// `tool_calls`. OpenAI-style tool-call turns are persisted with
+/// `content: ""`/`None`, which OpenAI accepts but Kimi (and some other
+/// OpenAI-compatible gateways) reject with
+/// `invalid_request_error: the message at position N with role 'assistant' must not be empty`,
+/// making every subsequent request in a long session fail. A single space is
+/// the conventional placeholder: non-empty for the validator, renders as
+/// nothing in clients. Messages without `tool_calls` are never touched.
 fn sanitize_tool_call_args_for_replay(messages: &mut [ChatMessage]) {
     for msg in messages.iter_mut() {
         if msg.role != "assistant" {
@@ -145,6 +154,12 @@ fn sanitize_tool_call_args_for_replay(messages: &mut [ChatMessage]) {
         let Some(tool_calls) = msg.tool_calls.as_mut() else {
             continue;
         };
+        if tool_calls.is_empty() {
+            continue;
+        }
+        if msg.content.as_deref().is_none_or(|c| c.trim().is_empty()) {
+            msg.content = Some(" ".to_string());
+        }
         for tc in tool_calls.iter_mut() {
             if serde_json::from_str::<serde_json::Value>(&tc.function.arguments).is_ok() {
                 continue;
@@ -998,6 +1013,64 @@ mod tests {
     fn opencode_session_id_is_stable() {
         assert_eq!(opencode_session_id(), opencode_session_id());
         assert!(!opencode_session_id().is_empty());
+    }
+
+    #[test]
+    fn sanitize_replay_fills_empty_assistant_content_with_tool_calls() {
+        // Kimi (and some OpenAI-compatible gateways) reject an assistant
+        // message whose `content` is empty even when `tool_calls` is present:
+        // "the message at position N with role 'assistant' must not be empty".
+        // OpenAI-style tool-call turns are persisted with `content: ""` /
+        // `None`, so replaying a long session to such a provider fails every
+        // request. Before the fix the sanitizer only repaired truncated
+        // `arguments` and left the empty `content` untouched.
+        let empty_str = asst_with_args("call_1", "run_shell_command", r#"{"command":"ls"}"#);
+        let none = ChatMessage {
+            content: None,
+            ..asst_with_args("call_2", "run_shell_command", r#"{"command":"pwd"}"#)
+        };
+        let mut msgs = vec![empty_str, none];
+
+        sanitize_tool_call_args_for_replay(&mut msgs);
+
+        for m in &msgs {
+            let c = m.content.as_deref().unwrap_or("");
+            // Non-empty is the provider's requirement; a single space is the
+            // intended placeholder (not trimmed away on purpose).
+            assert!(
+                !c.is_empty(),
+                "assistant tool-call message must not have empty content, got {c:?}"
+            );
+        }
+        // tool_calls untouched
+        assert_eq!(msgs[0].tool_calls.as_ref().unwrap()[0].id, "call_1");
+        assert_eq!(msgs[1].tool_calls.as_ref().unwrap()[0].id, "call_2");
+    }
+
+    #[test]
+    fn sanitize_replay_does_not_touch_assistant_without_tool_calls() {
+        // Only tool-call turns need the placeholder; a plain empty assistant
+        // message (no tool_calls) is left exactly as-is so we never fabricate
+        // textual content the model did not produce.
+        let mut msgs = vec![ChatMessage {
+            role: "assistant".to_string(),
+            content: None,
+            reasoning_content: None,
+            tool_calls: None,
+            tool_call_id: None,
+        }];
+        sanitize_tool_call_args_for_replay(&mut msgs);
+        assert!(msgs[0].content.is_none());
+    }
+
+    #[test]
+    fn sanitize_replay_keeps_nonempty_assistant_content() {
+        let mut msgs = vec![ChatMessage {
+            content: Some("real text".to_string()),
+            ..asst_with_args("call_3", "run_shell_command", r#"{"command":"ls"}"#)
+        }];
+        sanitize_tool_call_args_for_replay(&mut msgs);
+        assert_eq!(msgs[0].content.as_deref(), Some("real text"));
     }
 
     #[test]

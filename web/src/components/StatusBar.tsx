@@ -1,8 +1,10 @@
 import { useSyncExternalStore } from "react";
 import { selectPendingApprovalCount, useSessionManager } from "../state/sessionManager";
+import { selectUnmatchedPromptCount, useUnmatchedPromptStore } from "../state/unmatchedPromptStore";
 import type { DaemonClient } from "../api/client";
 import { useWorkspaceRoot } from "../features/files/useWorkspaceRoot";
 import { formatUsageCost } from "../features/usage/usageFormat";
+import { openDaemonSession } from "../features/sessions/openSession";
 
 /** 底部状态栏：daemon 连接 · 待审批数 · workspace · context/cache。
  *  轮次 phase 在 TurnStatus，模型与权限模式在 Composer 上方的 chips。 */
@@ -13,6 +15,32 @@ export function StatusBar({ client }: { client: DaemonClient }) {
     s.activeId ? (s.entries[s.activeId]?.store ?? null) : null,
   );
   const pendingApprovals = useSessionManager(selectPendingApprovalCount);
+  // Prompts for a session that is NOT loaded in this tab (another tab, an
+  // IM/connector session, a subagent of an unwatched root). They are never
+  // misrouted into the active session; the badge tells the user something is
+  // waiting and clicking loads that session (its trace then surfaces the
+  // prompt normally).
+  const unmatchedCount = useUnmatchedPromptStore(selectUnmatchedPromptCount);
+  const unmatchedSessionIds = useUnmatchedPromptStore((s) =>
+    [...new Set(s.prompts.map((p) => p.sessionId))].join(","),
+  );
+  const firstUnmatchedSession = unmatchedSessionIds.split(",").filter(Boolean)[0] ?? null;
+  const openUnmatched = async (sessionId: string) => {
+    try {
+      const sessions = await client.listSessions();
+      const info = sessions.find((s) => s.id === sessionId) ?? {
+        id: sessionId,
+        name: sessionId,
+        created_at: "",
+        updated_at: "",
+        message_count: 0,
+        status: "Active",
+      };
+      await openDaemonSession(client, info);
+    } catch {
+      // Best-effort; the badge stays so the user can retry.
+    }
+  };
   // Workspace root of the ACTIVE session (worktree, else project path, else
   // the main project) — shows which checkout a turn will land in.
   const { root: workRoot } = useWorkspaceRoot(client);
@@ -78,6 +106,22 @@ export function StatusBar({ client }: { client: DaemonClient }) {
         <span className="rounded-sm bg-warning/20 px-1 text-warning">
           {pendingApprovals} approval{pendingApprovals > 1 ? "s" : ""}
         </span>
+      )}
+      {unmatchedCount > 0 && (
+        <button
+          type="button"
+          className="rounded-sm bg-warning/20 px-1 text-warning"
+          title={
+            unmatchedSessionIds
+              ? `Prompts waiting in other sessions: ${unmatchedSessionIds}`
+              : "Prompts waiting in other sessions"
+          }
+          onClick={() => {
+            if (firstUnmatchedSession) void openUnmatched(firstUnmatchedSession);
+          }}
+        >
+          {unmatchedCount} waiting in other session{unmatchedCount > 1 ? "s" : ""}
+        </button>
       )}
       {workRoot && (
         // Full worktree paths overflow the narrow phone status bar (<md);

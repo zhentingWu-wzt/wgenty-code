@@ -49,6 +49,14 @@ pub trait Tool: Send + Sync {
         false
     }
 
+    /// Whether *this specific call* is read-only. Defaults to the tool-level
+    /// [`is_read_only`](Self::is_read_only) classification; only tools with an
+    /// internal classifier override it (e.g. `run_shell_command` accepts a
+    /// single provably read-only command in Propose mode).
+    fn is_read_only_call(&self, _args: &serde_json::Value) -> bool {
+        self.is_read_only()
+    }
+
     /// Whether this tool requires explicit user confirmation before execution.
     /// External MCP tools use this when the client cannot prove they are
     /// read-only; built-in tools retain their existing specialized policies.

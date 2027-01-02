@@ -471,15 +471,23 @@ pub(crate) fn spawn_session_event_reader_with_prelude(
 /// `AppEvent`s:
 /// - `progress` -> [`AppEvent::SubagentTraceProgress`] (live subagent-tree
 ///   update; applied via `upsert` in server-side mode).
-/// - `permission_pending` / `question_pending` -> server-side popup.
+/// - `permission_pending` / `question_pending` -> server-side popup, but ONLY
+///   when the event belongs to `current_session`: the trace hub is
+///   process-global, so another session's ask must never interrupt the
+///   conversation the user is looking at.
 /// - `permission_resolved` / `question_resolved` -> dismiss the matching
 ///   popup (multi-device sync: another device resolved it).
-fn trace_event_to_app_events(ev: TraceEvent) -> Vec<AppEvent> {
+fn trace_event_to_app_events(ev: TraceEvent, current_session: &str) -> Vec<AppEvent> {
     match ev.kind {
         TraceEventKind::Progress | TraceEventKind::ReasoningDelta => {
             vec![AppEvent::SubagentTraceProgress(Box::new(
                 trace_event_to_progress(&ev),
             ))]
+        }
+        TraceEventKind::PermissionPending | TraceEventKind::QuestionPending
+            if ev.session_id != current_session =>
+        {
+            vec![]
         }
         TraceEventKind::PermissionPending => ev
             .permission
@@ -622,7 +630,7 @@ pub(crate) fn spawn_trace_event_reader(
             match lines.next().await {
                 Some(Ok(json_str)) => match serde_json::from_str::<TraceEvent>(&json_str) {
                     Ok(ev) => {
-                        for app_ev in trace_event_to_app_events(ev) {
+                        for app_ev in trace_event_to_app_events(ev, &session_id) {
                             if event_tx.send(app_ev).is_err() {
                                 return;
                             }
@@ -1451,7 +1459,7 @@ mod tests {
 
     #[test]
     fn trace_progress_maps_to_subagent_trace_progress() {
-        let apps = trace_event_to_app_events(trace_ev(TraceEventKind::Progress));
+        let apps = trace_event_to_app_events(trace_ev(TraceEventKind::Progress), "s");
         assert_eq!(apps.len(), 1);
         match &apps[0] {
             AppEvent::SubagentTraceProgress(p) => {
@@ -1479,7 +1487,7 @@ mod tests {
         // 透传，否则 TUI server-side 的回执队列永远为空。
         let mut ev = trace_ev(TraceEventKind::Progress);
         ev.consumed_message_ids = vec!["m-1".into(), "m-2".into()];
-        let apps = trace_event_to_app_events(ev);
+        let apps = trace_event_to_app_events(ev, "s");
         match &apps[0] {
             AppEvent::SubagentTraceProgress(p) => {
                 assert_eq!(p.consumed_message_ids, vec!["m-1", "m-2"]);
@@ -1492,7 +1500,7 @@ mod tests {
     fn trace_progress_current_params_json_serialized_to_string() {
         let mut ev = trace_ev(TraceEventKind::Progress);
         ev.current_params = Some(serde_json::json!({"path": "a.rs"}));
-        let apps = trace_event_to_app_events(ev);
+        let apps = trace_event_to_app_events(ev, "s");
         match &apps[0] {
             AppEvent::SubagentTraceProgress(p) => {
                 // Non-string JSON is stringified for the summary field.
@@ -1506,7 +1514,7 @@ mod tests {
     fn trace_progress_unknown_status_falls_back_to_running() {
         let mut ev = trace_ev(TraceEventKind::Progress);
         ev.status = "BogusVariant".into();
-        let apps = trace_event_to_app_events(ev);
+        let apps = trace_event_to_app_events(ev, "s");
         match &apps[0] {
             AppEvent::SubagentTraceProgress(p) => {
                 assert_eq!(p.status, SubagentStatus::Running);
@@ -1531,7 +1539,7 @@ mod tests {
             score: Some(0.42),
             returned_to_session: true,
         });
-        let apps = trace_event_to_app_events(ev);
+        let apps = trace_event_to_app_events(ev, "s");
         match &apps[0] {
             AppEvent::SubagentTraceProgress(p) => {
                 let mr = p
@@ -1556,7 +1564,7 @@ mod tests {
 
     #[test]
     fn trace_progress_passthrough_model_routing_none() {
-        let apps = trace_event_to_app_events(trace_ev(TraceEventKind::Progress));
+        let apps = trace_event_to_app_events(trace_ev(TraceEventKind::Progress), "s");
         match &apps[0] {
             AppEvent::SubagentTraceProgress(p) => {
                 assert!(
@@ -1567,6 +1575,60 @@ mod tests {
             }
             other => panic!("expected SubagentTraceProgress, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn foreign_session_permission_prompt_does_not_pop_up() {
+        // P1a: the trace hub is process-global. A prompt belonging to another
+        // session must not interrupt the current conversation.
+        let mut foreign = trace_ev(TraceEventKind::PermissionPending);
+        foreign.session_id = "other-session".into();
+        foreign.permission = Some(
+            crate::teams::permission_bridge::StructuredApproval::policy_ask(
+                "req-x",
+                "other-session",
+                "run_shell_command",
+                "not in rules",
+                "command:ls",
+            ),
+        );
+        assert!(
+            trace_event_to_app_events(foreign, "current-session").is_empty(),
+            "foreign session's permission must not pop up"
+        );
+
+        let mut foreign_question = trace_ev(TraceEventKind::QuestionPending);
+        foreign_question.session_id = "other-session".into();
+        foreign_question.question = Some(
+            crate::daemon::interaction_bridge::QuestionPayload::from_args(
+                &serde_json::json!({"question": "q", "options": []}),
+                "other-session",
+            ),
+        );
+        assert!(
+            trace_event_to_app_events(foreign_question, "current-session").is_empty(),
+            "foreign session's question must not pop up"
+        );
+    }
+
+    #[test]
+    fn current_session_permission_prompt_pops_up() {
+        let mut own = trace_ev(TraceEventKind::PermissionPending);
+        own.session_id = "current-session".into();
+        own.permission = Some(
+            crate::teams::permission_bridge::StructuredApproval::policy_ask(
+                "req-own",
+                "current-session",
+                "run_shell_command",
+                "not in rules",
+                "command:ls",
+            ),
+        );
+        let apps = trace_event_to_app_events(own, "current-session");
+        assert!(
+            matches!(apps.as_slice(), [AppEvent::ServerPermissionRequired { request_id, .. }] if request_id == "req-own"),
+            "current session's permission must pop up, got {apps:?}"
+        );
     }
 
     #[test]

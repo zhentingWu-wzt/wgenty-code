@@ -142,6 +142,11 @@ pub struct PendingSubagentPermission {
     pub policy_reason: String,
     pub session_rule: String,
     pub human_summary: String,
+    /// Root session id this approval belongs to: `from` for root-tool asks,
+    /// reverse-resolved from `subagent_progress` for subagent asks (where
+    /// `from` is the subagent agent id). `None` when it cannot be resolved.
+    #[serde(default)]
+    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]

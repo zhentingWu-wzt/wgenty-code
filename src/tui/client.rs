@@ -1700,6 +1700,10 @@ pub struct PendingSubagentPermission {
     pub policy_reason: String,
     pub session_rule: String,
     pub human_summary: String,
+    /// Owning root session id (server-resolved). `None` when the daemon could
+    /// not attribute the approval — callers fall back to `from`.
+    #[serde(default)]
+    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

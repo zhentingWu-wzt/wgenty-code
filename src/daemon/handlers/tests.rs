@@ -8427,3 +8427,104 @@ async fn set_session_mode_internal_maps_propose_to_unattended_profile() {
     assert_eq!(entry.root_mode, crate::config::RootPermissionMode::Propose);
     assert_eq!(entry.effective_mode, crate::sandbox::EffectiveMode::Propose);
 }
+
+/// P1a: pending approvals expose the owning root session so clients never have
+/// to guess which conversation a prompt belongs to.
+#[tokio::test]
+async fn pending_permissions_report_root_session_for_root_and_subagent_asks() {
+    use crate::teams::permission_bridge::StructuredApproval;
+
+    let (state, _temp) = test_app_state_default().await;
+    let state = Arc::new(state);
+    let (_health, mut app) =
+        crate::daemon::routes::create_routers(state.clone(), "test-token".to_string());
+
+    // Root-tool ask: `from` IS the session id.
+    let root_ask = StructuredApproval::policy_ask(
+        "req-root",
+        "sess-root",
+        "run_shell_command",
+        "not in rules",
+        "command:ls",
+    );
+    // Subagent ask: `from` is the child agent id; the owning root session is
+    // carried explicitly (and also discoverable via subagent_progress).
+    let mut sub_ask = StructuredApproval::policy_ask(
+        "req-sub",
+        "agent-child",
+        "run_shell_command",
+        "not in rules",
+        "command:ls",
+    );
+    sub_ask.root_session_id = Some("sess-sub".to_string());
+    // Legacy subagent ask without `root_session_id`: resolved via progress map.
+    let legacy_ask = StructuredApproval::policy_ask(
+        "req-legacy",
+        "agent-legacy",
+        "file_write",
+        "outside workspace",
+        "path:/tmp/x",
+    );
+    state.subagent_progress.write().await.insert(
+        "sess-legacy".to_string(),
+        std::collections::HashMap::from([(
+            "agent-legacy".to_string(),
+            crate::progress::SubagentProgress {
+                node_id: "agent-legacy".to_string(),
+                parent_id: None,
+                label: "legacy".to_string(),
+                status: crate::progress::SubagentStatus::Running,
+                round: None,
+                max_rounds: None,
+                current_tool: None,
+                current_params: None,
+                action_log: Vec::new(),
+                text_snapshot: None,
+                started_at: 0,
+                elapsed_ms: 0,
+                metadata: None,
+                progress_delta: None,
+                token_budget_k: None,
+                cumulative_tokens: 0,
+                error_details: None,
+                events: Vec::new(),
+                messages: Vec::new(),
+                consumed_message_ids: Vec::new(),
+                text_delta: None,
+                reasoning_delta: None,
+                llm_phase: None,
+                model_routing: None,
+            },
+        )]),
+    );
+
+    for ask in [root_ask, sub_ask, legacy_ask] {
+        let bridge = Arc::clone(&state.permission_bridge);
+        tokio::spawn(async move {
+            let _ = bridge.request_indefinite(ask).await;
+        });
+    }
+    for _ in 0..200 {
+        if state.permission_bridge.pending().await.len() == 3 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+
+    let (status, body) = get_json(&mut app, "/api/v1/tools/pending-permissions").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let pending = body["pending"].as_array().expect("pending array");
+    assert_eq!(pending.len(), 3, "{body}");
+    let by_request = |id: &str| -> String {
+        pending
+            .iter()
+            .find(|p| p["request_id"] == id)
+            .unwrap_or_else(|| panic!("missing {id} in {pending:?}"))["session_id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{id} session_id missing"))
+            .to_string()
+    };
+    assert_eq!(by_request("req-root"), "sess-root");
+    assert_eq!(by_request("req-sub"), "sess-sub");
+    assert_eq!(by_request("req-legacy"), "sess-legacy");
+}

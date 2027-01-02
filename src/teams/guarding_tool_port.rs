@@ -371,6 +371,10 @@ impl<'a> GuardingToolPort<'a> {
             perm.reason.clone(),
             perm.session_rule.clone(),
         );
+        // `from` is the child agent id; carry the owning root session so UIs
+        // route this prompt to the conversation the subagent belongs to
+        // instead of showing it on an unrelated session.
+        approval.root_session_id = Some(self.permission.root_session_id.clone());
         // Prefer path-shaped session rules as paths for structured consumers.
         if let Some(path) = perm.session_rule.strip_prefix("path:") {
             approval.paths = vec![path.to_string()];
@@ -511,6 +515,7 @@ impl ToolPort for GuardingToolPort<'_> {
             crate::permissions::propose_gate(
                 self.permission.effective_mode,
                 tool.as_deref(),
+                &req.arguments,
                 cache_hit,
             )
         };

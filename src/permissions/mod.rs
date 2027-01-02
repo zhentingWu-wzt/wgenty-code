@@ -6,6 +6,7 @@
 pub mod mode_store;
 pub mod policy;
 pub mod propose;
+pub mod shell_readonly;
 
 pub use mode_store::{PermissionModeEntry, PermissionModeStore};
 pub use policy::{PermissionRequest, PolicyDecision, ToolPermissionPolicy};
@@ -14,3 +15,4 @@ pub use propose::{
     propose_gate, propose_permission_request, propose_rule_matches, ProposeApprovalCache,
     ProposeDecision, ProposeScope, PROPOSE_RULE_PREFIX,
 };
+pub use shell_readonly::is_read_only_shell_command;

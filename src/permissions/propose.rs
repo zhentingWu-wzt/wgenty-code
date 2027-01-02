@@ -41,12 +41,16 @@ pub enum ProposeDecision {
 
 /// Decide whether a tool call must be escalated before policy runs.
 ///
-/// Order: mode → read-only → cache. `tool == None` (unknown tool) bypasses:
+/// Order: mode → read-only → cache. The read-only check is per-call
+/// ([`Tool::is_read_only_call`]): a tool may accept a specific read-only call
+/// (e.g. `run_shell_command` running `git status`) while still asking for
+/// mutating calls. `tool == None` (unknown tool) bypasses:
 /// `validate_tool_call_shared` already returns `Allow` for unknown tools and
 /// the registry returns not-found, unchanged behaviour.
 pub fn propose_gate(
     mode: EffectiveMode,
     tool: Option<&dyn Tool>,
+    args: &serde_json::Value,
     cache_hit: bool,
 ) -> ProposeDecision {
     if mode != EffectiveMode::Propose {
@@ -55,7 +59,7 @@ pub fn propose_gate(
     let Some(tool) = tool else {
         return ProposeDecision::Bypass;
     };
-    if tool.is_read_only() || cache_hit {
+    if tool.is_read_only_call(args) || cache_hit {
         ProposeDecision::Bypass
     } else {
         ProposeDecision::ForceAsk
@@ -405,6 +409,9 @@ mod tests {
 
     struct ReadOnly;
     struct WriteOnly;
+    /// Shell-like fake: tool-level non-read-only, per-call read-only only for
+    /// the literal command `"ls"`.
+    struct ConditionalShell;
 
     #[async_trait]
     impl Tool for ReadOnly {
@@ -441,28 +448,73 @@ mod tests {
         }
     }
 
+    #[async_trait]
+    impl Tool for ConditionalShell {
+        fn name(&self) -> &str {
+            "run_shell_command"
+        }
+        fn description(&self) -> &str {
+            ""
+        }
+        fn input_schema(&self) -> serde_json::Value {
+            serde_json::json!({"type":"object"})
+        }
+        fn is_read_only_call(&self, args: &serde_json::Value) -> bool {
+            args.get("command").and_then(serde_json::Value::as_str) == Some("ls")
+        }
+        async fn execute(&self, _input: serde_json::Value) -> Result<ToolOutput, ToolError> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn gate_uses_the_per_call_read_only_classification() {
+        let shell = ConditionalShell;
+        assert_eq!(
+            propose_gate(
+                EffectiveMode::Propose,
+                Some(&shell),
+                &serde_json::json!({"command": "ls"}),
+                false,
+            ),
+            ProposeDecision::Bypass,
+            "a read-only call of a shell tool must bypass the Propose gate"
+        );
+        assert_eq!(
+            propose_gate(
+                EffectiveMode::Propose,
+                Some(&shell),
+                &serde_json::json!({"command": "rm -rf x"}),
+                false,
+            ),
+            ProposeDecision::ForceAsk,
+            "a mutating call of the same tool must still ask"
+        );
+    }
+
     #[test]
     fn gate_forces_ask_only_for_non_read_only_in_propose() {
         let ro = ReadOnly;
         let wr = WriteOnly;
+        let empty = serde_json::json!({});
         assert_eq!(
-            propose_gate(EffectiveMode::Propose, Some(&ro), false),
+            propose_gate(EffectiveMode::Propose, Some(&ro), &empty, false),
             ProposeDecision::Bypass
         );
         assert_eq!(
-            propose_gate(EffectiveMode::Propose, Some(&wr), false),
+            propose_gate(EffectiveMode::Propose, Some(&wr), &empty, false),
             ProposeDecision::ForceAsk
         );
         assert_eq!(
-            propose_gate(EffectiveMode::Normal, Some(&wr), false),
+            propose_gate(EffectiveMode::Normal, Some(&wr), &empty, false),
             ProposeDecision::Bypass
         );
         assert_eq!(
-            propose_gate(EffectiveMode::Plan, Some(&wr), false),
+            propose_gate(EffectiveMode::Plan, Some(&wr), &empty, false),
             ProposeDecision::Bypass
         );
         assert_eq!(
-            propose_gate(EffectiveMode::Propose, None, false),
+            propose_gate(EffectiveMode::Propose, None, &empty, false),
             ProposeDecision::Bypass
         );
     }
@@ -486,13 +538,14 @@ mod tests {
     #[test]
     fn gate_downgrades_to_bypass_on_cache_hit() {
         let wr = WriteOnly;
+        let empty = serde_json::json!({});
         assert_eq!(
-            propose_gate(EffectiveMode::Propose, Some(&wr), true),
+            propose_gate(EffectiveMode::Propose, Some(&wr), &empty, true),
             ProposeDecision::Bypass
         );
         // Mode is checked before the cache: a hit never leaks into other modes.
         assert_eq!(
-            propose_gate(EffectiveMode::Normal, Some(&wr), true),
+            propose_gate(EffectiveMode::Normal, Some(&wr), &empty, true),
             ProposeDecision::Bypass
         );
     }
@@ -577,10 +630,12 @@ mod tests {
             "project B must not reuse project A's approval"
         );
         let tool = WriteOnly;
+        let args = serde_json::json!({"path":"notes.txt","content":"x"});
         assert_eq!(
             propose_gate(
                 EffectiveMode::Propose,
                 Some(&tool),
+                &args,
                 cache.contains(&project_b_key),
             ),
             ProposeDecision::ForceAsk,
@@ -602,10 +657,12 @@ mod tests {
         let worktree_key = cache_key_scoped(&worktree, "file_write", &args);
         assert!(!cache.contains(&worktree_key));
         let tool = WriteOnly;
+        let args = serde_json::json!({"path":"notes.txt","content":"x"});
         assert_eq!(
             propose_gate(
                 EffectiveMode::Propose,
                 Some(&tool),
+                &args,
                 cache.contains(&worktree_key),
             ),
             ProposeDecision::ForceAsk,
@@ -615,6 +672,7 @@ mod tests {
             propose_gate(
                 EffectiveMode::Propose,
                 Some(&tool),
+                &args,
                 cache.contains(&cache_key_scoped(&main_root, "file_write", &args)),
             ),
             ProposeDecision::Bypass,
