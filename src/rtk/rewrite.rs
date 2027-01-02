@@ -360,6 +360,11 @@ fn classify(tokens: &[Token]) -> Option<CommandKind> {
         "curl" => CommandKind::Curl,
         "wget" => CommandKind::Wget,
         "golangci-lint" => CommandKind::GolangciLint,
+        "playwright" => match args.next().map(|t| t.value.as_str()) {
+            None => CommandKind::PlaywrightTest,
+            Some("test") => CommandKind::PlaywrightTest,
+            _ => return None,
+        },
         "sqlfluff" => CommandKind::Sqlfluff,
         "prisma" => match args.next().map(|t| t.value.as_str()) {
             Some("generate") => CommandKind::PrismaGenerate,
@@ -401,6 +406,7 @@ fn classify(tokens: &[Token]) -> Option<CommandKind> {
             }
         }
     };
+
     // Any remaining token that is not a plain word (pipe, redirect) vetoes.
     if args.any(|t| t.kind != TokenKind::Arg) {
         return None;
@@ -615,6 +621,19 @@ fn build_execution_args(
             argv.push("json".to_string());
             adjusted = true;
             adjustment_reason = Some("structured aws output".to_string());
+        }
+    }
+
+    // `docker ps`: request JSON lines only when the user did not choose --format.
+    if kind == CommandKind::DockerPs {
+        let has_format = argv
+            .iter()
+            .any(|arg| arg == "--format" || arg.starts_with("--format="));
+        if !has_format {
+            argv.push("--format".to_string());
+            argv.push("json".to_string());
+            adjusted = true;
+            adjustment_reason = Some("structured docker ps output".to_string());
         }
     }
 
@@ -889,6 +908,10 @@ pub(crate) mod tests {
             kinds(&plan_of("golangci-lint run")),
             [CommandKind::GolangciLint]
         );
+        assert_eq!(
+            kinds(&plan_of("playwright test")),
+            [CommandKind::PlaywrightTest]
+        );
         let kubectl = plan_of("kubectl get pods");
         assert!(kubectl.adjusted);
         assert_eq!(kubectl.final_command, "kubectl get pods -o json");
@@ -900,6 +923,11 @@ pub(crate) mod tests {
         let aws = plan_of("aws s3 ls");
         assert!(aws.adjusted);
         assert_eq!(aws.final_command, "aws s3 ls --output json");
+        let docker = plan_of("docker ps -a");
+        assert!(docker.adjusted);
+        assert_eq!(docker.final_command, "docker ps -a --format json");
+        let docker_custom = plan_of("docker ps --format table");
+        assert!(!docker_custom.adjusted);
         assert!(plan("go run .").is_none());
     }
 

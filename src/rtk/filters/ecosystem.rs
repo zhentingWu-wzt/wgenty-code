@@ -726,6 +726,46 @@ fn compact_ports(ports: &str) -> String {
 /// Filter `docker ps` default table output without re-running docker.
 pub(crate) fn filter_docker_ps_output(output: &str) -> String {
     let clean = strip_ansi(output);
+    // `--format json` emits one JSON object per line (NDJSON).
+    if clean.trim_start().starts_with('{') {
+        let mut containers = Vec::new();
+        for line in clean.lines() {
+            let trimmed = line.trim();
+            if !trimmed.starts_with('{') {
+                continue;
+            }
+            let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+                continue;
+            };
+            let id = value["ID"]
+                .as_str()
+                .or_else(|| value["Id"].as_str())
+                .unwrap_or("?");
+            let image = value["Image"].as_str().unwrap_or("?");
+            let names = value["Names"]
+                .as_str()
+                .or_else(|| value["Name"].as_str())
+                .unwrap_or("?");
+            let status = value["Status"].as_str().unwrap_or("?");
+            let short_image = image.rsplit('/').next().unwrap_or(image);
+            let id_short = &id[..id.len().min(12)];
+            containers.push(format!(
+                "  {id_short} {} ({short_image}) {status}",
+                names.split(',').next().unwrap_or(names)
+            ));
+        }
+        if !containers.is_empty() {
+            let mut result = format!("[docker] {} containers:", containers.len());
+            for line in containers.iter().take(20) {
+                result.push('\n');
+                result.push_str(line);
+            }
+            if containers.len() > 20 {
+                result.push_str(&format!("\n  … +{} more", containers.len() - 20));
+            }
+            return result;
+        }
+    }
     let lines: Vec<&str> = clean
         .lines()
         .filter(|line| !line.trim().is_empty())
@@ -1772,6 +1812,131 @@ pub(crate) fn filter_golangci_json(output: &str) -> String {
     result
 }
 
+// ── Playwright ──────────────────────────────────────────────────────────
+
+#[derive(Debug, Deserialize)]
+struct PlaywrightStats {
+    #[serde(default)]
+    expected: usize,
+    #[serde(default)]
+    unexpected: usize,
+    #[serde(default)]
+    skipped: usize,
+    #[serde(default)]
+    duration: f64,
+}
+
+#[derive(Debug, Deserialize)]
+struct PlaywrightSuite {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    file: Option<String>,
+    #[serde(default)]
+    specs: Vec<PlaywrightSpec>,
+    #[serde(default)]
+    suites: Vec<PlaywrightSuite>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PlaywrightSpec {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    ok: bool,
+    #[serde(default)]
+    tests: Vec<PlaywrightExecution>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PlaywrightExecution {
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    results: Vec<PlaywrightAttempt>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PlaywrightAttempt {
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    errors: Vec<PlaywrightError>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PlaywrightError {
+    #[serde(default)]
+    message: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct PlaywrightJson {
+    stats: PlaywrightStats,
+    #[serde(default)]
+    suites: Vec<PlaywrightSuite>,
+}
+
+fn collect_playwright_failures(
+    suites: &[PlaywrightSuite],
+    failures: &mut Vec<(String, String, String)>,
+) {
+    for suite in suites {
+        let file = suite.file.clone().unwrap_or_else(|| suite.title.clone());
+        for spec in &suite.specs {
+            if !spec.ok {
+                let message = spec
+                    .tests
+                    .iter()
+                    .find(|test| test.status == "unexpected")
+                    .and_then(|test| {
+                        test.results
+                            .iter()
+                            .find(|result| result.status == "failed" || result.status == "timedOut")
+                    })
+                    .and_then(|attempt| attempt.errors.first())
+                    .map(|error| error.message.clone())
+                    .unwrap_or_else(|| "Test failed".to_string());
+                failures.push((spec.title.clone(), file.clone(), message));
+            }
+        }
+        collect_playwright_failures(&suite.suites, failures);
+    }
+}
+
+/// Filter Playwright `--reporter=json` output when the caller already requested it.
+pub(crate) fn filter_playwright_json(output: &str) -> String {
+    let Ok(json) = serde_json::from_str::<PlaywrightJson>(output.trim_start_matches('\u{feff}'))
+    else {
+        return output.trim().to_string();
+    };
+    let mut failures = Vec::new();
+    collect_playwright_failures(&json.suites, &mut failures);
+    let total = json.stats.expected + json.stats.unexpected + json.stats.skipped;
+    let mut result = format!(
+        "Playwright: {} passed, {} failed, {} skipped ({} total)",
+        json.stats.expected, json.stats.unexpected, json.stats.skipped, total
+    );
+    if json.stats.duration > 0.0 {
+        result.push_str(&format!(" in {}ms", json.stats.duration as u64));
+    }
+    for (title, file, message) in failures.iter().take(CAP_WARNINGS) {
+        result.push_str(&format!("\n  ✗ {} [{}]", title, short_path(file)));
+        if !message.is_empty() {
+            let first_line = message.lines().next().unwrap_or("");
+            result.push_str(&format!("\n    {}", truncate(first_line, 100)));
+        }
+    }
+    if failures.len() > CAP_WARNINGS {
+        result.push_str(&format!(
+            "
+  … +{} more failures",
+            failures.len() - CAP_WARNINGS
+        ));
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1843,6 +2008,11 @@ mod tests {
     fn docker_ps_table_is_compacted() {
         let output = "CONTAINER ID   IMAGE          COMMAND   CREATED      STATUS          PORTS     NAMES\nabc123def456   nginx:latest   nginx     2 hours ago  Up 2 hours      80/tcp    web\n";
         let filtered = filter_docker_ps_output(output);
+        assert!(filtered.contains("[docker] 1 containers"));
+        assert!(filtered.contains("abc123def456"));
+        assert!(filtered.contains("web"));
+        let json = "{\"ID\":\"abc123def456\",\"Image\":\"nginx:latest\",\"Names\":\"web\",\"Status\":\"Up 2 hours\"}\n";
+        let filtered = filter_docker_ps_output(json);
         assert!(filtered.contains("[docker] 1 containers"));
         assert!(filtered.contains("abc123def456"));
         assert!(filtered.contains("web"));
@@ -2006,5 +2176,15 @@ Run completed in 3 seconds.
         assert!(filtered.contains("golangci-lint: 2 issues in 1 files"));
         assert!(filtered.contains("errcheck (2x)"));
         assert!(filtered.contains("a.go"));
+    }
+
+    #[test]
+    fn playwright_json_reports_stats_and_failures() {
+        let output = r#"{"stats":{"expected":2,"unexpected":1,"skipped":0,"duration":3519.7},"suites":[{"title":"auth","specs":[{"title":"logs in","ok":false,"tests":[{"status":"unexpected","results":[{"status":"failed","errors":[{"message":"Expected 200, got 500"}]}]}]}]}]}"#;
+        let filtered = filter_playwright_json(output);
+        assert!(filtered.contains("Playwright: 2 passed, 1 failed, 0 skipped (3 total)"));
+        assert!(filtered.contains("3519ms"));
+        assert!(filtered.contains("logs in"));
+        assert!(filtered.contains("Expected 200, got 500"));
     }
 }

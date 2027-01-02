@@ -44,6 +44,12 @@ BUSL-1.1 engine is used.
 - Interactive sessions: intermediate `start_shell_session` chunks strip ANSI
   and carriage-return progress redraws only, without touching buffered bytes
   or offsets; completed chunks use the full native filter.
+- Playwright: JSON reporter output (stats + failures) is formatted when the
+  caller already requested JSON; no `--reporter=json` injection in this batch.
+- Docker `ps`: `--format json` is planned only when the user did not choose
+  `--format`; NDJSON output is parsed and compacted.
+- Native glob/list_files/view tools remain unchanged because they already
+  enforce their own result bounds and pagination semantics.
 - Data/cloud: `psql` table compaction and AWS CLI JSON output.
 - Containers: `docker ps`/`docker images` table compaction and `kubectl`
   JSON/table compaction.

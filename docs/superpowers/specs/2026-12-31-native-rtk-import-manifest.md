@@ -43,6 +43,7 @@ CLI installer, or `engine/` code. No BUSL-1.1 source is included.
 | `src/cmds/cloud/container.rs` (`kubectl`) | `src/rtk/plan.rs`, `src/rtk/rewrite.rs` | adapted | Attested `kubectl get ... -o json` injection when no output format is given; validated by `validate_plan`. |
 | `src/cmds/git/glab_cmd.rs` (list) | `src/rtk/plan.rs`, `src/rtk/rewrite.rs` | adapted | Attested `glab ... list -F json` injection when no output format is given. |
 | `src/cmds/cloud/aws_cmd.rs` (output) | `src/rtk/plan.rs`, `src/rtk/rewrite.rs` | adapted | Attested `aws ... --output json` injection when no output format is given. |
+| `src/cmds/js/playwright_cmd.rs` | `src/rtk/filters/ecosystem.rs` | adapted | Pure Playwright JSON reporter stats/failure formatting; no reporter flag injection. |
 | `src/core/filter.rs` (JSON portion used by `file_read`) | `src/rtk/filters/system.rs`, `src/tools/filesystem/file_read.rs` | adapted | Full-file `.json` reads can use compact/recall behavior; ranged reads and non-JSON files stay unchanged. |
 
 The remaining Rust modules in `src/rtk/` (`config`, `plan`, `execute`, `recall`,
