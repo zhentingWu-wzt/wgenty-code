@@ -347,6 +347,16 @@ fn classify(tokens: &[Token]) -> Option<CommandKind> {
             }
         }
         "glab" => CommandKind::Glab,
+        "bun" => match args.next().map(|t| t.value.as_str()) {
+            Some("pm") => match args.next().map(|t| t.value.as_str()) {
+                Some("ls") => CommandKind::BunPmLs,
+                _ => return None,
+            },
+            Some("install" | "add" | "remove") | None => CommandKind::BunPkg,
+            _ => return None,
+        },
+        "curl" => CommandKind::Curl,
+        "sqlfluff" => CommandKind::Sqlfluff,
         _ => {
             let source = match tokens.first() {
                 Some(first) if tokens.len() > 1 => {
@@ -751,6 +761,13 @@ pub(crate) mod tests {
         );
         assert_eq!(kinds(&plan_of("gh pr status")), [CommandKind::GhStatus]);
         assert_eq!(kinds(&plan_of("glab mr list")), [CommandKind::Glab]);
+        assert_eq!(kinds(&plan_of("bun install")), [CommandKind::BunPkg]);
+        assert_eq!(kinds(&plan_of("bun pm ls")), [CommandKind::BunPmLs]);
+        assert_eq!(
+            kinds(&plan_of("curl https://example.com")),
+            [CommandKind::Curl]
+        );
+        assert_eq!(kinds(&plan_of("sqlfluff lint")), [CommandKind::Sqlfluff]);
         assert!(plan("go run .").is_none());
     }
 

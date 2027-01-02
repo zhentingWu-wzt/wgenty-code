@@ -179,6 +179,10 @@ pub fn filter(
         CommandKind::GhRunList => ecosystem_filter::filter_gh_run_list(&raw.stdout),
         CommandKind::GhStatus => ecosystem_filter::filter_gh_status_output(&input),
         CommandKind::Glab => ecosystem_filter::filter_glab_list_output(&input),
+        CommandKind::BunPkg => ecosystem_filter::filter_bun_pkg(&input),
+        CommandKind::BunPmLs => ecosystem_filter::filter_bun_pm_ls(&input),
+        CommandKind::Curl => ecosystem_filter::filter_curl_output(&input),
+        CommandKind::Sqlfluff => ecosystem_filter::filter_sqlfluff_lint_json(&input),
     };
     if filtered.trim().is_empty() {
         return None;

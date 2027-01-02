@@ -4,6 +4,7 @@
 //! existing output and do not inject flags or probe the environment.
 
 use regex::Regex;
+use serde::Deserialize;
 use serde_json::Value;
 use std::sync::LazyLock;
 
@@ -1295,6 +1296,177 @@ pub(crate) fn filter_glab_list_output(output: &str) -> String {
         lines.join("\n")
     }
 }
+// ── bun ─────────────────────────────────────────────────────────────────
+
+/// Filter `bun install`/`bun add`/`bun remove` output.
+pub(crate) fn filter_bun_pkg(output: &str) -> String {
+    let cleaned = strip_ansi(output);
+    let mut result = Vec::new();
+    for line in cleaned.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed == "Resolving dependencies" || trimmed.starts_with("Resolved, downloaded") {
+            continue;
+        }
+        if (trimmed.starts_with("bun install v")
+            || trimmed.starts_with("bun add v")
+            || trimmed.starts_with("bun remove v"))
+            && trimmed.split_whitespace().count() <= 4
+        {
+            continue;
+        }
+        result.push(line);
+    }
+    if result.is_empty() {
+        "ok".to_string()
+    } else {
+        result.join("\n")
+    }
+}
+
+/// Filter `bun pm ls` output: JSON, tree rows, or bounded text fallback.
+pub(crate) fn filter_bun_pm_ls(output: &str) -> String {
+    if let Ok(map) = serde_json::from_str::<serde_json::Map<String, Value>>(output) {
+        let mut entries = Vec::new();
+        for (name, pkg) in &map {
+            let version = pkg["version"].as_str().unwrap_or("?");
+            entries.push(format!("{name}@{version}"));
+        }
+        entries.sort();
+        if !entries.is_empty() {
+            return format!("{} deps\n{}", entries.len(), entries.join("\n"));
+        }
+    }
+    let cleaned = strip_ansi(output);
+    let tree: Vec<&str> = cleaned
+        .lines()
+        .filter(|line| {
+            let trimmed = line.trim_start();
+            trimmed.starts_with('\u{251c}')
+                || trimmed.starts_with('\u{2514}')
+                || trimmed.starts_with('\u{2502}')
+        })
+        .map(|line| {
+            line.trim_start_matches(['\u{251c}', '\u{2514}', '\u{2502}', '\u{2500}', ' '])
+                .trim_end()
+        })
+        .filter(|entry| !entry.is_empty())
+        .collect();
+    if !tree.is_empty() {
+        let mut entries = tree;
+        entries.sort_unstable();
+        entries.dedup();
+        return format!("{} deps\n{}", entries.len(), entries.join("\n"));
+    }
+    let lines: Vec<&str> = cleaned
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    truncate(&lines.join("\n"), 500)
+}
+
+/// Filter `curl` output conservatively: JSON/binary/short bodies pass through;
+/// only long non-JSON text responses are condensed.
+pub(crate) fn filter_curl_output(output: &str) -> String {
+    let trimmed = output.trim();
+    let looks_like_json = (trimmed.starts_with('{') && trimmed.ends_with('}'))
+        || (trimmed.starts_with('[') && trimmed.ends_with(']'))
+        || (trimmed.starts_with('"') && trimmed.ends_with('"'));
+    if looks_like_json || trimmed.len() < 500 {
+        return trimmed.to_string();
+    }
+    let mut end = 500usize.min(output.len());
+    while end > 0 && !output.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}... ({} bytes total)", &output[..end], output.len())
+}
+
+// ── sqlfluff ────────────────────────────────────────────────────────────
+
+#[derive(Debug, Deserialize)]
+struct SqlfluffFile {
+    #[serde(default)]
+    filepath: String,
+    #[serde(default)]
+    violations: Vec<SqlfluffViolation>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SqlfluffViolation {
+    #[serde(default)]
+    line_no: Option<u64>,
+    #[serde(default)]
+    line_pos: Option<u64>,
+    #[serde(default)]
+    code: String,
+    #[serde(default)]
+    description: String,
+}
+
+/// Filter `sqlfluff lint --format json` output.
+pub(crate) fn filter_sqlfluff_lint_json(output: &str) -> String {
+    let Ok(files) = serde_json::from_str::<Vec<SqlfluffFile>>(output) else {
+        return output.trim().to_string();
+    };
+    let total: usize = files.iter().map(|file| file.violations.len()).sum();
+    if total == 0 {
+        return "SQLFluff: No violations found".to_string();
+    }
+    let mut by_rule: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for file in &files {
+        for violation in &file.violations {
+            *by_rule.entry(violation.code.clone()).or_insert(0) += 1;
+        }
+    }
+    let mut rules: Vec<_> = by_rule.into_iter().collect();
+    rules.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let mut result = format!("SQLFluff: {total} violations in {} files", files.len());
+    result.push_str("\nTop rules:");
+    for (code, count) in rules.iter().take(CAP_WARNINGS) {
+        result.push_str(&format!("\n  {code} ({count}x)"));
+    }
+    let mut offending: Vec<(&SqlfluffFile, usize)> = files
+        .iter()
+        .map(|file| (file, file.violations.len()))
+        .filter(|(_, count)| *count > 0)
+        .collect();
+    offending.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.filepath.cmp(&b.0.filepath)));
+    for (file, count) in offending.iter().take(CAP_WARNINGS) {
+        result.push_str(&format!(
+            "\n  {} ({count} violations)",
+            short_path(&file.filepath)
+        ));
+    }
+    if let Some((file, _)) = offending.first() {
+        let mut shown = 0usize;
+        for violation in file.violations.iter().take(5) {
+            let location = match (violation.line_no, violation.line_pos) {
+                (Some(line), Some(col)) => format!("{}:{line}:{col}", short_path(&file.filepath)),
+                (Some(line), None) => format!("{}:{line}", short_path(&file.filepath)),
+                _ => short_path(&file.filepath),
+            };
+            result.push_str(&format!(
+                "\n  {} {} {}",
+                location,
+                violation.code,
+                truncate(violation.description.trim(), 80)
+            ));
+            shown += 1;
+        }
+        if file.violations.len() > shown {
+            result.push_str(&format!(
+                "\n  … +{} more in {}",
+                file.violations.len() - shown,
+                short_path(&file.filepath)
+            ));
+        }
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1442,5 +1614,38 @@ Run completed in 3 seconds.
 
         let table = "ID  Title\n7   Fix bug\n";
         assert!(filter_glab_list_output(table).contains("Fix bug"));
+    }
+
+    #[test]
+    fn bun_pkg_and_pm_ls() {
+        let pkg = "bun install v1.1.0\nResolving dependencies\nResolved, downloaded 3 packages\nSaved lockfile\n";
+        let filtered = filter_bun_pkg(pkg);
+        assert!(!filtered.contains("Resolving dependencies"));
+        assert!(!filtered.contains("bun install v1.1.0"));
+        assert!(filtered.contains("Saved lockfile"));
+
+        let json = r#"{"react":{"version":"18.0.0"},"vite":{"version":"5.0.0"}}"#;
+        let filtered = filter_bun_pm_ls(json);
+        assert!(filtered.contains("2 deps"));
+        assert!(filtered.contains("react@18.0.0"));
+    }
+
+    #[test]
+    fn curl_passthrough_json_and_condense_long_text() {
+        let json = r#"{"ok":true,"nested":{"a":1}}"#;
+        assert_eq!(filter_curl_output(json), json);
+        let text = "x".repeat(900);
+        let filtered = filter_curl_output(&text);
+        assert!(filtered.contains("bytes total"));
+        assert!(filtered.len() < text.len());
+    }
+
+    #[test]
+    fn sqlfluff_json_groups_violations() {
+        let json = r#"[{"filepath":"/repo/queries/a.sql","violations":[{"line_no":1,"line_pos":2,"code":"L010","description":"Keywords must be upper case"}]}]"#;
+        let filtered = filter_sqlfluff_lint_json(json);
+        assert!(filtered.contains("SQLFluff: 1 violations in 1 files"));
+        assert!(filtered.contains("L010 (1x)"));
+        assert!(filtered.contains("queries/a.sql") || filtered.contains("a.sql"));
     }
 }

@@ -33,6 +33,9 @@ CLI installer, or `engine/` code. No BUSL-1.1 source is included.
 | `src/cmds/js/lint_cmd.rs` (ESLint JSON) | `src/rtk/filters/ecosystem.rs` | adapted | Pure ESLint JSON grouping by rule and file. |
 | `src/cmds/git/gh_cmd.rs` | `src/rtk/filters/ecosystem.rs` | adapted | Pure gh PR/issue/run list JSON formatters and status/run view text filters; no `--json` injection. |
 | `src/cmds/git/glab_cmd.rs` (list output) | `src/rtk/filters/ecosystem.rs` | adapted | Pure glab JSON list formatting and bounded table output. |
+| `src/cmds/js/bun_cmd.rs` | `src/rtk/filters/ecosystem.rs` | adapted | Pure bun package progress filtering and `bun pm ls` JSON/tree parsing. |
+| `src/cmds/cloud/curl_cmd.rs` | `src/rtk/filters/ecosystem.rs` | adapted | Conservative curl output condensation: JSON and short bodies pass through, long non-JSON text is bounded. |
+| `src/cmds/python/sqlfluff_cmd.rs` | `src/rtk/filters/ecosystem.rs` | adapted | Pure `sqlfluff lint --format json` grouping by rule/file; no flag injection. |
 | `src/core/filter.rs` (JSON portion used by `file_read`) | `src/rtk/filters/system.rs`, `src/tools/filesystem/file_read.rs` | adapted | Full-file `.json` reads can use compact/recall behavior; ranged reads and non-JSON files stay unchanged. |
 
 The remaining Rust modules in `src/rtk/` (`config`, `plan`, `execute`, `recall`,

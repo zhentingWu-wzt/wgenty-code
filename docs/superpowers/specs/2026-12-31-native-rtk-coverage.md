@@ -29,6 +29,8 @@ BUSL-1.1 engine is used.
 - GitHub/GitLab CLI: `gh pr list`/`gh issue list`/`gh run list` JSON
   formatting, `gh pr status`/`gh run view` text filtering, and `glab`
   JSON/table compaction.
+- JS/Python extras: `bun install`/`bun pm ls`, `curl` safety-preserving
+  output condensation, and `sqlfluff` JSON grouping.
 - Data/cloud: `psql` table compaction and AWS CLI JSON output.
 - Containers: `docker ps`/`docker images` table compaction and `kubectl`
   JSON/table compaction.
@@ -44,8 +46,8 @@ BUSL-1.1 engine is used.
   (for example `cargo nextest`, `cargo install`, broader Cargo diagnostic
   flags).
 - Remaining language ecosystems: broader .NET/JVM/Gradle/phpstan
-  argument-injection plans, remaining JavaScript
-  package-manager commands, and remaining Python tools.
+  argument-injection plans, remaining JavaScript package-manager commands,
+  and remaining Python tools.
 - Cloud/container argument-injection plans (JSON flags) and richer
   `docker`/`kubectl`/`aws` subcommands.
 - Streaming/live filtering for `start_shell_session` mid-run chunks and

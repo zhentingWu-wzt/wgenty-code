@@ -129,6 +129,14 @@ pub enum CommandKind {
     GhStatus,
     /// `glab` output.
     Glab,
+    /// `bun install` output.
+    BunPkg,
+    /// `bun pm ls` output.
+    BunPmLs,
+    /// `curl` output.
+    Curl,
+    /// `sqlfluff` output.
+    Sqlfluff,
 }
 
 impl CommandKind {
@@ -194,6 +202,10 @@ impl CommandKind {
             CommandKind::GhRunList => "gh run list",
             CommandKind::GhStatus => "gh status",
             CommandKind::Glab => "glab",
+            CommandKind::BunPkg => "bun install",
+            CommandKind::BunPmLs => "bun pm ls",
+            CommandKind::Curl => "curl",
+            CommandKind::Sqlfluff => "sqlfluff",
         }
     }
 }
