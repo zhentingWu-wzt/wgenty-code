@@ -438,6 +438,8 @@ impl ConnectorContext {
                             created_at: now,
                             last_used_at: now,
                             last_message_id: msg.message_id.clone(),
+                            // 谁建的会话 → `/mode --all` 的归属依据。
+                            requested_by: Some(msg.user_id.clone()),
                         })
                         .await
                     {
@@ -538,6 +540,7 @@ impl ConnectorContext {
                             // `/new` 重写映射时也要记住本条入站消息 id，
                             // 否则 `/new` 之后的第一条回复会掉出话题。
                             last_message_id: msg.message_id.clone(),
+                            requested_by: Some(msg.user_id.clone()),
                         })
                         .await
                     {
@@ -1273,6 +1276,7 @@ mod tests {
                 created_at: now,
                 last_used_at: now,
                 last_message_id: None,
+                requested_by: None,
             })
             .await
             .expect("seed stale mapping");
@@ -1525,6 +1529,105 @@ mod tests {
         );
     }
 
+    /// 归属（`requested_by`）是 `/mode --all` 的取数依据：**首条消息建会话**
+    /// 与 **`/new` 重写映射** 都必须写入发送者 open_id。
+    #[tokio::test]
+    async fn mapping_records_the_requesting_user_on_first_message_and_on_new() {
+        let h = harness(vec!["ou_alice".into()]).await;
+
+        // `/new` 建映射
+        assert_eq!(
+            h.ctx
+                .handle_inbound(inbound("ou_alice", "/new", false, false))
+                .await,
+            InboundOutcome::CommandHandled
+        );
+        let from_new = h
+            .ctx
+            .sessions
+            .get(&SessionMap::key("feishu", "oc_chat", None))
+            .await
+            .expect("mapping created by /new");
+        assert_eq!(
+            from_new.requested_by.as_deref(),
+            Some("ou_alice"),
+            "/new must record who created the mapping"
+        );
+
+        // 首条消息建映射（另一个 chat，避免复用上面的映射）
+        let mut first = inbound("ou_alice", "hello", false, false);
+        first.chat_id = "oc_fresh".into();
+        h.ctx.handle_inbound(first).await;
+        let from_first_message = h
+            .ctx
+            .sessions
+            .get(&SessionMap::key("feishu", "oc_fresh", None))
+            .await
+            .expect("mapping created by the first message");
+        assert_eq!(
+            from_first_message.requested_by.as_deref(),
+            Some("ou_alice"),
+            "the first message must record who created the mapping"
+        );
+    }
+
+    /// touch 已有映射只刷 `last_used_at` / `last_message_id`：`requested_by`
+    /// 必须保持原值，旧条目尤其不得被回填成当前发送者。
+    #[tokio::test]
+    async fn touch_never_backfills_requested_by() {
+        let h = harness(vec!["ou_alice".into()]).await;
+        let session = crate::daemon::handlers::create_session_internal(
+            &h.state,
+            Some("bound"),
+            None,
+            Default::default(),
+        )
+        .await
+        .expect("create session");
+        let key = SessionMap::key("feishu", "oc_chat", None);
+        let now = chrono::Utc::now();
+        h.ctx
+            .sessions
+            .insert(crate::daemon::connectors::session_map::SessionMapEntry {
+                session_id: session.id.clone(),
+                platform: "feishu".into(),
+                chat_id: "oc_chat".into(),
+                thread_id: None,
+                created_at: now,
+                last_used_at: now,
+                last_message_id: None,
+                requested_by: None,
+            })
+            .await
+            .expect("seed a legacy ownerless mapping");
+        // 占用 run slot → 走队列路径，确定性、无模型调用。
+        let blocker = tokio_util::sync::CancellationToken::new();
+        h.state
+            .session_runs
+            .claim(
+                &session.id,
+                crate::daemon::run_loop::SessionRun {
+                    run_id: "blocker-run".into(),
+                    cancel: blocker,
+                    started_at: std::time::Instant::now(),
+                },
+            )
+            .expect("claim run slot");
+
+        assert_eq!(
+            h.ctx
+                .handle_inbound(inbound("ou_alice", "hello again", false, false))
+                .await,
+            InboundOutcome::Queued
+        );
+        let touched = h.ctx.sessions.get(&key).await.expect("mapping touched");
+        assert_eq!(
+            touched.requested_by, None,
+            "touching an existing mapping must never backfill requested_by"
+        );
+        assert_eq!(touched.session_id, session.id);
+    }
+
     /// 话题（`thread_id`）与对话线程由「回复入站消息」维持：映射里必须记住
     /// 最近一条入站消息 id，后续新建映射与 touch 旧映射都要更新它。
     #[tokio::test]
@@ -1566,6 +1669,7 @@ mod tests {
                 created_at: now,
                 last_used_at: now,
                 last_message_id: Some("om_old".into()),
+                requested_by: None,
             })
             .await
             .expect("seed mapping");
@@ -1655,6 +1759,7 @@ mod tests {
                 created_at: now,
                 last_used_at: now,
                 last_message_id: Some("om_in".into()),
+                requested_by: None,
             })
             .await
             .expect("seed mapping");
@@ -1786,6 +1891,7 @@ mod tests {
                 created_at: now,
                 last_used_at: now,
                 last_message_id: None,
+                requested_by: None,
             })
             .await
             .expect("seed mapping");
@@ -1863,6 +1969,7 @@ mod tests {
                 created_at: now,
                 last_used_at: now,
                 last_message_id: None,
+                requested_by: None,
             })
             .await
             .expect("seed mapping");
@@ -1965,6 +2072,7 @@ mod tests {
                 created_at: now,
                 last_used_at: now,
                 last_message_id: None,
+                requested_by: None,
             })
             .await
             .expect("seed mapping");
@@ -2057,6 +2165,7 @@ mod tests {
                 created_at: now,
                 last_used_at: now,
                 last_message_id: None,
+                requested_by: None,
             })
             .await
             .expect("seed mapping");

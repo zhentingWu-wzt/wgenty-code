@@ -32,6 +32,11 @@ pub struct SessionMapEntry {
     /// 话题里而不是群聊根上；旧文件没有这个字段 → `None`（回退成发 chat）。
     #[serde(default)]
     pub last_message_id: Option<String>,
+    /// 创建这条映射的**发送者** open_id（首个为这个 chat 建会话 / `/new` 的
+    /// 那个人）。`/mode --all` 用它判定「属于你的会话」；旧文件没有这个字段
+    /// → `None`，`--all` 保守跳过（用户可 `/new` 重建或单会话 `/mode`）。
+    #[serde(default)]
+    pub requested_by: Option<String>,
 }
 
 /// On-disk document. Unknown fields are tolerated; a missing `sessions` map
@@ -161,6 +166,21 @@ impl SessionMap {
         best.map(|(_, entry)| entry.clone())
     }
 
+    /// Every entry on `platform` that `user_id` created, ordered by map key.
+    ///
+    /// Entries written before `requested_by` existed (`None`) are deliberately
+    /// excluded: `/mode --all` must never touch a session whose owner is unknown.
+    pub async fn entries_for_user(&self, platform: &str, user_id: &str) -> Vec<SessionMapEntry> {
+        let entries = self.entries.lock().await;
+        let mut matched: Vec<(String, SessionMapEntry)> = entries
+            .iter()
+            .filter(|(_, e)| e.platform == platform && e.requested_by.as_deref() == Some(user_id))
+            .map(|(key, e)| (key.clone(), e.clone()))
+            .collect();
+        matched.sort_by(|left, right| left.0.cmp(&right.0));
+        matched.into_iter().map(|(_, e)| e).collect()
+    }
+
     /// Serialize the whole map and replace the document atomically.
     async fn persist(&self, entries: &HashMap<String, SessionMapEntry>) -> anyhow::Result<()> {
         let doc = SessionMapDocument {
@@ -246,6 +266,7 @@ mod tests {
             created_at: now,
             last_used_at: now,
             last_message_id: None,
+            requested_by: None,
         })
         .await
         .unwrap();
@@ -281,6 +302,7 @@ mod tests {
             created_at: now,
             last_used_at: now,
             last_message_id: Some("om_inbound".into()),
+            requested_by: None,
         })
         .await
         .unwrap();
@@ -358,6 +380,7 @@ mod tests {
             created_at: now,
             last_used_at: now,
             last_message_id: None,
+            requested_by: None,
         })
         .await
         .unwrap();
@@ -382,6 +405,7 @@ mod tests {
             created_at: now,
             last_used_at: now,
             last_message_id: None,
+            requested_by: None,
         })
         .await
         .unwrap();
@@ -410,6 +434,7 @@ mod tests {
             created_at: now,
             last_used_at: now,
             last_message_id: None,
+            requested_by: None,
         })
         .await
         .unwrap();
@@ -426,6 +451,7 @@ mod tests {
                 created_at: now,
                 last_used_at: now,
                 last_message_id: None,
+                requested_by: None,
             })
             .await;
         assert!(err.is_err(), "persist failure must surface as Err");
@@ -460,6 +486,7 @@ mod tests {
             created_at: t0,
             last_used_at: t0,
             last_message_id: None,
+            requested_by: None,
         })
         .await
         .unwrap();
@@ -471,6 +498,7 @@ mod tests {
             created_at: t0,
             last_used_at: t1,
             last_message_id: None,
+            requested_by: None,
         })
         .await
         .unwrap();
@@ -484,10 +512,128 @@ mod tests {
             created_at: t1,
             last_used_at: t1,
             last_message_id: None,
+            requested_by: None,
         })
         .await
         .unwrap();
         assert_eq!(map.get("feishu:oc_old").await.unwrap().session_id, "s-2");
         assert!(map.by_session("s-2").await.is_some());
+    }
+
+    /// `requested_by` 随文档往返；**旧文件**没有该字段时读成 `None`
+    /// （`--all` 保守跳过它，不报错、不丢条目）。
+    #[tokio::test]
+    async fn requested_by_roundtrips_and_old_documents_load_as_none() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("sessions.json");
+        let map = SessionMap::new(&path);
+        map.load().await.unwrap();
+        let now = chrono::Utc::now();
+        map.insert(SessionMapEntry {
+            session_id: "s-1".into(),
+            platform: "feishu".into(),
+            chat_id: "oc_1".into(),
+            thread_id: None,
+            created_at: now,
+            last_used_at: now,
+            last_message_id: None,
+            requested_by: Some("ou_alice".into()),
+        })
+        .await
+        .unwrap();
+
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            raw.contains("\"requested_by\": \"ou_alice\""),
+            "requested_by 必须落盘：{raw}"
+        );
+        let reloaded = SessionMap::new(&path);
+        reloaded.load().await.unwrap();
+        assert_eq!(
+            reloaded
+                .get("feishu:oc_1")
+                .await
+                .unwrap()
+                .requested_by
+                .as_deref(),
+            Some("ou_alice")
+        );
+
+        // 旧文档（连 requested_by 字段都没有）
+        let legacy = temp.path().join("legacy_owner.json");
+        std::fs::write(
+            &legacy,
+            serde_json::json!({
+                "version": 1,
+                "sessions": {
+                    "feishu:oc_legacy": {
+                        "session_id": "s-legacy",
+                        "platform": "feishu",
+                        "chat_id": "oc_legacy",
+                        "thread_id": null,
+                        "created_at": now,
+                        "last_used_at": now
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let legacy_map = SessionMap::new(&legacy);
+        legacy_map.load().await.unwrap();
+        let entry = legacy_map
+            .get("feishu:oc_legacy")
+            .await
+            .expect("legacy entry must survive the load");
+        assert_eq!(entry.session_id, "s-legacy");
+        assert_eq!(entry.requested_by, None);
+    }
+
+    /// `--all` 的取数口径：只返回该平台、该用户、且写明了归属的条目。
+    #[tokio::test]
+    async fn entries_for_user_returns_only_that_platform_and_owner() {
+        let temp = tempfile::tempdir().unwrap();
+        let map = SessionMap::new(temp.path().join("sessions.json"));
+        map.load().await.unwrap();
+        let now = chrono::Utc::now();
+        let entry = |sid: &str, platform: &str, chat: &str, owner: Option<&str>| SessionMapEntry {
+            session_id: sid.into(),
+            platform: platform.into(),
+            chat_id: chat.into(),
+            thread_id: None,
+            created_at: now,
+            last_used_at: now,
+            last_message_id: None,
+            requested_by: owner.map(str::to_string),
+        };
+        map.insert(entry("s-a", "feishu", "oc_a", Some("ou_alice")))
+            .await
+            .unwrap();
+        map.insert(entry("s-b", "feishu", "oc_b", Some("ou_alice")))
+            .await
+            .unwrap();
+        map.insert(entry("s-bob", "feishu", "oc_bob", Some("ou_bob")))
+            .await
+            .unwrap();
+        map.insert(entry("s-legacy", "feishu", "oc_legacy", None))
+            .await
+            .unwrap();
+        map.insert(entry("s-other", "slack", "sc_a", Some("ou_alice")))
+            .await
+            .unwrap();
+
+        let owned: Vec<String> = map
+            .entries_for_user("feishu", "ou_alice")
+            .await
+            .into_iter()
+            .map(|e| e.session_id)
+            .collect();
+        assert_eq!(
+            owned,
+            vec!["s-a".to_string(), "s-b".to_string()],
+            "只返回本平台 + 本用户；他人条目、无归属的旧条目、其他平台条目都不在内"
+        );
+        assert!(map.entries_for_user("feishu", "ou_nobody").await.is_empty());
+        assert!(map.entries_for_user("slack", "ou_alice").await.len() == 1);
     }
 }

@@ -1258,6 +1258,7 @@ mod tests {
                 created_at: now,
                 last_used_at: now,
                 last_message_id: None,
+                requested_by: None,
             })
             .await
             .expect("insert session mapping");
