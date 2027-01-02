@@ -1183,7 +1183,7 @@ git commit -m "test(connectors): cover the /help reserved command"
 - Consumes: Task 3 的 `self.identity.is_admin(&msg.user_id)`；Task 4 的 `self.sessions.entries_for_user(&self.platform, &msg.user_id)`；Task 5 的 `current_mode_snapshot(state, sid)`；Task 6 的 `parse_mode_arg` / `mode_label` / `MODE_USAGE` / `ModeArgs`；既有 `crate::daemon::handlers::set_session_mode_internal(state, &sid, mode)`（返回 `Result<Value, (StatusCode, Json<Value>)>`）、`self.sessions.get(key)`、`short_reason`、`short_id`。
 - Produces: `/mode` 的 5 步分支顺序（门禁 → 参数校验 → 查询 → `--all` 批量 → 单会话切换），失败逐条 `warn` 不整体回滚；回复文案逐字使用「共享接口契约」里的固定字符串。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `src/daemon/connectors/context.rs` 的 `mod tests` 末尾追加（辅助函数 + 8 个用例）：
 
@@ -1510,12 +1510,12 @@ git commit -m "test(connectors): cover the /help reserved command"
     }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cargo test --lib connectors::context::tests::mode_`
 Expected: FAIL — 现在 `Mode(_)` 还是 Task 6 的占位分支，只会回 `用法：{MODE_USAGE}`。
 
-- [ ] **Step 3: 实现 `Mode` 分支**
+- [x] **Step 3: 实现 `Mode` 分支**
 
 把 `handle_command` 里的 `ReservedCommand::Mode(_) => { … }` 占位整个替换为：
 
@@ -1624,14 +1624,14 @@ Expected: FAIL — 现在 `Mode(_)` 还是 Task 6 的占位分支，只会回 `�
             }
 ```
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `cargo test --lib connectors::context::tests`
 Expected: PASS（8 个新用例 + 既有用例不回归）。
 
 若「无映射不得建会话」那条断言因 `session_manager.list()` 的既有实现而误报（例如它列的是所有项目），改为直接读 `h.ctx.sessions.get(...)` 的两处断言即可，会话数断言可去掉并在 PR 里说明。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/daemon/connectors/context.rs
