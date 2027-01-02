@@ -98,8 +98,6 @@ fn parse_mode_args(rest: Vec<&str>) -> ModeArgs {
 
 /// The only permission modes `/mode` accepts (case-insensitive). `plan` is
 /// deliberately absent — connector sessions never use it.
-// 调用点随 Task 8（`/mode` 分支的模式归一与回显）落地，本任务先备好 helper。
-#[allow(dead_code)]
 fn parse_mode_arg(raw: &str) -> Option<crate::config::agent::RootPermissionMode> {
     use crate::config::agent::RootPermissionMode;
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -112,8 +110,6 @@ fn parse_mode_arg(raw: &str) -> Option<crate::config::agent::RootPermissionMode>
 }
 
 /// Wire/docs spelling of a permission mode (`normal|accept_edits|yolo|propose`).
-// 调用点随 Task 8（`/mode` 与 `/status` 的回复）落地，本任务先备好 helper。
-#[allow(dead_code)]
 fn mode_label(mode: crate::config::agent::RootPermissionMode) -> &'static str {
     use crate::config::agent::RootPermissionMode;
     match mode {
@@ -434,8 +430,6 @@ pub struct ConnectorContext {
 /// The session's permission-mode snapshot for chat replies: `(entry, true)`
 /// when the session carries its own override, else the project default with
 /// `false`. Delegates to the handler so there is one resolution path.
-// 调用点随 Task 8（`/mode` 与 `/status` 的回复）落地，本任务先备好 helper。
-#[allow(dead_code)]
 async fn current_mode_snapshot(
     state: &crate::daemon::state::DaemonState,
     sid: &str,
@@ -793,9 +787,105 @@ impl ConnectorContext {
                 reply(command_usage_text()).await;
                 InboundOutcome::CommandHandled
             }
-            // 占位：真实实现在 Task 8（Mode）。
-            ReservedCommand::Mode(_) => {
-                reply(format!("用法：{MODE_USAGE}")).await;
+            ReservedCommand::Mode(args) => {
+                use crate::config::agent::RootPermissionMode;
+
+                // 1) 门禁：非管理员（含 admin_users 为空）一律拒绝，不改模式。
+                if !self.identity.is_admin(&msg.user_id) {
+                    reply("无权限执行 /mode（仅 admin_users 中的用户可切换权限模式）".to_string())
+                        .await;
+                    return InboundOutcome::CommandHandled;
+                }
+
+                // 2) 参数校验先于业务分支：非法值绝不能退化成一个「查询」。
+                let parsed = match args.mode.as_deref() {
+                    None => None,
+                    Some(raw) => match parse_mode_arg(raw) {
+                        Some(mode) => Some(mode),
+                        None => {
+                            reply(format!(
+                                "用法：{MODE_USAGE}；可用模式：normal | accept_edits | propose | yolo"
+                            ))
+                            .await;
+                            return InboundOutcome::CommandHandled;
+                        }
+                    },
+                };
+                // yolo 必须二次确认（admin 已由上面的门禁保证）。
+                if parsed == Some(RootPermissionMode::Yolo) && !args.confirm {
+                    reply("yolo 需要二次确认，请发送 /mode yolo --confirm".to_string()).await;
+                    return InboundOutcome::CommandHandled;
+                }
+
+                // 3) 查询：没有 mode 参数（此时 --all / --confirm 被忽略）。
+                let Some(target) = parsed else {
+                    let Some(sid) = self.sessions.get(key).await.map(|e| e.session_id) else {
+                        reply("当前没有绑定会话，先发一条消息或 /new".to_string()).await;
+                        return InboundOutcome::CommandHandled;
+                    };
+                    let (entry, is_override) = current_mode_snapshot(state, &sid).await;
+                    reply(format!(
+                        "当前权限模式：{}{}",
+                        mode_label(entry.root_mode),
+                        if is_override {
+                            "（会话级）"
+                        } else {
+                            "（跟随全局默认）"
+                        }
+                    ))
+                    .await;
+                    return InboundOutcome::CommandHandled;
+                };
+
+                // 4) 批量 `--all`：不要求当前 chat 有映射，逐条切换并计数。
+                if args.all {
+                    let entries = self
+                        .sessions
+                        .entries_for_user(&self.platform, &msg.user_id)
+                        .await;
+                    if entries.is_empty() {
+                        reply("没有属于你的会话".to_string()).await;
+                        return InboundOutcome::CommandHandled;
+                    }
+                    let mut ok = 0usize;
+                    let mut failed = 0usize;
+                    for entry in &entries {
+                        match crate::daemon::handlers::set_session_mode_internal(
+                            state,
+                            &entry.session_id,
+                            target,
+                        )
+                        .await
+                        {
+                            Ok(_) => ok += 1,
+                            Err((status, body)) => {
+                                failed += 1;
+                                tracing::warn!(
+                                    session_id = %entry.session_id,
+                                    %status,
+                                    error = %body.0,
+                                    "connector /mode --all failed for one session"
+                                );
+                            }
+                        }
+                    }
+                    reply(format!("已切换 {ok} 个会话（失败 {failed}）")).await;
+                    return InboundOutcome::CommandHandled;
+                }
+
+                // 5) 单会话切换：只改当前 chat 映射的 session；无映射不建会话。
+                let Some(sid) = self.sessions.get(key).await.map(|e| e.session_id) else {
+                    reply("当前没有绑定会话，先发一条消息或 /new".to_string()).await;
+                    return InboundOutcome::CommandHandled;
+                };
+                match crate::daemon::handlers::set_session_mode_internal(state, &sid, target).await
+                {
+                    Ok(_) => reply(format!("已切换为 {}", mode_label(target))).await,
+                    Err((_, body)) => {
+                        let reason = body["error"].as_str().unwrap_or("未知错误");
+                        reply(format!("切换失败：{}", short_reason(reason))).await;
+                    }
+                }
                 InboundOutcome::CommandHandled
             }
         }
@@ -2557,5 +2647,348 @@ mod tests {
             .await;
         assert_eq!(outcome, InboundOutcome::CommandHandled);
         assert_eq!(h.replies(), vec![command_usage_text()]);
+    }
+
+    /// 直接建一个 session 并把某个 chat 绑到它（可指定归属者）。
+    async fn bind_owned_session(h: &Harness, chat: &str, owner: Option<&str>) -> String {
+        let session = crate::daemon::handlers::create_session_internal(
+            &h.state,
+            Some(chat),
+            None,
+            Default::default(),
+        )
+        .await
+        .expect("create session");
+        let now = chrono::Utc::now();
+        h.ctx
+            .sessions
+            .insert(crate::daemon::connectors::session_map::SessionMapEntry {
+                session_id: session.id.clone(),
+                platform: "feishu".into(),
+                chat_id: chat.into(),
+                thread_id: None,
+                created_at: now,
+                last_used_at: now,
+                last_message_id: None,
+                requested_by: owner.map(str::to_string),
+            })
+            .await
+            .expect("seed mapping");
+        session.id
+    }
+
+    /// 门禁：白名单内但不是 admin 的用户被拒绝，模式不变；admin_users 为空
+    /// 时连白名单用户也一律拒绝（fail-closed）。
+    #[tokio::test]
+    async fn mode_command_is_refused_for_non_admins_and_when_no_admins_exist() {
+        use crate::config::RootPermissionMode as M;
+
+        // 有 admin 名单：ou_bob 在白名单内但不是管理员
+        let h = harness_admin().await;
+        let sid = bind_session(&h).await;
+        h.sent.sent.lock().expect("sent lock").clear();
+        let outcome = h
+            .ctx
+            .handle_inbound(inbound("ou_bob", "/mode accept_edits", false, false))
+            .await;
+        assert_eq!(outcome, InboundOutcome::CommandHandled);
+        assert_eq!(
+            h.replies(),
+            vec!["无权限执行 /mode（仅 admin_users 中的用户可切换权限模式）".to_string()]
+        );
+        assert_eq!(
+            h.state.effective_permission(&sid).await.root_mode,
+            M::Propose,
+            "非管理员不得改变模式（/new 建的会话初始为 Propose）"
+        );
+
+        // 空 admin 名单：谁都不行
+        let h2 = harness(vec!["ou_alice".into()]).await;
+        let sid2 = bind_session(&h2).await;
+        h2.sent.sent.lock().expect("sent lock").clear();
+        h2.ctx
+            .handle_inbound(inbound("ou_alice", "/mode accept_edits", false, false))
+            .await;
+        assert_eq!(
+            h2.replies(),
+            vec!["无权限执行 /mode（仅 admin_users 中的用户可切换权限模式）".to_string()]
+        );
+        assert_eq!(
+            h2.state.effective_permission(&sid2).await.root_mode,
+            M::Propose
+        );
+    }
+
+    /// 无参数＝查询：回复当前模式与来源（会话级 override / 跟随全局默认）。
+    #[tokio::test]
+    async fn mode_command_without_args_reports_mode_and_its_source() {
+        let h = harness_admin().await;
+        let sid = bind_session(&h).await; // /new → Propose override
+        h.sent.sent.lock().expect("sent lock").clear();
+        h.ctx
+            .handle_inbound(inbound("ou_alice", "/mode", false, false))
+            .await;
+        assert_eq!(
+            h.replies(),
+            vec!["当前权限模式：propose（会话级）".to_string()]
+        );
+        assert_eq!(
+            h.state.effective_permission(&sid).await.root_mode,
+            crate::config::RootPermissionMode::Propose
+        );
+
+        // 没有 override 的 session → 跟随项目/全局默认
+        let h2 = harness_admin().await;
+        let _sid2 = bind_owned_session(&h2, "oc_chat", Some("ou_alice")).await;
+        h2.sent.sent.lock().expect("sent lock").clear();
+        h2.ctx
+            .handle_inbound(inbound("ou_alice", "/mode", false, false))
+            .await;
+        assert_eq!(
+            h2.replies(),
+            vec!["当前权限模式：normal（跟随全局默认）".to_string()]
+        );
+    }
+
+    /// 管理员单会话切换：只改当前 chat 映射的 session，回复「已切换为 <mode>」。
+    #[tokio::test]
+    async fn mode_command_switches_the_current_chat_session() {
+        use crate::config::RootPermissionMode as M;
+        let h = harness_admin().await;
+        let sid = bind_session(&h).await;
+        let other = bind_owned_session(&h, "oc_other", Some("ou_alice")).await;
+        h.sent.sent.lock().expect("sent lock").clear();
+
+        let outcome = h
+            .ctx
+            .handle_inbound(inbound("ou_alice", "/mode accept_edits", false, false))
+            .await;
+        assert_eq!(outcome, InboundOutcome::CommandHandled);
+        assert_eq!(h.replies(), vec!["已切换为 accept_edits".to_string()]);
+        assert_eq!(
+            h.state.effective_permission(&sid).await.root_mode,
+            M::AcceptEdits
+        );
+        assert_eq!(
+            h.state.effective_permission(&other).await.root_mode,
+            M::Normal,
+            "其他 chat 的 session 不得被改动"
+        );
+    }
+
+    /// yolo 缺 `--confirm` 时提示且不切换；带上 `--confirm` 才生效。
+    #[tokio::test]
+    async fn mode_command_requires_confirmation_for_yolo() {
+        use crate::config::RootPermissionMode as M;
+        let h = harness_admin().await;
+        let sid = bind_session(&h).await;
+        h.sent.sent.lock().expect("sent lock").clear();
+
+        h.ctx
+            .handle_inbound(inbound("ou_alice", "/mode yolo", false, false))
+            .await;
+        assert_eq!(
+            h.replies(),
+            vec!["yolo 需要二次确认，请发送 /mode yolo --confirm".to_string()]
+        );
+        assert_eq!(
+            h.state.effective_permission(&sid).await.root_mode,
+            M::Propose,
+            "缺 --confirm 时不得切换"
+        );
+
+        h.sent.sent.lock().expect("sent lock").clear();
+        h.ctx
+            .handle_inbound(inbound("ou_alice", "/mode yolo --confirm", false, false))
+            .await;
+        assert_eq!(h.replies(), vec!["已切换为 yolo".to_string()]);
+        assert_eq!(h.state.effective_permission(&sid).await.root_mode, M::Yolo);
+    }
+
+    /// `--all` 改该用户在**本平台**的全部会话，不动他人与其他平台的条目；
+    /// 且不要求当前 chat 有映射。
+    #[tokio::test]
+    async fn mode_all_switches_only_this_users_feishu_sessions() {
+        use crate::config::RootPermissionMode as M;
+        let h = harness_admin().await;
+        let first = bind_owned_session(&h, "oc_one", Some("ou_alice")).await;
+        let second = bind_owned_session(&h, "oc_two", Some("ou_alice")).await;
+        let someone_else = bind_owned_session(&h, "oc_bob", Some("ou_bob")).await;
+        let legacy = bind_owned_session(&h, "oc_legacy", None).await;
+
+        // 其他平台、同一 owner 的条目：不得被飞书 connector 的 --all 命中
+        let other_platform = crate::daemon::handlers::create_session_internal(
+            &h.state,
+            Some("slack-one"),
+            None,
+            Default::default(),
+        )
+        .await
+        .expect("create slack session");
+        let now = chrono::Utc::now();
+        h.ctx
+            .sessions
+            .insert(crate::daemon::connectors::session_map::SessionMapEntry {
+                session_id: other_platform.id.clone(),
+                platform: "slack".into(),
+                chat_id: "sc_one".into(),
+                thread_id: None,
+                created_at: now,
+                last_used_at: now,
+                last_message_id: None,
+                requested_by: Some("ou_alice".into()),
+            })
+            .await
+            .expect("seed slack mapping");
+
+        h.sent.sent.lock().expect("sent lock").clear();
+        let outcome = h
+            .ctx
+            .handle_inbound(inbound(
+                "ou_alice",
+                "/mode --all accept_edits",
+                false,
+                false,
+            ))
+            .await;
+        assert_eq!(outcome, InboundOutcome::CommandHandled);
+        assert_eq!(h.replies(), vec!["已切换 2 个会话（失败 0）".to_string()]);
+
+        assert_eq!(
+            h.state.effective_permission(&first).await.root_mode,
+            M::AcceptEdits
+        );
+        assert_eq!(
+            h.state.effective_permission(&second).await.root_mode,
+            M::AcceptEdits
+        );
+        assert_eq!(
+            h.state.effective_permission(&someone_else).await.root_mode,
+            M::Normal,
+            "他人会话不得被改动"
+        );
+        assert_eq!(
+            h.state.effective_permission(&legacy).await.root_mode,
+            M::Normal,
+            "无 requested_by 的旧条目（--all 跳过）不得被改动"
+        );
+        assert_eq!(
+            h.state
+                .effective_permission(&other_platform.id)
+                .await
+                .root_mode,
+            M::Normal,
+            "其他平台的条目不得被改动"
+        );
+    }
+
+    /// `--all` 没有任何属主会话时给明确提示（不是静默成功），也不建会话。
+    #[tokio::test]
+    async fn mode_all_without_owned_sessions_says_so_and_writes_nothing() {
+        let h = harness_admin().await;
+        h.sent.sent.lock().expect("sent lock").clear();
+        let outcome = h
+            .ctx
+            .handle_inbound(inbound(
+                "ou_alice",
+                "/mode --all accept_edits",
+                false,
+                false,
+            ))
+            .await;
+        assert_eq!(outcome, InboundOutcome::CommandHandled);
+        assert_eq!(h.replies(), vec!["没有属于你的会话".to_string()]);
+        assert!(h
+            .ctx
+            .sessions
+            .get(&SessionMap::key("feishu", "oc_chat", None))
+            .await
+            .is_none());
+    }
+
+    /// 没有绑定映射时：查询与单会话切换都提示先发消息或 `/new`，**不建会话**。
+    #[tokio::test]
+    async fn mode_command_without_mapping_tells_the_user_to_bind_and_creates_no_session() {
+        let h = harness_admin().await;
+        for text in ["/mode", "/mode accept_edits"] {
+            h.sent.sent.lock().expect("sent lock").clear();
+            let outcome = h
+                .ctx
+                .handle_inbound(inbound("ou_alice", text, false, false))
+                .await;
+            assert_eq!(outcome, InboundOutcome::CommandHandled, "{text}");
+            assert_eq!(
+                h.replies(),
+                vec!["当前没有绑定会话，先发一条消息或 /new".to_string()],
+                "{text}"
+            );
+            assert!(
+                h.ctx
+                    .sessions
+                    .get(&SessionMap::key("feishu", "oc_chat", None))
+                    .await
+                    .is_none(),
+                "{text} 不得创建映射"
+            );
+        }
+        // `/new` 建的会话数必须是 0：唯一的 session 只可能来自本次 /new，而
+        // 上面两条命令都没发 /new。
+        let sessions = h.state.session_manager.list().await.expect("list sessions");
+        assert!(
+            sessions.is_empty(),
+            "无映射的 /mode 不得创建 session，实际有 {} 个",
+            sessions.len()
+        );
+    }
+
+    /// 非法参数（乱写的模式、`plan`、未知 flag、多余 token）→ 用法提示且不改模式。
+    #[tokio::test]
+    async fn mode_command_rejects_unknown_values_and_flags_with_usage() {
+        use crate::config::RootPermissionMode as M;
+        let h = harness_admin().await;
+        let sid = bind_session(&h).await;
+        let usage = format!("用法：{MODE_USAGE}；可用模式：normal | accept_edits | propose | yolo");
+
+        for text in [
+            "/mode crazy",
+            "/mode plan",
+            "/mode --force accept_edits",
+            "/mode accept_edits extra",
+        ] {
+            h.sent.sent.lock().expect("sent lock").clear();
+            let outcome = h
+                .ctx
+                .handle_inbound(inbound("ou_alice", text, false, false))
+                .await;
+            assert_eq!(outcome, InboundOutcome::CommandHandled, "{text}");
+            assert_eq!(h.replies(), vec![usage.clone()], "{text}");
+            assert_eq!(
+                h.state.effective_permission(&sid).await.root_mode,
+                M::Propose,
+                "{text} 不得改变模式"
+            );
+        }
+    }
+
+    /// `/mode` 大小写不敏感（值与命令本身），`--confirm` 配非 yolo 无副作用。
+    #[tokio::test]
+    async fn mode_command_is_case_insensitive_and_ignores_confirm_for_non_yolo() {
+        use crate::config::RootPermissionMode as M;
+        let h = harness_admin().await;
+        let sid = bind_session(&h).await;
+        h.sent.sent.lock().expect("sent lock").clear();
+        h.ctx
+            .handle_inbound(inbound(
+                "ou_alice",
+                "/MODE Accept_Edits --confirm",
+                false,
+                false,
+            ))
+            .await;
+        assert_eq!(h.replies(), vec!["已切换为 accept_edits".to_string()]);
+        assert_eq!(
+            h.state.effective_permission(&sid).await.root_mode,
+            M::AcceptEdits
+        );
     }
 }
