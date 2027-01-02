@@ -789,11 +789,11 @@ impl ConnectorContext {
                 }
                 InboundOutcome::CommandHandled
             }
-            // 占位：真实实现在 Task 7（Help）与 Task 8（Mode）。
             ReservedCommand::Help => {
-                reply("帮助".to_string()).await;
+                reply(command_usage_text()).await;
                 InboundOutcome::CommandHandled
             }
+            // 占位：真实实现在 Task 8（Mode）。
             ReservedCommand::Mode(_) => {
                 reply(format!("用法：{MODE_USAGE}")).await;
                 InboundOutcome::CommandHandled
@@ -1230,10 +1230,9 @@ mod tests {
     }
 
     /// allowlist = [ou_alice, ou_bob]，其中**只有 ou_alice 是管理员**。
-    /// `/mode` 的门禁与切换用例都基于它：ou_bob 用来证明「在白名单内但不是
-    /// 管理员」，`/new` 用 ou_alice 发（两者共用同一个 chat 映射）。
-    // 调用点随 Task 8（`/mode` 门禁与切换用例）落地，本任务先备好夹具。
-    #[allow(dead_code)]
+    /// `/help` 用它证明白名单内非管理员也能看命令表；`/mode` 的门禁与切换
+    /// 用例也基于它（ou_bob = 白名单内但非管理员，`/new` 用 ou_alice 发，
+    /// 两者共用同一个 chat 映射）。
     async fn harness_admin() -> Harness {
         harness_full(
             vec!["ou_alice".into(), "ou_bob".into()],
@@ -2502,5 +2501,61 @@ mod tests {
             crate::config::RootPermissionMode::AcceptEdits
         );
         assert!(is_override, "有 override 时必须标记为会话级");
+    }
+
+    /// `/help` 用一条回复列出全部保留命令：内容逐字来自 `command_usage_text()`
+    /// （单一来源），不查会话映射也不建 session，审计状态为 `Command`。
+    #[tokio::test]
+    async fn help_command_lists_every_reserved_command_and_is_audited_as_command() {
+        let h = harness(vec!["ou_alice".into()]).await;
+        let outcome = h
+            .ctx
+            .handle_inbound(inbound("ou_alice", "/help", false, false))
+            .await;
+        assert_eq!(outcome, InboundOutcome::CommandHandled);
+
+        let replies = h.replies();
+        assert_eq!(replies.len(), 1, "got {replies:?}");
+        // 与命令表单一来源：内容逐字取自 command_usage_text()
+        assert_eq!(replies[0], command_usage_text());
+        for required in [
+            "/new",
+            "/status",
+            "/stop",
+            "/needs",
+            "/model",
+            "/mode",
+            "/help",
+            "/mode yolo --confirm",
+        ] {
+            assert!(
+                replies[0].contains(required),
+                "`/help` 回复缺少 {required}：{}",
+                replies[0]
+            );
+        }
+        // 没有绑定会话也照样回 help（不查映射、不建 session）
+        assert!(h
+            .ctx
+            .sessions
+            .get(&SessionMap::key("feishu", "oc_chat", None))
+            .await
+            .is_none());
+        assert_eq!(
+            audit_statuses(&h.ctx),
+            vec![crate::daemon::connectors::audit::AuditStatus::Command]
+        );
+    }
+
+    /// `/help` 没有 admin 门禁：白名单内任何用户（哪怕不是管理员）都能看命令表。
+    #[tokio::test]
+    async fn help_command_works_for_any_allowlisted_user_not_just_admins() {
+        let h = harness_admin().await;
+        let outcome = h
+            .ctx
+            .handle_inbound(inbound("ou_bob", "/help", false, false))
+            .await;
+        assert_eq!(outcome, InboundOutcome::CommandHandled);
+        assert_eq!(h.replies(), vec![command_usage_text()]);
     }
 }
