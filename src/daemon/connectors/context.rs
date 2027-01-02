@@ -23,6 +23,19 @@ pub struct ChannelRef {
     pub message_id: Option<String>,
 }
 
+/// Parsed arguments of `/mode`. `mode: None` means "show the current mode".
+///
+/// Unknown flags and extra non-flag tokens are **not** dropped: they are
+/// folded into `mode` (joined by a single space) so the handler can reply with
+/// the usage text instead of silently ignoring input — and so they can never
+/// be mistaken for a plain query.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ModeArgs {
+    pub mode: Option<String>,
+    pub all: bool,
+    pub confirm: bool,
+}
+
 /// Reserved chat commands handled by the connector itself instead of being
 /// forwarded to a session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +48,11 @@ pub enum ReservedCommand {
     /// `None` = show the current selection; `Some(arg)` = switch to the
     /// `provider/model` pair (written as a session override, never global).
     Model(Option<String>),
+    /// `/mode [mode] [--all] [--confirm]` — show or switch this session's
+    /// permission mode (admin-gated).
+    Mode(ModeArgs),
+    /// `/help` — list the reserved commands.
+    Help,
 }
 
 /// Parse a reserved command; any other `/xxx` text returns `None` so it passes
@@ -52,8 +70,87 @@ pub fn parse_reserved_command(text: &str) -> Option<ReservedCommand> {
         "/stop" => Some(ReservedCommand::Stop),
         "/needs" => Some(ReservedCommand::Needs),
         "/model" => Some(ReservedCommand::Model(tokens.next().map(str::to_string))),
+        "/mode" => Some(ReservedCommand::Mode(parse_mode_args(tokens.collect()))),
+        "/help" => Some(ReservedCommand::Help),
         _ => None,
     }
+}
+
+/// Collect `/mode`'s remaining tokens: flags anywhere, first other token is the
+/// mode. Any further non-flag token is appended to it (so `--force` or a
+/// trailing word lands in `mode` and the handler replies with the usage text).
+fn parse_mode_args(rest: Vec<&str>) -> ModeArgs {
+    let mut args = ModeArgs::default();
+    for token in rest {
+        match token {
+            "--all" => args.all = true,
+            "--confirm" => args.confirm = true,
+            other => {
+                args.mode = Some(match args.mode.take() {
+                    None => other.to_string(),
+                    Some(existing) => format!("{existing} {other}"),
+                });
+            }
+        }
+    }
+    args
+}
+
+/// The only permission modes `/mode` accepts (case-insensitive). `plan` is
+/// deliberately absent — connector sessions never use it.
+// 调用点随 Task 8（`/mode` 分支的模式归一与回显）落地，本任务先备好 helper。
+#[allow(dead_code)]
+fn parse_mode_arg(raw: &str) -> Option<crate::config::agent::RootPermissionMode> {
+    use crate::config::agent::RootPermissionMode;
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "normal" => Some(RootPermissionMode::Normal),
+        "accept_edits" => Some(RootPermissionMode::AcceptEdits),
+        "propose" => Some(RootPermissionMode::Propose),
+        "yolo" => Some(RootPermissionMode::Yolo),
+        _ => None,
+    }
+}
+
+/// Wire/docs spelling of a permission mode (`normal|accept_edits|yolo|propose`).
+// 调用点随 Task 8（`/mode` 与 `/status` 的回复）落地，本任务先备好 helper。
+#[allow(dead_code)]
+fn mode_label(mode: crate::config::agent::RootPermissionMode) -> &'static str {
+    use crate::config::agent::RootPermissionMode;
+    match mode {
+        RootPermissionMode::Normal => "normal",
+        RootPermissionMode::AcceptEdits => "accept_edits",
+        RootPermissionMode::Yolo => "yolo",
+        RootPermissionMode::Propose => "propose",
+    }
+}
+
+/// `/mode`'s own usage line — shared by the handler's replies and the tests.
+pub const MODE_USAGE: &str = "/mode [mode] | /mode --all <mode> | /mode yolo --confirm";
+
+/// Single source of truth for `/help` and its tests: every reserved command
+/// with a one-line description.
+pub const COMMAND_USAGE: &[(&str, &str)] = &[
+    ("/new", "新建并绑定会话"),
+    ("/status", "查看当前会话状态与权限模式"),
+    ("/stop", "取消当前 run"),
+    ("/needs", "查看待你决定的事项"),
+    ("/model [provider/name]", "查看或切换当前会话模型"),
+    ("/mode", "查看或切换权限模式（需管理员）"),
+    ("/help", "查看本帮助"),
+];
+
+/// The `/help` reply body, generated from [`COMMAND_USAGE`]. `/mode` is the
+/// only command with flags, so its full usage line ([`MODE_USAGE`]) is printed
+/// right under its row instead of being duplicated into the table.
+pub fn command_usage_text() -> String {
+    let mut body = String::from("可用命令：");
+    for (usage, description) in COMMAND_USAGE {
+        body.push_str(&format!("\n{usage}  {description}"));
+        if *usage == "/mode" {
+            body.push_str(&format!("\n  {MODE_USAGE}"));
+        }
+    }
+    body
 }
 
 /// Wrap external chat text into the prompt handed to the session: who asked,
@@ -692,6 +789,15 @@ impl ConnectorContext {
                 }
                 InboundOutcome::CommandHandled
             }
+            // 占位：真实实现在 Task 7（Help）与 Task 8（Mode）。
+            ReservedCommand::Help => {
+                reply("帮助".to_string()).await;
+                InboundOutcome::CommandHandled
+            }
+            ReservedCommand::Mode(_) => {
+                reply(format!("用法：{MODE_USAGE}")).await;
+                InboundOutcome::CommandHandled
+            }
         }
     }
 
@@ -930,6 +1036,148 @@ mod tests {
         assert_eq!(parse_reserved_command("hello /new"), None);
         assert_eq!(parse_reserved_command("/newer"), None); // 前缀不等于命令
         assert_eq!(parse_reserved_command("/"), None);
+    }
+
+    fn mode(mode: Option<&str>, all: bool, confirm: bool) -> ReservedCommand {
+        ReservedCommand::Mode(ModeArgs {
+            mode: mode.map(str::to_string),
+            all,
+            confirm,
+        })
+    }
+
+    /// `/mode` 的全部合法形式：大小写不敏感、flag 顺序不敏感。
+    #[test]
+    fn mode_command_parses_every_valid_form_regardless_of_flag_order() {
+        assert_eq!(
+            parse_reserved_command("/mode"),
+            Some(mode(None, false, false))
+        );
+        assert_eq!(
+            parse_reserved_command(" /MODE "),
+            Some(mode(None, false, false)),
+            "首 token 大小写不敏感"
+        );
+        assert_eq!(
+            parse_reserved_command("/mode accept_edits"),
+            Some(mode(Some("accept_edits"), false, false))
+        );
+        assert_eq!(
+            parse_reserved_command("/mode --all accept_edits"),
+            Some(mode(Some("accept_edits"), true, false))
+        );
+        assert_eq!(
+            parse_reserved_command("/mode accept_edits --all"),
+            Some(mode(Some("accept_edits"), true, false)),
+            "flag 顺序不敏感"
+        );
+        assert_eq!(
+            parse_reserved_command("/mode yolo --confirm"),
+            Some(mode(Some("yolo"), false, true))
+        );
+        assert_eq!(
+            parse_reserved_command("/mode --confirm yolo"),
+            Some(mode(Some("yolo"), false, true)),
+            "flag 顺序不敏感"
+        );
+        assert_eq!(
+            parse_reserved_command("/mode --all yolo --confirm"),
+            Some(mode(Some("yolo"), true, true))
+        );
+        assert_eq!(
+            parse_reserved_command("/mode   --all    accept_edits   "),
+            Some(mode(Some("accept_edits"), true, false)),
+            "多余空白不影响解析"
+        );
+        // 参数值不做大小写归一（由 handler 的 parse_mode_arg 归一）
+        assert_eq!(
+            parse_reserved_command("/mode YOLO --confirm"),
+            Some(mode(Some("YOLO"), false, true))
+        );
+    }
+
+    /// 未知 flag / 多余 token 不得静默丢弃：它们被原样并进 `mode`，由 handler
+    /// 统一回用法提示（也不会因此退化成「查询」）。
+    #[test]
+    fn mode_command_keeps_unexpected_tokens_so_the_handler_can_reply_usage() {
+        assert_eq!(
+            parse_reserved_command("/mode --force accept_edits"),
+            Some(mode(Some("--force accept_edits"), false, false))
+        );
+        assert_eq!(
+            parse_reserved_command("/mode accept_edits extra"),
+            Some(mode(Some("accept_edits extra"), false, false))
+        );
+        assert_eq!(
+            parse_reserved_command("/mode --all accept_edits extra"),
+            Some(mode(Some("accept_edits extra"), true, false))
+        );
+    }
+
+    /// 前缀不是命令；`/help` 命中；未知斜杠命令仍然透传。
+    #[test]
+    fn help_command_parses_and_mode_prefixes_do_not_match() {
+        assert_eq!(parse_reserved_command("/help"), Some(ReservedCommand::Help));
+        assert_eq!(
+            parse_reserved_command(" /HELP "),
+            Some(ReservedCommand::Help)
+        );
+        assert_eq!(parse_reserved_command("/modes"), None);
+        assert_eq!(parse_reserved_command("/modex"), None);
+        assert_eq!(parse_reserved_command("/helper"), None);
+        assert_eq!(parse_reserved_command("/comet build"), None);
+        assert_eq!(parse_reserved_command("hello /mode"), None);
+    }
+
+    /// 可用模式值的归一：只认四种，大小写不敏感，`plan` 与乱写都拒绝。
+    #[test]
+    fn mode_arg_parses_only_the_four_supported_modes() {
+        use crate::config::agent::RootPermissionMode as M;
+        assert_eq!(parse_mode_arg("normal"), Some(M::Normal));
+        assert_eq!(parse_mode_arg("ACCEPT_EDITS"), Some(M::AcceptEdits));
+        assert_eq!(parse_mode_arg("Accept_Edits"), Some(M::AcceptEdits));
+        assert_eq!(parse_mode_arg("propose"), Some(M::Propose));
+        assert_eq!(parse_mode_arg("YoLo"), Some(M::Yolo));
+        assert_eq!(parse_mode_arg("plan"), None, "connector 不支持 plan");
+        assert_eq!(parse_mode_arg("crazy"), None);
+        assert_eq!(parse_mode_arg(""), None);
+        assert_eq!(parse_mode_arg("--force accept_edits"), None);
+
+        assert_eq!(mode_label(M::Normal), "normal");
+        assert_eq!(mode_label(M::AcceptEdits), "accept_edits");
+        assert_eq!(mode_label(M::Yolo), "yolo");
+        assert_eq!(mode_label(M::Propose), "propose");
+    }
+
+    /// 命令表是 `/help` 与测试共用的单一来源：7 条命令都在，`/mode` 那条必须
+    /// 带上 `--all` 与 `yolo --confirm` 的用法提示。
+    #[test]
+    fn command_usage_text_lists_every_reserved_command() {
+        let text = command_usage_text();
+        for (cmd, _) in COMMAND_USAGE {
+            assert!(text.contains(cmd), "命令表漏了 {cmd}：{text}");
+        }
+        for required in [
+            "/new",
+            "/status",
+            "/stop",
+            "/needs",
+            "/model",
+            "/mode",
+            "/help",
+            "--all",
+            "yolo --confirm",
+        ] {
+            assert!(
+                text.contains(required),
+                "`/help` 输出缺少 {required}：{text}"
+            );
+        }
+        assert_eq!(COMMAND_USAGE.len(), 7, "保留命令共 7 条");
+        assert!(
+            COMMAND_USAGE.iter().any(|(cmd, _)| *cmd == "/mode"),
+            "命令表必须含 /mode"
+        );
     }
 
     // ── harness: real tempdir DaemonState + recording reply sink ────────────
