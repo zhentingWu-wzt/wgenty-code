@@ -919,6 +919,22 @@ fn build_execution_args(
         }
     }
 
+    // `pip list` / `uv pip list` (and `--outdated`): request JSON output unless
+    // the user chose a `--format` already.
+    if matches!(kind, CommandKind::PipList | CommandKind::PipOutdated) {
+        let has_format = argv.iter().any(|arg| {
+            arg == "--format"
+                || arg.starts_with("--format=")
+                || arg == "-f"
+                || arg.starts_with("-f=")
+        });
+        if !has_format {
+            argv.push("--format=json".to_string());
+            adjusted = true;
+            adjustment_reason = Some("structured pip inventory".to_string());
+        }
+    }
+
     Some(crate::rtk::plan::ExecutionArgs {
         program,
         argv,
@@ -1521,5 +1537,27 @@ pub(crate) mod tests {
         let p = plan_of("dotnet test");
         assert!(!p.adjusted);
         assert_eq!(p.final_command, "dotnet test");
+    }
+
+    #[test]
+    fn injects_pip_json_format() {
+        let p = plan_of("pip list");
+        assert!(p.adjusted);
+        assert_eq!(p.final_command, "pip list --format=json");
+        assert!(crate::rtk::plan::validate_plan(&p).is_some());
+        let p = plan_of("pip list --outdated");
+        assert!(p.adjusted);
+        assert!(p.segments[0]
+            .args
+            .argv
+            .contains(&"--format=json".to_string()));
+        let p = plan_of("pip list --format=columns");
+        assert!(!p.adjusted);
+        let p = plan_of("uv pip list");
+        assert!(p.adjusted);
+        assert_eq!(p.final_command, "uv pip list --format=json");
+        assert!(crate::rtk::plan::validate_plan(&p).is_some());
+        let p = plan_of("pip3 list");
+        assert!(p.adjusted);
     }
 }

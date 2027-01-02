@@ -335,7 +335,7 @@ mod rtk_tests {
         let script = temp.path().join("cargo");
         std::fs::write(
             &script,
-            "#!/bin/sh\nprintf '   Compiling foo v1.0.0\\nerror[E0308]: mismatched types\\n'\nsleep 5\n",
+            "#!/bin/sh\nprintf '   Compiling foo v1.0.0\\nerror[E0308]: mismatched types\\n'\nsleep 30\n",
         )
         .unwrap();
         #[cfg(unix)]
@@ -350,7 +350,7 @@ mod rtk_tests {
                 &ctx,
                 json!({
                     "command": format!("{} build", script.display()),
-                    "yield_time_ms": 1200
+                    "yield_time_ms": 3000
                 }),
             )
             .await

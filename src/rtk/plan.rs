@@ -388,6 +388,8 @@ pub fn validate_plan(plan: &ExecutionPlan) -> Option<ExecutionPlan> {
                     | CommandKind::GoTest
                     | CommandKind::Phpt
                     | CommandKind::DotnetBuild
+                    | CommandKind::PipList
+                    | CommandKind::PipOutdated
             )
         {
             return None;
@@ -497,6 +499,17 @@ pub fn validate_plan(plan: &ExecutionPlan) -> Option<ExecutionPlan> {
                 let argv = &segment.args.argv;
                 argv.iter()
                     .any(|arg| arg == "-v:minimal" || arg == "-nologo")
+            } else if matches!(
+                segment.kind,
+                CommandKind::PipList | CommandKind::PipOutdated
+            ) {
+                let argv = &segment.args.argv;
+                argv.iter().any(|arg| {
+                    arg == "--format=json"
+                        || argv
+                            .windows(2)
+                            .any(|pair| pair[0] == "--format" && pair[1] == "json")
+                })
             } else {
                 if segment.kind == CommandKind::Aws {
                     segment

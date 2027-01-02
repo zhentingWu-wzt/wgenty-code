@@ -112,6 +112,9 @@ BUSL-1.1 engine is used.
   counts plus bounded failure names/messages/stack lines. Full-file `.trx`
   reads through `file_read` use it with recall recovery; ranged reads and
   non-TRX files stay unchanged. Added without a new XML dependency.
+- Argument plans (batch 23): `pip list` / `pip list --outdated` / `pip3 list`
+  / `uv pip list` get `--format=json` unless a `--format`/`-f` is already
+  present, matching the existing JSON inventory filters.
 - Integration: `run_shell_command`, completed `background` results,
   detailed `grep`/search results, completed `start_shell_session` reads,
   project-scoped recall store, and `recall_output`.
