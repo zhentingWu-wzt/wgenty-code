@@ -145,6 +145,12 @@ BUSL-1.1 engine is used.
   <linter>` map to the ESLint JSON filter, `pnpm exec`/`dlx <tool>` and
   `npx eslint|biome|lint` are recognized, and `golangci` (1.x alias) is
   classified with `golangci-lint`.
+- nix search parse fix (batch 27): aligned the state machine with upstream
+  (dropped the stray leading-space-continuation flag) so CR/blank descriptions
+  and names containing newline/CR parse into the expected `Nix: N results`
+  form; covered by unit tests over the shared fixture files. These two small
+  fixtures still pass through the public `filter()` because the compacted form
+  is larger than the 130-141 byte input under the never-worse rule.
 
 ## Remaining
 

@@ -1157,34 +1157,39 @@ pub(crate) fn filter_nix_search_output(stdout: &str, max_results: usize) -> Stri
     let max_results = if max_results == 0 { 20 } else { max_results };
     let mut entries: Vec<String> = Vec::new();
     let mut pending: Option<String> = None;
-    let mut leading_space_continuation = false;
+
     for raw_line in stdout.lines() {
+        // nix 2.35 colours its output even outside a terminal.
         let line = strip_ansi(raw_line);
         let trimmed = line.trim();
         if let Some(name) = line.strip_prefix("* ") {
             if let Some(entry) = pending.replace(normalize_nix_entry(name)) {
                 entries.push(entry);
             }
-            leading_space_continuation = false;
         } else if let Some(entry) = pending.take() {
-            if line.starts_with(' ') && !trimmed.is_empty() && !leading_space_continuation {
-                entries.push(format!("{entry} - {}", trimmed.replace('\r', " ")));
-                leading_space_continuation = false;
+            if line.starts_with(' ') {
+                // A description line (indented). An empty/whitespace-only one
+                // yields the bare entry; otherwise append it after " - ".
+                entries.push(if trimmed.is_empty() {
+                    entry
+                } else {
+                    format!("{entry} - {}", trimmed.replace('\r', " "))
+                });
             } else if trimmed.is_empty() {
                 entries.push(entry);
-                leading_space_continuation = false;
-            } else if line.starts_with(' ') {
-                pending = Some(entry);
-                leading_space_continuation = true;
             } else {
+                // The rest of a name holding a newline: nix prints it as is.
                 pending = Some(format!("{entry} {}", trimmed.replace('\r', " ")));
             }
         }
+        // Left: the blank line before a result, and an indented line with no
+        // entry before it (a description whose entry was dropped at capture).
     }
     if let Some(entry) = pending {
         entries.push(entry);
     }
     if entries.is_empty() {
+        // Nothing to compact: stdout as nix printed it.
         return stdout.to_string();
     }
     let total = entries.len();
@@ -1336,6 +1341,27 @@ mod tests {
         assert!(filtered.contains("Nix: 2 results (showing 1)"));
         assert!(filtered.contains("nixpkgs.hello (2.12) - A program"));
         assert!(filtered.contains("+1 more, refine the query"));
+    }
+
+    #[test]
+    fn nix_search_handles_cr_and_newline_names() {
+        let cr = include_str!(
+            "../../../tests/fixtures/rtk/nix/search_cr_and_blank_descriptions_stdout.txt"
+        );
+        let filtered = filter_nix_search_output(cr, 20);
+        assert!(filtered.contains("Nix: 3 results (showing 3)"));
+        assert!(filtered.contains("packages.x86_64-linux.a-cr (1) - first part second part"));
+        assert!(filtered.contains("packages.x86_64-linux.b-ws (1)\n"));
+        assert!(filtered.contains("packages.x86_64-linux.c-plain (1) - plain"));
+        assert!(!filtered.contains('\r'));
+
+        let newline =
+            include_str!("../../../tests/fixtures/rtk/nix/search_newline_and_cr_names_stdout.txt");
+        let filtered = filter_nix_search_output(newline, 20);
+        assert!(filtered.contains("Nix: 3 results (showing 3)"));
+        assert!(filtered.contains("packages.x86_64-linux.a b (1) - newline attr"));
+        assert!(filtered.contains("packages.x86_64-linux.c d (1) - cr attr"));
+        assert!(filtered.contains("packages.x86_64-linux.zz (1) - after"));
     }
 
     #[test]
