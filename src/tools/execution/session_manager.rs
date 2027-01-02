@@ -452,6 +452,19 @@ impl CommandSessionManager {
             stream_closed,
         )
         .await;
+        // While a session is still running, chunks are arbitrary byte windows.
+        // Never apply a stateful/lossy filter to them; only strip terminal
+        // control noise so the model isn't charged for progress-bar redraws.
+        // Full filtering happens once `finished` and the complete buffers are
+        // available to `start_shell_session`/`write_stdin`.
+        let (stdout, stderr) = if finished {
+            (stdout, stderr)
+        } else {
+            (
+                Self::denoise_incremental(&stdout),
+                Self::denoise_incremental(&stderr),
+            )
+        };
 
         // Reap once the process has exited, both pipe readers hit EOF, AND
         // every buffered byte was handed to the caller. If output was capped
@@ -535,6 +548,26 @@ impl CommandSessionManager {
         text_all
     }
 
+    /// Remove ANSI escapes and carriage-return progress redraws from an
+    /// intermediate chunk without altering offsets or buffered bytes.
+    fn denoise_incremental(text: &str) -> String {
+        let stripped = crate::rtk::filters::git::strip_ansi(text);
+        let mut out = String::with_capacity(stripped.len());
+        for line in stripped.lines() {
+            // A progress redraw line (`\r`-separated) only needs its final
+            // visible state; trailing whitespace is visual noise.
+            let visible = line.rsplit('\r').next().unwrap_or(line);
+            out.push_str(visible.trim_end());
+            out.push('\n');
+        }
+        if !stripped.ends_with('\n') {
+            while out.ends_with('\n') {
+                out.pop();
+            }
+        }
+        out
+    }
+
     /// Byte length of the longest prefix of `bytes` that ends on a complete
     /// UTF-8 character boundary (an incomplete trailing multi-byte sequence is
     /// left out).
@@ -609,6 +642,19 @@ mod tests {
     /// independent of the host configuration.
     fn yolo() -> EffectiveMode {
         EffectiveMode::Yolo
+    }
+
+    #[test]
+    fn incremental_denoise_strips_ansi_and_progress_redraws() {
+        let raw = "\x1b[32mcompiling\x1b[0m\nstep 1\rstep 2\rstep 3   \n";
+        let cleaned = CommandSessionManager::denoise_incremental(raw);
+        assert_eq!(cleaned, "compiling\nstep 3\n");
+    }
+
+    #[test]
+    fn incremental_denoise_preserves_partial_line() {
+        let cleaned = CommandSessionManager::denoise_incremental("partial-chunk");
+        assert_eq!(cleaned, "partial-chunk");
     }
 
     #[tokio::test]

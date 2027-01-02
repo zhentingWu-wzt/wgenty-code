@@ -575,6 +575,49 @@ fn build_execution_args(
         }
     }
 
+    // kubectl get/output: add `-o json` only when no output format is already
+    // requested and the verb is read-only (`get`).
+    if kind == CommandKind::Kubectl {
+        let has_output = argv
+            .iter()
+            .any(|arg| arg == "-o" || arg.starts_with("--output") || arg.starts_with("-o="));
+        let verb = argv.first().map(String::as_str).unwrap_or("");
+        if !has_output && verb == "get" {
+            argv.push("-o".to_string());
+            argv.push("json".to_string());
+            adjusted = true;
+            adjustment_reason = Some("structured kubectl output".to_string());
+        }
+    }
+
+    // glab list commands: request JSON only when the user didn't specify a
+    // format.
+    if kind == CommandKind::Glab {
+        let has_output = argv
+            .iter()
+            .any(|arg| arg == "-F" || arg == "--output" || arg.starts_with("--output="));
+        let is_list = argv.iter().any(|arg| arg == "list");
+        if !has_output && is_list {
+            argv.push("-F".to_string());
+            argv.push("json".to_string());
+            adjusted = true;
+            adjustment_reason = Some("structured glab list output".to_string());
+        }
+    }
+
+    // aws CLI: request JSON output by default unless user supplied --output.
+    if kind == CommandKind::Aws {
+        let has_output = argv
+            .iter()
+            .any(|arg| arg == "--output" || arg.starts_with("--output="));
+        if !has_output {
+            argv.push("--output".to_string());
+            argv.push("json".to_string());
+            adjusted = true;
+            adjustment_reason = Some("structured aws output".to_string());
+        }
+    }
+
     Some(crate::rtk::plan::ExecutionArgs {
         program,
         argv,
@@ -846,6 +889,17 @@ pub(crate) mod tests {
             kinds(&plan_of("golangci-lint run")),
             [CommandKind::GolangciLint]
         );
+        let kubectl = plan_of("kubectl get pods");
+        assert!(kubectl.adjusted);
+        assert_eq!(kubectl.final_command, "kubectl get pods -o json");
+        let kubectl_custom = plan_of("kubectl get pods -o wide");
+        assert!(!kubectl_custom.adjusted);
+        let glab = plan_of("glab mr list");
+        assert!(glab.adjusted);
+        assert_eq!(glab.final_command, "glab mr list -F json");
+        let aws = plan_of("aws s3 ls");
+        assert!(aws.adjusted);
+        assert_eq!(aws.final_command, "aws s3 ls --output json");
         assert!(plan("go run .").is_none());
     }
 

@@ -38,6 +38,12 @@ BUSL-1.1 engine is used.
 - Parameter plan: `gh pr list`/`gh issue list`/`gh run list` JSON field
   injection when the user did not request custom output; `--jq`, `--json`,
   `--template`, and `--web` stay untouched.
+- Parameter plan (continued): `kubectl get -o json`, `glab <...> list -F json`,
+  and `aws ... --output json` are injected only when no output format is
+  requested; all are validated by `validate_plan`.
+- Interactive sessions: intermediate `start_shell_session` chunks strip ANSI
+  and carriage-return progress redraws only, without touching buffered bytes
+  or offsets; completed chunks use the full native filter.
 - Data/cloud: `psql` table compaction and AWS CLI JSON output.
 - Containers: `docker ps`/`docker images` table compaction and `kubectl`
   JSON/table compaction.
@@ -57,8 +63,9 @@ BUSL-1.1 engine is used.
   and remaining Python tools.
 - Cloud/container argument-injection plans (JSON flags) for `glab`,
   `docker`, `kubectl`, and richer `aws` subcommands.
-- Streaming/live filtering for `start_shell_session` mid-run chunks; completed
-  `write_stdin` chunks now use the session's original command for filtering.
+- Stateful streaming filters for live `start_shell_session` chunks (currently
+  only ANSI/progress denoising runs mid-stream); completed chunks are fully
+  filtered.
 - Additional native file/search tool adapters and broader coverage
   fixtures for the remaining `src/cmds` catalog.
 - Full catalog differential fixtures and generated coverage checks

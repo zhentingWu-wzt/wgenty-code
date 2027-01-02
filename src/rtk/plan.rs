@@ -305,6 +305,9 @@ pub fn validate_plan(plan: &ExecutionPlan) -> Option<ExecutionPlan> {
                     | CommandKind::GhPrList
                     | CommandKind::GhIssueList
                     | CommandKind::GhRunList
+                    | CommandKind::Kubectl
+                    | CommandKind::Glab
+                    | CommandKind::Aws
             )
         {
             return None;
@@ -315,12 +318,37 @@ pub fn validate_plan(plan: &ExecutionPlan) -> Option<ExecutionPlan> {
                 CommandKind::GhPrList | CommandKind::GhIssueList | CommandKind::GhRunList
             ) {
                 segment.args.argv.iter().any(|arg| arg == "--json")
-            } else {
+            } else if segment.kind == CommandKind::Kubectl {
+                segment
+                    .args
+                    .argv
+                    .windows(2)
+                    .any(|pair| pair[0] == "-o" && pair[1] == "json")
+                    || segment
+                        .args
+                        .argv
+                        .iter()
+                        .any(|arg| arg == "-o=json" || arg == "--output=json")
+            } else if segment.kind == CommandKind::Glab {
                 segment
                     .args
                     .argv
                     .iter()
-                    .any(|arg| arg == "--message-format=json")
+                    .any(|arg| arg == "-F" || arg == "--output")
+            } else {
+                if segment.kind == CommandKind::Aws {
+                    segment
+                        .args
+                        .argv
+                        .iter()
+                        .any(|arg| arg == "--output" || arg.starts_with("--output="))
+                } else {
+                    segment
+                        .args
+                        .argv
+                        .iter()
+                        .any(|arg| arg == "--message-format=json")
+                }
             };
             if !has_json {
                 return None;
