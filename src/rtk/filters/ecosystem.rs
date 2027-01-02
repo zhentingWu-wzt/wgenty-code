@@ -1942,46 +1942,225 @@ pub(crate) fn filter_prisma_db_push(output: &str) -> String {
 // ── uv run ──────────────────────────────────────────────────────────────
 
 /// Filter `uv run` output: trim long output and fold tracebacks/error blocks.
-pub(crate) fn filter_uv_run_output(output: &str) -> String {
-    let clean = strip_ansi(output);
-    let lines: Vec<&str> = clean.lines().collect();
-    if lines.len() <= 50 && clean.len() <= 8000 {
-        return clean.trim().to_string();
+static UV_PYTHON_FRAME_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"^\s*File ".*", line \d+.*$"#).expect("valid python frame regex")
+});
+static UV_PYTHON_EXCEPTION_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*[A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception):").expect("valid exception regex")
+});
+static UV_JS_FRAME_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*at .+:\d+:\d+.*$").expect("valid js frame regex"));
+
+const UV_MAX_TRACEBACK_FRAMES: usize = CAP_WARNINGS;
+const UV_MAX_ERROR_CONTINUATION_LINES: usize = CAP_WARNINGS;
+const UV_MAX_FALLBACK_TAIL_LINES: usize = CAP_WARNINGS;
+const UV_MAX_PROGRAM_LINE_CHARS: usize = 500;
+const UV_PROGRAM_LINE_CAP: usize = 50;
+
+fn uv_is_traceback_start(line: &str) -> bool {
+    line.starts_with("Traceback ")
+}
+
+fn uv_is_error_start(line: &str) -> bool {
+    if uv_is_traceback_start(line)
+        || UV_PYTHON_FRAME_RE.is_match(line)
+        || UV_PYTHON_EXCEPTION_RE.is_match(line)
+        || UV_JS_FRAME_RE.is_match(line)
+    {
+        return true;
     }
-    let mut selected: Vec<String> = Vec::new();
-    for line in &lines {
-        let trimmed = line.trim();
-        if trimmed.starts_with("Traceback (most recent call last):")
-            || trimmed.starts_with("File \"")
-            || trimmed.starts_with("Error:")
-            || trimmed.starts_with("Exception:")
-            || trimmed.starts_with("error[")
-            || trimmed.starts_with("error:")
-            || trimmed.contains("panicked at")
-        {
-            selected.push(truncate(trimmed, 200));
+    if line.contains("No module named ") {
+        return true;
+    }
+    static UV_ERROR_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+        vec![
+            Regex::new(r"(?i)\berror\b").expect("valid regex"),
+            Regex::new(r"(?i)\bfailed\b").expect("valid regex"),
+            Regex::new(r"(?i)\bfailure\b").expect("valid regex"),
+            Regex::new(r"(?i)\bexception\b").expect("valid regex"),
+            Regex::new(r"(?i)\bpanic\b").expect("valid regex"),
+            Regex::new(r"(?i)\bwarn(?:ing)?\b").expect("valid regex"),
+            Regex::new(r"(?i)\bassert(?:ion)?\b").expect("valid regex"),
+            Regex::new(r"^\s*FAILED\b").expect("valid regex"),
+            Regex::new(r"^\s*ERROR\b").expect("valid regex"),
+            Regex::new(r"^\s*E\s+").expect("valid regex"),
+            Regex::new(r"^\s*Caused by:").expect("valid regex"),
+            Regex::new(r"^\s*note:").expect("valid regex"),
+            Regex::new(r"^\s*help:").expect("valid regex"),
+        ]
+    });
+    UV_ERROR_PATTERNS
+        .iter()
+        .any(|pattern| pattern.is_match(line))
+}
+
+fn uv_is_error_continuation(line: &str) -> bool {
+    let trimmed = line.trim();
+    line.starts_with(' ')
+        || line.starts_with('\t')
+        || trimmed.starts_with('>')
+        || trimmed.starts_with('|')
+        || trimmed.starts_with("During handling of the above exception")
+        || trimmed.starts_with("The above exception")
+        || trimmed.starts_with("Caused by:")
+        || trimmed.starts_with("note:")
+        || trimmed.starts_with("help:")
+        || UV_PYTHON_FRAME_RE.is_match(trimmed)
+        || UV_PYTHON_EXCEPTION_RE.is_match(trimmed)
+        || UV_JS_FRAME_RE.is_match(trimmed)
+}
+
+fn uv_dedupe(lines: Vec<String>) -> Vec<String> {
+    let mut deduped: Vec<String> = Vec::new();
+    for line in lines {
+        if deduped.last() != Some(&line) {
+            deduped.push(line);
         }
     }
-    if selected.is_empty() {
-        if lines.len() <= 50 {
-            return clean.trim().to_string();
+    deduped
+}
+
+fn uv_collect_traceback_block(lines: &[&str], start: usize) -> (Vec<String>, usize) {
+    let mut block = vec![lines[start].trim().to_string()];
+    let mut frames: Vec<String> = Vec::new();
+    let mut tail: Vec<String> = Vec::new();
+    let mut idx = start + 1;
+    while idx < lines.len() {
+        let trimmed = lines[idx].trim();
+        if trimmed.is_empty() {
+            break;
         }
-        let head = 25.min(lines.len());
-        let tail = 25.min(lines.len());
-        let mut out = lines[..head].join("\n");
-        out.push_str(&format!(
-            "\n... ({} lines omitted)\n",
-            lines.len() - head - tail
+        if UV_PYTHON_FRAME_RE.is_match(trimmed) {
+            frames.push(truncate(trimmed, 160));
+        } else {
+            tail.push(truncate(trimmed, 200));
+        }
+        idx += 1;
+    }
+    block.extend(frames.iter().take(UV_MAX_TRACEBACK_FRAMES).cloned());
+    if frames.len() > UV_MAX_TRACEBACK_FRAMES {
+        block.push(format!(
+            "... +{} more frames",
+            frames.len() - UV_MAX_TRACEBACK_FRAMES
         ));
-        out.push_str(&lines[lines.len() - tail..].join("\n"));
-        return out.trim().to_string();
     }
-    let mut result = selected.join("\n");
-    result.push_str(&format!(
-        "\n... ({} full lines were omitted)",
-        lines.len().saturating_sub(selected.len())
-    ));
-    result
+    let tail_lines: Vec<String> = tail
+        .into_iter()
+        .rev()
+        .take(2)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    block.extend(tail_lines);
+    (uv_dedupe(block), idx)
+}
+
+fn uv_collect_error_block(lines: &[&str], start: usize) -> (Vec<String>, usize) {
+    let mut block = vec![truncate(lines[start].trim(), 200)];
+    let mut continuation = 0usize;
+    let mut idx = start + 1;
+    while idx < lines.len() {
+        let line = lines[idx];
+        let trimmed = line.trim();
+        if trimmed.is_empty() || !uv_is_error_continuation(line) {
+            break;
+        }
+        continuation += 1;
+        if continuation <= UV_MAX_ERROR_CONTINUATION_LINES {
+            block.push(truncate(trimmed, 200));
+        }
+        idx += 1;
+    }
+    if continuation > UV_MAX_ERROR_CONTINUATION_LINES {
+        block.push(format!(
+            "... +{} more lines",
+            continuation - UV_MAX_ERROR_CONTINUATION_LINES
+        ));
+    }
+    (uv_dedupe(block), idx)
+}
+
+/// Extract a failing program's diagnostics (tracebacks, error blocks) without
+/// uv's own download/progress chatter.
+fn uv_extract_diagnostics(clean: &str) -> String {
+    let lines: Vec<&str> = clean.lines().collect();
+    let mut selected: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    while i < lines.len() {
+        let trimmed = lines[i].trim();
+        if trimmed.is_empty() {
+            i += 1;
+            continue;
+        }
+        if uv_is_traceback_start(trimmed) {
+            let (block, next) = uv_collect_traceback_block(&lines, i);
+            selected.extend(block);
+            selected.push(String::new());
+            i = next;
+            continue;
+        }
+        if uv_is_error_start(trimmed) {
+            let (block, next) = uv_collect_error_block(&lines, i);
+            selected.extend(block);
+            selected.push(String::new());
+            i = next;
+            continue;
+        }
+        i += 1;
+    }
+    selected.join("\n").trim().to_string()
+}
+
+/// Output of a successful `uv run`: the program's own output is the signal, so
+/// it is kept (line-cap for very long outputs) — never collapsed to a summary.
+fn uv_program_output(text: &str) -> String {
+    let clean = strip_ansi(text);
+    let lines: Vec<&str> = clean.lines().collect();
+    let Some(last_content) = lines.iter().rposition(|line| !line.trim().is_empty()) else {
+        return String::new();
+    };
+    let lines = &lines[..=last_content];
+    let capped: Vec<String> = lines
+        .iter()
+        .map(|line| truncate(line, UV_MAX_PROGRAM_LINE_CHARS))
+        .collect();
+    if capped.len() <= UV_PROGRAM_LINE_CAP {
+        return capped.join("\n");
+    }
+    let head = UV_PROGRAM_LINE_CAP / 2;
+    let tail = UV_PROGRAM_LINE_CAP - head;
+    let omitted = capped.len() - UV_PROGRAM_LINE_CAP;
+    let mut out = capped[..head].join("\n");
+    out.push_str(&format!("\n... ({omitted} lines omitted)\n"));
+    out.push_str(&capped[capped.len() - tail..].join("\n"));
+    out
+}
+
+/// Filter `uv run` output.
+///
+/// `uv run` executes an arbitrary program. On success its stdout/stderr are the
+/// signal the caller asked for and are passed through unchanged (bounded for
+/// very long outputs). On failure, uv's dependency/download chatter is dropped
+/// and only the program's diagnostics (traceback frames, error blocks, test
+/// failure lines) are kept.
+pub(crate) fn filter_uv_run_output(output: &str, exit_code: i32) -> String {
+    if exit_code == 0 {
+        return uv_program_output(output);
+    }
+    let clean = strip_ansi(output);
+    let extracted = uv_extract_diagnostics(&clean);
+    if !extracted.is_empty() {
+        return extracted;
+    }
+    let tail: Vec<String> = clean
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| truncate(line, 200))
+        .collect();
+    let skip = tail.len().saturating_sub(UV_MAX_FALLBACK_TAIL_LINES);
+    tail[skip..].join("\n")
 }
 
 // ── wget ────────────────────────────────────────────────────────────────
@@ -4122,10 +4301,31 @@ Run completed in 3 seconds.
             output.push_str(&format!("trace line {index}\n"));
         }
         output.push_str("Traceback (most recent call last):\n  File \"a.py\", line 1, in <module>\nError: boom\n");
-        let filtered = filter_uv_run_output(&output);
+        let filtered = filter_uv_run_output(&output, 1);
         assert!(filtered.contains("Traceback"));
         assert!(filtered.contains("Error: boom"));
-        assert!(filtered.contains("omitted"));
+        assert!(!filtered.contains("trace line 0"));
+    }
+
+    #[test]
+    fn uv_run_keeps_program_output_on_success_and_extracts_on_failure() {
+        // Success: the program's own output is the signal.
+        let ok = "hello from script\nsecond line\n";
+        let filtered = filter_uv_run_output(ok, 0);
+        assert!(filtered.contains("hello from script"));
+        assert!(filtered.contains("second line"));
+
+        // Failure: uv's download chatter is dropped, diagnostics kept.
+        let failure = include_str!("../../../tests/fixtures/rtk/uv_run_pytest_failure.txt");
+        let filtered = filter_uv_run_output(failure, 1);
+        assert!(filtered.contains("test_normalize_user_rejects_empty"));
+        assert!(filtered.contains("AssertionError"));
+        assert!(!filtered.contains("Downloading cpython"));
+        let savings = 100.0 - filtered.len() as f64 / failure.len() as f64 * 100.0;
+        assert!(
+            savings >= 70.0,
+            "uv run failure fixture: expected >=70% savings, got {savings:.1}%"
+        );
     }
 
     #[test]

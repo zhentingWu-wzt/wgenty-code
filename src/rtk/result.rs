@@ -212,7 +212,7 @@ pub fn filter(
         CommandKind::PrismaMigrateStatus => ecosystem_filter::filter_prisma_migrate_status(&input),
         CommandKind::PrismaMigrateDeploy => ecosystem_filter::filter_prisma_migrate_deploy(&input),
         CommandKind::PrismaDbPush => ecosystem_filter::filter_prisma_db_push(&input),
-        CommandKind::UvRun => ecosystem_filter::filter_uv_run_output(&input),
+        CommandKind::UvRun => ecosystem_filter::filter_uv_run_output(&input, raw.exit_code),
         CommandKind::Wget => ecosystem_filter::filter_wget_output(&input),
         CommandKind::GolangciLint => ecosystem_filter::filter_golangci_json(&input),
         CommandKind::PlaywrightTest => ecosystem_filter::filter_playwright_json(&raw.stdout),

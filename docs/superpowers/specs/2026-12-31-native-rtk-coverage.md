@@ -128,6 +128,11 @@ BUSL-1.1 engine is used.
   instead of the green-install summary; `pytest` collection failures now keep
   the failing frame and `E` lines (ImportError/SyntaxError diagnostics) using
   the upstream error-block algorithm.
+- Differential findings fixed (batch 25): `uv run` now branches on exit code —
+  success passes the program's output through, failure extracts only the
+  traceback/error blocks (fixture 0.1% -> 75.7%, meeting the upstream >=70%
+  assertion). `bun pm ls` was verified byte-identical to upstream on the shared
+  tree fixture (1174 bytes / 68 deps) and has no upstream savings assertion.
 - Integration: `run_shell_command`, completed `background` results,
   detailed `grep`/search results, completed `start_shell_session` reads,
   project-scoped recall store, and `recall_output`.

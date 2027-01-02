@@ -121,8 +121,7 @@ fn is_failure_fixture(rel: &str) -> bool {
 fn required_markers(rel: &str) -> &'static [&'static str] {
     if rel.contains("pnpm_install_fetch_404") {
         &["ERR_PNPM_FETCH_404"]
-    } else if rel.contains("pnpm_install_frozen_lockfile")
-        || rel.contains("pnpm_install_peer_deps")
+    } else if rel.contains("pnpm_install_frozen_lockfile") || rel.contains("pnpm_install_peer_deps")
     {
         &["ERR_PNPM"]
     } else if rel.contains("pnpm_install_boxed") {
