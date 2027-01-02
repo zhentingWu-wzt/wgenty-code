@@ -21,7 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `allow_chats` 命中或 `"*"`，DM 不查）、chat↔session 映射
     （`~/.wgenty-code/connectors/sessions.json`，0600，临时文件 + rename）、入站审计
     （`connectors/<platform>/inbox.jsonl`，0600，只存 `text_digest` 不存原文）。
-  - 入站流水线：未 @ 的群消息与非文本消息审计后忽略；保留命令 `/new /status /stop /needs`；
+  - 入站流水线：未 @ 的群消息与非文本消息审计后忽略；保留命令
+    `/new /status /stop /needs /model /mode /help`；
     首次消息创建 session 并应用 `permission_mode`（默认 `propose`），后续复用；消息以
     `[asked by <name> via feishu]` + `<system-reminder>` 外部内容提示进入 session；预铸
     `run_id` 且先订阅再 `post_run(queue=true)`；run watcher 累计 `ContentDelta`，终态按
@@ -31,6 +32,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     operator 在 allowlist 后调用进程内 resolve（与 TUI/Web 同一路径、同 409 语义），并
     PATCH 卡片为 已回答/已批准/已拒绝/已处理/已过期；连接建立/重连时从 Needs you 收件箱
     补发 pending 卡片并按 `request_id` 去重。
+  - 会话内斜杠命令：`/mode [mode] [--all] [--confirm]` 在聊天里查看/切换权限模式，由新增
+    `integrations.connectors.feishu.admin_users` 门禁（默认空 = fail-closed，谁都不能切；
+    在 `allow_users` 里不等于管理员）；支持 `normal|accept_edits|propose|yolo`，其中 `yolo`
+    必须显式 `--confirm`；`--all` 只作用于该发送者在同一平台创建的会话（归属未知的旧映射
+    保守跳过）；写入经 `set_session_mode_internal`，与 TUI/Web 切换权限模式同一路径。
+    `/help` 列出全部保留命令（`/new /status /stop /needs /model /mode /help`），`/model`
+    可查看/切换当前会话模型（会话级 override，不改全局）；`/status` 回复新增当前权限模式
+    （并标注会话级 override 还是跟随全局默认）。
   - 飞书协议栈：手写 `pbbp2.Frame` protobuf 编解码（不引入 `prost`/`protoc`）、
     `POST /callback/ws/endpoint` 握手、Control ping/pong 心跳（读超时 `2*ping+5s`）、
     数据帧 ACK 回写（含 `biz_rt`）、`sum>1` 拼包、事件去重、1s→60s 指数退避重连；
@@ -46,7 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `--no-default-features --features "i18n daemon bundled-skills"` 排除（不含飞书平台，
     此时 `enable` 只 warn）。配置 `integrations.connectors.feishu` 全部 serde default
     （`enabled=false, app_id_ref, app_secret_ref, allow_users, allow_chats,
-    display_names, permission_mode: null, api_base: null`）。
+    admin_users: [], display_names, permission_mode: null, api_base: null`）。
 
 - `feat(daemon): automation scheduler with cron, precheck, missed-run grace and run history`
 

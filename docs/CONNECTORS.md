@@ -255,14 +255,14 @@ app and credentials (tasks.md 4.1). Run it after building with
    submits the joined answer.
 7. Trigger a permission ask — the approval card appears; Approve/Deny works and
    updates the card.
-8. `/new`, `/status`, `/stop`, `/needs` work in the chat.
-8a. Non-admin in `allow_users`: `/mode accept_edits` replies 「无权限」 and the
-    Web/TUI permission chip does not change. Admin: `/mode` shows the current
-    mode, `/mode accept_edits` switches it and the chip updates live;
-    `/mode yolo` is refused, `/mode yolo --confirm` applies. `/help` lists all
-    seven commands.
-9. Disconnect the network briefly — the connector reconnects and `reconnects`
-   increments; no duplicate runs.
+8. `/new`, `/status`, `/stop`, `/needs`, `/model` work in the chat.
+9. Non-admin in `allow_users`: `/mode accept_edits` replies 「无权限」 and the
+   Web/TUI permission chip does not change. Admin: `/mode` shows the current
+   mode, `/mode accept_edits` switches it and the chip updates live;
+   `/mode yolo` is refused, `/mode yolo --confirm` applies. `/help` lists all
+   seven commands.
+10. Disconnect the network briefly — the connector reconnects and `reconnects`
+    increments; no duplicate runs.
 
 Record screenshots or log lines in the PR when checking off tasks.md 4.1.
 
