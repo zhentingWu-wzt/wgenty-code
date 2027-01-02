@@ -41,6 +41,7 @@ CLI installer, or `engine/` code. No BUSL-1.1 source is included.
 | `src/cmds/cloud/wget_cmd.rs` | `src/rtk/filters/ecosystem.rs` | adapted | Pure wget progress condensation and failure-line preservation. |
 | `src/cmds/go/golangci_cmd.rs` | `src/rtk/filters/ecosystem.rs` | adapted | Pure golangci-lint JSON grouping by linter/file; JSON injection is planned separately for GitHub CLI only. |
 | `src/cmds/cloud/container.rs` (`kubectl`) | `src/rtk/plan.rs`, `src/rtk/rewrite.rs` | adapted | Attested `kubectl get ... -o json` injection when no output format is given; validated by `validate_plan`. |
+| `src/cmds/cloud/container.rs` (compose/pods/services) | `src/rtk/filters/ecosystem.rs` | adapted | Pure compose ps/logs/build and kubectl pods/services JSON formatters. |
 | `src/cmds/git/glab_cmd.rs` (list) | `src/rtk/plan.rs`, `src/rtk/rewrite.rs` | adapted | Attested `glab ... list -F json` injection when no output format is given. |
 | `src/cmds/cloud/aws_cmd.rs` (output) | `src/rtk/plan.rs`, `src/rtk/rewrite.rs` | adapted | Attested `aws ... --output json` injection when no output format is given. |
 | `src/cmds/js/playwright_cmd.rs` | `src/rtk/filters/ecosystem.rs` | adapted | Pure Playwright JSON reporter stats/failure formatting; no reporter flag injection. |

@@ -153,6 +153,16 @@ pub enum CommandKind {
     GolangciLint,
     /// `playwright test` output.
     PlaywrightTest,
+    /// `docker compose ps` output.
+    ComposePs,
+    /// `docker compose logs` output.
+    ComposeLogs,
+    /// `docker compose build` output.
+    ComposeBuild,
+    /// `kubectl get pods` output.
+    KubectlPods,
+    /// `kubectl get services` output.
+    KubectlServices,
 }
 
 impl CommandKind {
@@ -230,6 +240,11 @@ impl CommandKind {
             CommandKind::Wget => "wget",
             CommandKind::GolangciLint => "golangci-lint",
             CommandKind::PlaywrightTest => "playwright test",
+            CommandKind::ComposePs => "docker compose ps",
+            CommandKind::ComposeLogs => "docker compose logs",
+            CommandKind::ComposeBuild => "docker compose build",
+            CommandKind::KubectlPods => "kubectl pods",
+            CommandKind::KubectlServices => "kubectl services",
         }
     }
 }
@@ -309,6 +324,8 @@ pub fn validate_plan(plan: &ExecutionPlan) -> Option<ExecutionPlan> {
                     | CommandKind::GhIssueList
                     | CommandKind::GhRunList
                     | CommandKind::Kubectl
+                    | CommandKind::KubectlPods
+                    | CommandKind::KubectlServices
                     | CommandKind::Glab
                     | CommandKind::Aws
                     | CommandKind::DockerPs
@@ -322,7 +339,10 @@ pub fn validate_plan(plan: &ExecutionPlan) -> Option<ExecutionPlan> {
                 CommandKind::GhPrList | CommandKind::GhIssueList | CommandKind::GhRunList
             ) {
                 segment.args.argv.iter().any(|arg| arg == "--json")
-            } else if segment.kind == CommandKind::Kubectl {
+            } else if matches!(
+                segment.kind,
+                CommandKind::Kubectl | CommandKind::KubectlPods | CommandKind::KubectlServices
+            ) {
                 segment
                     .args
                     .argv

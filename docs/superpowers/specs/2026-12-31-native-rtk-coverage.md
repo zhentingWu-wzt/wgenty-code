@@ -48,6 +48,10 @@ BUSL-1.1 engine is used.
   caller already requested JSON; no `--reporter=json` injection in this batch.
 - Docker `ps`: `--format json` is planned only when the user did not choose
   `--format`; NDJSON output is parsed and compacted.
+- Docker Compose: `compose ps` (tab table), `compose logs` (dedup + bounded),
+  and `compose build` (summary/services/steps) are pure output filters.
+- Kubernetes: `kubectl get pods`/`services` use dedicated JSON formatters
+  (status aggregation, port mapping) with `-o json` injection when unset.
 - Native glob/list_files/view tools remain unchanged because they already
   enforce their own result bounds and pagination semantics.
 - Data/cloud: `psql` table compaction and AWS CLI JSON output.

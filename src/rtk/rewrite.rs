@@ -320,10 +320,24 @@ fn classify(tokens: &[Token]) -> Option<CommandKind> {
         "aws" => CommandKind::Aws,
         "docker" => match args.next().map(|t| t.value.as_str()) {
             Some("ps") => CommandKind::DockerPs,
-            Some("images") | Some("build") | Some("logs") | Some("compose") => CommandKind::Docker,
+            Some("compose") => match args.next().map(|t| t.value.as_str()) {
+                Some("ps") => CommandKind::ComposePs,
+                Some("logs") => CommandKind::ComposeLogs,
+                Some("build") => CommandKind::ComposeBuild,
+                _ => return None,
+            },
+            Some("images") | Some("build") | Some("logs") => CommandKind::Docker,
+            None => return None,
             _ => return None,
         },
-        "kubectl" => CommandKind::Kubectl,
+        "kubectl" => match args.next().map(|t| t.value.as_str()) {
+            Some("get") => match args.next().map(|t| t.value.as_str()) {
+                Some("pods" | "pod" | "po") => CommandKind::KubectlPods,
+                Some("services" | "service" | "svc") => CommandKind::KubectlServices,
+                _ => CommandKind::Kubectl,
+            },
+            _ => CommandKind::Kubectl,
+        },
         "sbt" => match args.next().map(|t| t.value.as_str()) {
             None => CommandKind::SbtTest,
             Some("compile") => CommandKind::SbtCompile,
@@ -583,12 +597,18 @@ fn build_execution_args(
 
     // kubectl get/output: add `-o json` only when no output format is already
     // requested and the verb is read-only (`get`).
-    if kind == CommandKind::Kubectl {
+    if matches!(
+        kind,
+        CommandKind::Kubectl | CommandKind::KubectlPods | CommandKind::KubectlServices
+    ) {
         let has_output = argv
             .iter()
             .any(|arg| arg == "-o" || arg.starts_with("--output") || arg.starts_with("-o="));
-        let verb = argv.first().map(String::as_str).unwrap_or("");
-        if !has_output && verb == "get" {
+        let is_read_only_get = matches!(
+            kind,
+            CommandKind::KubectlPods | CommandKind::KubectlServices
+        ) || argv.first().map(String::as_str) == Some("get");
+        if !has_output && is_read_only_get {
             argv.push("-o".to_string());
             argv.push("json".to_string());
             adjusted = true;
@@ -845,7 +865,14 @@ pub(crate) mod tests {
         assert_eq!(kinds(&plan_of("aws s3 ls")), [CommandKind::Aws]);
         assert_eq!(kinds(&plan_of("docker ps -a")), [CommandKind::DockerPs]);
         assert_eq!(kinds(&plan_of("docker images")), [CommandKind::Docker]);
-        assert_eq!(kinds(&plan_of("kubectl get pods")), [CommandKind::Kubectl]);
+        assert_eq!(
+            kinds(&plan_of("kubectl get pods")),
+            [CommandKind::KubectlPods]
+        );
+        assert_eq!(
+            kinds(&plan_of("kubectl get services")),
+            [CommandKind::KubectlServices]
+        );
         assert_eq!(kinds(&plan_of("sbt test")), [CommandKind::SbtTest]);
         assert_eq!(kinds(&plan_of("sbt compile")), [CommandKind::SbtCompile]);
         assert_eq!(kinds(&plan_of("eslint src")), [CommandKind::Eslint]);

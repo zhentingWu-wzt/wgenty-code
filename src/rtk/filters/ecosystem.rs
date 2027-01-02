@@ -1937,6 +1937,247 @@ pub(crate) fn filter_playwright_json(output: &str) -> String {
     result
 }
 
+// ── docker compose ───────────────────────────────────────────────────────
+
+/// Filter `docker compose ps --format` tab-separated output.
+pub(crate) fn filter_compose_ps(output: &str) -> String {
+    let lines: Vec<&str> = output
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    if lines.is_empty() {
+        return "[compose] 0 services".to_string();
+    }
+    let mut entries = Vec::new();
+    for line in &lines {
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() < 4 {
+            continue;
+        }
+        let name = parts[0];
+        let image = parts[1];
+        let status = parts[2];
+        let ports = parts[3];
+        let short_image = image.rsplit('/').next().unwrap_or(image);
+        let port_str = if ports.trim().is_empty() {
+            String::new()
+        } else {
+            let compact = compact_ports(ports.trim());
+            if compact == "-" {
+                String::new()
+            } else {
+                format!(" [{compact}]")
+            }
+        };
+        entries.push(format!("  {name} ({short_image}) {status}{port_str}"));
+    }
+    if entries.is_empty() {
+        return output.trim().to_string();
+    }
+    let mut result = format!("[compose] {} services:", lines.len());
+    for line in entries.iter().take(20) {
+        result.push('\n');
+        result.push_str(line);
+    }
+    if entries.len() > 20 {
+        result.push_str(&format!("\n  … +{} more", entries.len() - 20));
+    }
+    result
+}
+
+/// Filter `docker compose logs` output by deduplicating repeated lines.
+pub(crate) fn filter_compose_logs(output: &str) -> String {
+    if output.trim().is_empty() {
+        return "[compose] No logs".to_string();
+    }
+    let clean = strip_ansi(output);
+    let mut seen = std::collections::HashSet::new();
+    let mut lines = Vec::new();
+    let mut skipped = 0usize;
+    for line in clean.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let normalized = line.trim();
+        if seen.insert(normalized.to_string()) {
+            lines.push(normalized.to_string());
+        } else {
+            skipped += 1;
+        }
+    }
+    let mut result = format!("[compose] Logs: {} lines", lines.len());
+    for (index, line) in lines.iter().take(30).enumerate() {
+        result.push('\n');
+        result.push_str(&format!("{index}: {}", truncate(line, 160)));
+    }
+    if lines.len() > 30 {
+        result.push_str(&format!("\n  … +{} more lines", lines.len() - 30));
+    }
+    if skipped > 0 {
+        result.push_str(&format!("\n  ({skipped} duplicate lines removed)"));
+    }
+    result
+}
+
+/// Filter `docker compose build` progress output.
+pub(crate) fn filter_compose_build(output: &str) -> String {
+    if output.trim().is_empty() {
+        return "[compose] Build: no output".to_string();
+    }
+    let clean = strip_ansi(output);
+    let mut result = String::new();
+    if let Some(line) = clean
+        .lines()
+        .find(|line| line.contains("Building") && line.contains("FINISHED"))
+    {
+        result.push_str(&format!("[compose] {}\n", line.trim()));
+    } else if let Some(line) = clean.lines().find(|line| line.contains("Building")) {
+        result.push_str(&format!("[compose] {}\n", line.trim()));
+    } else {
+        result.push_str("[compose] Build:\n");
+    }
+    let mut services: Vec<String> = Vec::new();
+    for line in clean.lines() {
+        if let (Some(start), Some(end)) = (line.find('['), line.find(']')) {
+            if end > start + 1 {
+                let bracket = &line[start + 1..end];
+                let service = bracket.split_whitespace().next().unwrap_or("");
+                if !service.is_empty()
+                    && service != "+"
+                    && !services.iter().any(|existing| existing == service)
+                {
+                    services.push(service.to_string());
+                }
+            }
+        }
+    }
+    if !services.is_empty() {
+        result.push_str(&format!("  Services: {}\n", services.join(", ")));
+    }
+    let steps = clean
+        .lines()
+        .filter(|line| line.trim_start().starts_with("=> "))
+        .count();
+    if steps > 0 {
+        result.push_str(&format!("  Steps: {steps}"));
+    }
+    result.trim_end().to_string()
+}
+
+// ── kubectl pods / services ──────────────────────────────────────────────
+
+/// Format `kubectl get pods -o json` output.
+pub(crate) fn filter_kubectl_pods(output: &str) -> String {
+    let Ok(json) = serde_json::from_str::<Value>(output.trim_start_matches('\u{feff}')) else {
+        return output.trim().to_string();
+    };
+    let Some(pods) = json["items"].as_array().filter(|items| !items.is_empty()) else {
+        return "No pods found".to_string();
+    };
+    let (mut running, mut pending, mut failed, mut restarts) = (0usize, 0usize, 0usize, 0i64);
+    let mut issues = Vec::new();
+    for pod in pods {
+        let ns = pod["metadata"]["namespace"].as_str().unwrap_or("-");
+        let name = pod["metadata"]["name"].as_str().unwrap_or("-");
+        let phase = pod["status"]["phase"].as_str().unwrap_or("Unknown");
+        if let Some(containers) = pod["status"]["containerStatuses"].as_array() {
+            for container in containers {
+                restarts += container["restartCount"].as_i64().unwrap_or(0);
+            }
+        }
+        match phase {
+            "Running" => running += 1,
+            "Pending" => {
+                pending += 1;
+                issues.push(format!("{ns}/{name} Pending"));
+            }
+            "Failed" | "Error" => {
+                failed += 1;
+                issues.push(format!("{ns}/{name} {phase}"));
+            }
+            _ => {
+                if let Some(containers) = pod["status"]["containerStatuses"].as_array() {
+                    for container in containers {
+                        if let Some(reason) = container["state"]["waiting"]["reason"].as_str() {
+                            if reason.contains("CrashLoop") || reason.contains("Error") {
+                                failed += 1;
+                                issues.push(format!("{ns}/{name} {reason}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut parts = Vec::new();
+    if running > 0 {
+        parts.push(running.to_string());
+    }
+    if pending > 0 {
+        parts.push(format!("{pending} pending"));
+    }
+    if failed > 0 {
+        parts.push(format!("{failed} [x]"));
+    }
+    if restarts > 0 {
+        parts.push(format!("{restarts} restarts"));
+    }
+    let mut result = format!("{} pods: {}", pods.len(), parts.join(", "));
+    if !issues.is_empty() {
+        result.push_str("\n[warn] Issues:");
+        for issue in issues.iter().take(CAP_WARNINGS) {
+            result.push_str(&format!("\n  {issue}"));
+        }
+        if issues.len() > CAP_WARNINGS {
+            result.push_str(&format!("\n  … +{} more", issues.len() - CAP_WARNINGS));
+        }
+    }
+    result
+}
+
+/// Format `kubectl get services -o json` output.
+pub(crate) fn filter_kubectl_services(output: &str) -> String {
+    let Ok(json) = serde_json::from_str::<Value>(output.trim_start_matches('\u{feff}')) else {
+        return output.trim().to_string();
+    };
+    let Some(services) = json["items"].as_array().filter(|items| !items.is_empty()) else {
+        return "No services found".to_string();
+    };
+    let mut result = format!("{} services:", services.len());
+    for service in services.iter().take(CAP_WARNINGS) {
+        let ns = service["metadata"]["namespace"].as_str().unwrap_or("-");
+        let name = service["metadata"]["name"].as_str().unwrap_or("-");
+        let service_type = service["spec"]["type"].as_str().unwrap_or("-");
+        let ports: Vec<String> = service["spec"]["ports"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .map(|port| {
+                        let p = port["port"].as_i64().unwrap_or(0);
+                        let target = port["targetPort"]
+                            .as_i64()
+                            .or_else(|| port["targetPort"].as_str().and_then(|s| s.parse().ok()))
+                            .unwrap_or(p);
+                        if p == target {
+                            format!("{p}")
+                        } else {
+                            format!("{p}→{target}")
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        result.push_str(&format!(
+            "\n  {ns}/{name} {service_type} [{}]",
+            ports.join(",")
+        ));
+    }
+    if services.len() > CAP_WARNINGS {
+        result.push_str(&format!("\n  … +{} more", services.len() - CAP_WARNINGS));
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2186,5 +2427,40 @@ Run completed in 3 seconds.
         assert!(filtered.contains("3519ms"));
         assert!(filtered.contains("logs in"));
         assert!(filtered.contains("Expected 200, got 500"));
+    }
+
+    #[test]
+    fn compose_ps_logs_build_filters() {
+        let ps =
+            "web-1\tnginx:latest\tUp 2 hours\t0.0.0.0:80->80/tcp\napi-1\tghcr.io/org/api:1\tUp\t\n";
+        let filtered = filter_compose_ps(ps);
+        assert!(filtered.contains("[compose] 2 services"));
+        assert!(filtered.contains("web-1 (nginx:latest)"));
+        assert!(filtered.contains("api-1 (api:1)"));
+
+        let logs = "web-1 | hello\nweb-1 | hello\napi-1 | ready\n";
+        let filtered = filter_compose_logs(logs);
+        assert!(filtered.contains("[compose] Logs"));
+        assert!(filtered.contains("duplicate lines removed"));
+
+        let build = "[+] Building 12.3s (8/8) FINISHED\n => [web 1/4] FROM node:20\n => [web 2/4] COPY . .\n";
+        let filtered = filter_compose_build(build);
+        assert!(filtered.contains("[+] Building 12.3s"));
+        assert!(filtered.contains("Services: web"));
+        assert!(filtered.contains("Steps: 2"));
+    }
+
+    #[test]
+    fn kubectl_pods_and_services_json() {
+        let pods = r#"{"items":[{"metadata":{"namespace":"default","name":"web"},"status":{"phase":"Running","containerStatuses":[{"restartCount":2}]}},{"metadata":{"namespace":"default","name":"bad"},"status":{"phase":"Pending"}}]}"#;
+        let filtered = filter_kubectl_pods(pods);
+        assert!(filtered.contains("2 pods: 1, 1 pending"));
+        assert!(filtered.contains("2 restarts"));
+        assert!(filtered.contains("default/bad Pending"));
+
+        let services = r#"{"items":[{"metadata":{"namespace":"default","name":"api"},"spec":{"type":"ClusterIP","ports":[{"port":80,"targetPort":8080}]}}]}"#;
+        let filtered = filter_kubectl_services(services);
+        assert!(filtered.contains("1 services"));
+        assert!(filtered.contains("default/api ClusterIP [80→8080]"));
     }
 }
