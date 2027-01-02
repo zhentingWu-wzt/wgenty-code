@@ -137,6 +137,16 @@ pub enum CommandKind {
     Curl,
     /// `sqlfluff` output.
     Sqlfluff,
+    /// `prisma generate` output.
+    PrismaGenerate,
+    /// `prisma migrate status` output.
+    PrismaMigrateStatus,
+    /// `prisma migrate deploy` output.
+    PrismaMigrateDeploy,
+    /// `prisma db push` output.
+    PrismaDbPush,
+    /// `uv run` output.
+    UvRun,
 }
 
 impl CommandKind {
@@ -206,6 +216,11 @@ impl CommandKind {
             CommandKind::BunPmLs => "bun pm ls",
             CommandKind::Curl => "curl",
             CommandKind::Sqlfluff => "sqlfluff",
+            CommandKind::PrismaGenerate => "prisma generate",
+            CommandKind::PrismaMigrateStatus => "prisma migrate status",
+            CommandKind::PrismaMigrateDeploy => "prisma migrate deploy",
+            CommandKind::PrismaDbPush => "prisma db push",
+            CommandKind::UvRun => "uv run",
         }
     }
 }

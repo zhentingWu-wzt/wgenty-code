@@ -461,6 +461,11 @@ impl ToolRegistry {
             .with_rtk(rtk_settings.clone())
             .with_rtk_recall(self.checkpoint_store.project_root()),
         ));
+        self.register(Box::new(
+            execution::write_stdin::WriteStdinTool::new(self.command_sessions.clone())
+                .with_rtk(rtk_settings.clone())
+                .with_rtk_recall(self.checkpoint_store.project_root()),
+        ));
         if rtk_settings.enabled && rtk_settings.recall.enabled {
             self.register(Box::new(execution::recall::RecallOutputTool::new(recall)));
         }

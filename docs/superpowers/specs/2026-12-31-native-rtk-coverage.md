@@ -31,6 +31,8 @@ BUSL-1.1 engine is used.
   JSON/table compaction.
 - JS/Python extras: `bun install`/`bun pm ls`, `curl` safety-preserving
   output condensation, and `sqlfluff` JSON grouping.
+- Prisma/uv: `prisma generate`/`migrate status`/`migrate deploy`/`db push`
+  and `uv run` output folding.
 - Data/cloud: `psql` table compaction and AWS CLI JSON output.
 - Containers: `docker ps`/`docker images` table compaction and `kubectl`
   JSON/table compaction.
@@ -50,8 +52,8 @@ BUSL-1.1 engine is used.
   and remaining Python tools.
 - Cloud/container argument-injection plans (JSON flags) and richer
   `docker`/`kubectl`/`aws` subcommands.
-- Streaming/live filtering for `start_shell_session` mid-run chunks and
-  `write_stdin` (currently completed sessions are filtered only).
+- Streaming/live filtering for `start_shell_session` mid-run chunks; completed
+  `write_stdin` chunks now use the session's original command for filtering.
 - Additional native file/search tool adapters and broader coverage
   fixtures for the remaining `src/cmds` catalog.
 - Full catalog differential fixtures and generated coverage checks

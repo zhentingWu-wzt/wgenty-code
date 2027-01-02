@@ -1467,6 +1467,181 @@ pub(crate) fn filter_sqlfluff_lint_json(output: &str) -> String {
     result
 }
 
+// ── Prisma ──────────────────────────────────────────────────────────────
+
+fn extract_first_number(line: &str) -> Option<usize> {
+    line.split_whitespace().find_map(|word| word.parse().ok())
+}
+
+/// Filter `prisma generate` output.
+pub(crate) fn filter_prisma_generate(output: &str) -> String {
+    let mut models = 0usize;
+    let mut enums = 0usize;
+    let mut types = 0usize;
+    let mut output_path = String::new();
+    for line in output.lines() {
+        if line.contains('█')
+            || line.contains('▀')
+            || line.contains('▄')
+            || line.contains('┌')
+            || line.contains('└')
+            || line.contains('│')
+        {
+            continue;
+        }
+        if line.contains("model") && line.contains("generated") {
+            if let Some(num) = extract_first_number(line) {
+                models = num;
+            }
+        }
+        if line.contains("enum") {
+            if let Some(num) = extract_first_number(line) {
+                enums = num;
+            }
+        }
+        if line.contains("type") {
+            if let Some(num) = extract_first_number(line) {
+                types = num;
+            }
+        }
+        if line.contains("node_modules") && line.contains("@prisma") {
+            output_path = line.trim().to_string();
+        }
+    }
+    let mut result = String::from("Prisma Client generated");
+    if models > 0 || enums > 0 || types > 0 {
+        result.push_str(&format!(
+            "\n  • {models} models, {enums} enums, {types} types"
+        ));
+    }
+    if !output_path.is_empty() {
+        result.push_str("\n  • Output: node_modules/@prisma/client");
+    }
+    result
+}
+
+/// Filter `prisma migrate status` output.
+pub(crate) fn filter_prisma_migrate_status(output: &str) -> String {
+    let mut applied = 0usize;
+    let mut pending = 0usize;
+    let mut latest = String::new();
+    for line in output.lines() {
+        let lower = line.to_lowercase();
+        if lower.contains("applied") {
+            applied += 1;
+            if latest.is_empty() {
+                if let Some(position) = line.find("202") {
+                    let end = line[position..]
+                        .find(char::is_whitespace)
+                        .unwrap_or(line.len() - position);
+                    latest = line[position..position + end].to_string();
+                }
+            }
+        }
+        if lower.contains("pending") || lower.contains("unapplied") {
+            pending += 1;
+        }
+    }
+    let mut result = format!("Migrations: {applied} applied, {pending} pending");
+    if !latest.is_empty() {
+        result.push_str(&format!("\nLatest: {latest}"));
+    }
+    result
+}
+
+/// Filter `prisma migrate deploy` output.
+pub(crate) fn filter_prisma_migrate_deploy(output: &str) -> String {
+    let mut deployed = 0usize;
+    let mut errors = Vec::new();
+    for line in output.lines() {
+        if line.contains("applied") || line.contains('✓') {
+            deployed += 1;
+        }
+        if line.to_lowercase().contains("error") {
+            errors.push(line.trim().to_string());
+        }
+    }
+    if errors.is_empty() {
+        format!("{deployed} migration(s) deployed")
+    } else {
+        let mut result = String::from("[FAIL] Deployment failed:");
+        for error in errors.iter().take(5) {
+            result.push_str(&format!("\n  {}", truncate(error, 150)));
+        }
+        result
+    }
+}
+
+/// Filter `prisma db push` output.
+pub(crate) fn filter_prisma_db_push(output: &str) -> String {
+    let mut tables = 0usize;
+    let mut columns = 0usize;
+    let mut dropped = 0usize;
+    for line in output.lines() {
+        if line.contains("CREATE TABLE") {
+            tables += 1;
+        }
+        if line.contains("ALTER") || line.contains("ADD COLUMN") {
+            columns += 1;
+        }
+        if line.contains("DROP") {
+            dropped += 1;
+        }
+    }
+    let mut result = String::from("Schema pushed to database");
+    if tables > 0 || columns > 0 || dropped > 0 {
+        result.push_str(&format!(
+            "\n  + {tables} tables, ~ {columns} columns, - {dropped} dropped"
+        ));
+    }
+    result
+}
+
+// ── uv run ──────────────────────────────────────────────────────────────
+
+/// Filter `uv run` output: trim long output and fold tracebacks/error blocks.
+pub(crate) fn filter_uv_run_output(output: &str) -> String {
+    let clean = strip_ansi(output);
+    let lines: Vec<&str> = clean.lines().collect();
+    if lines.len() <= 50 && clean.len() <= 8000 {
+        return clean.trim().to_string();
+    }
+    let mut selected: Vec<String> = Vec::new();
+    for line in &lines {
+        let trimmed = line.trim();
+        if trimmed.starts_with("Traceback (most recent call last):")
+            || trimmed.starts_with("File \"")
+            || trimmed.starts_with("Error:")
+            || trimmed.starts_with("Exception:")
+            || trimmed.starts_with("error[")
+            || trimmed.starts_with("error:")
+            || trimmed.contains("panicked at")
+        {
+            selected.push(truncate(trimmed, 200));
+        }
+    }
+    if selected.is_empty() {
+        if lines.len() <= 50 {
+            return clean.trim().to_string();
+        }
+        let head = 25.min(lines.len());
+        let tail = 25.min(lines.len());
+        let mut out = lines[..head].join("\n");
+        out.push_str(&format!(
+            "\n... ({} lines omitted)\n",
+            lines.len() - head - tail
+        ));
+        out.push_str(&lines[lines.len() - tail..].join("\n"));
+        return out.trim().to_string();
+    }
+    let mut result = selected.join("\n");
+    result.push_str(&format!(
+        "\n... ({} full lines were omitted)",
+        lines.len().saturating_sub(selected.len())
+    ));
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1647,5 +1822,42 @@ Run completed in 3 seconds.
         assert!(filtered.contains("SQLFluff: 1 violations in 1 files"));
         assert!(filtered.contains("L010 (1x)"));
         assert!(filtered.contains("queries/a.sql") || filtered.contains("a.sql"));
+    }
+
+    #[test]
+    fn prisma_filters_compact_outputs() {
+        let generate = "┌──┐\nPrisma Client\n✔ Generated Prisma Client\n2 models, 1 enums, 3 types\noutput: node_modules/@prisma/client\n";
+        let filtered = filter_prisma_generate(generate);
+        assert!(filtered.contains("Prisma Client generated"));
+        assert!(filtered.contains("models"));
+        assert!(!filtered.contains("┌"));
+
+        let status = "1 migration found in prisma/migrations\n20240101_init - applied\n20240102_x - pending\n";
+        let filtered = filter_prisma_migrate_status(status);
+        assert!(filtered.contains("applied"));
+        assert!(filtered.contains("20240101_init"));
+
+        let deploy = "20240101_init applied\n20240102_next applied\n";
+        assert_eq!(
+            filter_prisma_migrate_deploy(deploy),
+            "2 migration(s) deployed"
+        );
+
+        let push = "CREATE TABLE users;\nALTER TABLE users ADD COLUMN x;\nDROP TABLE old;\n";
+        let filtered = filter_prisma_db_push(push);
+        assert!(filtered.contains("+ 1 tables"));
+    }
+
+    #[test]
+    fn uv_run_folds_long_tracebacks() {
+        let mut output = String::new();
+        for index in 0..60 {
+            output.push_str(&format!("trace line {index}\n"));
+        }
+        output.push_str("Traceback (most recent call last):\n  File \"a.py\", line 1, in <module>\nError: boom\n");
+        let filtered = filter_uv_run_output(&output);
+        assert!(filtered.contains("Traceback"));
+        assert!(filtered.contains("Error: boom"));
+        assert!(filtered.contains("omitted"));
     }
 }

@@ -23,6 +23,7 @@ pub struct CommandSessionManager {
 
 struct CommandSessionHandle {
     cwd: PathBuf,
+    command: String,
     stdin: Mutex<Option<ChildStdin>>,
     child: Mutex<Child>,
     state: Arc<SessionState>,
@@ -95,6 +96,16 @@ pub fn with_session_status(chunk: &SessionChunk) -> String {
 }
 
 impl CommandSessionManager {
+    /// Original command text that started `session_id`, while the session is
+    /// still registered (used by `write_stdin` to attribute a completed chunk).
+    pub async fn session_command(&self, session_id: u64) -> Option<String> {
+        self.sessions
+            .read()
+            .await
+            .get(&session_id)
+            .map(|handle| handle.command.clone())
+    }
+
     pub fn new() -> Self {
         Self {
             sandbox: None,
@@ -223,6 +234,7 @@ impl CommandSessionManager {
 
         let handle = Arc::new(CommandSessionHandle {
             cwd,
+            command: command.to_string(),
             stdin: Mutex::new(stdin),
             child: Mutex::new(child),
             state,

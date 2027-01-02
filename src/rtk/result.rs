@@ -183,6 +183,11 @@ pub fn filter(
         CommandKind::BunPmLs => ecosystem_filter::filter_bun_pm_ls(&input),
         CommandKind::Curl => ecosystem_filter::filter_curl_output(&input),
         CommandKind::Sqlfluff => ecosystem_filter::filter_sqlfluff_lint_json(&input),
+        CommandKind::PrismaGenerate => ecosystem_filter::filter_prisma_generate(&input),
+        CommandKind::PrismaMigrateStatus => ecosystem_filter::filter_prisma_migrate_status(&input),
+        CommandKind::PrismaMigrateDeploy => ecosystem_filter::filter_prisma_migrate_deploy(&input),
+        CommandKind::PrismaDbPush => ecosystem_filter::filter_prisma_db_push(&input),
+        CommandKind::UvRun => ecosystem_filter::filter_uv_run_output(&input),
     };
     if filtered.trim().is_empty() {
         return None;

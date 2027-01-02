@@ -6,11 +6,71 @@ use std::sync::Arc;
 
 pub struct WriteStdinTool {
     sessions: Arc<CommandSessionManager>,
+    rtk: crate::config::RtkSettings,
+    recall: Option<Arc<crate::rtk::recall::RecallStore>>,
 }
 
 impl WriteStdinTool {
     pub fn new(sessions: Arc<CommandSessionManager>) -> Self {
-        Self { sessions }
+        Self {
+            sessions,
+            rtk: crate::config::RtkSettings::default(),
+            recall: None,
+        }
+    }
+
+    /// Enable optional native RTK filtering for completed command sessions.
+    pub fn with_rtk(mut self, settings: crate::config::RtkSettings) -> Self {
+        self.rtk = settings;
+        self
+    }
+
+    /// Bind the project-local original-output recall store.
+    pub fn with_rtk_recall(mut self, project_root: impl AsRef<std::path::Path>) -> Self {
+        self.recall = Some(Arc::new(crate::rtk::recall::RecallStore::new(
+            project_root,
+            crate::rtk::recall::RecallConfig::from(&self.rtk.recall),
+        )));
+        self
+    }
+
+    async fn maybe_filter_completed(
+        &self,
+        command: &str,
+        chunk: &mut crate::tools::execution::session_manager::SessionChunk,
+        session_id: Option<&str>,
+        invocation_id: Option<&str>,
+    ) {
+        if !self.rtk.enabled || !chunk.finished {
+            return;
+        }
+        let Some(plan) = crate::rtk::plan::plan(command) else {
+            return;
+        };
+        let raw = crate::rtk::result::RawCommandOutput::new(
+            chunk.stdout.clone(),
+            chunk.stderr.clone(),
+            chunk.exit_code.unwrap_or(-1),
+        );
+        let outcome = crate::rtk::execute::compact_output(
+            &plan,
+            raw,
+            self.recall.as_deref(),
+            session_id.unwrap_or("local"),
+            invocation_id.unwrap_or(""),
+        );
+        if outcome.filtered() {
+            let mut content = outcome.content();
+            if let Some(hint) = outcome.recall_hint() {
+                if !content.is_empty() && !content.ends_with('\n') {
+                    content.push('\n');
+                }
+                content.push_str(&hint);
+            }
+            chunk.combined = content;
+            chunk.stdout.clear();
+            chunk.stderr.clear();
+        }
     }
 }
 
@@ -64,10 +124,14 @@ impl Tool for WriteStdinTool {
             .map(|v| usize::try_from(v).unwrap_or(usize::MAX))
             .unwrap_or(super::DEFAULT_MAX_OUTPUT_CHARS);
 
-        let chunk = self
+        let mut chunk = self
             .sessions
             .write_stdin(session_id, chars, yield_time_ms, max_output_chars)
             .await?;
+        if let Some(command) = self.sessions.session_command(session_id).await {
+            self.maybe_filter_completed(&command, &mut chunk, None, None)
+                .await;
+        }
         // `write_stdin` does not carry the original command, so completed
         // interactive sessions remain unfiltered to avoid guessing command
         // identity from partial output.
@@ -91,9 +155,48 @@ impl Tool for WriteStdinTool {
 
     async fn execute_with_context(
         &self,
-        _context: &crate::tools::context::ToolContext<'_>,
+        context: &crate::tools::context::ToolContext<'_>,
         input: serde_json::Value,
     ) -> Result<ToolOutput, ToolError> {
-        self.execute(input).await
+        let session_id = input["session_id"].as_u64().ok_or_else(|| ToolError {
+            message: "session_id is required".to_string(),
+            code: Some("missing_parameter".to_string()),
+            exit_code: None,
+        })?;
+        let chars = input["chars"].as_str().unwrap_or("");
+        let yield_time_ms = input["yield_time_ms"]
+            .as_u64()
+            .unwrap_or(super::DEFAULT_YIELD_TIME_MS);
+        let max_output_chars = input["max_output_chars"]
+            .as_u64()
+            .map(|v| usize::try_from(v).unwrap_or(usize::MAX))
+            .unwrap_or(super::DEFAULT_MAX_OUTPUT_CHARS);
+        let mut chunk = self
+            .sessions
+            .write_stdin(session_id, chars, yield_time_ms, max_output_chars)
+            .await?;
+        if let Some(command) = self.sessions.session_command(session_id).await {
+            self.maybe_filter_completed(
+                &command,
+                &mut chunk,
+                Some(context.agent.session_id.as_str()),
+                Some(context.invocation_id.as_str()),
+            )
+            .await;
+        }
+        let mut metadata = HashMap::new();
+        metadata.insert(
+            "session_id".to_string(),
+            serde_json::json!(chunk.session_id),
+        );
+        metadata.insert("stdout".to_string(), serde_json::json!(chunk.stdout));
+        metadata.insert("stderr".to_string(), serde_json::json!(chunk.stderr));
+        metadata.insert("finished".to_string(), serde_json::json!(chunk.finished));
+        metadata.insert("exit_code".to_string(), serde_json::json!(chunk.exit_code));
+        Ok(ToolOutput {
+            output_type: "text".to_string(),
+            content: crate::tools::execution::session_manager::with_session_status(&chunk),
+            metadata,
+        })
     }
 }

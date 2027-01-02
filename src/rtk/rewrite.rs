@@ -253,6 +253,7 @@ fn classify(tokens: &[Token]) -> Option<CommandKind> {
             _ => CommandKind::RuffCheck,
         },
         "pip" | "uv" => {
+            let program_for_pip_uv = program;
             let sub = args.next().map(|t| t.value.as_str()).unwrap_or("");
             match sub {
                 "list" => {
@@ -262,6 +263,7 @@ fn classify(tokens: &[Token]) -> Option<CommandKind> {
                         CommandKind::PipList
                     }
                 }
+                "run" if program_for_pip_uv == "uv" => CommandKind::UvRun,
                 "pip" => {
                     let pip_sub = args.next().map(|t| t.value.as_str()).unwrap_or("");
                     if pip_sub == "list" {
@@ -357,6 +359,20 @@ fn classify(tokens: &[Token]) -> Option<CommandKind> {
         },
         "curl" => CommandKind::Curl,
         "sqlfluff" => CommandKind::Sqlfluff,
+        "prisma" => match args.next().map(|t| t.value.as_str()) {
+            Some("generate") => CommandKind::PrismaGenerate,
+            Some("migrate") => match args.next().map(|t| t.value.as_str()) {
+                Some("status") => CommandKind::PrismaMigrateStatus,
+                Some("deploy") => CommandKind::PrismaMigrateDeploy,
+                _ => return None,
+            },
+            Some("db") => match args.next().map(|t| t.value.as_str()) {
+                Some("push") => CommandKind::PrismaDbPush,
+                _ => return None,
+            },
+            _ => return None,
+        },
+
         _ => {
             let source = match tokens.first() {
                 Some(first) if tokens.len() > 1 => {
@@ -768,6 +784,23 @@ pub(crate) mod tests {
             [CommandKind::Curl]
         );
         assert_eq!(kinds(&plan_of("sqlfluff lint")), [CommandKind::Sqlfluff]);
+        assert_eq!(
+            kinds(&plan_of("prisma generate")),
+            [CommandKind::PrismaGenerate]
+        );
+        assert_eq!(
+            kinds(&plan_of("prisma migrate status")),
+            [CommandKind::PrismaMigrateStatus]
+        );
+        assert_eq!(
+            kinds(&plan_of("prisma migrate deploy")),
+            [CommandKind::PrismaMigrateDeploy]
+        );
+        assert_eq!(
+            kinds(&plan_of("prisma db push")),
+            [CommandKind::PrismaDbPush]
+        );
+        assert_eq!(kinds(&plan_of("uv run pytest")), [CommandKind::UvRun]);
         assert!(plan("go run .").is_none());
     }
 
