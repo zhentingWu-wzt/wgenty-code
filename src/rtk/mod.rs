@@ -12,6 +12,7 @@
 //! filter catalog.
 
 pub mod execute;
+pub mod metrics;
 pub mod plan;
 pub mod recall;
 pub mod result;

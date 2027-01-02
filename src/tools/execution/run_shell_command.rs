@@ -1,6 +1,6 @@
 //! Execute Command Tool — runs shell commands with sandbox isolation.
 
-use crate::rtk::execute::{compact_output, CompactOutcome};
+use crate::rtk::execute::CompactOutcome;
 use crate::rtk::recall::{RecallConfig, RecallStore};
 use crate::rtk::result::RawCommandOutput;
 use crate::sandbox::{shell_command_captured, EffectiveMode, SandboxManager};
@@ -307,12 +307,13 @@ impl RunShellCommandTool {
         invocation_id: Option<&str>,
     ) -> Option<CompactOutcome> {
         let plan = plan?;
-        Some(compact_output(
+        Some(crate::rtk::execute::compact_output_with_metrics(
             plan,
             raw,
             self.recall.as_deref(),
             session_id.unwrap_or("local"),
             invocation_id.unwrap_or(""),
+            Some(crate::rtk::metrics::global_metrics().as_ref()),
         ))
     }
 

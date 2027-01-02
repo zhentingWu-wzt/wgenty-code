@@ -4,10 +4,12 @@
 //! it is recognized, smaller than the raw representation, and—when lossy—its
 //! complete original output has been stored successfully.
 
+use crate::rtk::metrics::{FilterMetrics, FilterMetricsSample};
 use crate::rtk::plan::ExecutionPlan;
 use crate::rtk::recall::{RecallId, RecallStore};
 use crate::rtk::result::{filter, filter_with_toml, FilteredOutput, RawCommandOutput};
 use std::collections::HashMap;
+use std::time::Instant;
 
 /// Result of selecting a compact representation for one tool call.
 #[derive(Debug, Clone)]
@@ -72,6 +74,19 @@ pub fn compact_output(
     session_id: &str,
     invocation_id: &str,
 ) -> CompactOutcome {
+    compact_output_with_metrics(plan, raw, recall, session_id, invocation_id, None)
+}
+
+/// Same as [`compact_output`] but records the filtering measurement into
+/// `metrics` (typically [`crate::rtk::metrics::global_metrics`]).
+pub fn compact_output_with_metrics(
+    plan: &ExecutionPlan,
+    raw: RawCommandOutput,
+    recall: Option<&RecallStore>,
+    session_id: &str,
+    invocation_id: &str,
+    metrics: Option<&FilterMetrics>,
+) -> CompactOutcome {
     if plan.segments.len() != 1 {
         return CompactOutcome {
             raw,
@@ -81,8 +96,10 @@ pub fn compact_output(
     }
 
     let segment = &plan.segments[0];
+    let started = Instant::now();
     let filtered = filter(segment.kind, &segment.source, &raw)
         .or_else(|| filter_with_toml(&segment.source, &raw).map(|(filtered, _)| filtered));
+    let elapsed = started.elapsed();
     let Some(filtered) = filtered else {
         return CompactOutcome {
             raw,
@@ -129,6 +146,18 @@ pub fn compact_output(
         None
     };
 
+    if let Some(metrics) = metrics {
+        metrics.record_duration(
+            segment.kind,
+            FilterMetricsSample {
+                raw_bytes: filtered.raw_bytes as u64,
+                filtered_bytes: filtered.filtered_bytes as u64,
+                elided: filtered.elided,
+                ..Default::default()
+            },
+            elapsed,
+        );
+    }
     CompactOutcome {
         raw,
         filtered: Some(filtered),
@@ -215,5 +244,51 @@ mod tests {
         let raw = RawCommandOutput::new("short", "", 0);
         let outcome = compact_output(&plan("git log"), raw, Some(&store), "s", "i");
         assert!(!outcome.filtered());
+    }
+
+    #[test]
+    fn metrics_capture_bytes_elision_and_latency() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let store = RecallStore::with_defaults(temp.path());
+        let metrics = crate::rtk::metrics::FilterMetrics::new();
+        let raw = RawCommandOutput::new(
+            "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n",
+            "",
+            0,
+        );
+        let raw_bytes = raw.combined().len() as u64;
+        let outcome = compact_output_with_metrics(
+            &plan("cargo test"),
+            raw,
+            Some(&store),
+            "s",
+            "i",
+            Some(&metrics),
+        );
+        assert!(outcome.filtered());
+        let entry = metrics.entry("cargo test").expect("metrics entry");
+        assert_eq!(entry.applications, 1);
+        assert_eq!(entry.raw_bytes, raw_bytes);
+        assert!(entry.filtered_bytes < raw_bytes);
+        assert_eq!(entry.elided, 1);
+        assert!(entry.saved_tokens() > 0);
+    }
+
+    #[test]
+    fn metrics_are_not_recorded_when_no_filter_applies() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let store = RecallStore::with_defaults(temp.path());
+        let metrics = crate::rtk::metrics::FilterMetrics::new();
+        let raw = RawCommandOutput::new("short", "", 0);
+        let outcome = compact_output_with_metrics(
+            &plan("git log"),
+            raw,
+            Some(&store),
+            "s",
+            "i",
+            Some(&metrics),
+        );
+        assert!(!outcome.filtered());
+        assert_eq!(metrics.total_applications(), 0);
     }
 }

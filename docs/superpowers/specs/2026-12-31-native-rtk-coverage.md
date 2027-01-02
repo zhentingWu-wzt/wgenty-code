@@ -85,6 +85,11 @@ BUSL-1.1 engine is used.
   having supplied a conflicting flag and re-validated by `validate_plan`.
 - `phpstan`/`pint`/`pnpm list`/`pnpm outdated` now also have JSON-output
   formatters matching the injected structured output.
+- Metrics (batch 18): `src/rtk/metrics.rs` keeps process-local per-filter
+  counters (raw/filtered bytes, elision, latency, coarse token estimate) with
+  no disk storage, telemetry, or command contents; `run_shell_command`,
+  background results, completed session chunks, and `write_stdin` record into
+  the global registry when filtering applies.
 - Integration: `run_shell_command`, completed `background` results,
   detailed `grep`/search results, completed `start_shell_session` reads,
   project-scoped recall store, and `recall_output`.

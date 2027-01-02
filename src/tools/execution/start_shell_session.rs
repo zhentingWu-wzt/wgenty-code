@@ -60,12 +60,13 @@ impl StartShellSessionTool {
             chunk.stderr.clone(),
             chunk.exit_code.unwrap_or(-1),
         );
-        let outcome = crate::rtk::execute::compact_output(
+        let outcome = crate::rtk::execute::compact_output_with_metrics(
             &plan,
             raw,
             self.recall.as_deref(),
             session_id.unwrap_or("local"),
             invocation_id.unwrap_or(""),
+            Some(crate::rtk::metrics::global_metrics().as_ref()),
         );
         if outcome.filtered() {
             let mut content = outcome.content();

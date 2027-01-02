@@ -497,12 +497,13 @@ impl BackgroundManager {
                         .session_id
                         .clone()
                         .unwrap_or_else(|| "local".to_string());
-                    let outcome = crate::rtk::execute::compact_output(
+                    let outcome = crate::rtk::execute::compact_output_with_metrics(
                         &plan,
                         raw,
                         rtk_recall.as_deref(),
                         &session_id,
                         &final_result.task_id,
+                        Some(crate::rtk::metrics::global_metrics().as_ref()),
                     );
                     if outcome.filtered() {
                         let mut stdout = outcome.content();
